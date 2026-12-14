@@ -185,3 +185,10 @@ request preparation and receipt collection; it does not isolate a
 worker syscall. The ready-pair count reports consecutive jobs that
 were both ready at the head's observed issue decision. It does not
 predict scheduling under a new publication contract.
+
+`compact-read.py` also holds all three shared READ slots across two
+separately mounted Pools, each limited to two slots. A fourth `pread`
+returns `EAGAIN` despite spare capacity in that Pool. Releasing a read
+on the other Pool lets the retry proceed. The runner tests release in
+both directions and compares the member images before and after the
+reads. This is an admission test, not a fairness or throughput test.

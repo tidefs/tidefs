@@ -69,7 +69,44 @@ def mutate(path, offset):
         os.fsync(member.fileno())
 
 
-def run(binaries, scratch, cap):
+def saturated_reads(a, b, reserve, read):
+    def start(index, target, name):
+        proc = read(target, name, size=GRAIN)
+        until(lambda: (reserve[index] / "started").exists() or proc.poll() is not None,
+              "READ did not enter the worker")
+        assert proc.poll() is None
+        return proc
+
+    def denied(target, name, gate=None):
+        proc = read(target, name, size=GRAIN)
+        until(lambda: proc.poll() is not None or (gate is not None and gate.exists()),
+              "saturated READ did not resolve")
+        if gate is not None:
+            assert not gate.exists(), "saturated READ entered a fourth worker"
+        fails(proc, errno.EAGAIN)
+
+    def release(index, proc, value):
+        (reserve[index] / "release").touch(exist_ok=False)
+        exact(proc, value * GRAIN)
+
+    left_first = start(0, a, "alpha")
+    left_second = start(1, a, "beta")
+    right_first = start(2, b, "alpha")
+    denied(b, "beta", reserve[3] / "started")
+    assert all(proc.poll() is None for proc in (left_first, left_second, right_first))
+
+    release(1, left_second, b"C")
+    right_second = start(3, b, "beta")
+    # Now the left Pool has one local slot free, but the host is full again.
+    denied(a, "beta")
+    assert all(proc.poll() is None for proc in (left_first, right_first, right_second))
+    release(2, right_first, b"A")
+    exact(read(a, "beta", size=GRAIN), b"C" * GRAIN)
+    release(0, left_first, b"X")
+    release(3, right_second, b"C")
+
+
+def run(binaries, scratch, cap, saturated=False):
     sockets, locks = (scratch / name for name in ("sockets", "locks"))
     for directory in (sockets, locks):
         directory.mkdir(mode=0o700)
@@ -119,10 +156,25 @@ def run(binaries, scratch, cap):
         for member, ids, mode in ((ma, ida, "delta"), (mb, idb, "base")):
             assert launch("tidefs-compact-qa-media", "seed", member, *ids, mode, provided_key=True).wait(timeout=4) == 0
         before = (digest(ma), digest(mb))
-        worker = launch("tidefs-compact-qa-media", "read", sockets, locks, cap, *ida[:2], 3, scratch)
+        if saturated:
+            reserve = [scratch / f"gate-{i}" for i in range(4)]
+            for directory in reserve:
+                directory.mkdir()
+            gates = tuple(value for (ids, grain), directory in zip(((ida, 3), (ida, 2), (idb, 0), (idb, 2)), reserve)
+                          for value in (*ids[:2], grain, directory))
+        else:
+            gates = (*ida[:2], 3, scratch)
+        worker = launch("tidefs-compact-qa-media", "read", sockets, locks, cap, *gates)
         until(lambda: (sockets / "arena-read.sock").exists(), "shared READ startup")
         left = start_mount(ma, a, ida)
         right = start_mount(mb, b, idb)
+        if saturated:
+            saturated_reads(a, b, reserve, read)
+            unmount(a, left)
+            unmount(b, right)
+            assert (digest(ma), digest(mb)) == before
+            print("PASS three mounted READ slots are shared across Pools; cross-Pool release in both directions", flush=True)
+            return
         assert set(os.listdir(a)) == {"alpha", "beta"}
         assert "ro" in sp.check_output(["findmnt", "-n", "-o", "OPTIONS", "--mountpoint", a],
                                        text=True).strip().split(",")
@@ -223,9 +275,9 @@ def main():
     parser.add_argument("--disposable-host", required=True)
     args = parser.parse_args()
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
-    for cap in (2, 1):
+    for cap, saturated in ((2, False), (1, False), (2, True)):
         with tempfile.TemporaryDirectory(prefix="compact-read-") as temp:
-            run(args.bin_dir.resolve(), pathlib.Path(temp), cap)
+            run(args.bin_dir.resolve(), pathlib.Path(temp), cap, saturated=saturated)
 
 
 if __name__ == "__main__":
