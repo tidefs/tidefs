@@ -26016,6 +26016,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, avoid repeated FUSE attribute requests on fixed local imports.**
+Check the Linux `noatime` mount contract before reusing attributes on
+read-only reopens. Keep owner permission checks and verify times, bytes,
+Pool counters and writable reimport against the previous close policy.
+
 **Fixed local readers can close without a synchronous FUSE flush.**
 Linux handled advisory locks and skipped 2,056 clean flushes without
 losing a final release. [Paired warm reopens](../validation/mounted-ram-admission/README.md#clean-close-on-a-fixed-local-import)
