@@ -6986,6 +6986,84 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&
 }
 
 #[test]
+fn attached_idle_reclaim_skips_readonly_and_detached_filesystems() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    std::fs::File::create(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        work.path(),
+        &[member],
+        StoreOptions::default(),
+        RootAuthenticationKey::demo_key(),
+    )
+    .unwrap();
+    fs.stop_background_scheduler();
+    fs.enable_idle_reclaim();
+    for (name, id) in [("readonly", [1; 16]), ("writable", [2; 16])] {
+        fs.create_filesystem_dataset(
+            name,
+            DatasetId::from_bytes(id),
+            Vec::new(),
+            DatasetFlags::default_create(),
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+    }
+    let primary_id = fs.mounted_dataset_id();
+    let primary = SharedPoolDatasetOwner::new(fs);
+    let staging = primary.attach_filesystem("readonly", false).unwrap();
+    {
+        let mut child = staging.borrow_mut();
+        child.stop_background_scheduler();
+        child.create_snapshot("base").unwrap();
+        child.create_file("/discarded", 0o644).unwrap();
+        child.write_file("/discarded", 0, b"queued work").unwrap();
+        child.sync_all().unwrap();
+        child.rollback_to_snapshot("base").unwrap();
+    }
+    primary.detach_filesystem(staging).unwrap();
+    let readonly = primary.attach_filesystem("readonly", true).unwrap();
+    assert!(readonly.borrow_mut().reclaim_queue_depth() != 0);
+    let writable = primary.attach_filesystem("writable", false).unwrap();
+    let mut after = None;
+    {
+        let mut owner = primary.borrow_mut();
+        owner
+            .idle_reclaim_pool_slice(&mut after, 16, 256, Duration::MAX)
+            .unwrap();
+        assert_eq!(after, Some(primary_id));
+        let before = owner.store.generation();
+        let skipped = owner
+            .idle_reclaim_pool_slice(&mut after, 16, 256, Duration::MAX)
+            .unwrap();
+        assert_eq!(after, Some([1; 16]));
+        assert_eq!(skipped.entries_drained, 0);
+        assert!(!skipped.preparing);
+        assert_eq!(owner.store.generation(), before);
+        assert_eq!(owner.mounted_dataset_id(), primary_id);
+    }
+    primary.detach_filesystem(readonly).unwrap();
+    {
+        let mut owner = primary.borrow_mut();
+        owner
+            .idle_reclaim_pool_slice(&mut after, 16, 256, Duration::MAX)
+            .unwrap();
+        assert_eq!(after, Some([2; 16]));
+        assert_eq!(owner.mounted_dataset_id(), primary_id);
+    }
+    primary.detach_filesystem(writable).unwrap();
+    let mut owner = primary.borrow_mut();
+    owner
+        .idle_reclaim_pool_slice(&mut after, 16, 256, Duration::MAX)
+        .unwrap();
+    assert_eq!(after, None);
+    assert_eq!(owner.mounted_dataset_id(), primary_id);
+}
+
+#[test]
 fn safe_reclamation_preserves_snapshot_roots_for_later_rollback() {
     let root = temp_root("snapshot-root-retained-through-reclamation");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");

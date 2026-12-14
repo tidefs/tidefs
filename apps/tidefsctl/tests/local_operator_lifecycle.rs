@@ -16791,6 +16791,114 @@ fn live_named_filesystem_rollback_preserves_the_parent_and_later_snapshot() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn attached_named_filesystem_retires_rollback_payload_when_idle() {
+    use tidefs_local_filesystem::{
+        content_object_key_for_version, LocalFileSystem, LocalStorageAllocatorPolicy,
+        RecoveryPolicy, RootAuthenticationKey,
+    };
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{filesystem_object_key, PoolRuntime};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "named-rollback-receipt");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let dataset = format!("{}/child", pool.name);
+    let target = format!("{dataset}@before");
+    let child = pool.mount.join("child");
+    let metadata = work.path().join("cold");
+    fs::create_dir(&metadata).unwrap();
+    let member = pool.member.clone();
+    let pool_name = pool.name.clone();
+    let open_cold = || {
+        let options = StoreOptions::default();
+        let runtime = PoolRuntime::open_block_devices_read_only(
+            &metadata,
+            std::slice::from_ref(&member),
+            &pool_name,
+            PoolRedundancyPolicy::default(),
+            &options,
+        )
+        .unwrap();
+        LocalFileSystem::open_mounted_on_pool(
+            runtime.into_pool(),
+            "child",
+            options,
+            LocalStorageAllocatorPolicy::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+            RecoveryPolicy::ReadOnly,
+        )
+        .unwrap()
+    };
+    let write = |path: &Path, bytes: &[u8]| {
+        fs::write(path, bytes).unwrap();
+        File::open(path).unwrap().sync_all().unwrap();
+    };
+    pool.mount_again(&[]);
+    json(ctl().args(["filesystem", "create", &dataset]));
+    write(&pool.mount.join("witness"), b"parent data");
+    write(&child.join("witness"), b"child data");
+    success(
+        ctl()
+            .args(["snapshot", "create", &target])
+            .output()
+            .unwrap(),
+    );
+    write(&child.join("discarded"), b"discard this exact file");
+    pool.export();
+
+    let cold = open_cold();
+    let id = cold.dataset_catalog().lookup("child").unwrap();
+    let inode = cold.stat("/discarded").unwrap();
+    let key = filesystem_object_key(
+        id,
+        content_object_key_for_version(inode.inode_id, inode.data_version),
+    );
+    let original = cold
+        .pool_runtime()
+        .pool()
+        .get_with_current_receipt(DeviceIoClass::Data, key)
+        .unwrap()
+        .unwrap()
+        .1;
+    drop(cold);
+
+    pool.mount_again(&[]);
+    success(
+        ctl()
+            .args(["snapshot", "rollback", &target])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(child.join("witness")).unwrap(), b"child data");
+    assert!(!child.join("discarded").exists());
+    pool.export();
+
+    pool.mount_again(&[]);
+    // Allow several Pool turns on the reattached writable child. This is
+    // a test deadline, not a production reclaim latency guarantee.
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(
+        fs::read(pool.mount.join("witness")).unwrap(),
+        b"parent data"
+    );
+    assert_eq!(fs::read(child.join("witness")).unwrap(), b"child data");
+    pool.export();
+
+    let cold = open_cold();
+    let raw = cold.pool_runtime().pool();
+    let receipt = raw
+        .get_with_current_receipt(DeviceIoClass::Data, key)
+        .unwrap();
+    assert!(
+        receipt.is_none(),
+        "original rollback payload was not retired: {original:?}, {receipt:?}"
+    );
+    assert!(raw.raw_retirement_slots_empty(key));
+    assert!(cold.scrub_retained_snapshot("before").is_ok());
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
     use std::io::Read;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
