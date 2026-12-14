@@ -4268,11 +4268,15 @@ impl FuseVfsAdapter {
     /// to explicit directory reads, and automatic updates must never advance
     /// ctime.
     fn maybe_update_dir_read_atime(&self, ctx: &RequestCtx, ino: u64) {
-        if self.suppress_dir_atime {
+        if self.suppress_dir_atime || self.read_only || self.timestamp_policy == TimestampPolicy::NoAtime {
             return;
         }
 
-        self.maybe_update_atime(ino, ctx);
+        // READDIR does not use regular-file writeback or its read-atime hints.
+        let result = self.engine.lock().unwrap().record_read_access(InodeId::new(ino), ctx);
+        if result.is_ok() {
+            self.invalidate_atime_caches_after_read(ino);
+        }
     }
 
     pub fn notifier_cell(&self) -> Arc<Mutex<Option<fuser::Notifier>>> {

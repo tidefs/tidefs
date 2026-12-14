@@ -77,6 +77,22 @@ Print Assumptions strict_readlink_changes_only_link_atime.
 Print Assumptions refused_or_readonly_readlink_preserves_times.
 Print Assumptions noatime_readlink_preserves_times.
 
+(* File writeback does not decide when directory enumeration records access. *)
+Definition directory_read_time (_file_writeback : bool) writable nodir p now t :=
+  read_time writable nodir true p now t.
+
+Theorem writeback_directory_relatime_updates_when_due now t :
+  due now t = true ->
+  directory_read_time true true false Relative now t = Times now (modify t) (change t).
+Proof. intro H. unfold directory_read_time, read_time. now cbn [andb negb]; rewrite H. Qed.
+
+Theorem writeback_directory_relatime_preserves_suppressed writable now t :
+  directory_read_time true writable true Relative now t = t.
+Proof. apply no_directory_atime. Qed.
+
+Print Assumptions writeback_directory_relatime_updates_when_due.
+Print Assumptions writeback_directory_relatime_preserves_suppressed.
+
 Definition write_time (now : Z) t := Times (access t) now now.
 Definition rename_time (now : Z) t := Times (access t) (modify t) now.
 Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->
