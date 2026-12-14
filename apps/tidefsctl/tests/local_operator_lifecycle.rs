@@ -5338,15 +5338,17 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "named-destroy");
     let member = &pool.member;
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let target = |name| format!("{}/{name}", pool.name);
     for name in ["victim", "sibling", "parent", "parent/child"] {
         json(ctl().args(["filesystem", "create", &target(name), "--devices"]).arg(member));
     }
     let destroy = |name| {
         let mut command = ctl();
-        command.args(["filesystem", "destroy", &target(name), "--force", "--json", "--devices"])
-            .arg(member);
+        command.args(["filesystem", "destroy", &target(name), "--force", "--devices"])
+            .arg(member).env("TMPDIR", work.path());
         command
     };
     let list = || json(ctl().args(["filesystem", "list", "--pool", &pool.name, "--devices"]).arg(member));
@@ -5357,7 +5359,18 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
     let before = list();
     let expected_sibling = sibling_id();
     assert!(before["items"].as_array().unwrap().iter().any(|row| row["name"] == target("victim")));
-    let reply: Value = serde_json::from_slice(&success(destroy("victim").output().unwrap())).unwrap();
+    let state = || {
+        let file = File::open(member).unwrap();
+        let mtime = file.metadata().unwrap().modified().unwrap();
+        (blake3::Hasher::new().update_reader(file).unwrap().finalize(), mtime)
+    };
+    let before_refusal = state();
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
+    assert_dataset_edit_metadata_refusal(|| destroy("victim"), "filesystem destroy", &blocked, &uuid);
+    assert_eq!(state(), before_refusal);
+    assert_eq!(list(), before);
+    let reply = json(&mut destroy("victim"));
     assert_eq!(reply["destroyed_entries"], 1, "{reply}");
     assert_eq!(reply["admission"]["live_mount"], false, "{reply}");
     let after = list();
@@ -5367,11 +5380,6 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
     assert!(after["items"].as_array().unwrap().iter().all(|row| row["name"] != pool.name));
     assert_eq!(sibling_id(), expected_sibling);
 
-    let state = || {
-        let file = File::open(member).unwrap();
-        let mtime = file.metadata().unwrap().modified().unwrap();
-        (blake3::Hasher::new().update_reader(file).unwrap().finalize(), mtime)
-    };
     let unchanged = state();
     let refuse = |output: Output, reason: &str| {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -5379,16 +5387,16 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(reply["error"].as_str().unwrap().contains(reason), "{reply}");
     };
-    refuse(destroy("victim").output().unwrap(), "does not exist");
-    refuse(destroy("parent").output().unwrap(), "recursive or live filesystem destruction");
-    refuse(destroy("sibling").env(KEY, "43".repeat(32)).output().unwrap(), "root authentication");
+    refuse(destroy("victim").arg("--json").output().unwrap(), "does not exist");
+    refuse(destroy("parent").arg("--json").output().unwrap(), "recursive or live filesystem destruction");
+    refuse(destroy("sibling").arg("--json").env(KEY, "43".repeat(32)).output().unwrap(), "root authentication");
     let members = std::slice::from_ref(member);
     let entries = tidefs_pool_scan::scan_labels(members).unwrap();
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
     tidefs_pool_import::with_exported_pool_inspection(
         members, Path::new("/run/tidefs/import"), config.pool_uuid,
         |_| {
-            let output = destroy("sibling").output().unwrap();
+            let output = destroy("sibling").arg("--json").output().unwrap();
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(reply["ok"], false, "{reply}");
@@ -5643,7 +5651,9 @@ fn live_filesystem_destroy_refuses_an_unreadable_detached_root() {
 fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "volume-destroy-claim");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let qualified = |name| format!("{}/{name}", pool.name);
     for name in ["victim", "retained"] {
         success(ctl().args(["volume", "create", &qualified(name), "--size", "1MiB", "--devices"])
@@ -5653,7 +5663,8 @@ fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
         .arg(&pool.member).output().unwrap());
     let destroy = |name| {
         let mut command = ctl();
-        command.args(["volume", "destroy", &qualified(name), "--devices"]).arg(&pool.member);
+        command.args(["volume", "destroy", &qualified(name), "--devices"])
+            .arg(&pool.member).env("TMPDIR", work.path());
         command
     };
     let digest = || {
@@ -5662,6 +5673,13 @@ fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
     let before = digest();
     let modified = || fs::metadata(&pool.member).unwrap().modified().unwrap();
     let before_modified = modified();
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
+    assert_dataset_edit_metadata_refusal(|| destroy("victim"), "volume destroy", &blocked, &uuid);
+    assert_eq!(digest(), before);
+    assert_eq!(modified(), before_modified);
+    assert_eq!(json(ctl().args(["volume", "get", &qualified("victim"), "space.capacity", "--devices"])
+        .arg(&pool.member))["value"], 1 << 20);
     for (name, reason) in [("missing", "does not exist"), ("file", "not a volume")] {
         let refused = destroy(name).arg("--force").arg("--json").output().unwrap();
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
@@ -11261,24 +11279,25 @@ fn offline_filesystem_properties_use_the_selected_named_root() {
     assert_eq!(digest(), before);
 }
 
-fn assert_set_metadata_refusal(
-    set: impl Fn() -> Command, surface: &str, blocked: &Path, pool_uuid: &str,
+fn assert_dataset_edit_metadata_refusal(
+    command: impl Fn() -> Command, surface: &str, blocked: &Path, pool_uuid: &str,
 ) {
     let claim = Path::new("/run/tidefs/import").join(pool_uuid);
     let metadata = blocked.join("tidefs-offline-pools").join(pool_uuid);
     assert!(!claim.exists(), "{}", claim.display());
     for machine in [true, false] {
-        let output = set().env("TMPDIR", blocked).args(machine.then_some("--json"))
+        let output = command().env("TMPDIR", blocked).args(machine.then_some("--json"))
             .output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let error = if machine {
             assert!(output.stderr.is_empty(), "{output:?}");
             let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(report["ok"], false, "{report}");
-            assert_eq!(report["command"], surface, "{report}");
-            assert_eq!(report["operation"], "set", "{report}");
-            assert!(report.get("value").is_none(), "{report}");
-            report["error"].as_str().unwrap().to_owned()
+            let operation = surface.split_once(' ').unwrap().1;
+            let error = report["error"].as_str().unwrap();
+            assert_eq!(report, serde_json::json!({
+                "ok": false, "command": surface, "operation": operation, "error": error,
+            }));
+            error.to_owned()
         } else {
             assert!(output.stdout.is_empty(), "{output:?}");
             let error = String::from_utf8(output.stderr).unwrap();
@@ -11322,7 +11341,7 @@ fn offline_filesystem_set_updates_a_named_only_pool_without_bootstrapping_root()
     let before = digest();
     let blocked = work.path().join("blocked");
     File::create_new(&blocked).unwrap();
-    assert_set_metadata_refusal(set, "filesystem set", &blocked, &uuid);
+    assert_dataset_edit_metadata_refusal(set, "filesystem set", &blocked, &uuid);
     assert_eq!(digest(), before);
     assert_eq!(json(&mut get(&target))["value"], true);
     let members = std::slice::from_ref(&pool.member);
@@ -18893,7 +18912,7 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
         let entries = tidefs_pool_scan::scan_labels(&members).unwrap();
         let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
         let set = ["volume", "set", &name, "access.readonly=on"];
-        assert_set_metadata_refusal(|| offline(&set), "volume set", &blocked, &uuid);
+        assert_dataset_edit_metadata_refusal(|| offline(&set), "volume set", &blocked, &uuid);
         assert_eq!(member_state(), before);
         assert_eq!(property()["value"], false);
         tidefs_pool_import::with_exported_pool_inspection(
