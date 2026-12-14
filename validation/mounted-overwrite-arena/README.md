@@ -100,3 +100,25 @@ On `experiment/arena-whole-host-post`, set
 custody, and the wide publication cuts. Run `compare.py --compare-whole`
 for the one- and two-client comparison against split host posts and
 OpenZFS. This is a private experiment and does not change installed mounts.
+
+## Compact checkpoint READ fixture
+
+On `experiment/arena-compact-checkpoint`, build the private binaries on
+Linux with the `compact-arena-qa` feature:
+
+```sh
+cargo build --locked \
+  -p tidefs-posix-filesystem-adapter-daemon -p tidefs-pool-import \
+  --features tidefs-posix-filesystem-adapter-daemon/compact-arena-qa \
+  --bin tidefs-compact-qa-mount --bin tidefs-compact-qa-media
+```
+
+Run `compact-read.py --bin-dir <build-directory> --disposable-host
+<exact-hostname>` as root on the named disposable guest in a private
+mount namespace. The runner creates fresh regular files and two
+read-only mounts. With one READ held inside the shared worker, it checks
+same-Pool completion at cap two, refusal at cap one, and cross-Pool
+completion at both caps. It also checks exact selected bytes, cold
+payload and delta refusal, and recovery after losing the host READ
+service. The runner supplies the `tidefsd <poolname>` argument. This
+fixture does not exercise mounted writes or measure performance.
