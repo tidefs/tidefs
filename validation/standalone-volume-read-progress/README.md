@@ -609,6 +609,17 @@ a mapped leaf and the first block of an absent leaf. Use a baseline that
 already has the single-leaf optimization. Linux tracing must show one
 8 KiB read rather than two requests that could finish separately.
 
+To cover a reservation that starts between map completion and owner
+reentry, instrument both builds with `terminal-reentry`. Run with
+`--hold-volume-leaf --exhaust-while-pinned --resume-at 220 --mapped-hole`
+and use `--terminal-hole reentry-wait` on the baseline or
+`--terminal-hole reentry-overlap` on the candidate. A second read on the
+third volume completes its map while admission is still open. Keep the
+first read's pin held so the pressure write can reserve but not select.
+The candidate must return exact zeros before the first pin is released.
+Use `--terminal-hole reentry-data-wait` without `--mapped-hole` to check
+that a populated read still waits. Verify all three volumes after reopen.
+
 ## Retry an unfenced transfer within a reserved checkpoint
 
 With the `terminal-hole` instrumentation, run `--hold-volume-leaf

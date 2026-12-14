@@ -46634,10 +46634,11 @@ sibling synced while span decoding was still held. The baseline waited.
 The read replied only after release and passed the byte check. Both
 volumes reopened exactly. Live birth checks and mounted reads are unchanged.
 
-**Taken — finish a verified hole when a checkpoint closes admission at owner reentry (snajpagent).**
-With two detached singleton reads, reserve the turn after the hole's
-map read but before its owner reentry. Only the exact current hole may
-reply during the drain; a populated read still waits for media admission.
+**A verified singleton hole can finish when a checkpoint reserves the turn before owner reentry.**
+In matched Linux ublk runs, the baseline waited for admission after the
+hole's map read. The candidate returned exact zeros while an older read
+still held its pin. A populated range still waited. The pressure write
+then synced without retry and all three volumes reopened byte-for-byte.
 
 **A late standalone checkpoint no longer admits the expired edit.**
 On Linux the baseline applied a zeroout after a held member sync crossed

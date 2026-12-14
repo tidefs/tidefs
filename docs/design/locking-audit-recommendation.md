@@ -385,7 +385,9 @@ retry remains singleton-only. An already observed singleton hole within
 a verified one- or two-leaf map plan can finish during drain. Recheck
 the import, root, and all observed physical births from memory, and
 require absence across the entire range. Populated or stale observations
-still wait for ordinary admission; the hole starts no new member I/O.
+still wait for ordinary admission; the hole starts no new member I/O. Decide
+whether admission is closed under the owner, so a turn reserved after the
+map read cannot make a current hole wait for a media stage it does not need.
 A new clean local standalone FLUSH waits without the owner for the
 entire reserved turn, including while read pins drain. A FLUSH already
 admitted keeps its real barrier and receipt checks. The writer still
