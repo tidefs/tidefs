@@ -1389,7 +1389,15 @@ fn offline_volume_resize_preserves_the_receipt_on_stdout_failure() {
             assert!(retry.stderr.is_empty(), "{retry:?}");
             let report: Value = serde_json::from_slice(&retry.stdout).unwrap();
             assert_eq!(report["ok"], false, "{report}");
-            assert!(report["error"].as_str().unwrap().contains("already matches committed capacity"), "{report}");
+            let reason = report["error"].as_str().unwrap();
+            assert!(reason.contains("already matches committed capacity"), "{report}");
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let retry = resize(size).arg("--json").stdout(full).output().unwrap();
+            let stderr = String::from_utf8_lossy(&retry.stderr);
+            assert_eq!(retry.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("tidefsctl volume resize: {reason}")), "{stderr}");
+            assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+            assert!(!stderr.contains("resized in pool"), "{stderr}");
             assert!(!claim.exists(), "{}", claim.display());
         });
     }

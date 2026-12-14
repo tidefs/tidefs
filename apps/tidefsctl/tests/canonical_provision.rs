@@ -2449,7 +2449,22 @@ fn canonical_resize_keeps_the_verified_root_on_stdout_failure() {
     assert_eq!(replay["volume_capacity_bytes"], 16384);
     assert_eq!(replay["root_digest"], digest);
     assert_eq!(replay["generation"], selected["generation"]);
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let refused = resize("20480", old).arg("--json").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let refusal: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    let reason = refusal["error"].as_str().unwrap();
+    assert!(reason.contains("RootDigestMismatch"), "{refusal}");
+    let refused = on_full(resize("20480", old).arg("--json"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&format!("tidefsctl volume resize: {reason}")), "{stderr}");
+    assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+    assert!(!stderr.contains("verified member"), "{stderr}");
     assert_eq!(fs::read(&path).unwrap(), settled);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
 }
 
 #[test]
