@@ -4755,6 +4755,24 @@ mod tests {
     }
 
     #[test]
+    fn manifest_writer_preserves_the_published_record_when_replacement_is_oversized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let mut record = manifest();
+        let encoded_len = serde_json::to_vec_pretty(&record).unwrap().len();
+        record.backing_dir.push_str(&"x".repeat(MAX_LIVE_OWNER_MANIFEST_BYTES - encoded_len));
+        write_manifest(&path, &record).unwrap();
+        let published = fs::read(&path).unwrap();
+        assert_eq!(published.len(), MAX_LIVE_OWNER_MANIFEST_BYTES);
+
+        record.backing_dir.push('x');
+        let error = write_manifest(&path, &record).unwrap_err();
+        assert!(error.contains("exceeds 65536 bytes"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), published);
+        assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
     fn live_pool_status_reports_physical_capacity_and_exact_degraded_member_identity() {
         let topology = PoolTopologyStatus {
             health: PoolHealth::Degraded,

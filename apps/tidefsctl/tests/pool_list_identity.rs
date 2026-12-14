@@ -143,6 +143,46 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_list_refuses_an_oversized_manifest_and_accepts_an_exact_fit() {
+    use tidefs_posix_filesystem_adapter_daemon::live_owner::MAX_LIVE_OWNER_MANIFEST_BYTES;
+
+    const OVERSIZED: &str = "00000000000000000000000000000004";
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join(OVERSIZED);
+    fs::create_dir(&directory).unwrap();
+    let mut oversized = serde_json::to_vec(&json!({
+        "pool_name": "oversized", "pool_uuid": OVERSIZED, "owner_kind": "fuse",
+        "socket_path": directory.join("owner.sock"),
+    })).unwrap();
+    // The entire JSON value fits in the first 64 KiB, but the file does not.
+    oversized.resize(MAX_LIVE_OWNER_MANIFEST_BYTES + 1, b' ');
+    fs::write(directory.join("owner.json"), oversized).unwrap();
+
+    let healthy = serve_reply(
+        root.path(), "exact", EXACT, LivePoolAdminCommand::PoolStatus,
+        LivePoolAdminOutput::MachineJson, status("exact", EXACT),
+    );
+    let manifest = root.path().join(EXACT).join("owner.json");
+    let mut exact = fs::read(&manifest).unwrap();
+    exact.resize(MAX_LIVE_OWNER_MANIFEST_BYTES, b' ');
+    fs::write(&manifest, exact).unwrap();
+
+    let output = run_command(root.path(), &["pool", "list"], true);
+    healthy.join().unwrap_or_else(|_| panic!("healthy fixture failed: {output:?}"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["pools"], json!([{"pool_name": "exact", "pool_uuid": EXACT}]));
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{report}");
+    let error = errors[0].as_str().unwrap();
+    assert!(error.contains(&format!("{OVERSIZED}/owner.json")), "{error}");
+    assert!(error.contains("manifest exceeds 65536 bytes"), "{error}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_refuses_a_fifo_manifest_and_keeps_healthy_rows() {
     const FIFO: &str = "00000000000000000000000000000003";
     let root = tempfile::tempdir().unwrap();
