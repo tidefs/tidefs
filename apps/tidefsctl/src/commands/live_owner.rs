@@ -1908,14 +1908,17 @@ fn print_live_owner_response(
             }
             Ok(exit_code)
         }
-        LivePoolAdminResponseBody::Text(text) if !route.json && is_property_read_route(route) => {
+        LivePoolAdminResponseBody::Text(text)
+            if !route.json && (is_property_read_route(route) || is_scoped_inventory_route(route)) =>
+        {
             let result = {
                 let mut stdout = io::stdout().lock();
                 writeln!(stdout, "{text}").and_then(|()| stdout.flush())
             };
             if let Err(error) = result {
+                let report = if is_scoped_inventory_route(route) { "inventory" } else { "property" };
                 let _ = writeln!(io::stderr().lock(),
-                    "tidefsctl {command} {operation}: failed to write live property text to stdout: {error}");
+                    "tidefsctl {command} {operation}: failed to write live {report} text to stdout: {error}");
                 return Ok(1);
             }
             Ok(exit_code)

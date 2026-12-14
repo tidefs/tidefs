@@ -233,23 +233,23 @@ Proof. unfold live_status_text_delivered. rewrite !andb_true_iff. tauto. Qed.
 
 Print Assumptions live_status_text_requires_complete_delivery.
 
-(* Property output has no classification header. Success still requires the
-   body and flush, and a delivery error cannot return a property on stderr. *)
-Definition live_property_text_delivery written flushed : nat * option nat :=
+(* Property and scoped inventory output have no classification header.
+   Success still requires the body and flush. Error output carries no rows. *)
+Definition live_read_text_delivery {Row : Type} written flushed : nat * option Row :=
   (if live_status_text_delivered true written flushed then 0 else 1, None).
 
-Theorem live_property_text_requires_complete_delivery written flushed :
-  fst (live_property_text_delivery written flushed) = 0 <->
+Theorem live_read_text_requires_complete_delivery {Row : Type} written flushed :
+  fst (@live_read_text_delivery Row written flushed) = 0 <->
   written = true /\ flushed = true.
 Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
-Theorem live_property_text_failure_never_copies_value written flushed :
+Theorem live_read_text_failure_never_copies_rows {Row : Type} written flushed :
   written = false \/ flushed = false ->
-  live_property_text_delivery written flushed = (1, None).
+  @live_read_text_delivery Row written flushed = (1, None).
 Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
-Print Assumptions live_property_text_requires_complete_delivery.
-Print Assumptions live_property_text_failure_never_copies_value.
+Print Assumptions live_read_text_requires_complete_delivery.
+Print Assumptions live_read_text_failure_never_copies_rows.
 
 (* Offline export can verify labels without releasing custody. Delivery
    failure must not turn that result into a complete export. *)
