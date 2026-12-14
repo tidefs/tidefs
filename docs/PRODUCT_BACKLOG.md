@@ -29888,9 +29888,10 @@ changing a same-named root snapshot. The hold survived remount. A read-only
 mount allowed inspection but not changes; an unmounted child refused all
 three commands. Bare operands and offline hold behavior are unchanged.
 
-**Taken — snajpagent 326b, check live snapshot holds stdout completion.**
-Live `snapshot holds` must report a failed write or flush without panicking.
-Keep its output, routing, hold mutations, and offline behavior unchanged.
+**Live snapshot holds reports stdout failures without panicking.** Linux
+verified Pool-wide, bare-name, and qualified reports with a full stdout
+destination, with and without explicit members. The CLI reports a local
+output error, not an owner refusal. Hold counts and normal output are unchanged.
 
 **Explicit members distinguish same-name Pools for qualified live holds.**
 Linux placed, inspected, and released independent holds on `child@saved` in
