@@ -22756,6 +22756,11 @@ not split a rename or weaken a final-placement barrier.
 transaction buffer. Measure bounded dirty bytes, outstanding work and log
 occupancy, plus fair progress under sustained overload and slow media.
 
+**Taken — Pavel Snajdr, foreground compute continuation model.** Check
+that a foreground worker can park after handing off a transform, that
+its result needs no new ingress credit, and that only its original
+lane can resume it. This covers the design and proof, not runtime.
+
 **Open — shared memory pool and owner cache.** Coordinate with current
 cache delivery owners. Test physical page sharing, byte accounting,
 verified owner retention, and terminal custody across Pool processes.
