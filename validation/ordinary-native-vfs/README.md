@@ -218,6 +218,34 @@ Their framing and digests are valid, but the acknowledged final byte
 conflicts with the selected successor. FUSE must refuse without writing
 the member. This models a VM cut, not physical power loss.
 
+### Both read-only overwrite cuts on the signed combined build
+
+On December 14, 2026 UTC, the [offline receiver](../offline-transfer/README.md#offline-verified-0fbbd8279)
+at `tidefs/tidefs@0fbbd8279a31294c41c88012c610487ecd07dd03` passed
+both strict rows on the packaged Linux `7.3.8` kernel. At each cut, two
+native VFS and two FUSE read-only mounts returned the acknowledged bytes
+without changing the member. Before the fold, all three Pool selectors
+still named the predecessor; buffered and aligned direct reads agreed.
+After fold selection, all three selectors named the successor but the
+head of 32 was still in place. The writable fold and clean controls
+returned their expected bytes.
+
+FUSE refused a damaged last payload before fold and a valid but different
+tail after fold selection, without changing either test member. The checked
+[projection model](../../proofs/mount-admission/ReadOnlyOverwriteProjection.v)
+covers exact byte observation and non-mutation with authenticated inputs.
+The VM tests check the actual mount and media for these histories, not
+physical power loss, other write shapes, or timestamps.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Uncovered cut and read-only views | `75f5ad76127744213fc216d376f60440e60e65e7a5cc97c219c59d835fedfe57` |
+| Fold selection before head retirement | `67c136dd0586e1a6da2c72191b985152dfe0954a1e3a9a944c012fad6dd5017a` |
+| Covered views and valid-tail disagreement | `9a3dc8a84fb85aec753f1e3aa918ca2fe9a0c2628a3e280304f0199b6c7e0144` |
+| Damaged payload refusal console | `b76e5681dde70dbbc9791949299bf75ce0450cba2b397d855a311be4455242d5` |
+| Valid-tail disagreement console | `d87aaea79559a448dc888281265186df08a1aed57c7be4457d39f3211dde7d67` |
+| Checked projection model log | `614411534900e7d587af09187d4287b5db51135e41a104680709d5aad980593f` |
+
 Run `--full-sync-only` to require an ordinary native `O_SYNC` overwrite
 of a small, existing extent to survive a VM cut with exact bytes and
 nanosecond mtime/ctime through both native VFS and FUSE. The failing
