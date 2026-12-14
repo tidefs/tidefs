@@ -1651,7 +1651,10 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
         });
         println!("{}", serde_json::to_string_pretty(&json_out).unwrap());
     } else {
-        println!("pool: {}", config.pool_name);
+        println!(
+            "pool: {}",
+            tidefs_pool_scan::scan_text_field(config.pool_name.as_ref())
+        );
         println!("  source_classification: {source}");
         println!("  Store integrity was not checked.");
         println!("  pool uuid:   {}", hex_guid(&config.pool_uuid));
