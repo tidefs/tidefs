@@ -4527,6 +4527,11 @@ states or different lifecycle records could obtain live reports and change a
 property. Both input orders now refuse with the property, member images and
 import claim unchanged. Matching explicit and name-only requests still work.
 
+**Taken — snajpagent deeb, isolate member fingerprints in the same-name device refusal test.**
+Identify writes observed during the fingerprint check and make the Linux
+fixture distinguish unrelated owner maintenance from a misrouted command.
+This covers the test fixture, not device routing or refusal output.
+
 **Device commands refuse ambiguous live Pool names.** Linux testing reproduced
 `device status` and `device get` selecting one of two same-name live Pools,
 and `device offline` offlining a member. Status, get, replace, rebuild, offline
