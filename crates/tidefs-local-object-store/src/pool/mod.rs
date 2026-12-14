@@ -22761,6 +22761,93 @@ mod tests {
     }
 
     #[test]
+    fn singleton_recovers_the_selected_root_across_excluded_prepare_inventory_cuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "ingest-inventory-cut", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_INGEST_INVENTORY_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let path = &config.devices[0].path;
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let [old, new, guard, deleted] = [b'p', b's', b'g', b'd'].map(|i| ObjectKey::from_name([i]));
+        let (old_body, old_dep) = pool.put_with_receipt(IoClass::Data, old, b"predecessor dependency").unwrap();
+        let (new_body, new_dep) = pool.put_with_receipt(IoClass::Data, new, b"already placed dependency").unwrap();
+        let (old_root, r0) = pool.put_with_receipt(IoClass::Data, root, old.as_bytes()).unwrap();
+        pool.put(IoClass::Data, guard, b"guard").unwrap();
+        pool.put(IoClass::Data, deleted, b"deleted").unwrap();
+        pool.fail_post_deletion_publication_cleanup_once = true;
+        assert!(pool.delete(IoClass::Data, deleted).unwrap());
+        let pending = pool.pending_deletion_for_subject(IoClass::Data, deleted).unwrap();
+        let mut r1 = pool.plan_pool_wide_placement(IoClass::Data, root, new.as_bytes().len(), &[0]).unwrap();
+        r1.generation = pool.allocate_placement_receipt_generation().unwrap();
+        r1.payload_digest = digest32(new.as_bytes());
+        let wire = pool.prepare_single_raw_checkpoint(&mut r1, Some(&r0)).unwrap();
+        pool.sync_all().unwrap();
+        let identity = crate::store::BlockStoreIdentity { pool_guid: pool.pool_guid, device_guid: pool.device_guids[0] };
+        let store = pool.raw_primary_store_mut();
+        let high_water = store.get(crate::pool_receipt_generation_high_water_key()).unwrap();
+        let old_frontier = store.raw_member_next_record().unwrap();
+        let r0_location = store.location_of(canonical_root_receipt_key()).unwrap();
+        let (i0, [new_root, r1_location]) = store.install_excluded_root_prepare_for_test(new.as_bytes(), &wire);
+        let i1 = store.span_slots_for_test();
+        drop(pool);
+
+        let disk = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let inspect = || Pool::open_read_only_existing(config.clone(), props.clone(), &options);
+        let write_spans = |slots: crate::store::TestRawSpanSlots| {
+            for (offset, bytes) in slots {
+                disk.write_all_at(bytes.as_slice(), offset).unwrap();
+            }
+            disk.sync_all().unwrap();
+        };
+        let check_dependency = |pool: &Pool, expected: ObjectKey, body: StoredObject, receipt: PlacementReceipt, bytes: &[u8]| {
+            let (selected, resume) = pool.read_canonical_root_for_open().unwrap();
+            assert!(resume.is_none());
+            let key = ObjectKey::from_bytes32(selected.unwrap().try_into().unwrap());
+            assert_eq!(key, expected);
+            assert_eq!(pool.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes.to_vec(), receipt)));
+            assert_eq!(pool.raw_primary_store().location_of(key).unwrap().sequence, body.sequence);
+            assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"guard"[..]));
+            assert!(pool.get(IoClass::Data, deleted).unwrap().is_none());
+            assert_eq!(pool.pending_deletion_for_subject(IoClass::Data, deleted), Some(pending.clone()));
+            assert_eq!(pool.raw_primary_store().get(crate::pool_receipt_generation_high_water_key()).unwrap(), high_water);
+        };
+        for (slots, installed) in [(i0, false), ([i0[0], i1[1]], true), ([i1[0], i0[1]], true), (i1, true)] {
+            write_spans(slots);
+            let cold = inspect().unwrap();
+            let store = cold.raw_primary_store();
+            check_dependency(&cold, old, old_body, old_dep.clone(), b"predecessor dependency");
+            assert_eq!(store.location_of(canonical_root_receipt_key()), Some(r0_location));
+            assert_eq!(store.read_live_clean_root().unwrap(), old.as_bytes());
+            assert_eq!(store.location_of(root).unwrap().sequence, if installed { new_root.sequence } else { old_root.sequence });
+            assert_eq!(store.find_raw_canonical_prepare(&wire).unwrap(), installed.then_some(r1_location.sequence));
+            assert_eq!(store.raw_member_next_record(), Some(old_frontier + if installed { 2 } else { 0 }));
+            assert_eq!(store.span_slots_for_test(), slots, "inspection must not repair the span copies");
+        }
+
+        // Select the real sealed receipt on the fixture Store without running
+        // writable Pool open's unrelated cleanup. No payload append follows.
+        let mut store = LocalObjectStore::open_block_device_writable_existing(path, options.clone(), identity).unwrap();
+        store.select_raw_canonical_prepare(r1_location.sequence, &wire).unwrap();
+        drop(store);
+        let cold = inspect().unwrap();
+        check_dependency(&cold, new, new_body, new_dep, b"already placed dependency");
+        assert_eq!(cold.raw_primary_store().location_of(canonical_root_receipt_key()), Some(r1_location));
+        assert_eq!(cold.raw_primary_store().raw_member_next_record(), Some(old_frontier + 2));
+        drop(cold);
+        write_spans(i0);
+        assert_invalid_options_reason_contains(inspect(), "selected raw canonical receipt birth is absent");
+    }
+
+    #[test]
     fn missing_member_rebuild_restores_the_selected_root_behind_a_prepare() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = two_regular_file_pool_config(dir.path());

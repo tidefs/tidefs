@@ -738,6 +738,24 @@ cuts within the original reservation. After the receipt witness write,
 erase each span selector copy in a separate arm. The survivor must still
 name `I1`, whichever receipt wins.
 
+A private Pool test on 64 MiB Linux file and loop block members installed
+the successor root and receipt outside a deliberately narrowed append
+window. With the old receipt selected, read-only open returned the old
+root and its exact dependency with either mixed span pair or the settled
+successor pair. The inspection did not repair the span copies. Selecting
+the prepared receipt exposed the new root and its already placed
+dependency without appending another record or raising the receipt
+ceiling. Pairing that receipt with the old inventory refused import. The
+unrelated guard remained exact and the committed deletion stayed
+pending throughout the successful opens.
+
+The test uses a synthetic root body that names a real receipted object.
+It does not prove that the Runtime restores a hold, preserves a pending
+volume reclaim cursor, or can retire the interval. It reconstructs
+persisted selector states; it does not simulate physical power loss.
+Linux log SHA-256:
+`662568177654cc20da9bf9056ad51a90430e0c329ff58a161d8d22cc2498d6c4`.
+
 [IngestCompletionWorkspace.v](../../proofs/local-root/IngestCompletionWorkspace.v)
 checks that any number of torn rewrites preserves the predecessor, cursor,
 receipt ceiling, and bytes outside the range. It also checks that

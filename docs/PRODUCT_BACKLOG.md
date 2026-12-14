@@ -19443,9 +19443,12 @@ install an inventory that retains the predecessor closure and the sealed
 completion before issuing a successor receipt witness. Keep direct
 placement and acknowledgments unchanged; repeatable retirement is open.
 
-**Taken — snajpagent: recover the selected Pool closure after installing ingest inventory.**
-Exercise the old receipt with either recoverable span choice on a private
-singleton. Preserve an unrelated committed handoff during the read-only trial.
+**Private Pool trial — the installed inventory can still serve the old receipt.**
+On Linux file and loop block members, both mixed span pairs preserved
+the old root and dependency. Selecting the new receipt exposed the new
+dependency without another append; the old inventory refused that receipt.
+The [trial](design/recovered-ingest-drain.md#publish-reachability-before-choosing-the-completed-root)
+does not validate Runtime reclaim, holds or retirement.
 
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen

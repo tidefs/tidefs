@@ -330,6 +330,8 @@ pub(crate) use raw_receipt_wire::{
 };
 mod raw_span;
 mod raw_span_wire;
+#[cfg(test)]
+pub(crate) type TestRawSpanSlots = [(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2];
 mod rebake_guard;
 pub(crate) use raw_span_wire::TARGET as RAW_RELOCATION_COPY_LIMIT;
 #[cfg(all(test, target_os = "linux"))]
@@ -13001,6 +13003,79 @@ impl LocalObjectStore {
 
     pub(crate) fn raw_replacement_selection_digest(&self) -> Option<[u8; 32]> {
         self.raw_receipt_selection?.receipt().map(|birth| birth.digest)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn span_slots_for_test(&self) -> TestRawSpanSlots {
+        [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN].map(|offset| {
+            let mut bytes = [0; raw_span_wire::SELECTOR_LEN];
+            self.current_file.read_exact_at(&mut bytes, offset).unwrap();
+            (offset, bytes)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_excluded_root_prepare_for_test(
+        &mut self, root: &[u8], receipt: &[u8],
+    ) -> (TestRawSpanSlots, [ObjectLocation; 2]) {
+        // Force a small-window predecessor on the fixture. The second
+        // half of its free gap is out of ordinary replay even after reopen.
+        let limits = self.capacity_bytes();
+        let active = self.raw_span.unwrap();
+        let gaps = active.checkpoint_staging_gaps(self.current_offset, limits,
+            self.raw_checkpoint_locations(&self.history).unwrap()).unwrap();
+        let gap = raw_span::largest_gap(&gaps).unwrap();
+        let align = raw_span::ALIGN;
+        let split = (gap.start + (gap.end - gap.start) / 2) / align * align;
+        let window = gap.start..split;
+        let mut history = self.history.clone();
+        let mut index = self.index.read().unwrap().clone();
+        let retired = self.retired_raw_births.clone();
+        let omissions = self.raw_mirror_omissions.clone();
+        let encode = |index: &StoreIndex, history: &StoreHistory, next| {
+            raw_inventory::encode(raw_inventory::Layout::for_member(limits), index, history,
+                &retired, next, &omissions).unwrap().unwrap()
+        };
+        let i0 = encode(&index, &history, self.next_sequence);
+        let parent_descriptor = raw_span::Active::checkpoint_metadata_start(&gap, i0.len() as u64).unwrap();
+        assert!(split + 4 * align <= parent_descriptor);
+        let transition = active.checkpoint_transition(parent_descriptor, window.clone(), i0).unwrap();
+        let path = self.root.clone();
+        self.sync_with_raw_transition(&path, true, "stage test predecessor inventory", Some(transition),
+            Vec::new(), RawPositionedIo::SingleAttempt, None).unwrap();
+        let old_slots = self.span_slots_for_test();
+
+        let root_key = crate::pool::Pool::canonical_root_key();
+        let receipt_key = crate::pool::canonical_root_receipt_key();
+        let selected = self.raw_receipt_selection.unwrap().receipt().unwrap();
+        let next = self.next_sequence;
+        let frames = [(root_key, root, None), (receipt_key, receipt, Some(selected.sequence))];
+        let mut writes = Vec::new();
+        let locations = std::array::from_fn(|i| {
+            let (key, payload, parent) = frames[i];
+            let offset = split + i as u64 * align;
+            assert!(Self::checked_record_total_len_u64(payload.len() as u64) <= align);
+            let loc = ObjectLocation { key, segment_id: 0, record_offset: offset,
+                payload_offset: offset + RECORD_HEADER_LEN_U64, payload_len: payload.len() as u64,
+                sequence: next + i as u64, payload_checksum: checksum64(payload) };
+            let header = RecordHeader { format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+                raw_receipt_parent: parent, raw_receipt_prepared: parent.is_some(), kind: RecordKind::Put,
+                sequence: loc.sequence, key, payload_len: loc.payload_len, payload_checksum: loc.payload_checksum,
+                compression_algorithm: 0 };
+            writes.push(Self::write_inventory_only_put(&self.current_file, &path, loc, header, payload).unwrap());
+            history.entry(key).or_default().push(loc);
+            if i == 0 { index.insert(key, loc); }
+            loc
+        });
+        let i1 = encode(&index, &history, next + 2);
+        let gap = split + 2 * align..parent_descriptor;
+        let descriptor = raw_span::Active::checkpoint_metadata_start(&gap, i1.len() as u64).unwrap();
+        let transition = self.raw_span.unwrap().checkpoint_transition(descriptor, window, i1).unwrap();
+        self.sync_with_raw_transition(&path, true, "stage test completion inventory", Some(transition),
+            writes, RawPositionedIo::SingleAttempt, None).unwrap();
+        // No live index update: the caller drops this fixture owner before
+        // reading, and must exercise the real decoder and cold Pool open.
+        (old_slots, locations)
     }
 
     /// Read only the chosen receipt's exact frame, including its selector link.
