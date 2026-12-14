@@ -1133,11 +1133,23 @@ receipt encoding with its two payload digests zeroed. Pool fills both
 digests from the derived root, without rerunning the placement planner or
 reading candidate data to construct the expectation. It checks every
 retained frame that intersects the two landing slots. Only the exact pair
-can reach bounded frame readback,
-strict receipt verification, and the fixed-selector recheck. The observation
-does not select the successor. The closed Runtime still refuses an installed
-successor: it does not yet derive these expectations from the frozen assignment
-or verify the successor filesystem graph.
+can reach bounded frame readback, strict receipt verification, and the
+fixed-selector recheck.
+
+Closed Runtime derives the prepared composition from the selected
+predecessor and the assignment. The assignment binds the new typed root's
+digest, exact receipted birth, the pre-append record frontier, and the frozen
+receipt plan. The prepared bytes carry a distinct marker and the already
+selected receipt digest. Ordinary root decoding cannot treat those bytes as
+a selectable composition. After checking the pair and reading the exact typed
+object within the same dependency budget, Runtime still exposes only the
+predecessor. This checks the typed object's bytes, not its signed filesystem
+graph or the stream's retirement and charges.
+
+Reserve record births before publishing the frozen root. A generic Pool
+drain after publication can append deferred accounting records and spend the
+assigned birth. The verifier refuses that shifted frontier instead of
+replanning around it.
 
 | Landing under the selected predecessor | Recovery result |
 | --- | --- |

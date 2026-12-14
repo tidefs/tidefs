@@ -13811,6 +13811,23 @@ impl Pool {
         }
     }
 
+    #[cfg(feature = "ingest-test-fixture")]
+    #[doc(hidden)]
+    pub fn ingest_receipt_plan_for_test(&mut self, root_len: usize) -> Result<Vec<u8>> {
+        // The selected freeze consumes the first generation, the prepared
+        // successor the second. Reserve both before quoting either birth.
+        self.reserve_placement_receipt_generations(2)?;
+        let mut receipt = self.plan_pool_wide_placement(IoClass::Data, Self::canonical_root_key(), root_len, &[0])?;
+        receipt.generation = self.next_placement_receipt_generation.checked_add(1).ok_or(StoreError::NoSpace)?;
+        receipt.encode()
+    }
+
+    #[cfg(feature = "ingest-test-fixture")]
+    #[doc(hidden)]
+    pub fn ingest_bind_receipt_for_test(&self, root: &[u8], plan: &[u8]) -> Result<Vec<u8>> {
+        self.derive_ingest_receipt(0, root, plan)
+    }
+
     /// Observe an installed pair without selecting it or returning write
     /// authority. The caller still owns canonical and filesystem validation.
     pub fn verify_ingest_installed_prepare(

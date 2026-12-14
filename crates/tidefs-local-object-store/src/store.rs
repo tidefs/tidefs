@@ -13258,6 +13258,69 @@ impl LocalObjectStore {
         span.checkpoint_identity().ok_or_else(invalid)
     }
 
+    #[cfg(feature = "ingest-test-fixture")]
+    #[doc(hidden)]
+    pub fn ingest_inventory_bytes_for_test(&self, added_rows: usize) -> Result<u64> {
+        let layout = raw_inventory::Layout::for_member(self.capacity_bytes());
+        let len = layout.encoded_len(&self.history, &self.raw_mirror_omissions)
+            .and_then(|bytes| bytes.checked_add(added_rows.checked_mul(layout.row_bytes())?))
+            .and_then(|bytes| bytes.checked_add(raw_inventory::HOLD_BYTES))
+            .ok_or(StoreError::NoSpace)?;
+        raw_span::Active::checkpoint_metadata_bytes(len as u64).ok_or(StoreError::NoSpace)
+    }
+
+    /// Fixture only: stage inventory-only frames without changing the receipt.
+    #[cfg(feature = "ingest-test-fixture")]
+    #[doc(hidden)]
+    pub fn install_held_ingest_candidate_for_test(&mut self, expected: &crate::pool::IngestInstalledPrepare<'_>, wire: &[u8]) -> Result<()> {
+        self.ensure_writable("install fixture candidate")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        self.verify_ingest_landing(expected.parent_inventory, expected.hold.clone(), expected.landing.clone())?;
+        let active = self.check_ingest_workspace_exclusion(&expected.metadata)?;
+        self.check_ingest_workspace_exclusion(&expected.window)?;
+        let limit = self.capacity_bytes();
+        let protected = [&expected.hold, &expected.landing, &expected.metadata, &expected.window];
+        if protected.iter().enumerate().any(|(i, a)| protected[..i].iter().any(|b| a.start < b.end && b.start < a.end))
+            || [expected.root, wire].into_iter().any(|bytes| !Self::fits_ingest_landing_slot(bytes))
+            || self.next_sequence != expected.root_birth || expected.root_birth.checked_add(1) != Some(expected.receipt_birth)
+        {
+            return Err(StoreError::NoSpace);
+        }
+        let parent = self.raw_receipt_selection.and_then(|selection| selection.receipt()).ok_or(StoreError::NoSpace)?;
+        let mut history = self.history.clone();
+        let mut index = self.index.read().unwrap().clone();
+        let keys = [crate::pool::Pool::canonical_root_key(), crate::pool::canonical_root_receipt_key()];
+        let frames = [expected.root, wire].into_iter().enumerate().map(|(i, payload)| {
+            let offset = expected.landing.start + i as u64 * raw_span::ALIGN;
+            let loc = ObjectLocation { key: keys[i], segment_id: 0, record_offset: offset,
+                payload_offset: offset + RECORD_HEADER_LEN_U64, payload_len: payload.len() as u64,
+                sequence: expected.root_birth + i as u64, payload_checksum: checksum64(payload) };
+            history.entry(loc.key).or_default().push(loc);
+            if i == 0 { index.insert(loc.key, loc); }
+            let header = RecordHeader { format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+                raw_receipt_parent: (i == 1).then_some(parent.sequence), raw_receipt_prepared: i == 1,
+                kind: RecordKind::Put, sequence: loc.sequence, key: loc.key, payload_len: loc.payload_len,
+                payload_checksum: loc.payload_checksum, compression_algorithm: 0 };
+            (loc, header, payload)
+        }).collect::<Vec<_>>();
+        let after = expected.receipt_birth.checked_add(1).ok_or(StoreError::NoSpace)?;
+        let payload = raw_inventory::encode(raw_inventory::Layout::for_member(limit), &index, &history,
+            &self.retired_raw_births, after, &self.raw_mirror_omissions)?.ok_or(StoreError::NoSpace)?;
+        let transition = active.checkpoint_transition(expected.metadata.start, expected.window.clone(), payload, limit)?;
+        if !transition.next.matches_checkpoint_geometry(&expected.metadata, &expected.window) {
+            return Err(StoreError::NoSpace);
+        }
+        // The excluded fixture window is not reachable from the predecessor.
+        let path = self.root.clone();
+        self.current_file.write_all_at(&[0; RECORD_HEADER_LEN], expected.window.start)
+            .map_err(|source| io_error("clear fixture window", &path, source))?;
+        let writes = frames.into_iter().map(|(loc, header, payload)| {
+            Self::write_inventory_only_put(&self.current_file, &path, loc, header, payload)
+        }).collect::<Result<Vec<_>>>()?;
+        self.sync_with_raw_transition(&path, true, "install fixture candidate", Some(transition),
+            writes, RawPositionedIo::SingleAttempt, None)
+    }
+
     /// Fixture setup for the closed Runtime consumer, not a hold installer.
     #[cfg(any(test, feature = "ingest-test-fixture"))]
     #[doc(hidden)]

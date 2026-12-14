@@ -335,7 +335,10 @@ mod tests {
         assert!(error.to_string().contains(bad_hold), "{error}");
         assert_eq!(image(), before);
 
-        owner.pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone(), Some(landing.clone())).unwrap();
+        // Keep the fixture's later I1 metadata and short append window in
+        // the same excluded gap as the landing.
+        let excluded_completion = landing.start..landing.end + (128 << 10);
+        owner.pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone(), Some(excluded_completion)).unwrap();
         let inventory = inventory_identity(&owner.pool);
         assert_ne!(earlier_inventory, inventory);
         let publish = |pool: &mut Pool, wrong_birth, range, stream, head| {
@@ -473,7 +476,6 @@ mod tests {
         }
 
         publish(&mut owner.pool, false, hold, 23, candidate);
-        drop(owner);
         let successor = open_closed().unwrap().ingest_startup_root_identity().unwrap();
         assert_ne!(successor, selected);
         for (part, offset, original) in damage {
@@ -485,5 +487,81 @@ mod tests {
             set_byte(offset, original);
             assert_eq!(open_closed().unwrap().ingest_startup_root_identity(), Some(successor));
         }
+
+        // Build I1 from the declaration, not from anything in the slots.
+        let reference = crate::PoolRuntime::dataset_root_reference(dataset, DatasetRootKind::Filesystem,
+            base.semantic_generation + 1, b"next typed filesystem root");
+        let (typed, _) = write_dependency(&mut owner.pool, reference.object_key, b"next typed filesystem root");
+        let head = write_head(&mut owner.pool, 25, base, head_bytes, &[first, second]);
+        let mut next = composition.clone();
+        next.generation += 1;
+        next.dataset_roots.insert(dataset, reference);
+        next.member_next_records.insert(member, 1);
+        let plan = owner.pool.ingest_receipt_plan_for_test(40 + encode_pool_root(&next).len()).unwrap();
+        let first = owner.pool.raw_member_next_records()[&member];
+        let birth = first + 2;
+        let metadata_start = landing.end;
+        let metadata_end = metadata_start + owner.pool.raw_primary_store().ingest_inventory_bytes_for_test(4).unwrap();
+        let window = metadata_end..metadata_end + 4096;
+        let hold = excluded..landing.start;
+        let mut frozen = INSPECTION_MAGIC.to_vec();
+        frozen.extend_from_slice(&pool_id);
+        frozen.extend_from_slice(&member);
+        for value in [topology, composition.generation, first, first + 1, hold.start, hold.end, landing.start, landing.end] {
+            frozen.extend_from_slice(&value.to_le_bytes());
+        }
+        frozen.extend_from_slice(&inventory);
+        frozen.extend_from_slice(dataset.as_bytes());
+        for value in [25, head.1, head.2, head.3] {
+            frozen.extend_from_slice(&value.to_le_bytes());
+        }
+        frozen.extend_from_slice(&head.4);
+        frozen.extend_from_slice(&(plan.len() as u16).to_le_bytes());
+        for value in [metadata_start, metadata_end, window.start, window.end, birth, reference.semantic_generation] {
+            frozen.extend_from_slice(&value.to_le_bytes());
+        }
+        frozen.extend_from_slice(&reference.digest);
+        for value in [typed.1, typed.2, typed.3] {
+            frozen.extend_from_slice(&value.to_le_bytes());
+        }
+        frozen.extend_from_slice(&typed.4);
+        frozen.extend_from_slice(&plan);
+        frozen.extend_from_slice(&inner);
+        // The immediate canonical put already seals and selects the pair.
+        // A later generic drain may append deferred accounting records.
+        assert_eq!(owner.pool.put(DeviceIoClass::Data, canonical, &frozen).unwrap().sequence, first);
+        assert_eq!(owner.pool.raw_member_next_records()[&member], birth, "frontier after publishing frozen root");
+        assert_eq!(inspect().raw_member_next_records()[&member], birth, "frontier after cold open");
+        let before = image();
+        let unused = open_closed().unwrap();
+        let selected = unused.ingest_startup_root_identity().unwrap();
+        assert_eq!(unused.dataset_root(dataset), Some(&base));
+        drop(unused);
+        assert_eq!(image(), before);
+
+        next.member_next_records.insert(member, birth);
+        let mut prepared = b"TFSICMP1".to_vec();
+        prepared.extend_from_slice(&selected.receipt_digest());
+        prepared.extend_from_slice(&encode_pool_root(&next));
+        let wire = owner.pool.ingest_bind_receipt_for_test(&prepared, &plan).unwrap();
+        owner.pool.raw_primary_store_mut().install_held_ingest_candidate_for_test(&IngestInstalledPrepare {
+            parent_inventory: inventory, hold, landing: landing.clone(), metadata: metadata_start..metadata_end,
+            window, root_birth: birth, receipt_birth: birth + 1, root: &prepared, receipt_plan: &plan,
+        }, &wire).unwrap();
+        drop(owner);
+        let before = image();
+        let installed = open_closed().unwrap();
+        assert_eq!(installed.ingest_startup_root_identity(), Some(selected));
+        assert_eq!(installed.dataset_root(dataset), Some(&base));
+        assert_eq!(image(), before);
+        drop(installed);
+        let mut original = [0];
+        disk.read_exact_at(&mut original, landing.start).unwrap();
+        set_byte(landing.start, [original[0] ^ 1]);
+        let before = image();
+        assert!(open_closed().is_err(), "damaged I1 must not return the predecessor as a clean open");
+        assert_eq!(image(), before);
+        set_byte(landing.start, original);
+        assert_eq!(open_closed().unwrap().ingest_startup_root_identity(), Some(selected));
     }
 }
