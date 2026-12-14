@@ -6670,11 +6670,16 @@ reply. Two separate stock Linux runs released an explicit source Raft cut
 after the warm read. Both missed every voter during a leadership change:
 one at the source's pre-TLS pair lookup, the other at the sink's next
 per-frame pair lookup. Voters rejected both passes at the read barrier,
-not with a checked absent pair. Recover that bounded leadership gap in the
-shared `tidefs-pool-log` pair lookup; require exact first-read bytes and
+not with a checked absent pair. An unlanded candidate added one fresh
+read-only roster pass after 250 ms, within the original time budget. Both
+rejoin trials still returned `EIO` at sector 16400 on the first cold read;
+the held-cut and ordinary recovery controls passed. The first failing trace
+shows the second pass also ended without a checked reply. Diagnose why the
+rejoining voter interrupts leadership in `tidefs-pool-log` before changing
+election behavior or lookup deadlines. Require exact first-read bytes and
 real minority refusal separately. The original source failure after TLS
 still lacks a voter-stage diagnosis. Standby and signed qualification are
-outside this slice.
+outside this slice. Repeat with the [source Raft split](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff).
 
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
