@@ -5,6 +5,12 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — check the write barrier policy of local pack backing (snajpagent).**
+Check the held Linux backing mount before standalone ublk selects or
+imports local packs. Reproduce the disabled-barrier path and verify refusal
+and exact cold recovery with barriers enabled. This does not change ordinary
+member writes, block frontends, remote backing, or the on-disk format.
+
 **Local packs refuse RAM-backed block devices.** Both live configuration
 and cold ublk attach reject a known RAM-backed leaf, even behind a stacked
 disk. Before the fix, Linux accepted a pack on an ext4 RAM disk and cold
