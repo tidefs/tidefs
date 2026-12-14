@@ -4270,10 +4270,11 @@ In Linux QA, an injected export-label failure left both mirror members
 and the already committed hold and file bytes survived reopen. Mounted and
 persistent carrier export custody are unchanged.
 
-**Taken — snajpagent 841f, JSON for ordinary snapshot inventory.**
-Expose the same filesystem and volume fields through live owners and
-read-only exported members. Report operator refusals in JSON and retain
-existing text and canonical-member output.
+**Ordinary snapshot inventory supports `--json`.** Linux FUSE and read-only
+exported listing returned the same filesystem and volume rows for the same
+visible inventory. Ambiguous names and unused members returned JSON errors
+without inventory rows; exported members were unchanged. Human output and
+the canonical-member inventory passed their existing checks.
 
 **Live snapshot inventory reports catalog entry kinds.** Linux FUSE listing
 showed the bookmark's origin and the held snapshot's count without changing
