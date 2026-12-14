@@ -292,7 +292,10 @@ mod fixture;
 #[cfg(feature = "compact-arena-qa")]
 mod inline;
 #[cfg(feature = "compact-arena-qa")]
-pub use inline::{create as create_inline_fixture, recover as recover_inline_fixture};
+pub use inline::{
+    create as create_inline_fixture, recover as recover_inline_fixture,
+    submit as submit_inline_fixture,
+};
 #[cfg(test)]
 mod tests;
 

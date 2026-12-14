@@ -119,11 +119,19 @@ impl Window {
         }
     }
 
-    fn replay(&self, member: &File, state: &State, live: &mut Bodies) -> Result<usize> {
+    fn replay(
+        &self,
+        member: &File,
+        state: &State,
+        live: &mut Bodies,
+        policy: ReadPolicy,
+    ) -> Result<Prefix> {
         let mut images = [vec![0; IMAGE], vec![0; IMAGE]];
-        let mut versions = state.inodes.map(|inode| inode.version);
-        let mut predecessor = self.choice.root.digest;
-        let mut count = 0;
+        let mut prefix = Prefix {
+            versions: state.inodes.map(|inode| inode.version),
+            last: self.choice.root.digest,
+            count: 0,
+        };
         for index in 0..POSITIONS {
             let mut observed = [Copy::Damaged; 2];
             for (copy, image) in images.iter_mut().enumerate() {
@@ -135,27 +143,92 @@ impl Window {
             let record = match observed {
                 [Copy::Empty, Copy::Empty] => continue,
                 [Copy::Record, Copy::Record] if images[0] == images[1] => &images[0],
-                [Copy::Record, Copy::Empty | Copy::Damaged] => &images[0],
-                [Copy::Empty | Copy::Damaged, Copy::Record] => &images[1],
+                [Copy::Record, Copy::Empty | Copy::Damaged] if policy == ReadPolicy::Cold => {
+                    &images[0]
+                }
+                [Copy::Empty | Copy::Damaged, Copy::Record] if policy == ReadPolicy::Cold => {
+                    &images[1]
+                }
                 _ => return Err(invalid()),
             };
             let mapping = word(record, 56) as usize;
-            let inode = usize::from(mapping == 2);
+            let inode = inode_for_mapping(mapping);
             let bytes = &mut live[mapping];
-            if count != index
-                || field::<32>(record, 64) != predecessor
-                || field::<32>(record, 96) != *blake3::hash(bytes).as_bytes()
-                || word(record, 128) != versions[inode]
+            if prefix.count != index
+                || field::<32>(record, 64) != prefix.last
+                || !exact_tag(&field(record, 96), blake3::hash(bytes).as_bytes())
+                || word(record, 128) != prefix.versions[inode]
             {
                 return Err(invalid());
             }
-            versions[inode] = versions[inode].checked_add(1).ok_or_else(invalid)?;
+            prefix.versions[inode] = prefix.versions[inode].checked_add(1).ok_or_else(invalid)?;
             bytes.copy_from_slice(&record[FRAME_BYTES..]);
-            predecessor = field(record, TAG);
-            count += 1;
+            prefix.last = field(record, TAG);
+            prefix.count += 1;
         }
-        Ok(count)
+        Ok(prefix)
     }
+
+    fn store(
+        &self,
+        file: &File,
+        prefix: &Prefix,
+        mapping: usize,
+        old: &[u8],
+        byte: u8,
+    ) -> Result<()> {
+        let index = prefix.count;
+        let version = prefix.versions[inode_for_mapping(mapping)];
+        version.checked_add(1).ok_or_else(invalid)?;
+        let mut image = vec![0; IMAGE];
+        self.empty(index, &mut image);
+        put(&mut image, 48, 1);
+        put(&mut image, 56, mapping as u64);
+        image[64..96].copy_from_slice(&prefix.last);
+        image[96..128].copy_from_slice(blake3::hash(old).as_bytes());
+        put(&mut image, 128, version);
+        image[FRAME_BYTES..].fill(byte);
+        self.seal(&mut image);
+
+        let offsets = [self.offset(index, 0), self.offset(index, 1)];
+        // Unlike the volume label pair, these offsets are authorized by
+        // the selected descriptor. The store/wait/readback rule is the same.
+        for offset in offsets {
+            file.write_all_at(&image, offset).map_err(compact_io)?;
+        }
+        file.sync_data().map_err(compact_io)?;
+        let mut observed = vec![0; IMAGE];
+        for offset in offsets {
+            file.read_exact_at(&mut observed, offset)
+                .map_err(compact_io)?;
+            if observed != image {
+                return Err(refusal("inline fixture receipt readback mismatch"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn inode_for_mapping(mapping: usize) -> usize {
+    usize::from(mapping == 2)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ReadPolicy {
+    Cold,
+    Append,
+}
+
+struct Prefix {
+    versions: [u64; 2],
+    last: Digest,
+    count: usize,
+}
+
+struct Recovered {
+    live: Bodies,
+    retained: Bodies,
+    armed: Option<(Window, Prefix)>,
 }
 
 #[derive(Clone, Copy)]
@@ -305,14 +378,13 @@ pub fn create(
     result.map(|_| ())
 }
 
-fn load(member: &Member, key: &Digest) -> Result<(Bodies, Bodies, usize)> {
-    let _drained = member.guard(FlockOperation::NonBlockingLockExclusive)?;
+fn load(member: &Member, key: &Digest, policy: ReadPolicy) -> Result<Recovered> {
     let selector_key = member.format.selector_key(key);
     let ctx = |e| refusal(format!("inline cold selector: {e:?}"));
     let mut result = None;
     Selector::new(&member.file, &selector_key, member.identity)
         .recover(|choice| {
-            result = Some(read_bodies(member, key, choice));
+            result = Some(read_bodies(member, key, choice, policy));
             if result.as_ref().is_some_and(|r| r.is_ok()) {
                 Ok(())
             } else {
@@ -323,7 +395,12 @@ fn load(member: &Member, key: &Digest) -> Result<(Bodies, Bodies, usize)> {
     result.expect("verified selected closure")
 }
 
-fn read_bodies(member: &Member, key: &Digest, choice: Choice) -> Result<(Bodies, Bodies, usize)> {
+fn read_bodies(
+    member: &Member,
+    key: &Digest,
+    choice: Choice,
+    policy: ReadPolicy,
+) -> Result<Recovered> {
     let (base, window) = read_window(member, key, choice)?;
     let (state, view) =
         Member::verify_metadata(&member.file, member.format, base).map_err(|_| invalid())?;
@@ -340,12 +417,17 @@ fn read_bodies(member: &Member, key: &Digest, choice: Choice) -> Result<(Bodies,
     };
     let mut live = bodies(state.mappings)?;
     let retained = bodies(view.mappings)?;
-    let count = if let Some(window) = window {
-        window.replay(&member.file, &state, &mut live)?
+    let armed = if let Some(window) = window {
+        let prefix = window.replay(&member.file, &state, &mut live, policy)?;
+        Some((window, prefix))
     } else {
-        0
+        None
     };
-    Ok((live, retained, count))
+    Ok(Recovered {
+        live,
+        retained,
+        armed,
+    })
 }
 
 /// Stream exactly three live grains followed by the three retained grains,
@@ -358,18 +440,61 @@ pub fn recover(
     key: &Digest,
     mut out: impl io::Write,
 ) -> Result<usize> {
-    let member = open_layout(path, locks, id, false, LAYOUT)?;
-    let result = if member.dataset == dataset {
-        load(&member, &layout_key(key))
-    } else {
-        Err(invalid())
-    };
-    member.finish()?;
-    let (live, retained, count) = result?;
+    let Recovered {
+        live,
+        retained,
+        armed,
+    } = with_layout(path, locks, id, dataset, false, |member| {
+        load(member, &layout_key(key), ReadPolicy::Cold)
+    })?;
+    let count = armed.map_or(0, |(_, prefix)| prefix.count);
     for body in live.iter().chain(&retained) {
         out.write_all(body).map_err(compact_io)?;
     }
     Ok(count)
+}
+
+fn with_layout<T>(
+    path: &Path,
+    locks: &Path,
+    id: Identity,
+    dataset: DatasetId,
+    writable: bool,
+    action: impl FnOnce(&Member) -> Result<T>,
+) -> Result<T> {
+    let member = open_layout(path, locks, id, writable, LAYOUT)?;
+    let result = (|| {
+        let _drained = member.guard(FlockOperation::NonBlockingLockExclusive)?;
+        if member.dataset != dataset {
+            return Err(invalid());
+        }
+        action(&member)
+    })();
+    member.finish()?;
+    result
+}
+
+/// Offline fixture only. The caller must explicitly name the next position;
+/// no partial predecessor or populated target can be reused by an append.
+pub fn submit(
+    path: &Path,
+    locks: &Path,
+    id: Identity,
+    dataset: DatasetId,
+    key: &Digest,
+    (position, mapping, byte): (usize, usize, u8),
+) -> Result<()> {
+    if !(1..=POSITIONS).contains(&position) || mapping >= 3 {
+        return Err(invalid());
+    }
+    with_layout(path, locks, id, dataset, true, |member| {
+        let Recovered { live, armed, .. } = load(member, &layout_key(key), ReadPolicy::Append)?;
+        let (window, prefix) = armed.ok_or_else(invalid)?;
+        if prefix.count + 1 != position {
+            return Err(invalid());
+        }
+        window.store(&member.file, &prefix, mapping, &live[mapping], byte)
+    })
 }
 
 #[cfg(test)]
