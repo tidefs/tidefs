@@ -10563,6 +10563,12 @@ startup record. The Pool remains `EXPORTED`. The setup path removes the
 record only after a successful fresh release; failed takeover and uncertain
 release keep recovery state. This test does not simulate power loss.
 
+**Taken — snajpagent 841f, release fresh ublk custody on late pre-allocation refusal.**
+After the initial host preflight passes, a failure before any slot
+allocation can still strand a fresh standalone Pool claim. Use the existing
+allocation boundary to classify a proved refusal; keep unresolved allocation
+and takeover fenced. Verify with a Linux control-open fault after preflight.
+
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 
 On installed `dea779b74`, Linux granted two of eight requested queues and
