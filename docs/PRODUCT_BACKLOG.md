@@ -50060,6 +50060,12 @@ power-cut result.
 | Installed CLI | `35c0bf07d9eba4ab57deb0dfc2c4435c9ecb80bb68d36609226ee5b1c17d0735` |
 | Both candidate cut consoles | `83ea27a5b904f1b11c306596cd2c3d2e7bebd25fad4eda7cafd69498358cca9a` |
 
+**Taken — session nine, confirm an installed block seed after a lost receipt.**
+Cut after both label syncs but before the success report. Allow `--resume`
+to return the report without writing when both label regions and the
+entire synced payload exactly match the held verified source. Keep
+mismatched and reverse-order label states refused. No enrollment change.
+
 `11a860247` adds `cluster volume-create-deployment`: publish the checked
 public bundle without reading private keys or replacing an existing name.
 The installed package at `51e5a3d2c` accepted the copied bundle and refused
