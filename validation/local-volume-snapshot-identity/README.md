@@ -440,6 +440,18 @@ delayed flush fails, the test reports whether the old or new page
 survived. Neither outcome changes the failed sync into a pass. Require
 exit zero and `FILE-GRANT-PASS` in **both** orders.
 
+**The volume-first case now finishes.** On `d17472a76` the dev build
+again stopped at 20,135,936 bytes with 835,584 still reserved. After
+[sharing the mounted checkpoint check](../../docs/design/pool-writeback-and-reuse.md#drain-accepted-writes-before-the-inventory-scan),
+the optimized Linux build completed all 1,280 file syncs, detached
+the volume and exported cleanly. The next owner recovered all 20 MiB,
+zero outstanding bytes, the updated source and the unchanged clone.
+Before removing the exported images, `selected_span` from the
+[selector check](../power-cut/README.md#check-what-the-raw-selectors-name)
+found a 233,795-byte inventory at generation 16 on each member.
+This checks recovery, not timing. It does not settle a pending block
+write in `mirror-last`.
+
 Both orders failed on `tidefs/tidefs@d2c3755d9` (optimized block-enabled
 build, Linux `7.0.0-44-generic`, ext4 member files, CLI SHA-256
 `60d051f24b850117aac9bcd5cf133e6fdbd14da68700310ed9768b1adb8d88c1`).

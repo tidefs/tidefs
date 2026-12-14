@@ -175,8 +175,11 @@ pub(super) fn checkpoint(
     if runtime.pending_metadata.is_some() {
         return Ok((0, Vec::new()));
     }
-    let ordinary_due = runtime.pool.has_raw_online_checkpoint_work()
-        || (caller == CheckpointCaller::Mounted && runtime.has_mounted_raw_mirror_birth_checkpoint_work());
+    let ordinary_due = if caller == CheckpointCaller::Mounted {
+        runtime.has_mounted_raw_checkpoint_work()
+    } else {
+        runtime.pool.has_raw_online_checkpoint_work()
+    };
     if !ordinary_due && (files.is_empty() || !runtime.pool.has_raw_checkpoint_work_for_files()) {
         return Ok((0, Vec::new()));
     }

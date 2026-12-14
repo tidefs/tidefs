@@ -2762,7 +2762,7 @@ impl SharedPoolOwnerGuard<'_> {
         let owner = &mut self.owner;
         let pool = owner.store.pool();
         if !pool.has_complete_raw_protection_mirror()
-            || (!pool.has_raw_online_checkpoint_work() && !owner.store.has_mounted_raw_mirror_birth_checkpoint_work())
+            || !owner.store.has_mounted_raw_checkpoint_work()
             || owner.mounted_mutation_quiescence_failure().is_some()
         {
             return Ok(());
@@ -2854,7 +2854,7 @@ impl SharedPoolOwnerGuard<'_> {
         let mirrored_grant = self.owner.store.filesystem_reserved_bytes(self.owner.object_keyspace().dataset_id()) != 0
             && pool.has_complete_raw_protection_mirror();
         if !(pool.has_single_raw_checkpoint_inventory() || mirrored_grant)
-            || !(pool.has_raw_online_checkpoint_work()
+            || !(self.owner.store.has_mounted_raw_checkpoint_work()
                 || (self.owner.reclaim_queue_depth() != 0 && pool.has_raw_checkpoint_work_for_files()))
         {
             return;
@@ -8539,8 +8539,7 @@ impl PoolDatasetOwner {
         self.idle_reclaim
             && self.filesystem.idle_reclaim_error.is_none()
             && (self.reclaim_queue_depth() != 0
-                || self.store.pool().has_raw_online_checkpoint_work()
-                || self.store.has_mounted_raw_mirror_birth_checkpoint_work()
+                || self.store.has_mounted_raw_checkpoint_work()
                 || self.store.has_mounted_volume_reclaim_work())
             && self
                 .store
@@ -8617,8 +8616,7 @@ impl PoolDatasetOwner {
         let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
         let file_retirement = singleton || pool.has_complete_raw_protection_mirror();
-        let checkpoint_due = pool.has_raw_online_checkpoint_work()
-            || self.store.has_mounted_raw_mirror_birth_checkpoint_work()
+        let checkpoint_due = self.store.has_mounted_raw_checkpoint_work()
             || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
         let authority = self
             .filesystem

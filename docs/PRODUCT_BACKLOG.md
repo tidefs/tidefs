@@ -1368,17 +1368,18 @@ evidence that it used combined file preparation.
      where the Pool controls every settlement. Keep the grant spendable
      if the scan cannot install. Cut during settlement and selection.
      **[A complete mirror still broke the grant](../validation/local-volume-snapshot-identity/README.md#spend-a-grant-across-the-mounted-mirror-scan-limit).**
-     **Taken — session six:** check the missing early inventory turn in
-     `serve_raw_file_checkpoint` after a settled mounted file sync. Use
-     `--file-grant mirror-first` to require full spend and cold reads.
-     Keep the pending claim guard, scan limit, inventory and queue formats.
+     **Volume synced first:** [settled file syncs](design/pool-writeback-and-reuse.md#drain-accepted-writes-before-the-inventory-scan)
+     now use the same mounted checkpoint check as volume writes and idle
+     reclaim. `--file-grant mirror-first` spent and recovered all 20 MiB
+     with an inventory on each member. The pending claim guard still
+     applies. The delayed FLUSH case below remains open.
      On `71309142a` the volume was already synced. The file exhausted
      the 1,024-root scan window after only 596 of 1,280 chunks. At
      `ENOSPC` it still had 835,584 bytes reserved. Record each eligible
      turn and refusal. Check the descriptor's inventory length and actual
      space returned, not just the selector generation. Require full spend.
      [The host check now distinguishes a seal from an inventory](../validation/power-cut/README.md#check-what-the-raw-selectors-name).
-     This fixes the test, not the missed checkpoint or the grant.
+     That check alone did not fix the missed checkpoint.
      **[Delaying the block sync also broke FLUSH](../validation/local-volume-snapshot-identity/README.md#delay-the-volume-sync-until-after-the-file-writes).**
      FUSE stopped at the same offset. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The

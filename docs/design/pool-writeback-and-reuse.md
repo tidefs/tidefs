@@ -469,6 +469,23 @@ Neither a clean turn nor a successful retirement follows from that hint.
 An attempt at 1,000 leaves no room for another such retry. Do not book a
 return from this scan when admitting work.
 
+**Use a settled file sync while the scan still fits.** On `d17472a76`
+the mounted volume writer and idle worker check the retained record
+counts as well as append space. The [file sync path](../../crates/tidefs-local-filesystem/src/lib.rs)
+checks only space, even with a grant outstanding. A stream of file syncs
+can pass the last eligible inventory turn before the next volume write.
+Use the Runtime's mounted check for all three callers. Keep the existing
+file grant and quiescence checks, eight preparation slices and first
+handoff limit. The extra check reads two history lengths per member and
+the existing attempt state, not the history itself. The scan can still
+delay a sync. Do not lift the scan cap or treat an unpaid write as clean.
+
+[`RawCheckpointRetry.birth_scan_checks_both_counts`](../../proofs/local-root/RawCheckpointRetry.v)
+checks eligibility, not completion. Require the [volume-first sync order](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
+to spend the entire 20 MiB and recover both volume versions. If the
+bounded turn cannot install, identify the first refusal before changing
+its budget. The delayed FLUSH still needs separate settlement.
+
 If the next grant spend needs turnover, reserve a route to a clean turn
 **before** accepting competing work. Count the roots and receipts that
 settling outstanding writes can still add on each member, including retry
