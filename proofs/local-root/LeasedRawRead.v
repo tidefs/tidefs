@@ -1049,6 +1049,16 @@ Theorem expired_turn_does_not_readmit_edit first due :
   retry_admission first due TurnExpired = false.
 Proof. now destruct first, due. Qed.
 
+(* Selection may finish after the admission deadline. The inventory is
+   already selected; expiry only withholds admission of the unstaged edit. *)
+Definition settled_checkpoint (inventory : nat) (expired : bool) :=
+  (inventory, if expired then TurnExpired else TurnFinished).
+
+Theorem late_checkpoint_preserves_selection_without_readmitting inventory first due :
+  fst (settled_checkpoint inventory true) = inventory /\
+  retry_admission first due (snd (settled_checkpoint inventory true)) = false.
+Proof. simpl. split; [reflexivity|apply expired_turn_does_not_readmit_edit]. Qed.
+
 Print Assumptions retry_requires_space_refusal_and_finished_turn.
 Print Assumptions expired_turn_does_not_readmit_edit.
 

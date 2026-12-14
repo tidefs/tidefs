@@ -1426,6 +1426,10 @@ fn admit_with_checkpoint_turn<'a>(
                 // reservation; never reuse an incomplete attempt's witnesses.
                 guard.finish_standalone_checkpoint_turn(&turn).map_err(map_pool_runtime_error)?;
             }
+            // The inventory is settled, but the edit is still unstaged.
+            if Instant::now() >= end {
+                return Err(map_pool_runtime_error(error));
+            }
             // Reopen admission while still holding the owner; a successful
             // retry can then release it before the private copy.
             drop(turn);
