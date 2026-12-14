@@ -20067,6 +20067,10 @@ filesystem. Linux tests verified refusal before scanning for both the root
 and a named filesystem, and success after removing the cover. The same
 cover did not block a live volume snapshot scan. Offline scrub is unchanged.
 
+**Taken — snajpagent deeb, preserve live dataset defrag reports on stdout failure.**
+Check the text write and flush after a live dataset defrag. Retain the owner's
+extent counts on stderr without changing defrag admission or path defrag.
+
 **Live dataset defrag requires a visible Linux mount.** The old command
 reported success for a root hidden by an ancestor bind mount. Linux tests
 verified refusal for both the root and a named filesystem, and success after
