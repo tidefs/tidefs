@@ -26858,13 +26858,15 @@ uses the remaining visit budget and the existing small batch. It cannot
 jump ahead of a due checkpoint, and does not guarantee initial admission
 or bound member I/O. Foreground pressure and mirrors are unchanged.
 
-**Taken — snajpagent, retain one verified singleton idle envelope across a busy owner.**
-After a detached read finishes, hold one verified result without keeping
-its member pin. Check the original cursor, generation, both births and
-mount access on the next owner turn. On mounted FUSE, hold an unchanged
-root sync across the return, then require exact child retirement without
-reading that envelope again. Do not queue for the lock or retain a failed
-read, and leave all strict edge checks and publication unchanged.
+**A busy owner no longer discards a verified singleton idle envelope.**
+In three [matched Linux FUSE pairs](../validation/local-read-progress/README.md#keep-a-verified-singleton-envelope-when-the-owner-is-busy),
+a live scrub held the Pool owner when a child manifest read returned.
+The baseline read the exact manifest twice before checking a live
+anchor. The candidate read it once. A root writer that selected a new
+generation still forced a reread. Exact child retirement and read-only
+reopen passed. The worker keeps one verified result, without the pin,
+and rechecks the cursor, generation, both births and mount access.
+Initial admission and time spent in member I/O remain unbounded.
 
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh

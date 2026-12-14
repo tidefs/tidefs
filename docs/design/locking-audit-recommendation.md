@@ -429,8 +429,11 @@ On a raw singleton, the idle worker can pin the next small inline
 superblock and manifest and verify them outside the Pool owner, for the
 primary or a writable attached filesystem. After releasing the pin,
 recheck access, the exact cursor, the selected generation and both
-physical births. A detached or replaced child cannot adopt its old walk.
-The read grants no deletion authority. Mirror and pressure reclaim still
+physical births. If the owner is busy when verification finishes, the
+worker keeps one verified result without keeping the pin or waiting for
+the lock. It performs the same checks on the next owner turn. A detached
+or replaced child cannot adopt its old walk. The read grants no deletion
+authority. Mirror and pressure reclaim still
 verify under the owner.
 
 Once the singleton idle worker finishes its last protection walk, it can
