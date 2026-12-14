@@ -354,3 +354,18 @@ Proof.
   unfold complete_block. destruct (publishable h g selected staged); [reflexivity|].
   now rewrite andb_false_r; intros [].
 Qed.
+
+
+(* Close synchronous local I/O before proposing. Consensus changes only the
+   exact charged row and does not discharge the read grant or the RAM budget. *)
+Definition surrender_disk local committed exact charged :=
+  charged && negb (negb local && committed && exact).
+
+Theorem disk_surrender_requires_drain_commit_and_exact_grant local committed exact :
+  surrender_disk local committed exact true = false ->
+  local = false /\ committed = true /\ exact = true.
+Proof. unfold surrender_disk. destruct local, committed, exact; simpl; tauto || discriminate. Qed.
+
+Theorem repeated_disk_surrender_cannot_spend_another_credit local committed exact :
+  surrender_disk local committed exact false = false.
+Proof. reflexivity. Qed.

@@ -271,6 +271,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disk_surrender_replays_once_without_releasing_ram_or_the_grant() {
+        let pool = [1; 16];
+        let dataset = [2; 16];
+        let root = [3; 32];
+        let client = |id| EnrolledHolder {
+            scope: Scope { pool, dataset, holder: [id; 16], incarnation: Nz::MIN },
+            leaf: vec![id].into(),
+        };
+        let a = client(4);
+        let b = client(5);
+        let table = || Reservations::with_peer_cache_limits(pool, dataset, Some(1), Some(1));
+        let mut t = table();
+        let mut history = Vec::new();
+        let mut commit = |t: &mut Reservations, c: ReservationCommand, term| {
+            let pos = LogPosition {
+                index: Nz::new(history.len() as u64 + 1).unwrap(),
+                term: Nz::new(term).unwrap(), config: Nz::MIN,
+            };
+            let payload = c.log_payload();
+            let result = t.apply_committed_payload(pos, root, &payload).unwrap();
+            history.push((pos, payload));
+            result
+        };
+        let acquire = |t: &Reservations, c| t.try_acquire_with_tiers(c, Access::Read, Nz::MIN, CacheTiers::Both).unwrap();
+        let request = acquire(&t, a.clone());
+        let Decision::OfferedBoth(first) = commit(&mut t, request, 1) else { panic!("expected both tiers") };
+        assert!(t.surrender_disk(&b, first.serial).is_none());
+        let mut wrong_leaf = a.clone();
+        wrong_leaf.leaf = vec![8].into();
+        assert!(t.surrender_disk(&wrong_leaf, first.serial).is_none());
+        let Some(QueuePlan::Propose(surrender)) = t.surrender_disk(&a, first.serial) else { panic!("expected surrender") };
+        assert!(!ReservationCommand::valid_budgeted_payload(pool, dataset, &surrender.log_payload()));
+        let Decision::DiskSurrendered(index) = commit(&mut t, surrender.clone(), 1) else { panic!("expected receipt") };
+        assert_eq!(t.read_leaf(first), Some(&a.leaf));
+        assert_eq!(t.prior_attempt_with_tiers(&a, Access::Read, Nz::MIN, CacheTiers::Both), Some(Decision::Stale));
+        let request = acquire(&t, b.clone());
+        let Decision::OfferedDisk(second) = commit(&mut t, request, 2) else { panic!("only disk is reusable") };
+        assert_eq!(commit(&mut t, surrender, 2), Decision::DiskSurrendered(index));
+        let third = acquire(&t, client(6));
+        assert!(matches!(commit(&mut t, third, 2), Decision::Offered(_)));
+        let mut replayed = table();
+        for (pos, payload) in history {
+            replayed.apply_committed_payload(pos, root, &payload).unwrap();
+        }
+        assert!(matches!(replayed.surrender_disk(&a, first.serial),
+                         Some(QueuePlan::Reply(Decision::DiskSurrendered(i))) if i == index));
+        assert_eq!(replayed.read_leaf(first), Some(&a.leaf));
+        assert_eq!(replayed.read_leaf(second), Some(&b.leaf));
+        assert_eq!(replayed.rows.iter().filter(|r| r.disk).count(), 1);
+        assert_eq!(replayed.rows.iter().filter(|r| r.cached).count(), 1);
+    }
+
+    #[test]
     fn maintenance_orders_admission_and_retries_against_the_durable_revision() {
         let pool = [1; 16];
         let dataset = [2; 16];
