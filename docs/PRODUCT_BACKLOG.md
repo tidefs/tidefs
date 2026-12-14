@@ -16881,6 +16881,11 @@ file or FUSE-backed `TMPDIR` emits no bytes. The spool needs temporary storage
 for its allocated chunks and may remain if the CLI is killed. Explicit live
 output and exported extraction are unchanged.
 
+**Taken — snajpagent a013, bounded live snapshot extraction to an explicit file.**
+Stage retained chunks without buffering the logical file. A FUSE destination
+must receive no writes until the owner releases its Pool borrow. Preserve
+holes, no-clobber publication, and existing explicit-output diagnostics.
+
 **Snapshot extraction can write back into the same mounted Pool.** The
 Linux regression timed out on the old build: the owner held the FUSE engine
 lock while opening the destination on that engine's mount. The owner now
