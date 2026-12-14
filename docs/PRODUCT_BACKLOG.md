@@ -5362,6 +5362,10 @@ A successful mounted Linux upgrade enabled fourteen flags, and the same
 flags were visible after export. The broader live test filter reported the
 same eight failures on the exact parent and candidate.
 
+**Taken — snajpagent deeb, preserve live filesystem strategy reports on stdout failure.**
+Check the text write and flush after a live strategy edit or listing.
+Keep the owner's report on stderr without changing admission or offline edits.
+
 **Live strategy keeps confirmed flags after a persistence error.** On Linux,
 an injected member write failure previously left the attempted flag visible
 through the live owner. The owner now keeps the last confirmed flag set,
