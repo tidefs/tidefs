@@ -53652,6 +53652,10 @@ leader loss. The 18-frame case returned `ENOSPC` without changing member
 bytes, then replayed the accepted write and rename through leader loss.
 Independent raw-member crash recovery remains a separate case.
 
+**Taken — session 6952, preserve holder diagnostics at raw VM timeouts.**
+Send holder output to the console so it survives a host-side cut before
+the mount starts. Keep both startup deadlines unchanged.
+
 **Clustered FUSE reused-frame replay with pre-vote.** Two
 [pinned VM runs](../validation/clustered-filesystem/README.md#reused-frame-replay-with-pre-vote)
 reached both raw-member cuts and preserved all eight edits. In the
