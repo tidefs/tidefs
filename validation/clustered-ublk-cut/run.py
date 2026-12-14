@@ -664,7 +664,7 @@ class Lab:
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
-                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority', 'write-minority-pipe',
+                                    'read-warm-minority', 'read-invalid-ram-pipe', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority', 'write-minority-pipe',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-ready-pipe', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'read-source-name',
@@ -3014,6 +3014,54 @@ def recover_service_reissue(lab, expiry_window):
     print('PASS: renewed the original service after expiry without changing its seal or quorum; exact ublk I/O used only the renewed route', flush=True)
 
 
+def invalid_ram_pipe(lab, source):
+    def grants(marker):
+        prefix = marker + ' '
+        [line] = [row for row in lab.lines[6] if row.startswith(prefix)]
+        report = json.loads(line.removeprefix(prefix))
+        require(report['status'] == 'confirmed' and report['source'] == 'quorum',
+                'expected a quorum-confirmed grant view')
+        return report['grants']
+
+    lab.spawn(6, 'read-invalid-ram-pipe', source)
+    lab.wait('reader device or diagnostic block',
+             lambda: lab.has(6, 'CUT-INVALID-RAM-READY FIRST') or
+                     lab.has(6, 'CUT-INVALID-RAM-PIPE-BLOCKED'), 90, holders=(6,))
+    before = grants('CUT-INVALID-RAM-BEFORE')
+    reader = [row for row in before if row['holder'] == READERS[1]]
+    require(len(reader) == 1 and reader[0]['mode'] == 'read' and
+            len(before) == 2, 'missing exact reader and source grants')
+    if lab.has(6, 'CUT-INVALID-RAM-PIPE-BLOCKED'):
+        require(lab.opts.invalid_ram_pipe == 'control' and not lab.roce,
+                'invalid policy blocked a granted reader on stderr')
+        print('CONTROL: reader blocked on the full pipe with a live grant and no disk or RXE payload', flush=True)
+        return
+    require(lab.opts.invalid_ram_pipe == 'check', 'unfixed control unexpectedly attached')
+    for phase in ('FIRST', 'REPEAT'):
+        lab.wait(phase + ' read ready', lambda: lab.has(6, f'CUT-INVALID-RAM-READY {phase}'), 90, holders=(6,))
+        frames = lab.roce.copy()
+        lab.vm[6].stdin.write(f'{phase}\n'.encode())
+        lab.vm[6].stdin.flush()
+        lab.wait(phase + ' exact direct read', lambda: lab.has(6, f'CUT-INVALID-RAM-EXACT {phase}'), 90, holders=(6,))
+        tx, rx = lab.roce[6, source] - frames[6, source], lab.roce[source, 6] - frames[source, 6]
+        require(tx > 0 and rx > 0, f'{phase} did not bypass retained RAM via RXE')
+        print(f'{phase}: exact direct read over RXE {rx}/{tx}', flush=True)
+    lab.wait('reader return with pipe full', lambda: 6 not in lab.vm, 90, holders=(6,))
+    require(lab.has(6, 'CUT-INVALID-RAM-PIPE-RETURNED') and
+            grants('CUT-INVALID-RAM-AFTER') == [row for row in before if row not in reader],
+            'did not return only the granted reader')
+    with lab.vm[source].stdin as commands:
+        commands.write(b'STOP-SOURCE\n')
+    lab.wait('source return after reader bypass', lambda: source not in lab.vm, 90, holders=(source,))
+    require(lab.has(source, 'cluster frame source: grant returned at committed index') and
+            lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
+    lab.spawn(7, 'after-idle-reader')
+    lab.wait('distinct writer after reader and source returns', lambda: 7 not in lab.vm, 120, holders=(7,))
+    check_successor(lab, 7, 'after-idle-reader', lab.opts.blocks)
+    require(len(lab.boot_ids) == lab.opts.guests + 3, 'missing independent Linux boots')
+    print('PASS: invalid host RAM policy bypassed with stderr full, exact returns and writer handoff', flush=True)
+
+
 def run(opts, tmp, expiry_window):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -3322,6 +3370,9 @@ def run(opts, tmp, expiry_window):
         if opts.rxe_root:
             ready = 'CUT-SOURCE-PIPE-GRANTED' if opts.source_pipe_full else 'cluster frame source: grant '
             lab.wait('source grant', lambda: lab.has(source, ready), 60, holders=(source,))
+        if opts.invalid_ram_pipe:
+            invalid_ram_pipe(lab, source)
+            return
         mode = 'read'
         if opts.rxe_mapped_gid == 'missing':
             mode = 'read-missing-gid'
@@ -4387,6 +4438,8 @@ def main():
                         help='start a reader without a paired source grant; check return and a distinct writer')
     parser.add_argument('--idle-reader-pipe-full', action='store_true',
                         help='with --idle-reader-return, leave the reader stderr pipe full and blocking')
+    parser.add_argument('--invalid-ram-pipe', choices=('control', 'check'),
+                        help='exercise invalid RAM policy with a full reader stderr pipe')
     parser.add_argument('--reader-source-name', action='store_true',
                         help='refuse a wrong source name, then read with the corrected route')
     parser.add_argument('--reader-host-refusal', action='store_true',
@@ -4728,7 +4781,11 @@ def main():
                     (not opts.rxe_mapped_gid or recovery == 'rxe_mapped_gid') and
                     opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                     f'--{recovery.replace("_", "-")} requires the isolated two-block RXE fixture')
-    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.writer_host_refusal or opts.late_writer_host_refusal or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    if opts.invalid_ram_pipe:
+        require(opts.blocks == 2 and opts.rxe_root and opts.reader_host_ram == 'none' and
+                opts.reader_cache_frames is None and not any(value is True for value in vars(opts).values()),
+                '--invalid-ram-pipe requires an isolated RXE two-block run')
+    opts.guests = (7 if opts.invalid_ram_pipe or opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.writer_host_refusal or opts.late_writer_host_refusal or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.service_reissue or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)

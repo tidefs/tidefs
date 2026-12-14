@@ -1266,7 +1266,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-minority-pipe|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-missing-gid|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-minority-pipe|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-missing-gid|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-invalid-ram-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1555,6 +1555,52 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         check_reader_return
         [ ! -e "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'corrected reader left a socket or device'
         echo 'CUT-READER-SOURCE-NAME-RECOVERED'
+        poweroff -f
+        exit 0
+    fi
+    if [ "$mode" = read-invalid-ram-pipe ]; then
+        policy=/run/tidefs/cache-ram
+        mkdir -p "$policy"
+        printf 'invalid\n' >"$policy/limit"
+        : >"$policy/slot-0"
+        busybox mkfifo -m 600 /reader-stderr || fail 'make reader stderr pipe'
+        exec 4<>/reader-stderr
+        consumer fill-source-pipe || fail 'fill reader stderr pipe'
+        reader "$reader_2_holder" 2 /state/private "$source" 2>/reader-stderr 4>&- &
+        pid=$!
+        attempts=0
+        until [ -b /dev/ublkb0 ]; do
+            kill -0 "$pid" && [ "$attempts" -lt 400 ] || fail 'invalid policy reader did not attach'
+            if [ "$attempts" -ge 20 ] && [ -S "$socket" ] &&
+               grep -q '^pipe_write$' /proc/"$pid"/wchan; then
+                consumer check-source-pipe || fail 'reader changed diagnostic pipe'
+                grant_view CUT-INVALID-RAM-BEFORE
+                [ ! -e /sys/class/block/ublkb0 ] || fail 'blocked reader allocated a disk'
+                echo CUT-INVALID-RAM-PIPE-BLOCKED
+                poweroff -f
+                exit 0
+            fi
+            attempts=$((attempts+1))
+            sleep 0.1
+        done
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'invalid policy reader is not read-only'
+        identity=$(cat /sys/class/block/ublkb0/diskseq) || fail 'missing disk identity'
+        grant_view CUT-INVALID-RAM-BEFORE
+        for phase in FIRST REPEAT; do
+            echo "CUT-INVALID-RAM-READY $phase"
+            IFS= read -r action </dev/ttyS0 && [ "$action" = "$phase" ] || fail 'missing read command'
+            consumer direct-sweep /dev/ublkb0 "$count" || fail 'invalid policy read bytes'
+            kill -0 "$pid" && [ "$(cat /sys/class/block/ublkb0/diskseq)" = "$identity" ] || fail 'reader attachment changed'
+            consumer check-source-pipe || fail 'read changed diagnostic pipe'
+            echo "CUT-INVALID-RAM-EXACT $phase"
+        done
+        kill -TERM "$pid" && wait "$pid" || fail 'invalid policy reader did not drain'
+        [ ! -e /sys/class/block/ublkb0 ] && [ ! -S "$socket" ] || fail 'reader left a device or socket'
+        consumer check-source-pipe || fail 'grant return changed diagnostic pipe'
+        set -- /state/private/*.returned
+        [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing drained reader checkpoint'
+        grant_view CUT-INVALID-RAM-AFTER
+        echo CUT-INVALID-RAM-PIPE-RETURNED
         poweroff -f
         exit 0
     fi
