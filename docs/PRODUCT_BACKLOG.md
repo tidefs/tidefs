@@ -5019,6 +5019,12 @@ The live owner refuses if the root or a child filesystem is mounted, without
 unmounting either. After the last unmount, both forms return the same owner
 with no filesystem mountpoint. Remounting still recovers the written data.
 
+**Taken — snajpagent 065d, recheck local FUSE carriers after child restore before publishing the owner.**
+Refuse startup if an earlier registered carrier stops while later children
+are still restoring. Keep the existing unwind and recovery custody rules.
+Use a Linux mounted control and abort an earlier child before the later
+child finishes restore. Do not change successful import or live detach.
+
 **Local FUSE startup failures retain the carrier's close result.**
 If a child mount or managed root remount fails before registration, the
 owner retains any failed join or filesystem close in its mount registry.
