@@ -51,7 +51,8 @@ def check_unprivileged(process):
     require(len(pids) == 5, 'expected launcher, both managers and both storage workers')
 
 
-def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind=None, open_ports=False, paired=False):
+def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind=None, open_ports=False,
+                  paired=False, quorum=None):
     config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'deployment.json'
     spec = dict(peer=peer, serial=serial, map=json.loads(board_map))
     if paired:
@@ -73,6 +74,8 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
             with os.fdopen(write_key, 'wb') as credential:
                 credential.write(root)
             port['root_fd'] = read_key
+        if name == 'file' and quorum is not None:
+            port['quorum_cli'], port['quorum_args'] = quorum
         spec[name] = port
     launcher = os.environ.get('TIDEFS_TEST_SUME_LAUNCHER')
     args = [launcher] if launcher else [sys.executable, '-EsB', Path(__file__).with_name('sume_launch.py')]
@@ -88,7 +91,7 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
               configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False, paired=False,
-              replace_pair=False, pair_fault=None):
+              replace_pair=False, pair_fault=None, quorum=None):
     frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds or open_ports else None
     require(not frame_kind or (configured and board_map is not None),
             'Ethernet interfaces require the configured launcher')
@@ -179,7 +182,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             fences.settimeout(None)
             reports = None
             if configured:
-                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, frame_kind, open_ports, paired)
+                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links,
+                                          frame_kind, open_ports, paired, quorum)
                 if replace_pair:
                     args.insert(-1, '--replace-pair')
                 reports = stack.enter_context(tempfile.TemporaryFile())
@@ -355,7 +359,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         if block_ranges is not None:
                             require((actual[1]['discard'], actual[1]['write_zeroes']) == block_ranges,
                                     'unexpected stable block range dispatches')
-                        break
+                        return actual
                     for (child, setup, _, token), successor in zip(owners, sessions, strict=True):
                         require(child.wait(timeout=120) == 0, 'recovered owner did not export')
                         expected = ROOT.unpack(token)[0] if token is not None else 1

@@ -13,10 +13,12 @@ import re
 from pathlib import Path
 from queue import Empty, Queue
 import runpy
+import shutil
 import signal
 import socket
 import struct
 import subprocess as sp
+import tempfile
 import time
 from threading import Event
 
@@ -174,6 +176,8 @@ def main():
     p.add_argument('--virtiofs-retry', action='store_true', help='resolve a lost edit reply with guest fsync')
     p.add_argument('--virtiofs-lost-reply', action='store_true', help='lose an edit reply, reset the guest and verify custody')
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
+    p.add_argument('--litex-card', type=lambda path: Path(path).resolve(strict=True), metavar='PROFILE',
+                   help='boot the LiteX card model with an x86-64 guest and a matched owner/CLI profile')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--lost-grant', action='store_true',
@@ -348,14 +352,19 @@ def main():
             or args.reply_cut or args.observe_stream or args.exhaust_overwrite or args.measure_overwrite
             or args.reclaim_follower):
         p.error('--cold-takeover needs its own --mounted scenario')
-    if sum((args.virtiofs, args.virtiofs_lost_reply, args.virtiofs_recall, args.virtiofs_retry)) > 1:
+    if sum((args.virtiofs, args.virtiofs_lost_reply, args.virtiofs_recall, args.virtiofs_retry,
+            args.litex_card is not None)) > 1:
         p.error('select one virtiofs scenario')
-    args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall or args.virtiofs_retry
+    args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall or args.virtiofs_retry or args.litex_card is not None
     if args.virtiofs and (args.mounted or args.reply_cut or args.observe_stream or args.overwrite
                           or args.resize or args.rename_preflight or args.measure_overwrite
                           or args.exhaust_overwrite or args.exhaust_reply_cut or args.reclaim_follower
-                          or not args.guest_kernel or not args.guest_busybox):
-        p.error('--virtiofs requires its own scenario with --guest-kernel and --guest-busybox')
+                          or not args.guest_kernel or (not args.litex_card and not args.guest_busybox)):
+        p.error('guest validation requires its own scenario with a kernel and matching guest tools')
+    if args.litex_card:
+        if (waiter or args.mount_refused or os.geteuid() != 0 or int(os.environ.get('SUDO_UID', '0')) <= 0
+                or args.cli != (args.litex_card / 'bin/tidefsctl').resolve(strict=True)):
+            p.error('run the card fixture with sudo and the same CLI from the card profile')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -1642,6 +1651,40 @@ def main():
                     'mount refusal changed member data')
             print('cluster FUSE: unused grant returned after kernel refused setup; successor read exact bytes',
                   flush=True)
+            return
+        if args.litex_card:
+            uid, gid = (int(os.environ[name]) for name in ('SUDO_UID', 'SUDO_GID'))
+            carrier = Path(__file__).resolve().parents[2] / 'gateware/frame/linux/check.sh'
+            with tempfile.TemporaryDirectory(prefix='tidefs-card-holder.') as directory:
+                private = Path(directory)
+                flags = holder_options(1)
+                state = private / 'state'
+                state.mkdir(mode=0o700)
+                flags[flags.index('--state-dir') + 1] = state
+                for n, arg in enumerate(flags):
+                    if not isinstance(arg, Path) or arg == state:
+                        continue
+                    copy = private / arg.name
+                    shutil.copyfile(arg, copy)
+                    flags[n] = copy
+                spec = private / 'selection.json'
+                spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root, holder_args=list(map(str, flags)))))
+                for entry in private.iterdir():
+                    os.chown(entry, uid, gid)
+                os.chown(private, uid, gid)
+                with (args.work / 'litex-card.log').open('xb') as log:
+                    sp.run(['setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--no-new-privs',
+                            carrier, '--quorum-file', spec, '--wide-ddr', '--profile', args.litex_card,
+                            args.guest_kernel, args.guest_module or 'builtin'],
+                           stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=900, check=True)
+            target, owner, log = start_mount(2)
+            mounted.append((target, owner, log))
+            patch = b'persisted by the LiteX card'
+            require(os.listdir(target) == ['renamed'] and (target / 'renamed').read_bytes() == patch + DATA[len(patch):],
+                    'successor did not read the exact card update')
+            sp.run(['umount', target], timeout=10, check=True)
+            require(owner.wait(timeout=25) == 0, f'successor handback: {log.read_text()}')
+            print('cluster LiteX card: Linux synced both devices; successor read the exact voted file', flush=True)
             return
         if args.virtiofs:
             from virtiofs import run as guest

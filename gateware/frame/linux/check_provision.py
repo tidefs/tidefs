@@ -658,13 +658,40 @@ def shared_pool(kernel, initrd, card, peer, cli, work, mode):
     print('PASSED two live datasets on one writable Pool across cold handback')
 
 
-def run(kernel, initrd, card, peer, cli, mode=None):
+def quorum_file(kernel, initrd, card, peer, cli, work, spec):
+    selected = json.loads(Path(spec).read_bytes())
+    block, _, _ = provision(cli, work, False)
+    file = dict(pool=list(bytes.fromhex(selected['pool'])), dataset=list(bytes.fromhex(selected['dataset'])),
+                minimum_generation=1, card=[2, 0, 0, 0, 0, 3], owner=[2, 0, 0, 0, 0, 4], attachment=0x43,
+                export={'QuorumFilesystem': dict(uid=0, gid=0, authority=list(bytes.fromhex(selected['root'])))})
+    live = [(block, b'', work / 'block.history', None), (file, b'', work / 'file.history', None)]
+    for selection, _, history, _ in live:
+        enroll(history, selection, 0)
+    config = mapping(live)
+    # Allow for a quorum operation, not just a local-memory round trip.
+    config['file']['timeout'] = 1_000_000_000
+    reports = run_guest(kernel, initrd, card, peer, live, 'quorum-file', 1,
+                        b'PASSED Linux synced quorum virtio-fs and local virtio-blk',
+                        board_map=json.dumps(config).encode(), configured=True,
+                        quorum=(cli, selected['holder_args']))
+    returned = reports[2]
+    with live[1][2].open('rb') as state:
+        require(returned['closed'] > returned['opened']
+                and load_history(state.fileno(), binding(file)) == (1, returned['closed'], False),
+                'committed quorum return did not clear the exact card session')
+    print(f"PASSED quorum file handback at committed index {returned['closed']}", flush=True)
+
+
+def run(kernel, initrd, card, peer, cli, mode=None, quorum_spec=None):
     packet_fds = None
     if mode == '--provision-packet':
         packet_fds = tuple(map(int, os.environ['TIDEFS_TEST_PACKET_FDS'].split(',')))
         require(len(packet_fds) == len(set(packet_fds)) == 7 and min(packet_fds) >= 3,
                 'expected seven distinct fixture sockets')
     with tempfile.TemporaryDirectory() as work:
+        if mode == '--quorum-file':
+            quorum_file(kernel, initrd, card, peer, cli, Path(work), quorum_spec)
+            return
         if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots', '--replace-pair',
                     '--paired-file-sync-loss'):
             shared_pool(kernel, initrd, card, peer, cli, Path(work), mode)

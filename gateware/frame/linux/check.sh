@@ -4,7 +4,14 @@
 set -eu
 boot=boot.py
 mode=
+quorum=
 case ${1:-} in
+    --quorum-file)
+        [ "$#" -ge 2 ] || exit 2
+        boot=check_provision.py
+        mode=--quorum-file
+        quorum=$(realpath -e -- "$2")
+        shift 2 ;;
     --tap) boot=tap.py; shift ;;
     --recovery) boot=recovery.py; shift ;;
     --snapshots) boot=snapshots.py; shift ;;
@@ -31,7 +38,7 @@ case ${1:-} in
     --sparse) boot=check_provision.py; mode=--sparse; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ {builtin|VIRTIOFS.KO.ZST}" >&2
+    echo "usage: $0 [--quorum-file SPEC|--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ {builtin|VIRTIOFS.KO.ZST}" >&2
     exit 2
 }
 wide=
@@ -54,6 +61,7 @@ if [ "${1:-}" = --profile ]; then
     export TIDEFS_TEST_SUME_LAUNCHER="$profile/bin/tidefs-sume-launch"
 fi
 [ "$#" = 2 ] || usage
+if [ -n "$quorum" ] && [ -z "$profile" ]; then usage; fi
 kernel=$(realpath "$1")
 test -r "$kernel" || exit 2
 module=
@@ -107,4 +115,4 @@ verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj"
 }
 sed -n 's/^%Warning-\([^:]*\):.*/\1/p' "$work/build.log" | sort | uniq -c
 "$work/obj/Vtidefs_ddr_sim" --contention </dev/null
-python3 -B "$here/$boot" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_ddr_sim" "$peer" "$cli" ${mode:+"$mode"}
+python3 -B "$here/$boot" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_ddr_sim" "$peer" "$cli" ${mode:+"$mode"} ${quorum:+"$quorum"}
