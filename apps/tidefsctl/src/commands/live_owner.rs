@@ -1462,6 +1462,19 @@ fn print_live_owner_response(
             )));
         }
     }
+    let dataset_set_json = route.json && (route.command, route.operation) == ("dataset", "set");
+    if dataset_set_json {
+        if exit_code == 0 {
+            let receipt = parse_live_dataset_property_receipt(&response.body, route)?;
+            println!("{receipt:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live dataset set must carry an error, not a receipt",
+            )));
+        }
+    }
     let dataset_get_json = route.json && (route.command, route.operation) == ("dataset", "get");
     if dataset_get_json {
         if exit_code == 0 {
@@ -1649,6 +1662,14 @@ fn print_live_owner_response(
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live dataset get must carry an error, not property values",
+                )));
+            }
+            if dataset_set_json && detail.as_ref().is_some_and(|value| {
+                value["ok"].as_bool() == Some(true) || value.get("value").is_some()
+                    || value.get("display_value").is_some() || value.get("clear").is_some()
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live dataset set must carry an error, not a receipt",
                 )));
             }
             if dataset_create_json && detail.as_ref().is_some_and(|value| {
@@ -2235,6 +2256,55 @@ fn parse_live_volume_destroy_receipt(
         || reclaim["secure_erasure"].as_bool() != Some(false)
     {
         return Err(malformed("live volume destroy receipt did not confirm one logical deletion without secure erasure"));
+    }
+    Ok(value)
+}
+
+fn property_value_matches_arg(value: &serde_json::Value, arg: &LivePoolAdminArg) -> bool {
+    match arg {
+        LivePoolAdminArg::Null => value.is_null(),
+        LivePoolAdminArg::Bool(expected) => value.as_bool() == Some(*expected),
+        LivePoolAdminArg::I64(expected) => value.as_i64() == Some(*expected),
+        LivePoolAdminArg::U64(expected) => value.as_u64() == Some(*expected),
+        LivePoolAdminArg::String(expected) => value.as_str() == Some(expected),
+        // Raw byte properties travel as an array of unsigned integers.
+        LivePoolAdminArg::Array(expected) => value.as_array().is_some_and(|values| {
+            values.len() == expected.len() && values.iter().zip(expected).all(|(value, arg)| {
+                matches!(arg, LivePoolAdminArg::U64(byte) if *byte <= u64::from(u8::MAX)
+                    && value.as_u64() == Some(*byte))
+            })
+        }),
+        LivePoolAdminArg::Object(_) => false,
+    }
+}
+
+fn parse_live_dataset_property_receipt(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON dataset set receipt"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live dataset set receipt did not confirm the requested Pool name and UUID"));
+    }
+    let arg = |field| route.args.0.get(field);
+    let matches_string = |field| {
+        matches!(arg(field), Some(LivePoolAdminArg::String(expected))
+            if value[field].as_str() == Some(expected.as_str()))
+    };
+    if !matches_string("name") || !matches_string("type") || !matches_string("property")
+        || value["ok"].as_bool() != Some(true) || value["operation"].as_str() != Some("set")
+    {
+        return Err(malformed("live dataset set receipt did not confirm the requested object and property"));
+    }
+    if !matches!(arg("clear"), Some(LivePoolAdminArg::Bool(clear)) if value["clear"].as_bool() == Some(*clear))
+        || !value.get("value").zip(arg("value")).is_some_and(|(value, arg)| property_value_matches_arg(value, arg))
+        || !matches_string("display_value")
+    {
+        return Err(malformed("live dataset set receipt did not confirm the requested property value and clear mode"));
     }
     Ok(value)
 }

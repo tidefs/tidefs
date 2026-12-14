@@ -1443,7 +1443,7 @@ impl VfsLocalFileSystem {
                         self.live_dataset_get(&args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetSet => {
-                        self.live_dataset_set(pool, &args, wants_json, units)
+                        self.live_dataset_set(&args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetListProps => {
                         self.live_dataset_list_props(pool, &args, units)
@@ -2615,7 +2615,6 @@ impl VfsLocalFileSystem {
 
     fn live_dataset_set(
         &self,
-        pool: &str,
         args: &Value,
         wants_json: bool,
         units: ByteUnits,
@@ -2731,7 +2730,9 @@ impl VfsLocalFileSystem {
             live_admin_ok_json(json!({
                 "ok": true,
                 "operation": "set",
-                "pool": pool,
+                "pool": fs.store.pool().config().name,
+                "pool_name": fs.store.pool().config().name,
+                "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
                 "name": name,
                 "type": object_label,
                 "property": prop_name,

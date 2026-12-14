@@ -1232,6 +1232,26 @@ Qed.
 
 Print Assumptions live_volume_destroy_requires_exact_logical_removal.
 
+Definition live_dataset_set_receipt expected reply legacy_name object reported_object
+    property reported_property value reported_value clear reported_clear success :=
+  live_dataset_creation_receipt expected reply legacy_name object reported_object success &&
+  Nat.eqb property reported_property && Nat.eqb value reported_value && Bool.eqb clear reported_clear.
+
+Theorem live_dataset_set_requires_exact_property_value_and_clear_mode
+    expected reply legacy_name object reported_object property reported_property value reported_value
+    clear reported_clear success :
+  live_dataset_set_receipt expected reply legacy_name object reported_object property reported_property
+    value reported_value clear reported_clear success = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ object = reported_object /\
+  property = reported_property /\ value = reported_value /\ clear = reported_clear /\ success = true.
+Proof.
+  unfold live_dataset_set_receipt. rewrite !andb_true_iff, !Nat.eqb_eq, Bool.eqb_true_iff.
+  intros [[[Receipt Property] Value] Clear].
+  apply live_dataset_creation_requires_exact_pool_and_requested_object in Receipt. tauto.
+Qed.
+
+Print Assumptions live_dataset_set_requires_exact_property_value_and_clear_mode.
+
 (* The owner resolves the member selector as a GUID or a runtime path. The
    CLI publishes a report only with the selected Pool and a valid member ID. *)
 Definition live_device_property_report expected reply legacy_name member_guid_valid :=
