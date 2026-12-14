@@ -474,7 +474,7 @@ Print Assumptions post_unlink_retry_edits_no_name.
 (* Kernel range custody and allocation quotas protect different resources.
    Loss of an owner releases its logical reservation, not the disk charge. *)
 Definition auxiliary_admits node disk pages node_limit disk_limit :=
-  (node + pages <=? node_limit) && (disk + pages <=? disk_limit).
+  Nat.leb (node + pages) node_limit && Nat.leb (disk + pages) disk_limit.
 
 Theorem released_node_credit_does_not_replace_disk_credit disk pages node_limit disk_limit :
   disk_limit < disk + pages ->
