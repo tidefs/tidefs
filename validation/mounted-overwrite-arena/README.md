@@ -232,3 +232,10 @@ reads the inline prefix. After selection, it reads the checkpoint and
 reports zero replayed intents. The test cuts both publication waits,
 cuts a retry, and verifies that a retry must sync even if the selector
 copies already agree. The fixture does not retire or reuse the bank.
+
+`inline-cost.py` counts successful member I/O for three offline windows.
+It checks the order of writes, sync calls, and readbacks through the fold
+and checks exact live and retained bytes on reopen. Run it with the same
+arguments as `inline-fold.py`. The counts exclude custody files and
+process overhead. They describe the member API, not device traffic or
+latency.
