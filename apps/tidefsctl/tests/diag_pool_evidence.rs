@@ -27,13 +27,23 @@ fn write_member(path: &Path, index: u8, state: PoolState, txg: Option<u64>) {
 }
 
 fn write_member_with_system_area(path: &Path, index: u8, state: PoolState, system: &[u8]) {
+    write_member_with_area_extent(path, index, state, system, system.len() as u64);
+}
+
+fn write_member_with_area_extent(
+    path: &Path,
+    index: u8,
+    state: PoolState,
+    system: &[u8],
+    declared_size: u64,
+) {
     let mut label = PoolLabelV1::new([1; 16], [index + 2; 16], "diagnostic");
     label.pool_state = state;
     label.device_index = u32::from(index);
     label.device_count = 2;
     label.device_capacity_bytes = MEMBER_BYTES;
     label.system_area_pointer = SYSTEM_AREA;
-    label.system_area_size = system.len() as u64;
+    label.system_area_size = declared_size;
     let label = seal_label(label).unwrap();
     let mut wire = [0; POOL_LABEL_V1_EXT_WIRE_SIZE];
     encode_label(&label, &mut wire).unwrap();
@@ -62,6 +72,39 @@ fn diag(members: &[&Path]) -> Value {
     let pools = diagnostic_pools(members);
     assert_eq!(pools["entries"].as_array().unwrap().len(), 1);
     pools
+}
+
+#[test]
+fn offline_pool_evidence_requires_the_complete_system_root_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("root-table-member");
+    let sibling = temp.path().join("sibling");
+    write_member(&sibling, 1, PoolState::Exported, Some(40));
+
+    let mut system = build_system_area(&[], 2);
+    // Both records fit on the file, but the label can exclude part of the second.
+    write_committed_root_entry(&mut system, SYSTEM_AREA_HEADER_SIZE, 41, 1, 0, 0);
+    let complete = system.len() as u64;
+    for (declared, expected) in [
+        (complete - 1, None),
+        (MEMBER_BYTES - SYSTEM_AREA + 1, None),
+        (complete, Some(41)),
+    ] {
+        write_member_with_area_extent(&member, 0, PoolState::Exported, &system, declared);
+        let report = diag(&[&member]);
+        assert_eq!(
+            report["entries"][0]["latest_txg"],
+            serde_json::json!(expected),
+            "inconsistent extent: {report}"
+        );
+        assert_eq!(
+            report["availability"],
+            if expected.is_some() { "available" } else { "limited" }
+        );
+        let together = diag(&[&member, &sibling]);
+        assert_eq!(together["availability"], "available", "{together}");
+        assert_eq!(together["entries"][0]["latest_txg"], expected.unwrap_or(40));
+    }
 }
 
 #[test]
