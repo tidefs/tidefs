@@ -41,6 +41,7 @@ use tidefs_local_object_store::{
     ObjectKey, PlacementReceipt, StoreError, StoreOptions,
 };
 
+mod ingest_startup;
 mod replicated_volume;
 mod volume_ranges;
 #[cfg(target_os = "linux")]
@@ -738,7 +739,10 @@ impl PoolRuntime {
         };
         let root =
             match root_bytes {
-                Some(bytes) => decode_pool_root(&bytes)?,
+                Some(bytes) => match ingest_startup_root {
+                    Some(identity) => ingest_startup::decode_selected(&pool, identity, &bytes)?,
+                    None => decode_pool_root(&bytes)?,
+                },
                 None => CanonicalPoolRoot {
                     generation: 0,
                     catalog: Arc::new(DatasetCatalog::new()),

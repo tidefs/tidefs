@@ -772,6 +772,15 @@ pub struct IngestStartupRootIdentity {
     selection_digest: [u8; 32],
 }
 
+impl IngestStartupRootIdentity {
+    /// Compare the stable part of the observed enclosing root. Its receipt
+    /// digest is observed, not encoded inside the root that it authenticates.
+    pub fn matches_position(&self, member: [u8; 16], topology: u64, root_birth: u64, receipt_birth: u64) -> bool {
+        self.records.member == member && self.records.topology == topology
+            && self.records.payload.sequence == root_birth && self.records.receipt.sequence == receipt_birth
+    }
+}
+
 /// Expected identity of one plain, receipted dependency. Frame addresses are
 /// resolved from the held inventory, not from this expectation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

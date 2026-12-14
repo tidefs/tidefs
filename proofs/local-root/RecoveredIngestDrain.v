@@ -301,6 +301,43 @@ Print Assumptions admitted_batch_accounts_for_both_coordinates.
 Print Assumptions short_batch_reads_no_dependency.
 End DependencyReadBudget.
 
+Module InspectSelectedDescriptor.
+Import BindFrozenAssignment.
+Record descriptor := Descriptor {
+  enclosing : slot;
+  dependencies : list dependency;
+  workspace : range
+}.
+
+(* The decoder supplies only the record authenticated by the selected
+   composition. The observers take their inputs from that record. *)
+Definition inspect closed (selected : selected_root) decoded verify_dependencies verify_workspace :=
+  match closed, decoded with
+  | true, Some d =>
+      match bind (enclosing d) selected true with
+      | Some _ =>
+          if verify_workspace (workspace d) && verify_dependencies (dependencies d)
+          then Some d else None
+      | None => None
+      end
+  | _, _ => None
+  end.
+
+Theorem inspection_uses_the_selected_list_and_range closed selected decoded deps space d :
+  inspect closed selected decoded deps space = Some d ->
+  closed = true /\ decoded = Some d /\ enclosing d = position selected /\
+  deps (dependencies d) = true /\ space (workspace d) = true.
+Proof.
+  destruct closed, decoded as [record|]; simpl; try discriminate.
+  destruct (bind (enclosing record) selected true) as [bound|] eqn:H; try discriminate.
+  destruct (space (workspace record) && deps (dependencies record)) eqn:Checked; try discriminate.
+  intros [= <-]. apply bind_checks_the_exact_enclosing_slot in H as [_ [_ Slot]].
+  apply andb_true_iff in Checked. tauto.
+Qed.
+
+Print Assumptions inspection_uses_the_selected_list_and_range.
+End InspectSelectedDescriptor.
+
 Inductive startup := Unfunded | Funded (remaining : nat).
 Inductive startup_work := PoolDeletion | VolumeReclaim | NewWriter.
 
