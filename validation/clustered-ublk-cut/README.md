@@ -946,6 +946,29 @@ frame connection. The older build and a fresh candidate run recovered on
 the same descriptor and completed writer handoff. The intermittent warm
 refusal remains open; it did not reach the source witness lookup.
 
+### Interrupt the first warm block witness after quorum recovery
+
+Pass `--rxe-root RXE_TREE --minority-read --warm-witness-route-cut
+--blocks 2 --member-mib 192 --switch-trace NEW_FILE` to the full-restart
+runner. After the same live Linux descriptor refuses reads with one voter,
+the runner restores both peers and waits for voter 2 to confirm a majority.
+It then withholds only the first reader block-witness TLS stream to voter 2.
+Raft, other TLS streams, and RXE remain connected.
+
+On Linux `7.0.0-44-generic` the diagnostic baseline returned `EIO` at
+sector 16392 after the cut. The installed fix got a fresh witness within
+the original deadline and returned the warm block and hole exactly on the
+first read, without a new peer frame or application retry. The next cold
+read used RXE, the reader and source returned their grants, and a distinct
+writer synced and read back its update. The focused `CanonicalBlockWitness`
+model checks that the second pass needs one exact authenticated reply and
+cannot follow a checked rejection.
+
+One run on each build failed separately during initial cache seeding, before
+minority or the witness cut, with a frame-source TLS EOF before SEND. This
+test does not explain that failure, the uncontrolled warm failure above, or
+qualify signed rejoin or physical RDMA.
+
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
 metadata on the voter, holder, and RDMA frame control ports. The trace lists
 host monotonic nanoseconds, source and destination slot and port, TCP sequence and

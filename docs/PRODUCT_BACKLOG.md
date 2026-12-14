@@ -6251,15 +6251,20 @@ the exact block witness to a surviving voter before any SEND. The first
 reader pass verified both blocks over RXE and both grants returned. This
 does not close the unexplained signed TLS EOF or source-Raft rejoin gate.
 
-**Taken — session nine, first warm read after minority recovery.** In a separate
+**Fixed — interrupted sink block witness after minority recovery.** On the
+[installed warm-witness stream cut](../validation/clustered-ublk-cut/README.md#interrupt-the-first-warm-block-witness-after-quorum-recovery),
+the old reader returned `EIO` and the new reader recovered the exact warm
+block and hole on the original descriptor without new peer payload. A
+complete transport-only miss can start one fresh witness pass under the
+original deadline. No witness is accepted without fresh quorum authority.
+
+**Open — unexplained first warm read after minority recovery.** In a separate
 `--minority-read` control on the same candidate, the first warmed block
 returned `EIO` after voters reported a fresh majority. The switch saw no
-new frame-source connection. One older-build control and a fresh candidate
-run both passed. Diagnose the sink's per-block witness and voter read
-authority on the original Linux descriptor. Require exact warm bytes and
-the hole on the first read after quorum returns, no new peer payload, and
-explicit refusal with one voter. This excludes source Raft rejoin, source
-transport selection, and range-witness experiments.
+new frame-source connection. Three traced controls passed and did not
+identify the cause of the original failure. The injected stream cut does
+not account for this failure or for the separate source TLS closure while
+seeding the warm guard, before minority or any injected witness cut.
 
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the
