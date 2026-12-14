@@ -6255,9 +6255,11 @@ left the victim absent and reported that destruction had committed. Both
 failures released the import claim, left the labels active, and preserved
 the sibling's exact root and bytes. This does not verify physical reuse.
 
-**Taken — snajpagent ba0690, preserve offline filesystem destroy receipts when stdout fails.**
-After clean export, identify the deleted filesystem on stderr if its receipt
-cannot be delivered. Leave reclaim, live destroy and volume destroy unchanged.
+**Offline filesystem destroy preserves the outcome when stdout fails.**
+On Linux, undeliverable JSON and text receipts exited 1 and identified the
+logically deleted filesystem on stderr. The Pool reopened exported without
+a retained claim, and the sibling's root reference and bytes were unchanged.
+This changes reporting only, not reclaim, live destroy, or volume destroy.
 
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target

@@ -6438,6 +6438,58 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_filesystem_destroy_preserves_the_receipt_on_stdout_failure() {
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "fs-destroy-output");
+    let member = &pool.member;
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let target = |name| format!("{}/{name}", pool.name);
+    let create = |name| {
+        json(ctl().args(["filesystem", "create", &target(name), "--no-mount", "--devices"]).arg(member))
+    };
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let inspect = || PoolRuntime::open_block_devices_read_only(
+        &metadata, std::slice::from_ref(member), &pool.name,
+        PoolRedundancyPolicy::replicated(1), &StoreOptions::default(),
+    ).unwrap();
+    let sibling_id = create("sibling")["id"].as_str().unwrap().to_owned();
+    let sibling = |runtime: &PoolRuntime| {
+        let id = runtime.dataset_catalog().lookup("sibling").unwrap();
+        assert_eq!(id.to_string(), sibling_id);
+        let root = *runtime.dataset_root(id).unwrap();
+        (root, runtime.load_root_reference(root).unwrap())
+    };
+    let expected_sibling = sibling(&inspect());
+    for (name, machine) in [("json-victim", true), ("text-victim", false)] {
+        let created = create(name);
+        let id = created["id"].as_str().unwrap();
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args(["filesystem", "destroy", &target(name), "--devices"])
+            .arg(member).args(machine.then_some("--json"))
+            .stdout(Stdio::from(full)).output().unwrap();
+        assert!(!claim.exists(), "{}", claim.display());
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(member));
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        let runtime = inspect();
+        assert!(!runtime.dataset_catalog().contains(name));
+        assert_eq!(sibling(&runtime), expected_sibling);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&target(name)) && stderr.contains(id), "{stderr}");
+        assert!(stderr.contains("logically destroyed") && stderr.contains("Pool exported"), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+#[test]
 fn offline_filesystem_destroy_preserves_an_unreadable_reclaim_index() {
     check_offline_filesystem_destroy_preserves_an_unreadable_reclaim_object(false);
 }
