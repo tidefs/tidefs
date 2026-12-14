@@ -15021,6 +15021,69 @@ fn live_filesystem_rollback_refreshes_open_file_and_cached_names() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_filesystem_rollback_refuses_sync_of_a_discarded_file() {
+    use std::os::unix::fs::FileExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-rollback-stale-sync");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let open = |name| {
+        File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(pool.mount.join(name))
+            .unwrap()
+    };
+    let survivor = open("survivor");
+    survivor.write_all_at(b"snapshot bytes", 0).unwrap();
+    survivor.sync_all().unwrap();
+    let target = format!("{}@before", pool.name);
+    success(
+        ctl()
+            .args(["snapshot", "create", &target])
+            .output()
+            .unwrap(),
+    );
+
+    let discarded = open("discarded");
+    discarded.write_all_at(b"later bytes", 0).unwrap();
+    discarded.sync_all().unwrap();
+    fs::remove_file(pool.mount.join("discarded")).unwrap();
+    // POSIX unlink has removed the name but not this open inode.
+    discarded.write_all_at(b"still open", 0).unwrap();
+    discarded.sync_data().unwrap();
+    discarded.sync_all().unwrap();
+    success(
+        ctl()
+            .args(["snapshot", "rollback", &target])
+            .output()
+            .unwrap(),
+    );
+    assert!(!pool.mount.join("discarded").exists());
+
+    for (operation, result) in [
+        ("fsync", discarded.sync_all()),
+        ("fdatasync", discarded.sync_data()),
+    ] {
+        assert!(
+            matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::NotFound),
+            "{operation} on discarded inode: {result:?}"
+        );
+    }
+    survivor.sync_all().unwrap();
+    survivor.sync_data().unwrap();
+    let mut bytes = [0; 14];
+    survivor.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(&bytes, b"snapshot bytes");
+    drop(discarded);
+    drop(survivor);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
     use std::io::Read;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
