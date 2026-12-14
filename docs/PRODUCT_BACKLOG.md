@@ -3548,6 +3548,10 @@ Check the captured mount before dispatching live device removal, replacement,
 or repair through a direct local mount. Verify refusal under an ancestor
 cover without changing rebuild-only or managed-root admission.
 
+**Taken — snajpagent deeb, require an exact live Pool destroy refusal.**
+Refuse success-shaped live replies and check structured refusal identity and
+request flags before reporting teardown guidance. Offline destroy is unchanged.
+
 **Linux Pool destroy refusals distinguish headless and mounted imports.**
 A live Pool still refuses destruction. Its JSON and text now distinguish
 an import with no filesystem mounted from one with only a child mounted.
