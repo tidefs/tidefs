@@ -4,6 +4,7 @@
 use super::{bad, export, import, inspect_seed, SeedReport};
 use crate::{commands::authz::require_local_only, parser::DatasetTarget};
 use std::{io, path::PathBuf};
+use tidefs_pool_import::seed_copy::{copy_seed, SeedInstallMode};
 
 #[derive(clap::Args, Debug)]
 pub struct InstallArgs {
@@ -16,18 +17,26 @@ pub struct InstallArgs {
     /// Trusted JSON report obtained from cluster volume-seed
     #[arg(long)]
     seed_report: PathBuf,
-    /// Entirely blank whole Linux block device of the same size (no symlink)
+    /// Dedicated whole Linux block device of the same size (no symlink)
     #[arg(long)]
     target_device: PathBuf,
+    /// Publish labels on an interrupted target only if its labels are blank and its payload already matches
+    #[arg(long)]
+    resume: bool,
 }
 
 pub(in crate::commands) fn install(args: InstallArgs) -> io::Result<()> {
     let guard = require_local_only("cluster volume-install-seed");
     let expected = SeedReport::read(&args.seed_report)?;
-    tidefs_pool_import::seed_copy::copy_seed(
+    copy_seed(
         &guard,
         &args.source,
         &args.target_device,
+        if args.resume {
+            SeedInstallMode::Resume
+        } else {
+            SeedInstallMode::Blank
+        },
         |path| {
             let devices = [path.to_path_buf()];
             let owner = import(&devices, true)?;

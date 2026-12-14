@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Offline copying of one exported canonical Pool member onto blank media.
+//! Offline installation of one exported canonical Pool member.
 
 use super::{committed_root::COMMIT_RECORD_REGION_OFFSET, DeviceHandle};
 use rustix::fs::{flock, ioctl_blksszget, open, FlockOperation, Mode, OFlags};
@@ -103,13 +103,20 @@ fn stamp(md: Metadata) -> (u64, i64, i64, i64, i64) {
     )
 }
 
+pub enum SeedInstallMode {
+    /// Copy onto an entirely blank disk.
+    Blank,
+    /// Publish only the labels after an interrupted copy of the exact payload.
+    Resume,
+}
+
 /// Verify the source through a path pinned to the retained open descriptor.
 /// Keep the verifier's owner through transfer and release it even on error.
-/// An interrupted install is never resumed here.
 pub fn copy_seed<T>(
     _guard: &LocalOnlyGuard,
     source: &Path,
     target: &Path,
+    mode: SeedInstallMode,
     verify: impl FnOnce(&Path) -> io::Result<T>,
     release: impl FnOnce(T) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -176,6 +183,7 @@ pub fn copy_seed<T>(
             &leading[..PREFIX],
             &trailing,
             unchanged,
+            mode,
         )
     });
     let released = release(owner);
@@ -195,21 +203,36 @@ fn transfer(
     leading: &[u8],
     trailing: &[u8],
     unchanged: impl Fn() -> io::Result<()>,
+    mode: SeedInstallMode,
 ) -> io::Result<()> {
     let mut bytes = vec![0; CHUNK];
     let mut seen = vec![0; CHUNK];
-    for (offset, len) in extents(0, backup + POOL_LABEL_SIZE as u64) {
-        target.read_exact_at(&mut seen[..len], offset)?;
-        if seen[..len].iter().any(|&byte| byte != 0) {
-            return Err(bad("target is not entirely blank; no write performed"));
-        }
-    }
-    target.sync_all()?;
     let payload = || extents(PREFIX as u64, backup);
-    for (offset, len) in payload() {
-        source.read_exact_at(&mut bytes[..len], offset)?;
-        if bytes[..len].iter().any(|&byte| byte != 0) {
-            target.write_all_at(&bytes[..len], offset)?;
+    match mode {
+        SeedInstallMode::Blank => {
+            for (offset, len) in extents(0, backup + POOL_LABEL_SIZE as u64) {
+                target.read_exact_at(&mut seen[..len], offset)?;
+                if seen[..len].iter().any(|&byte| byte != 0) {
+                    return Err(bad("target is not entirely blank; no write performed"));
+                }
+            }
+            target.sync_all()?;
+            for (offset, len) in payload() {
+                source.read_exact_at(&mut bytes[..len], offset)?;
+                if bytes[..len].iter().any(|&byte| byte != 0) {
+                    target.write_all_at(&bytes[..len], offset)?;
+                }
+            }
+        }
+        SeedInstallMode::Resume => {
+            for (offset, len) in [(0, leading.len()), (backup, trailing.len())] {
+                target.read_exact_at(&mut seen[..len], offset)?;
+                if seen[..len].iter().any(|&byte| byte != 0) {
+                    return Err(bad(
+                        "target label regions are not blank; no write performed",
+                    ));
+                }
+            }
         }
     }
     target.sync_all()?;
@@ -217,9 +240,14 @@ fn transfer(
         source.read_exact_at(&mut bytes[..len], offset)?;
         target.read_exact_at(&mut seen[..len], offset)?;
         if bytes[..len] != seen[..len] {
-            return Err(io::Error::other(
-                "seed payload readback differs; do not enroll this target",
-            ));
+            return Err(io::Error::other(match mode {
+                SeedInstallMode::Blank => {
+                    "seed payload readback differs; do not enroll this target"
+                }
+                SeedInstallMode::Resume => {
+                    "target payload does not match the verified seed; no write performed"
+                }
+            }));
         }
     }
     unchanged()?;

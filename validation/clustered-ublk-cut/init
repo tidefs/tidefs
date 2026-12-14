@@ -248,12 +248,16 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
-    if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
+    if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = seed-resume ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
-        install_seed() { tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
-            --seed-report "$1" --target-device /dev/vdb; }
+        install_seed() {
+            report=$1
+            shift
+            tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
+                --seed-report "$report" --target-device /dev/vdb "$@"
+        }
         if [ "$mode" = seed-interrupt ]; then
             # The first fsync makes the zero labels stable; the second
             # follows the payload writes. Kill before they are published.
@@ -275,6 +279,47 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
                 fail 'installer reused a partial seed'
             fi
             echo 'CUT-SEED-INTERRUPTED'
+            poweroff -f
+        fi
+        if [ "$mode" = seed-resume ]; then
+            if tidefsctl cluster volume-seed tidecutseed/test --devices /dev/vdb >/refusal 2>&1; then
+                fail 'interrupted seed became discoverable on reboot'
+            fi
+            check_resume_refusal() {
+                busybox sha256sum /dev/vdb > /before || fail 'hash before seed refusal'
+                if install_seed "$1" --resume >/refusal 2>&1 || ! grep -Fq "$2" /refusal; then
+                    cat /refusal
+                    fail 'resume did not refuse as expected'
+                fi
+                busybox sha256sum /dev/vdb > /after || fail 'hash after seed refusal'
+                busybox cmp /before /after || fail 'refused resume changed disk'
+            }
+            busybox sed 's/67108864/67112960/' /seed-report.json > /wrong-seed.json || fail wrong-report
+            check_resume_refusal /wrong-seed.json 'source does not exactly match the trusted seed report'
+            # The payload starts with Pool commit records at byte 8192.
+            busybox dd if=/dev/vdb of=/saved bs=4096 skip=2 count=1 2>/dev/null || fail 'save payload sector'
+            busybox dd if=/dev/zero of=/different bs=4096 count=1 2>/dev/null || fail 'make payload mutation'
+            if busybox cmp -s /saved /different; then
+                printf x | busybox dd of=/different conv=notrunc 2>/dev/null || fail 'make nonzero mutation'
+            fi
+            busybox dd if=/different of=/dev/vdb bs=4096 seek=2 count=1 conv=notrunc 2>/dev/null || fail 'mutate payload'
+            check_resume_refusal /seed-report.json 'target payload does not match the verified seed'
+            busybox dd if=/saved of=/dev/vdb bs=4096 seek=2 count=1 conv=notrunc 2>/dev/null || fail 'restore payload'
+
+            strace -s 0 -o /seed-resume.trace -e trace=pwrite64,fsync,fdatasync \
+                tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
+                --seed-report /seed-report.json --target-device /dev/vdb --resume >/installed-seed.json || fail seed-resume
+            cat /seed-resume.trace
+            [ "$(grep -c '^pwrite64(' /seed-resume.trace)" = 2 ] || fail 'resume wrote more than two labels'
+            sectors=$(cat /sys/block/vdb/size) || fail 'read seed member capacity'
+            grep -q "^pwrite64(.*, 262144, $((sectors * 512 - 262144))) *= 262144$" /seed-resume.trace || fail 'resume missed backup label'
+            grep -q '^pwrite64(.*, 8192, 0) *= 8192$' /seed-resume.trace || fail 'resume missed primary label'
+            busybox cmp /dev/vdc /dev/vdb || fail 'resumed member differs from the original seed'
+            check_resume_refusal /seed-report.json 'target label regions are not blank'
+            tidefsctl cluster volume-seed tidecutseed/test --devices /dev/vdb >/installed-report.json || fail 'reopen resumed seed'
+            busybox cmp /installed-report.json /installed-seed.json || fail 'resumed seed report differs'
+            [ ! -e /state/private/voter ] || fail 'resume created a voter journal'
+            echo 'CUT-SEED-RESUMED'
             poweroff -f
         fi
         if [ "$slot" = 1 ]; then

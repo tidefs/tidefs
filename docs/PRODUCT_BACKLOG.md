@@ -49918,15 +49918,25 @@ kernel read back eight exact blocks over software RXE. Direct I/O in a
 minority refused, and the recovered majority retained the original grant.
 Physical media and RDMA were not qualified.
 
-**Taken — session nine, verified resume of an interrupted block seed install.**
-After the installed process cut at payload sync, the existing blank-only
-command refuses a retry even if all payload bytes survived. Add explicit
-resume to `cluster volume-install-seed`: under the existing exclusive
-claims and trusted report, require two zero label regions, sync and check
-the entire target payload against the held source, then publish only
-the labels. No writes on a mismatched payload, no seed overwrite, no
-recovery of torn labels or partial payload, and no filesystem seed change.
-Check the actual Linux block target at the existing process cut.
+**Fixed — resume a block seed after the payload survived but neither label was written.**
+`cluster volume-install-seed --resume` holds the same exclusive claims and
+checks the trusted report. It requires both target label regions to be zero
+and compares the entire synced payload to the held source before writing
+only the two labels. It does not repair missing payload or torn labels,
+change filesystem seed installation, or enroll a voter.
+
+The [installed Linux check](../validation/clustered-ublk-cut/README.md#clustered-ublk-all-voter-machine-cut)
+rebooted the same disk after a process cut at payload sync. The normal
+retry, wrong report, changed payload, and a second resume on the completed
+disk refused. The successful resume wrote exactly two labels and reopened
+an exact copy. The same package passed blank installation on three voters
+and exact ublk/RXE recovery after all three restarted. This is not a
+physical power-cut result.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `443f5fa2fb4b6e58f3bba45f45893d611b99b81e32cf02c3ab8e59a7f3fc0724` |
+| Process cut and fresh provisioning consoles | `f5ae3386abc805872657e83cd734054fc021a5af8794a6f2572cd24ee0759932` |
 
 `11a860247` adds `cluster volume-create-deployment`: publish the checked
 public bundle without reading private keys or replacing an existing name.

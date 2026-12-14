@@ -83,7 +83,12 @@ coordinated quorum restore.
 Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
 192` to check interrupted provisioning on one disposable Linux voter. The
 runner kills the installed installer at the payload sync, then checks that
-seed discovery and a retry on the nonblank disk fail.
+seed discovery and a normal retry on the nonblank disk fail. It reboots
+with the same disk, checks that the wrong report and a modified payload
+are refused without changing the target, restores the exact bytes, and
+resumes. The test checks the two label writes, compares the full member
+with the original seed, then reopens it through the CLI. This is a
+process cut followed by a reboot, not a physical power cut.
 
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
@@ -308,14 +313,21 @@ tidefsctl cluster volume-install-seed tank/test --source /dev/SEED \
   --seed-report seed-report.json --target-device /dev/VOTER_DISK
 ```
 
-Use the actual device nodes, not symlinks. The installer only writes an
-entirely zero, dedicated whole disk of the same size, under an exclusive
-kernel claim. Keep the source offline and under your custody; you can also
-supply an operator-owned offline regular image. The installer copies and
-verifies the payload before writing either Pool label; it does not enroll
-the voter. If it is interrupted, do not enroll the destination. Verify the
-original seed and start again with blank media. The command never clears or
-overwrites a partial copy.
+Use the actual device nodes, not symlinks. For a new install, use an
+entirely zero, dedicated whole disk of the same size. Keep the source
+offline and under your custody. You can also supply an operator-owned
+offline regular image. The installer holds an exclusive kernel claim and
+verifies the payload before writing either Pool label. It does not enroll
+the voter.
+
+If installation stops before writing either Pool label, rerun the same
+command with `--resume`. This mode checks that both label regions are zero
+and that the entire synced payload matches the verified source before
+writing the labels. It does not write payload bytes. If it refuses,
+do not clear the disk or enroll it. Seed discovery alone does not establish
+that both labels were written. If you cannot confirm that the original
+install completed, use a blank target. Resume does not repair missing
+payload or incomplete labels.
 
 Generate one public deployment bundle from the trusted report and issued
 certificates. Use the actual addresses and exact certificate SANs of your

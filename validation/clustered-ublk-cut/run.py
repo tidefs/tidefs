@@ -636,7 +636,7 @@ class Lab:
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
                          '-device', f'virtio-blk-pci,drive=d{i},serial=cut-{i}']
-            if mode in ('create', 'seed-interrupt', 'rebuild-cut', 'learner-wrong', 'learner-create'):
+            if mode in ('create', 'seed-interrupt', 'seed-resume', 'rebuild-cut', 'learner-wrong', 'learner-create'):
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
@@ -2801,7 +2801,11 @@ def run(opts, tmp, expiry_window):
             lab.wait('interrupted seed and refusal to reuse it', lambda: 1 not in lab.vm, 90, holders=(1,))
             require(lab.has(1, 'CUT-SEED-INTERRUPTED') and len(lab.boot_ids) == 1,
                     'no verified interruption and refusal through the installed CLI')
-            print('PASS: killed seed installer before payload sync; no discoverable Pool and retry refused', flush=True)
+            lab.spawn(1, 'seed-resume')
+            lab.wait('verified resume of the same block member', lambda: 1 not in lab.vm, 90, holders=(1,))
+            require(lab.has(1, 'CUT-SEED-RESUMED') and len(lab.boot_ids) == 2,
+                    'did not resume and reopen the same seed member after reboot')
+            print('PASS: no Pool before resume; only matching payload received labels and reopened exactly', flush=True)
             return
         votes = (1, 2, 3)
         leader = lambda: next((s for s in votes if s in lab.vm and lab.has(s, 'confirmed a fresh majority')), None)
@@ -3839,7 +3843,7 @@ def main():
     parser.add_argument('--linux-zeroout', action='store_true',
                         help='check Linux discard refusal and zeroout across a cold voter restart')
     parser.add_argument('--seed-install-interrupt', action='store_true',
-                        help='kill the installed seed CLI before its payload sync on a disposable disk')
+                        help='cut the installed seed CLI at payload sync and verify resume after reboot')
     parser.add_argument('--rxe-root', type=Path, help='guest tree with RXE provider, userspace tools and any required modules')
     parser.add_argument('--rxe-driver', choices=['module', 'builtin'], default='module',
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')
