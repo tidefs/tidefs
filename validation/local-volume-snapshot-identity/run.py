@@ -11,7 +11,9 @@ import mmap
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess as sp
+import sys
 import tempfile
 from threading import Event
 import time
@@ -25,7 +27,7 @@ case.add_argument('--promote-mirror', action='store_true',
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
 case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide', 'mirror-large',
-                                       'mirror-stream', 'mirror-late', 'mirror-busy'),
+                                       'mirror-stream', 'mirror-late', 'mirror-loss', 'mirror-busy'),
                   help='spend a file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
@@ -38,8 +40,9 @@ cli = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 original = b'S' * 4096
 modified = b'W' * 4096
-stream = args.file_grant in ('mirror-stream', 'mirror-late')
-late_grant = args.file_grant == 'mirror-late'
+owner_loss = args.file_grant == 'mirror-loss'
+late_grant = owner_loss or args.file_grant == 'mirror-late'
+stream = late_grant or args.file_grant == 'mirror-stream'
 if stream or args.file_grant in ('mirror-wide', 'mirror-large'):
     size = 1280 if stream else {'mirror-wide': 128, 'mirror-large': 256}[args.file_grant]
     original = hashlib.shake_256(b'saved volume').digest(size << 10)
@@ -100,23 +103,27 @@ def history(root):
     source_id = json.loads(ctl('volume', 'create', source, '--size', '8M', '--json', *members).stdout)['id']
 
     @contextmanager
-    def imported(phase):
+    def imported(phase, *, lose_owner=False):
         log = root / (phase + '.owner.log')
         with log.open('wb') as out:
             proc = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mnt,
                              *members], env=env, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
         try:
             wait_until(lambda: os.path.ismount(mnt), proc, log)
-            yield
+            yield proc
+            if lose_owner:
+                assert proc.returncode == -signal.SIGKILL, log.read_text()
+                return
             ctl('pool', 'export', pool)
             assert proc.wait(timeout=20) == 0 and not os.path.ismount(mnt), log.read_text()
         finally:
             stop(proc)
-            if os.path.ismount(mnt):
+            # stat can fail on a disconnected FUSE mount.
+            if (lose_owner and proc.returncode == -signal.SIGKILL) or os.path.ismount(mnt):
                 sp.run(['umount', mnt], check=True, timeout=10)
 
     @contextmanager
-    def attach(target, standalone=False):
+    def attach(target, standalone=False, *, lose_owner=False):
         log = root / 'attach.log'
         cmd = ('block', 'attach', target, *members) if standalone else ('volume', 'attach', target)
         with log.open('wb') as out:
@@ -138,6 +145,9 @@ def history(root):
         try:
             disk = wait_until(find_disk, proc, log)
             yield disk
+            if lose_owner:
+                assert proc.wait(timeout=20) > 0, log.read_text()
+                return
             if standalone:
                 ctl('pool', 'export', pool)
             else:
@@ -236,13 +246,14 @@ def history(root):
             st = path.stat()
             assert st.st_size == length and (length or st.st_blocks == 0), st
 
-        def convert():
+        def convert(start=0, limit=None):
+            assert start % step == 0 and (limit is None or limit % step == 0)
             # Keep short returns separate from synced bytes. Report errors
             # after checking both carriers on the next import.
-            returned = synced = 0
+            returned = synced = start
             try:
                 with path.open('r+b', buffering=0) as f:
-                    for off in range(0, length, step):
+                    for off in range(start, length if limit is None else limit, step):
                         block = chunk(off)
                         for end in range(off + grain, off + step + 1, grain):
                             while returned < end:
@@ -319,7 +330,27 @@ def history(root):
                 assert reserved() == length
             print('FILE-GRANT', args.file_grant, length, flush=True)
 
-        def spend(disk):
+        def lose_mounted_owner(owner, fd):
+            # Keep the original direct descriptor open. Bound the stale read
+            # in a child, as in validation/power-cut's mixed-loss check.
+            owner.kill()
+            assert owner.wait(timeout=10) == -signal.SIGKILL
+            sp.run([sys.executable, '-I', '-c', """
+import errno, mmap, os, sys
+fd = int(sys.argv[1])
+with mmap.mmap(-1, 4096) as page:
+    try:
+        count = os.preadv(fd, [page], 0)
+    except OSError as e:
+        if e.errno != errno.EIO:
+            raise
+        print('RETIRED-DISK EIO')
+    else:
+        assert count == 0 and os.lseek(fd, 0, os.SEEK_END) == 0, count
+        print('RETIRED-DISK ZERO-CAPACITY')
+""", str(fd)], check=True, timeout=3, pass_fds=(fd,))
+
+        def spend(disk, owner):
             if not mirror_grant:
                 check(original, disk)
                 write(disk, modified)
@@ -343,6 +374,14 @@ def history(root):
                 if late_grant:
                     reserve_file()
                     verify_file(0, 0)
+                if owner_loss:
+                    # Sync one file write past the old ENOSPC boundary.
+                    result = convert(limit=19 * step)
+                    assert result == (19 * step, 19 * step, None), result
+                    os.fsync(fd)
+                    assert reserved() == step
+                    lose_mounted_owner(owner, fd)
+                    return result, None
                 if args.file_grant == 'mirror-first':
                     os.fsync(fd)
                 result = convert_with_reads(fd) if args.file_grant == 'mirror-busy' else convert()
@@ -367,7 +406,7 @@ def history(root):
 
         block_error = shutdown_error = None
         try:
-            with imported('convert'):
+            with imported('convert', lose_owner=owner_loss) as owner:
                 if mirror_grant:
                     assert catalog() == rows and describe(snapshot) == captured
                     if late_grant:
@@ -377,12 +416,14 @@ def history(root):
                         verify_file(0, 0)
                 else:
                     check_size()
-                with attach(source) as disk:
-                    (returned, synced, failure), block_error = spend(disk)
+                with attach(source, lose_owner=owner_loss) as disk:
+                    if owner_loss:
+                        old_sequence = (Path('/sys/class/block') / disk.name / 'diskseq').read_text()
+                    (returned, synced, failure), block_error = spend(disk, owner)
                     print('FILE-CONVERSION', returned, synced, failure, flush=True)
                     if mirror_grant:
                         print('BLOCK-SYNC', args.file_grant, block_error or 'OK', flush=True)
-                    if block_error is None:
+                    if not owner_loss and block_error is None:
                         check(modified, disk)
         except AssertionError as e:
             if block_error is None:
@@ -393,17 +434,18 @@ def history(root):
             print('SHUTDOWN-ERROR', str(e), flush=True)
             assert not os.path.ismount(mnt) and not disk.exists()
 
-        with imported('verify'):
+        def verify_import(phase, expected_label):
             assert catalog() == rows and describe(snapshot) == captured
             if mirror_grant:
-                labels = [line.split(': ', 1)[1] for line in (root / 'verify.owner.log').read_text().splitlines()
+                log = root / (phase + '.owner.log')
+                labels = [line.split(': ', 1)[1] for line in log.read_text().splitlines()
                           if line.strip().startswith('admitted label state: ')]
                 print('MIRROR-IMPORT', labels, flush=True)
-                if shutdown_error is None:
-                    assert labels == ['EXPORTED'], labels
-                elif 'label export withheld' in (root / 'convert.owner.log').read_text():
-                    assert labels == ['ACTIVE'], labels
+                if expected_label:
+                    assert labels == [expected_label], labels
             with attach(source) as disk:
+                if owner_loss:
+                    assert (Path('/sys/class/block') / disk.name / 'diskseq').read_text() != old_sequence
                 # Failed sync gives no guarantee which complete image survived.
                 allowed = (modified, original) if block_error else (modified,)
                 live = verify_volume(disk, *allowed)
@@ -416,6 +458,20 @@ def history(root):
                       'reserved', remaining, flush=True)
                 if returned == synced:
                     assert remaining == length - synced
+
+        if owner_loss:
+            with imported('recover'):
+                verify_import('recover', 'ACTIVE')
+                print('FILE-RESUME', synced, length - synced, flush=True)
+                returned, synced, failure = convert(start=synced)
+                print('FILE-CONVERSION', returned, synced, failure, flush=True)
+
+        with imported('verify'):
+            expected_label = 'EXPORTED'
+            if shutdown_error is not None:
+                withheld = 'label export withheld' in (root / 'convert.owner.log').read_text()
+                expected_label = 'ACTIVE' if withheld else None
+            verify_import('verify', expected_label)
         print('FILE-RECOVERED', synced, 'ZERO-TAIL', length - returned, flush=True)
         if block_error is not None:
             raise block_error from shutdown_error

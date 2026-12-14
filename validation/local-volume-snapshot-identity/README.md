@@ -597,6 +597,35 @@ catalog, snapshot, source and unchanged clone and exported cleanly. The
 test still exited nonzero in both cases. These are separate fresh Pools,
 so the one-chunk difference cannot be attributed to sync order alone.
 
+#### Recover a partially spent reservation after owner loss
+
+```sh
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-loss
+```
+
+Start as in `mirror-late`. Sync 19 MiB of the file in 16 KiB steps,
+one step past the previous `ENOSPC`. Sync the block descriptor, confirm
+that 1 MiB is still reserved and kill the foreground Pool owner without
+closing the descriptor. The attach command must fail. A direct read on
+the old descriptor has three seconds to return `EIO` or EOF with zero
+capacity. Do not remove the disk manually. Unmount the disconnected
+FUSE mount and import the same members in the same boot.
+
+Require `ACTIVE`, a new disk sequence number, exact source and clone
+bytes, unchanged snapshot properties and dataset IDs, the synced file
+prefix, a zero tail and exactly 1 MiB reserved. Spend that last MiB
+without rewriting the prefix. Export and import again. Require `EXPORTED`,
+all 20 MiB, zero reservation and the same volume and snapshot checks.
+Require exit zero and `FILE-GRANT-PASS`.
+
+On Linux `7.0.0-44-generic`, `2c68b0a97` passed in 404 s. The old
+descriptor returned EOF at zero capacity. The next owner recovered
+19,922,944 file bytes and a 1,048,576-byte reservation. All 64 remaining
+file syncs succeeded. Both members selected a 231,503-byte inventory
+after the final export. This tests process loss after acknowledged syncs,
+not power loss during a write. Optimized Linux CLI SHA-256:
+`933ddcae76fc349f09f53f9f77f8346bc540c9a9f8e43ab68fb3712e47c45c4a`.
+
 ### Where the busy reader waits
 
 `mirror-busy` passed on `bb34de897`, but the reader stalled once the

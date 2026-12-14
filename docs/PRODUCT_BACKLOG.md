@@ -1629,12 +1629,15 @@ evidence that it used combined file preparation.
      median time through sync for 24 writes fell from 819.67 to 205.07 ms,
      but the median slowest write rose from 1.12 to 40.98 ms. Reduce that
      wait without losing the bounded drain. Mixed-load parity remains open.
-     **Taken — session six, mounted mirror recovery after a crossing write:**
-     check a sudden owner loss with a live block descriptor, a synced file
-     prefix and an unspent grant. Recover the acknowledged file and block
-     bytes, snapshot and clone, then finish the reservation and export.
-     Cover mounted FUSE and ublk recovery, not standalone queue teardown,
-     physical power loss or the small equal-member pressure case.
+     **Owner loss after the burst:** `2c68b0a97` [recovered both carriers](../validation/local-volume-snapshot-identity/README.md#recover-a-partially-spent-reservation-after-owner-loss)
+     with 19 MiB synced and 1 MiB reserved. The old disk retired, the new
+     owner spent the balance, and clean export and reopen passed. This
+     covers owner loss after FLUSH, not a cut during member selection.
+     **Taken — session six, crossing-write latency on mounted mirrors:**
+     reduce the wait to drain earlier direct writes without weakening the
+     grant in either order. Cover the mounted write path, block FLUSH,
+     synced file and owner-loss recovery. Exclude checkpoint preparation,
+     the Runtime grant ledger and standalone or clustered publication.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
