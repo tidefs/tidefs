@@ -1424,10 +1424,15 @@ evidence that it used combined file preparation.
      **One busy export:** `--file-grant mirror-busy` spent the grant
      with direct reads between the overwrite and delayed FLUSH. A blocked
      file checkpoint now signals the dirty export. The next batch can
-     service writeback without an empty poll. Check read latency across
-     publication: the passing run completed fewer reads than the failed
-     control. Larger claims, continuous writes and multiple dirty exports
-     still need a funded route.
+     service writeback without an empty poll. Larger claims, continuous
+     writes and multiple dirty exports still need a funded route.
+     **Taken — session six, mounted volume read stalls:** on `bb34de897`,
+     `mirror-busy` passed with 11,475 direct reads. Timing `preadv` around
+     each 4 KiB read showed a median of 197 µs in the first minute and
+     558 ms in the seventh. Separate owner wait from committed data reads
+     on this path and cut the delay without blocking the inventory, losing
+     the synced file or serving stale volume bytes. This excludes checkpoint
+     preparation, corrupt-read teardown and detached placement work.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
