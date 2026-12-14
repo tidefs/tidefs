@@ -27762,6 +27762,10 @@ resources for the exact loss history and includes serial phases and elapsed
 time. Work can fit every resource budget and still miss its deadline. No
 runtime change or timed restoration qualification.
 
+**Taken — snajpagent: fund EC repair source changes without losing in-flight charges.**
+Specify source reselection under the existing repair service and receipt
+authority. Design and model only; no repair caller or destination changes.
+
 The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
 adds all repair charges in one loss history, including unsettled work.
 Only mutually exclusive histories may share reserve by taking their maximum.
