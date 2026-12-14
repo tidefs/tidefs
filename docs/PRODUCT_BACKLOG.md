@@ -4764,6 +4764,11 @@ Both now identify the Pool, report the verified `Exported` labels and the
 failed release, and still exit nonzero without a clean-export receipt.
 Live export and label rollback are unchanged.
 
+**Taken — snajpagent ba0690, preserve offline Pool export and claim release failures.**
+When explicit offline `pool export` and release of its ordinary import claim
+both fail, report both failures. Preserve the existing structured rollback
+details and do not claim clean export. Live export and destroy are separate.
+
 **Explicit live Pool commands check the reopened member identity.**
 On Linux, replacing a discovered member with a same-size blank file used to
 return live status, change a Pool property, and shut down the owner through
