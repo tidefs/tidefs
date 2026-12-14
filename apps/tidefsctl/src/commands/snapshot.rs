@@ -2133,7 +2133,7 @@ fn handle_snapshot_destroy(target: NamedSnapshotTarget, devices: Option<&[PathBu
             }
         },
     ).unwrap_or_else(|error| volume_snapshot_exit("destroy", error, false));
-    println!("{response}");
+    print_exported_snapshot_confirmation("destroy", "deletion", &target.pool, &target.target, &response);
 }
 
 fn volume_snapshot_line(summary: &VolumeSnapshotSummary) -> String {
