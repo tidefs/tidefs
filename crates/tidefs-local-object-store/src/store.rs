@@ -13179,7 +13179,7 @@ impl LocalObjectStore {
         self.raw_span.is_some_and(|span| span.held_workspace().is_some())
     }
 
-    #[cfg(feature = "ingest-test-fixture")]
+    #[cfg(any(test, feature = "ingest-test-fixture"))]
     #[doc(hidden)]
     pub fn ingest_inventory_identity_for_test(&self) -> Result<[u8; 32]> {
         let invalid = || StoreError::InvalidOptions { reason: "fixture requires a raw checkpoint" };

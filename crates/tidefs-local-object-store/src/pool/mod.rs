@@ -23487,6 +23487,11 @@ mod tests {
             assert_eq!(pool.pending_deletion_for_subject(IoClass::Data, deleted), Some(pending.clone()));
             assert_eq!(pool.raw_primary_store().get(crate::pool_receipt_generation_high_water_key()).unwrap(), high_water);
         };
+        #[cfg(target_os = "linux")]
+        let assigned_inventory = {
+            write_spans(i0);
+            inspect().unwrap().raw_primary_store().ingest_inventory_identity_for_test().unwrap()
+        };
         for (slots, installed) in [(i0, false), ([i0[0], i1[1]], true), ([i1[0], i0[1]], true), (i1, true)] {
             write_spans(slots);
             let cold = inspect().unwrap();
@@ -23506,6 +23511,31 @@ mod tests {
                 let start = new_root.record_offset;
                 let outside = start..start + align;
                 let inside = hold.start - align..hold.start;
+                let landing = start..start + 2 * align;
+                if slots == i0 {
+                    closed.verify_ingest_startup_landing(assigned_inventory, hold.clone(), landing).unwrap();
+                } else if slots == i1 {
+                    assert_invalid_options_reason_contains(
+                        closed.verify_ingest_startup_landing(assigned_inventory, hold.clone(), landing.clone()),
+                        "successor links to the assigned inventory but is not verified",
+                    );
+                    let mut unrelated = assigned_inventory;
+                    unrelated[0] ^= 1;
+                    assert_invalid_options_reason_contains(
+                        closed.verify_ingest_startup_landing(unrelated, hold.clone(), landing.clone()),
+                        "requires the assigned predecessor inventory",
+                    );
+                    write_spans(i0);
+                    let reverted = image();
+                    assert_invalid_options_reason_contains(
+                        closed.verify_ingest_startup_landing(assigned_inventory, hold.clone(), landing),
+                        "raw checkpoint predecessor selection changed",
+                    );
+                    assert_eq!(image(), reverted);
+                    write_spans(i1);
+                } else {
+                    assert!(closed.verify_ingest_startup_landing(assigned_inventory, hold.clone(), landing).is_err());
+                }
                 if slots == i0 || slots == i1 {
                     closed.verify_ingest_startup_hold(hold.clone()).unwrap();
                     assert_eq!(closed.read_ingest_startup_root().unwrap().0, old.as_bytes());

@@ -363,7 +363,7 @@ mod tests {
         publish_with_assignment(&mut owner.pool, false, hold.clone(), landing.clone(), earlier_inventory, 24, bound_head);
         let before = image();
         let Err(error) = open_closed() else { panic!("accepted the former inventory identity"); };
-        assert!(error.to_string().contains("assigned predecessor inventory"), "{error}");
+        assert!(error.to_string().contains("successor links to the assigned inventory but is not verified"), "{error}");
         assert_eq!(image(), before);
         publish(&mut owner.pool, false, hold.clone(), 24, bound_head);
         let before = image();

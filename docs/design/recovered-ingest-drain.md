@@ -1119,6 +1119,13 @@ intended state. Check its assigned metadata address and append bounds,
 and the predecessor's recorded closure and charges, independently of
 the two frames. A correct pair in an unrelated inventory is a conflict.
 
+The closed reader now distinguishes a settled descriptor linked to the
+assigned inventory from an unrelated descriptor. It derives the parent
+identity from the already authenticated link and rechecks the selectors
+before reporting the distinction. Both cases still refuse. Recognizing
+the parent does not authenticate the assigned successor geometry or
+either prepared frame, and the reader does not follow the older pointer.
+
 | Landing under the selected predecessor | Recovery result |
 | --- | --- |
 | Neither slot intersects any retained frame | Unused in this inventory. Ignore the slot bytes, which may contain a torn retry. This is not permission to write. |

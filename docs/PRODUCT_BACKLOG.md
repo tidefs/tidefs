@@ -21946,10 +21946,11 @@ Linux file and loop tests refused a previously valid inventory identity
 with the current hold and landing geometry intact. The correct identity
 reopened without a write. Installed successor recovery remains unimplemented.
 
-**Taken — snajpagent: distinguish a linked checkpoint from an unrelated ingest inventory.**
-Retain the authenticated parent of a held checkpoint and test exact
-parent identity through the closed Pool reader. A matching link must
-still refuse recovery until the assigned geometry and frames are verified.
+**Closed ingest reports a linked but unverified successor inventory.**
+Linux file and loop tests distinguished an exact parent link from an
+unrelated inventory without changing the member. Linked, mixed and
+changed selections still refuse. The assigned successor geometry and
+prepared frames must be verified before recovery can proceed.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
