@@ -6480,6 +6480,10 @@ Each connected exchange has one deadline. Partial replies cannot extend it,
 and a timeout reports an error without status facts. Offline status and other
 direct operations are unchanged.
 
+**Taken — snajpagent deeb, report stdout failures on live property replies.**
+Check the JSON write and flush for live Pool, device, filesystem, volume,
+and snapshot get. Keep text, offline routes, and mutations unchanged.
+
 **Direct live Pool and device status JSON report stdout failures.**
 A successful report or refusal must finish writing and flushing its JSON.
 If stdout fails, the CLI exits 1 and reports the failure and any owner
