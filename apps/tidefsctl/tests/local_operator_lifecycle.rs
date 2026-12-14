@@ -1680,8 +1680,29 @@ fn live_import_refuses_a_reopened_member_marked_destroyed() {
 #[test]
 #[ignore = "requires Linux strace and writable TideFS runtime directories"]
 fn live_import_refuses_disagreeing_commit_groups_on_reopened_members() {
+    check_reopened_mirror_label_disagreement("commit-group", "stale committed root", |label| {
+        label.commit_group = label.commit_group.checked_add(1).unwrap();
+    });
+}
+
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn live_import_refuses_disagreeing_feature_flags_on_reopened_members() {
+    use tidefs_types_pool_label_core::features::SPARE_POLICY_SUPPORTED;
+
+    check_reopened_mirror_label_disagreement("feature-flags", "feature_flags", |label| {
+        assert_eq!(label.features_compat & SPARE_POLICY_SUPPORTED, 0);
+        label.features_compat |= SPARE_POLICY_SUPPORTED;
+    });
+}
+
+fn check_reopened_mirror_label_disagreement(
+    case: &str,
+    reason: &str,
+    edit: impl Fn(&mut tidefs_types_pool_label_core::PoolLabelV1),
+) {
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "live-member-commit-group");
+    let pool = Pool::new(work.path(), &format!("live-label-{case}"));
     let peer = work.path().join("mirror.img");
     File::create(&peer).unwrap().set_len(256 << 20).unwrap();
     let members = [pool.member.as_path(), peer.as_path()];
@@ -1700,10 +1721,8 @@ fn live_import_refuses_disagreeing_commit_groups_on_reopened_members() {
     let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
     let held = fs::read(&claim).unwrap();
     assert_eq!(json(&mut import(detached))["pid"], owner["pid"]);
-    let replacement = work.path().join("different-commit-group.img");
-    copy_member_with_label_edit(detached[0], &replacement, |label| {
-        label.commit_group = label.commit_group.checked_add(1).unwrap();
-    });
+    let replacement = work.path().join("different-label.img");
+    copy_member_with_label_edit(detached[0], &replacement, edit);
     let digest = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
     let expected = [digest(&replacement), digest(detached[1])];
     let originals = members.map(digest);
@@ -1722,7 +1741,7 @@ fn live_import_refuses_disagreeing_commit_groups_on_reopened_members() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["ok"], false, "{report}");
     assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
-    assert!(report["error"].as_str().unwrap().contains("stale committed root"), "{report}");
+    assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
 }
 
 fn replace_discovered_pool_member(
