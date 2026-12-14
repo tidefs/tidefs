@@ -49037,9 +49037,11 @@ CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
 cut and cold log archive SHA-256
 `d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
-**Taken — account for read-only canonical catalog images in host RAM.**
-Keep full fresh catalog authentication without keeping an image when the
-shared node policy refuses optional retention.
+**Verified experimentally — account for read-only canonical catalog images in host RAM.**
+The [Linux ublk comparison](../validation/pack-power/README.md#read-only-catalog-ram)
+confirmed dataset-cell lifetime and full fresh authentication with and
+without admission. Performance is unqualified; the runtime stays on
+`experiment/readonly-catalog-ram`.
 
 Read-only canonical ublk retains the catalog bytes from the verified
 selected root. On Linux `7.0.0-44-generic`, attach read the selected

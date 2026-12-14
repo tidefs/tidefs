@@ -1473,3 +1473,38 @@ device cannot fill, or change ordinary Pool members or the on-disk format.
 | Stock write console | `f7c9047f44bcdb74907cf762a25f6114d0171386fa9b324b3ab7e707db549257` |
 | Stock cold console | `deeed44c46a04819b760e7f92858170f2f25565c812c887c3009394e75e19c9d` |
 | Integrated CLI, `tidefs/tidefs@f16a8ac04` | `ede6797ca7e0b8f46603c6c275b085e576db2393dddb3e09468d9da9d7d75e20` |
+
+## Read-only catalog RAM
+
+Use `experiment/readonly-catalog-ram` at `tidefs/tidefs@bcaf367de` to
+build the `canonical_block` test and its CLI. Boot separate guests with the
+same kernel and fresh ext4 member and tier disks. Pass
+`point=readonly-catalog-ram` to the guest initramfs. For the control, use
+the CLI from `tidefs/tidefs@726403a00` at the absolute executable path
+recorded in the test. The mirror regression uses `point=readonly-mirror`.
+The test needs a fresh private `/run` because it initializes host policy.
+
+On Linux `7.0.0-44-generic`, the candidate took the exact dataset's
+shared node RAM cell when available and released it on detach. The
+control left that cell free while attached. When a whole-slot consumer
+held the only slot, the candidate attached without retaining the
+catalog image; policy updates worked after the consumer released its
+slot, even with the read-only export still attached.
+
+Both candidate arms read exact data and holes directly through ublk. A
+byte change in a sibling's catalog row made both reads fail with `EIO`.
+After restoration, the same device returned the original bytes and
+holes. The mirror regression also passed with an untrusted runtime
+anchor: one surviving root copy served reads without repair or takeover.
+The 38 focused Rust tests and two Rocq checks passed. This covers the
+optional catalog copy, not the decoded placement map, total process
+memory, or any clustered path. No performance claim is made.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `7dffa1d1794b1280f8f357c17c6ff832ede4f750ccef8fa98a2be3579bee199b` |
+| Candidate CLI | `5705196c841dc9476ff3da47352cd11c813f7981a88ad75b1e9d191d120147b8` |
+| `canonical_block` test | `19373a6634c418df032478549f0fb85047156061a322f02b986e778b07a96b86` |
+| Control console | `f3a0a160954e47c808c6030680d907d1a93c9d20c46375c5922bc68474ab1951` |
+| Candidate console | `f4f31760d0c39385eee0ed484e35c34bf6f9853d958cd448763910c4b1cc6eb5` |
+| Mirror regression console | `3c2fc1da5e141e6f642da3edff8a93968d43b26a41a1e22c034aff82bb818af7` |
