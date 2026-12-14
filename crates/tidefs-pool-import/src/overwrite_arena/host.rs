@@ -240,12 +240,21 @@ fn send_work(directory: &Path, lane: Lane, work: Work, member: &File, custody: &
 }
 
 fn open_connection(directory: &Path, lane: Lane) -> io::Result<(OwnedFd, rustix::process::Pid)> {
+    try_open_connection(directory, lane)?.ok_or_else(|| rustix::io::Errno::AGAIN.into())
+}
+
+fn try_open_connection(directory: &Path, lane: Lane) -> io::Result<Option<(OwnedFd, rustix::process::Pid)>> {
     private_directory(directory)?;
     let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags(), None)?;
-    connect(&socket, &SocketAddrUnix::new(directory.join(lane.name()))?)?;
+    match connect(&socket, &SocketAddrUnix::new(directory.join(lane.name()))?) {
+        Ok(()) => {},
+        // Linux nonblocking AF_UNIX: discard the unposted connection.
+        Err(rustix::io::Errno::AGAIN) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
     let peer = socket_peercred(&socket)?;
     if peer.uid.as_raw() != 0 { return Err(invalid("arena host endpoint is not root")); }
-    Ok((socket, peer.pid))
+    Ok(Some((socket, peer.pid)))
 }
 
 #[cfg(feature = "compact-arena-qa")]

@@ -310,7 +310,10 @@ impl Reader {
             if !grant.fits(w.pending.len(), grains, width) {
                 return Ok(None);
             }
-            Some(grant.connect(sockets)?)
+            let Some(socket) = grant.connect(sockets)? else {
+                return Ok(None);
+            };
+            Some(socket)
         } else {
             None
         };

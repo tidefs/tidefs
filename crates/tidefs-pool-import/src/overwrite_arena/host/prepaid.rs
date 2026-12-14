@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Startup-only registration for cooperating compact QA writers.
-use super::{credit::Credit, invalid, open_connection, Lane, Work};
+use super::{credit::Credit, invalid, open_connection, try_open_connection, Lane, Work};
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
     net::{recvmsg, send, sendmsg, RecvAncillaryBuffer, RecvFlags,
@@ -55,14 +55,16 @@ impl Grant {
         Credit { jobs, grains }.fits(width, self.cap)
     }
 
-    pub(in crate::overwrite_arena) fn connect(&self, directory: &Path) -> io::Result<OwnedFd> {
-        let (socket, broker) = open_connection(directory, Lane::Write)?;
-        if broker != self.broker || !control_events(&self.control)?.is_empty() {
+    pub(in crate::overwrite_arena) fn connect(&self, directory: &Path) -> io::Result<Option<OwnedFd>> {
+        let connection = try_open_connection(directory, Lane::Write)?;
+        // Check the original control channel even when the data listener is
+        // full. Pressure at a replacement must not mask a stale grant.
+        if connection.as_ref().is_some_and(|(_, broker)| *broker != self.broker)
+            || !control_events(&self.control)?.is_empty()
+        {
             return Err(invalid("compact WRITE startup grant belongs to a stopped broker"));
         }
-        // Test the retained channel after connecting. A new endpoint cannot
-        // replace this particular socket, even if its process reuses the PID.
-        Ok(socket)
+        Ok(connection.map(|(socket, _)| socket))
     }
 }
 
