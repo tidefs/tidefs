@@ -5986,6 +5986,11 @@ and the release error. A release failure prevented publication even after
 preparation succeeded. A clean retry produced the saved payload without
 changing the source member. Roster admission and live routing are unchanged.
 
+**Taken — snajpagent a013, preserve offline snapshot export and claim release errors.**
+Keep the mount refusal when the exact offline claim cannot be released.
+Check the Linux CLI for both causes, no mount on refusal, and a working
+read-only mount and clean exit on retry.
+
 **Offline filesystem property reads respect the import claim.** With explicit
 devices, `filesystem get` and `filesystem list-props` collect rows while the
 exact exported read-only roster and local import claim are held. The Linux
