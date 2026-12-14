@@ -1519,7 +1519,7 @@ fn live_import_refuses_a_blank_member_substituted_after_discovery() {
     assert_eq!(exact["pid"], owner["pid"]);
 
     let output = replace_discovered_pool_member(
-        &work.path().join("discovery.trace"), &selected, &replacement,
+        &work.path().join("discovery.trace"), &[&selected], &replacement,
         &["pool", "import", &pool.name, "--no-mount", "--json"],
     );
     let status = json(ctl().args(["pool", "status", &pool.name]));
@@ -1561,13 +1561,13 @@ fn explicit_live_requests_refuse_a_same_uuid_member_renamed_after_discovery() {
 
     fs::hard_link(&renamed, &replacement).unwrap();
     let import = replace_discovered_pool_member(
-        &trace, &selected, &replacement, &["pool", "import", &pool.name, "--no-mount", "--json"],
+        &trace, &[&selected], &replacement, &["pool", "import", &pool.name, "--no-mount", "--json"],
     );
     assert_eq!(digest(&selected), foreign);
     fs::remove_file(&selected).unwrap();
     fs::copy(&pool.member, &selected).unwrap();
     fs::hard_link(&renamed, &replacement).unwrap();
-    let status = replace_discovered_pool_member(&trace, &selected, &replacement, &["pool", "status", &pool.name]);
+    let status = replace_discovered_pool_member(&trace, &[&selected], &replacement, &["pool", "status", &pool.name]);
     assert_eq!(digest(&selected), foreign);
     fs::remove_file(&selected).unwrap();
     assert_eq!(exact()["pid"], owner["pid"]);
@@ -1615,7 +1615,7 @@ fn live_import_refuses_a_bad_root_extent_on_a_reopened_member() {
     let invalid = digest(&replacement);
     let original = digest(&pool.member);
     let output = replace_discovered_pool_member(
-        &work.path().join("discovery.trace"), &selected, &replacement,
+        &work.path().join("discovery.trace"), &[&selected], &replacement,
         &["pool", "import", &pool.name, "--no-mount", "--json"],
     );
     assert_eq!(digest(&selected), invalid);
@@ -1660,7 +1660,7 @@ fn live_import_refuses_a_reopened_member_marked_destroyed() {
     let retired = digest(&replacement);
     let original = digest(&pool.member);
     let output = replace_discovered_pool_member(
-        &work.path().join("discovery.trace"), &selected, &replacement,
+        &work.path().join("discovery.trace"), &[&selected], &replacement,
         &["pool", "import", &pool.name, "--no-mount", "--json"],
     );
     assert_eq!(digest(&selected), retired);
@@ -1677,16 +1677,65 @@ fn live_import_refuses_a_reopened_member_marked_destroyed() {
     assert_eq!(report["error"], "pool state DESTROYED does not permit import", "{report}");
 }
 
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn live_import_refuses_disagreeing_commit_groups_on_reopened_members() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-member-commit-group");
+    let peer = work.path().join("mirror.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.as_path(), peer.as_path()];
+    json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]));
+    let copies = [work.path().join("copy-0.img"), work.path().join("copy-1.img")];
+    for (member, copy) in members.into_iter().zip(&copies) {
+        fs::copy(member, copy).unwrap();
+    }
+    let detached = [copies[0].as_path(), copies[1].as_path()];
+    let import = |paths: [&Path; 2]| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--devices"]).args(paths);
+        command
+    };
+    let owner = json(&mut import(members));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    assert_eq!(json(&mut import(detached))["pid"], owner["pid"]);
+    let replacement = work.path().join("different-commit-group.img");
+    copy_member_with_label_edit(detached[0], &replacement, |label| {
+        label.commit_group = label.commit_group.checked_add(1).unwrap();
+    });
+    let digest = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let expected = [digest(&replacement), digest(detached[1])];
+    let originals = members.map(digest);
+    let output = replace_discovered_pool_member(
+        &work.path().join("discovery.trace"), &detached, &replacement,
+        &["pool", "import", &pool.name, "--no-mount", "--json"],
+    );
+    assert_eq!(detached.map(digest), expected);
+    assert_eq!(members.map(digest), originals);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(json(&mut import(members))["pid"], owner["pid"]);
+    pool.export();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("stale committed root"), "{report}");
+}
+
 fn replace_discovered_pool_member(
-    trace: &Path, selected: &Path, replacement: &Path, args: &[&str],
+    trace: &Path, devices: &[&Path], replacement: &Path, args: &[&str],
 ) -> Output {
-    // Let discovery read both label locations on the original descriptor,
+    let selected = devices[0];
+    // Let discovery read both label locations of the first supplied member,
     // then replace the name before the next open can check its geometry.
     File::create(trace).unwrap();
     let mut child = Command::new("timeout").args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"])
         .arg(selected).args(["-e", "trace=lseek,close", "-e", "inject=close:delay_enter=2s:when=1", "-o"])
         .arg(trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args(args).arg("--devices").arg(selected).env(KEY, "42".repeat(32))
+        .args(args).arg("--devices").args(devices).env(KEY, "42".repeat(32))
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !fs::read_to_string(&trace).is_ok_and(|log| log.contains("SEEK_END")) {
@@ -1728,7 +1777,7 @@ fn explicit_live_pool_commands_refuse_a_blank_member_substituted_after_discovery
         let size = copy();
         File::create(&replacement).unwrap().set_len(size).unwrap();
         let before = digest(&replacement);
-        let output = replace_discovered_pool_member(&trace, &selected, &replacement, args);
+        let output = replace_discovered_pool_member(&trace, &[&selected], &replacement, args);
         assert_eq!(digest(&selected), before);
         output
     };
@@ -1784,7 +1833,7 @@ fn explicit_snapshot_commands_refuse_a_blank_member_substituted_after_discovery(
         let size = fs::copy(&pool.member, &selected).unwrap();
         File::create(&replacement).unwrap().set_len(size).unwrap();
         let blank = digest(&replacement);
-        let output = replace_discovered_pool_member(&trace, &selected, &replacement, args);
+        let output = replace_discovered_pool_member(&trace, &[&selected], &replacement, args);
         assert_eq!(digest(&selected), blank);
         output
     };
