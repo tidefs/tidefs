@@ -11901,13 +11901,37 @@ previous TideFS revision. Guest b851 `m6-card-package-generic001.urj0eJ`
 manifest SHA-256:
 `7575add69ef6cb456be028eab4dfa3de09b2cf82cd1f6a38e7d172ea3175de7e`.
 
-**Taken — session b851, native `generic/001` whole-workload CPU attribution.**
-Sample the kernel on both virtual CPUs only during the unchanged
-`generic/001` workload on the same signed `dad0a4a7e30b` carrier. Measure
-how much of the failed budget is spent in manifest verification and
-encoding and what remains in raw admission, I/O, and Linux. Preserve an
-untraced control and disclose sample loss or overhead. Do not tune a
-subroutine or infer whole-workload time from the isolated rename probe.
+**The whole native `generic/001` workload needs less work at both the filesystem and raw publication layers.**
+Using the exact installed `dad0a4a7e30b` kernel, module and CLI, the
+sampled `generic/001` passed in 92.923 s, between the untraced TideFS
+controls (93.558 and 92.387 s). Ext4 took 2.604 s in this diagnostic
+run. Samples were taken on both guest CPUs during the test, not during
+boot, serialization of the results, or post-run shutdown. The sampler
+reported 12,618 kernel samples, with no lost or throttled records.
+
+| Sample predicate | Samples | Share |
+| --- | ---: | ---: |
+| Full manifest verification or namespace walk in call chain | 8,454 | 67.0% |
+| BLAKE3 instruction pointer in the native module | 9,262 | 73.4% |
+| Raw receipt, checkpoint, placement or publication in call chain, outside the full walk predicate | 2,322 | 18.4% |
+
+These are sampled instruction pointers and approximate call chains, not
+separate wall times; the BLAKE3 row overlaps the others. If all samples
+under the full-walk predicate disappeared and everything else stayed
+unchanged, the remaining 33% of the measured 89.61 system/IRQ CPU-seconds
+would still be about 30 CPU-seconds, versus the 6.51 CPU-second ceiling
+for two guest CPUs at the diagnostic ext4 reference. This is a work-budget
+estimate, not a forecast of the new editor. Measure the nonoverlapping
+raw work as a separate remainder in the shared-manifest candidate. Do not
+infer that BLAKE3, authentication, or any of the barriers can be removed.
+
+The first sampling attempt timed out while printing the uncompressed
+call chains over serial. The retry gzip-compressed the sample stream after
+the timer and verified its SHA-256 on the host. Guest b851
+`m6-card-generic001-sample.unUHHu` manifest SHA-256:
+`5a9e10499c9b20f841a684602a31458d6b02c0b59e3a10069eb98b6a42922c07`;
+raw-without-walk classification manifest:
+`24029e4c6050b1da8a91b0d3d6bbb44698097b2b885ad16b9b440751aea45089`.
 
 **The signed native row spends more CPU time than the gate allows.**
 A separate attribution run on `tidefs/tidefs@149c5fa8f` bracketed the same
