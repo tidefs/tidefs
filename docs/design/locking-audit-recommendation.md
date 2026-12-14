@@ -313,10 +313,10 @@ for clean reads of up to 64 KiB across up to two leaves, through up to
 five levels below the root. It drops both pins before taking the mounted
 owner again. A clean mounted singleton read of up to 64 KiB can
 verify up to two adjacent leaves through the same five levels with one
-pin. Revalidate each observed birth before using data or absence. For a
-mirror pair with no outer padding and at most one intervening hole block,
-reuse the bounded standalone verifier outside the owner. Keep the mounted
-fallback for padded pairs, wider gaps and unsupported allocations.
+pin. Revalidate each observed birth before using data or absence. Mounted
+and standalone mirror allocation pairs use the same verifier outside the
+owner, including verified outer holes and at most one interior hole block.
+Keep wider gaps and unsupported allocations on the guarded path.
 
 If a clean mirror range fits inside one plain allocation of at most
 64 KiB, the owner pins the exact current receipt and allocation slots on
@@ -327,8 +327,8 @@ On refusal, drop all pins and retry through the ordinary guarded reader,
 which may select the peer. Standalone reads of up to 64 KiB can also
 include adjacent holes within one leaf or across two checked leaves when
 exactly one plain span intersects the range. Add the zero padding only
-after verifying the whole allocation. A clean standalone range of up to
-64 KiB can also read two distinct plain allocations in one leaf or one
+after verifying the whole allocation. A clean range of up to 64 KiB
+can also read two distinct plain allocations in one leaf or one
 in each of two adjacent leaves. Verified outer holes can pad the request;
 keep the interior gap to one block. The same two member leases cover both
 bindings; verify both receipt pairs and both whole allocations before

@@ -46560,6 +46560,11 @@ payloads between two receipt observations and then rechecks the exact births
 and live inode under the Pool owner. A refused plan uses guarded admission.
 The write buffer and ordered publication path are unchanged.
 
+**Taken — mounted mirror pairs with verified outer holes (snajpagent).**
+Use the same bounded verifier as standalone ublk. Hold the second
+receipt on a mounted Linux mirror and require an unrelated FUSE fsync
+to finish. Keep the 64 KiB request, two leases and one-block gap limits.
+
 **Mounted mirror allocation pairs can verify receipts off-lock.**
 In matched Linux ublk runs, an unrelated FUSE fsync completed during the
 held second allocation receipt, both within one leaf and across two. The
