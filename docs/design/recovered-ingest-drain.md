@@ -882,7 +882,12 @@ same range and excludes it from staging, relocation and the new append
 window. The wire extension is 16 bytes plus a marker in the existing
 address-width byte; the legacy inventory decoder rejects the marker.
 Only the fixture installs a hold. This does not establish a native
-installer, retirement, or a link to the selected ingest envelope.
+installer or retirement. Closed Runtime inspection now requires the
+range named by the selected envelope to equal that installed hold.
+A free range, a subset, or a partly overlapping range does not qualify.
+Store replay has already checked the hold against retained records and
+the append window. The equality check rereads the fixed span and receipt
+selectors without walking the history again. It grants no write authority.
 
 On Linux file and loop members, the check accepted the proposed range
 under the settled predecessor and refused it once the successor inventory

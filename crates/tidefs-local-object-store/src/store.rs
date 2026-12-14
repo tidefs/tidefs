@@ -13035,6 +13035,34 @@ impl LocalObjectStore {
         self.verify_raw_receipt_selector()
     }
 
+    /// Fixture setup for the closed Runtime consumer, not a hold installer.
+    #[cfg(feature = "ingest-test-fixture")]
+    #[doc(hidden)]
+    pub fn install_ingest_hold_for_test(&mut self, hold: std::ops::Range<u64>) -> Result<()> {
+        self.ensure_writable("install fixture workspace")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        self.verify_ingest_workspace_exclusion(hold.clone())?;
+        let active = self.raw_span.unwrap();
+        if active.held_workspace().is_some() {
+            return Err(StoreError::InvalidOptions { reason: "fixture requires an unheld raw checkpoint" });
+        }
+        let limit = self.capacity_bytes();
+        let mut occupied = self.raw_checkpoint_locations(&self.history)?;
+        occupied.push(hold.clone());
+        let staging = active.checkpoint_staging_gaps(self.current_offset, limit, occupied.clone())?;
+        let mut payload = raw_inventory::encode(
+            raw_inventory::Layout::for_member(limit), &self.index.read().unwrap(), &self.history,
+            &self.retired_raw_births, self.next_sequence, &self.raw_mirror_omissions,
+        )?.ok_or(StoreError::NoSpace)?;
+        raw_inventory::append_hold(&mut payload, hold)?;
+        let (descriptor, window) = raw_span::Active::plan_direct_checkpoint(limit, payload.len() as u64, &staging, occupied)
+            .ok_or(StoreError::NoSpace)?;
+        let transition = active.checkpoint_transition(descriptor, window, payload, limit)?;
+        let path = self.root.clone();
+        self.sync_with_raw_transition(&path, true, "install fixture workspace", Some(transition),
+            Vec::new(), RawPositionedIo::SingleAttempt, None)
+    }
+
     fn selected_consecutive_raw_canonical_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
         let chosen = self.raw_receipt_selection?.receipt()?;
         let receipt = self.location_of(crate::pool::canonical_root_receipt_key())?;
@@ -18750,6 +18778,7 @@ mod block_device_open_tests {
             let selected = cold.raw_span.unwrap();
             assert_eq!(selected.held_workspace(), Some(hold.clone()));
             assert!(avoids_hold(&(selected.start..selected.end)));
+            assert_eq!(cold.verify_ingest_workspace_hold(hold.clone()).is_ok(), !selected.needs_repair());
             assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained"[..]));
             assert_eq!(cold.span_slots_for_test(), slots, "inspection did not repair the pair");
             check_samples();

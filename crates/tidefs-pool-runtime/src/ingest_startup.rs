@@ -183,12 +183,13 @@ mod tests {
             }
             digest.finalize()
         };
-        let mut publish = |wrong_birth: bool, range: u64, head_bytes: u64, rows: &[MappingRow]| {
-            let next = owner.pool.raw_member_next_records()[&member];
+        let hold = excluded..excluded + 2 * 4096;
+        let publish = |pool: &mut Pool, wrong_birth: bool, range: std::ops::Range<u64>, head_bytes: u64, rows: &[MappingRow]| {
+            let next = pool.raw_member_next_records()[&member];
             let mut encoded = INSPECTION_MAGIC.to_vec();
             encoded.extend_from_slice(&pool_id);
             encoded.extend_from_slice(&member);
-            for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1, range, range + 4096] {
+            for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1, range.start, range.end] {
                 encoded.extend_from_slice(&value.to_le_bytes());
             }
             encoded.extend_from_slice(&head_bytes.to_le_bytes());
@@ -202,10 +203,20 @@ mod tests {
                 encoded.extend_from_slice(&digest);
             }
             encoded.extend_from_slice(&inner);
-            let root = owner.pool.put(DeviceIoClass::Data, canonical, &encoded).unwrap();
+            let root = pool.put(DeviceIoClass::Data, canonical, &encoded).unwrap();
             assert_eq!(root.sequence, next);
-            owner.pool.sync_all().unwrap();
+            pool.sync_all().unwrap();
         };
+        let bad_hold = "must match the installed hold";
+        publish(&mut owner.pool, false, hold.clone(), head_bytes, &[first, second]);
+        let before = image();
+        let unheld = inspect();
+        unheld.verify_ingest_startup_workspace(hold.clone()).unwrap();
+        let Err(error) = crate::PoolRuntime::open(unheld) else { panic!("a free range is not a hold"); };
+        assert!(error.to_string().contains(bad_hold), "{error}");
+        assert_eq!(image(), before);
+
+        owner.pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone()).unwrap();
         let bad_envelope = Some("invalid closed ingest inspection envelope");
         let bad_dependency = Some("exact receipted dependency");
         let mut bad_receipt = second;
@@ -213,16 +224,18 @@ mod tests {
         let inflated_first = (first.0, head_bytes, first.2, first.3, first.4);
         let conflicting_first = (first.0, first.1, first.2 + 1, first.3, first.4);
         for (birth, range, width, rows, error) in [
-            (true, excluded, head_bytes, &[first, second][..], bad_envelope),
-            (false, excluded, head_bytes, &[first, bad_receipt], bad_dependency),
-            (false, appendable, head_bytes, &[first, second], Some("excluded from a settled raw checkpoint")),
-            (false, excluded, head_bytes, &[first], bad_envelope),
-            (false, excluded, head_bytes, &[inflated_first], bad_dependency),
-            (false, excluded, 2 * first.1, &[first, conflicting_first], bad_envelope),
-            (false, excluded, 2 * first.1, &[first, first], None),
-            (false, excluded, head_bytes, &[first, second], None),
+            (true, hold.clone(), head_bytes, &[first, second][..], bad_envelope),
+            (false, hold.clone(), head_bytes, &[first, bad_receipt], bad_dependency),
+            (false, appendable..appendable + 4096, head_bytes, &[first, second], Some(bad_hold)),
+            (false, hold.start..hold.end - 4096, head_bytes, &[first, second], Some(bad_hold)),
+            (false, hold.start + 4096..hold.end + 4096, head_bytes, &[first, second], Some(bad_hold)),
+            (false, hold.clone(), head_bytes, &[first], bad_envelope),
+            (false, hold.clone(), head_bytes, &[inflated_first], bad_dependency),
+            (false, hold.clone(), 2 * first.1, &[first, conflicting_first], bad_envelope),
+            (false, hold.clone(), 2 * first.1, &[first, first], None),
+            (false, hold.clone(), head_bytes, &[first, second], None),
         ] {
-            publish(birth, range, width, rows);
+            publish(&mut owner.pool, birth, range, width, rows);
             let before = image();
             let opened = crate::PoolRuntime::open(inspect());
             if let Some(reason) = error {
