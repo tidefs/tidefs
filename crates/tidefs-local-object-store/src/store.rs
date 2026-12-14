@@ -170,13 +170,17 @@ enum RawReceiptLocationCheck {
     Expect(raw_receipt_selection::Selection, Option<ObjectLocation>),
 }
 
-#[cfg(test)]
-type WitnessSync = Box<dyn FnOnce(&File) -> io::Result<()>>;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod witness_sync;
+
+#[cfg(all(test, target_os = "linux"))]
+type WitnessSync = Box<dyn FnOnce(witness_sync::WitnessSyncJob) -> Option<witness_sync::WitnessSyncReturn>>;
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static BLOCK_STORE_OPEN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_BATCH_READBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[cfg(target_os = "linux")]
     pub(crate) static WITNESS_SYNC: std::cell::RefCell<Option<WitnessSync>> = const { std::cell::RefCell::new(None) };
     #[cfg(target_os = "linux")]
     static SHORT_CHECKPOINT_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -8857,13 +8861,16 @@ impl LocalObjectStore {
     ) -> Result<()> {
         let result = (|| {
             let staged = self.stage_raw_receipt_witness_prefix(birth, payload)?;
-            let sync = || RawPositionedIo::SingleAttempt.sync_data(&self.current_file);
-            #[cfg(test)]
-            let barrier = WITNESS_SYNC.with(|hook| {
-                hook.borrow_mut().take().map_or_else(sync, |hook| hook(&self.current_file))
-            });
-            #[cfg(not(test))]
-            let barrier = sync();
+            #[cfg(all(test, target_os = "linux"))]
+            let execute = WITNESS_SYNC.with(|hook| hook.borrow_mut().take());
+            #[cfg(all(test, target_os = "linux"))]
+            let barrier = match execute {
+                Some(execute) => witness_sync::WitnessSyncJob::retain(&self.current_file)
+                    .and_then(|job| job.settle(execute)),
+                None => RawPositionedIo::SingleAttempt.sync_data(&self.current_file),
+            };
+            #[cfg(not(all(test, target_os = "linux")))]
+            let barrier = RawPositionedIo::SingleAttempt.sync_data(&self.current_file);
             self.finish_raw_receipt_witness_prefix(staged, barrier)
         })();
         if result.is_err() {

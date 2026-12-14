@@ -37511,6 +37511,8 @@ mod tests {
             RAW_RECEIPT_SELECTOR_LEN as LEN, RAW_RECEIPT_SELECTOR_OFFSETS as SLOTS, WITNESS_SYNC,
         };
         use std::os::unix::fs::FileExt;
+        use crate::store::witness_sync::WitnessSyncJob;
+        use std::{sync::mpsc::sync_channel, thread, time::Duration};
 
         fn choices(file: &fs::File) -> [[u8; LEN]; 3] {
             SLOTS.map(|offset| {
@@ -37520,11 +37522,11 @@ mod tests {
             })
         }
         #[derive(Clone, Copy, Debug)]
-        enum Cut { Success, SyncError, WitnessDamage }
+        enum Cut { Success, SyncError, WitnessDamage, WrongMember, LostReturn }
 
         let eio = rustix::io::Errno::IO.raw_os_error();
         for shared in [false, true] {
-            for cut in [Cut::Success, Cut::SyncError, Cut::WitnessDamage] {
+            for cut in [Cut::Success, Cut::SyncError, Cut::WitnessDamage, Cut::WrongMember, Cut::LostReturn] {
                 let dir = tempfile::tempdir().unwrap();
                 let config = single_regular_file_pool_config(dir.path());
                 let properties = PoolProperties::default();
@@ -37537,20 +37539,43 @@ mod tests {
                 let file = fs::File::open(&config.devices[0].path).unwrap();
                 let before = choices(&file);
                 assert_eq!(before, [before[0]; 3]);
+                let observed_config = config.clone();
+                let observed_properties = properties.clone();
+                let observed_options = options.clone();
+                let observed_prior = prior.clone();
+                let other = tempfile::tempfile_in(dir.path()).unwrap();
                 WITNESS_SYNC.with(|hook| {
-                    *hook.borrow_mut() = Some(Box::new(move |member| {
-                        let staged = choices(member);
-                        assert_eq!(staged[..2], before[..2]);
-                        assert_ne!(staged[2], before[2]);
-                        if matches!(cut, Cut::SyncError) {
-                            return Err(std::io::Error::from_raw_os_error(eio));
+                    *hook.borrow_mut() = Some(Box::new(move |job| {
+                        if matches!(cut, Cut::WrongMember) {
+                            drop(job);
+                            return Some(WitnessSyncJob::retain(&other).unwrap().run());
                         }
-                        rustix::fs::fdatasync(member)?;
-                        if matches!(cut, Cut::WitnessDamage) {
-                            // Same descriptor; only the disjoint witness changes.
-                            member.write_all_at(&[staged[2][0] ^ 1], SLOTS[2])?;
-                        }
-                        Ok(())
+                        thread::scope(|scope| {
+                            let (entered, observed) = sync_channel(0);
+                            let (release, proceed) = sync_channel(0);
+                            let task = scope.spawn(move || job.run_with(|member| {
+                                let staged = choices(member);
+                                assert_eq!(staged[..2], before[..2]);
+                                assert_ne!(staged[2], before[2]);
+                                entered.send(()).unwrap();
+                                proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+                                if matches!(cut, Cut::SyncError) {
+                                    return Err(std::io::Error::from_raw_os_error(eio));
+                                }
+                                rustix::fs::fdatasync(member)?;
+                                if matches!(cut, Cut::WitnessDamage) {
+                                    member.write_all_at(&[staged[2][0] ^ 1], SLOTS[2])?;
+                                }
+                                Ok(())
+                            }));
+                            observed.recv_timeout(Duration::from_secs(5)).unwrap();
+                            let seen = Pool::open_read_only_existing(observed_config, observed_properties, &observed_options)
+                                .and_then(|pool| pool.get_with_current_receipt(IoClass::Data, root));
+                            release.send(()).unwrap();
+                            let done = task.join().unwrap();
+                            assert_eq!(seen.unwrap(), Some(observed_prior));
+                            (!matches!(cut, Cut::LostReturn)).then_some(done)
+                        })
                     }));
                 });
                 let mut started = false;
@@ -37579,6 +37604,8 @@ mod tests {
                     Cut::WitnessDamage => {
                         assert_invalid_options_reason_contains(result, "raw receipt selector failed verification after sync");
                     }
+                    Cut::WrongMember => assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData)),
+                    Cut::LostReturn => assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::BrokenPipe)),
                 }
                 if !matches!(cut, Cut::Success) {
                     assert!(pool.mutation_requires_reopen());
