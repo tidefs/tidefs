@@ -3632,6 +3632,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, correct upgrade test selection on Linux.**
+Run the offline upgrade regression by default. Keep the companion live
+upgrade regression in the FUSE test set so the default run does not try
+to mount on builders without FUSE access.
+
 **Offline filesystem upgrade preserves its report when stdout fails.**
 If stdout fails, the CLI exits with an error and reports the result on stderr,
 including any per-feature failures. Linux QA verified that the selected
