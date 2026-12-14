@@ -4272,10 +4272,11 @@ qualified child holds both with and without a root filesystem. Wrong keys
 returned no rows, and neither successful nor refused inspection changed the
 member image. Named lookups and hold edits are unchanged.
 
-**Taken — snajpagent 326b, exported qualified hold lookup.**
-Read `snapshot holds POOL/FILESYSTEM@SNAP --devices MEMBER...` from
-the exact exported filesystem, including a zero count. Retain the read-only
-roster claim; keep qualified hold and release mutations live-only.
+**Qualified hold lookup reads the exact exported filesystem.** Linux
+returned the exported Pool's count while a same-named live Pool held a
+different count. A zero count produced a row; a missing snapshot or wrong
+key did not. The member image was unchanged. Qualified hold and release
+still require a live mount.
 
 **Offline hold inspection already refuses a damaged captured root.** On Linux,
 damage to one retained root blocked the complete inventory and both named
