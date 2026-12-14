@@ -1016,6 +1016,54 @@ impl RawReadLease {
         Ok((record.header.compression_algorithm == 0).then_some(record.payload))
     }
 
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    pub(crate) fn remote_member(&self) -> &File {
+        assert!(self.held);
+        &self.current_file
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    pub(crate) fn remote_frame(&self, record: &LeasedRawRecord) -> Result<(u64, u64)> {
+        assert!(self.held);
+        let location = record.location;
+        let len = LocalObjectStore::checked_record_total_len_u64(location.payload_len);
+        LocalObjectStore::validate_indexed_payload_offset(location)?;
+        if location.record_offset.checked_add(len).is_none_or(|end| end > self.data_end) {
+            return Err(StoreError::InvalidOptions { reason: "framed read exceeds member data region" });
+        }
+        Ok((location.record_offset, len))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    pub(crate) fn verify_remote_frame(&self, record: &LeasedRawRecord, mut bytes: &[u8]) -> Result<Vec<u8>> {
+        let (_, expected) = self.remote_frame(record)?;
+        let location = record.location;
+        if bytes.len() as u64 != expected {
+            return Err(StoreError::InvalidOptions { reason: "short remote member frame" });
+        }
+        let mut header_bytes = [0; RECORD_HEADER_LEN];
+        bytes.read_exact(&mut header_bytes).map_err(|error| io_error("read remote frame header", &self.path, error))?;
+        let header = decode_header(&header_bytes, location.segment_id, location.record_offset)?;
+        validate_location_header(location, header)?;
+        if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0 {
+            return Err(StoreError::InvalidOptions { reason: "remote read expects a plain current-format frame" });
+        }
+        let decoded = decode_stored_record_after_header(
+            &mut bytes, &self.path, location.segment_id, location.record_offset, self.data_end,
+            header_bytes, Some(location),
+        )?;
+        if let Some(expected) = &record.checksum {
+            let domain = DomainTag::ReadVerify.derive_key();
+            if !expected.verify(&decoded.payload, &domain) {
+                return Err(StoreError::ObjectChecksumMismatch {
+                    key: location.key, expected: *expected,
+                    actual: ObjectDigest::compute(&decoded.payload, &domain),
+                });
+            }
+        }
+        Ok(decoded.payload)
+    }
+
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;

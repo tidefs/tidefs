@@ -23,7 +23,7 @@ const REQUEST: usize = 33;
 const RESPONSE: usize = 37;
 const WORKERS: usize = 2;
 
-fn invalid(message: &'static str) -> io::Error {
+pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
@@ -36,7 +36,7 @@ fn socket() -> io::Result<OwnedFd> {
     )?)
 }
 
-fn send(peer: BorrowedFd<'_>, packet: &[u8], rights: &[BorrowedFd<'_>]) -> io::Result<()> {
+pub(super) fn send(peer: BorrowedFd<'_>, packet: &[u8], rights: &[BorrowedFd<'_>]) -> io::Result<()> {
     let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut aux = SendAncillaryBuffer::new(&mut control);
     if !rights.is_empty() && !aux.push(SendAncillaryMessage::ScmRights(rights)) {
@@ -54,7 +54,7 @@ fn send(peer: BorrowedFd<'_>, packet: &[u8], rights: &[BorrowedFd<'_>]) -> io::R
     Ok(())
 }
 
-fn receive<const N: usize>(
+pub(super) fn receive<const N: usize>(
     peer: BorrowedFd<'_>,
     count: usize,
     flags: RecvFlags,
@@ -91,7 +91,7 @@ fn receive<const N: usize>(
     Ok((packet, descriptors))
 }
 
-fn member_id(member: &File) -> io::Result<[u8; 16]> {
+pub(super) fn member_id(member: &File) -> io::Result<[u8; 16]> {
     let stat = member.metadata()?;
     if !stat.is_file() {
         return Err(invalid("probe requires a regular member"));
@@ -112,7 +112,7 @@ pub enum ProbeBarrier {
 
 /// One reserved service slot. The experiment reserves it off dispatch so
 /// a saturated service cannot first stage a Pool checkpoint.
-pub struct Reservation(OwnedFd);
+pub struct Reservation(pub(super) OwnedFd);
 
 impl Reservation {
     pub fn reserve(path: &Path) -> io::Result<Option<Self>> {
@@ -199,7 +199,7 @@ impl InFlight {
     }
 }
 
-struct Slot(Arc<AtomicUsize>);
+pub(super) struct Slot(Arc<AtomicUsize>);
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -251,6 +251,14 @@ pub fn serve(
     clients: usize,
     held_job: impl Fn() -> io::Result<()> + Sync,
 ) -> io::Result<()> {
+    serve_bounded(path, clients, |peer, slot| run(peer, slot, &held_job))
+}
+
+pub(super) fn serve_bounded(
+    path: &Path,
+    clients: usize,
+    execute: impl Fn(OwnedFd, Slot) -> io::Result<()> + Sync,
+) -> io::Result<()> {
     let listener = socket()?;
     bind(&listener, &SocketAddrUnix::new(path)?)?;
     listen(&listener, 8)?;
@@ -259,14 +267,14 @@ pub fn serve(
     let ready = Mutex::new(ready);
     std::thread::scope(|scope| {
         for _ in 0..WORKERS {
-            let (ready, held_job) = (&ready, &held_job);
+            let (ready, execute) = (&ready, &execute);
             scope.spawn(move || loop {
                 let next = ready.lock().unwrap().recv();
                 let Ok((peer, slot)) = next else {
                     break;
                 };
-                if let Err(error) = run(peer, slot, held_job) {
-                    eprintln!("checkpoint probe worker: {error}");
+                if let Err(error) = execute(peer, slot) {
+                    eprintln!("shared service probe worker: {error}");
                 }
             });
         }
