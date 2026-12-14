@@ -1693,6 +1693,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
     let (dataset_id, geometry) = (|| {
         use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
+        let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
         let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
             devs, Path::new("/run/tidefs/import"), config.pool_uuid,
         ) {
@@ -1705,7 +1706,6 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             }
             Err(error) => return Err(format!("pool import failed: {error}")),
         };
-        let metadata_dir = super::offline_pool::metadata_dir("dataset", "create", &config.pool_uuid);
         let options = StoreOptions::default();
         let preflight = (|| {
             let admitted = &owner.imported().config;

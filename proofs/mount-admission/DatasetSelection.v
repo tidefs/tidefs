@@ -94,6 +94,18 @@ Proof. destruct r as [[b x|v]|]; destruct p; cbn; split; intros H;
  repeat match goal with H:_\/_ |- _ => destruct H | H:exists _,_ |- _=>destruct H | H:_/\_ |- _=>destruct H end;
  try congruence; eauto 8. Qed.
 
+(* Explicit-device creation prepares metadata after live routing but before
+   taking an offline import claim. Failure returns only a refusal. *)
+Inductive offline_create_setup_result := ClaimForCreate | RefuseCreateJson | RefuseCreateText.
+Definition offline_create_setup (prepared json : bool) :=
+  if prepared then ClaimForCreate else if json then RefuseCreateJson else RefuseCreateText.
+
+Theorem failed_metadata_setup_refuses_create_before_claim json :
+  offline_create_setup false json = (if json then RefuseCreateJson else RefuseCreateText).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_metadata_setup_refuses_create_before_claim.
+
 (* The ordinary create path checks the immediate parent of a nested name.
    A top-level name has no parent lookup, even on a Pool without root. *)
 Inductive create_parent_kind := ParentFilesystem | ParentOther.
