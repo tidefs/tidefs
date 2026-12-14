@@ -108,6 +108,21 @@ Proof. destruct admitted; cbn; intros H Step; inversion H; inversion Step; auto.
 
 Print Assumptions create_not_started_json_is_a_preflight_refusal.
 
+(* The directory preflight uses the exact catalog key, not the basename.
+   A later writer check still decides whether catalog publication succeeds. *)
+Definition prepare_child_mount_directory (contains : string -> bool) (target : string) :=
+  negb (contains target).
+
+Theorem duplicate_child_refuses_directory_preparation contains target :
+  contains target = true -> prepare_child_mount_directory contains target = false.
+Proof. unfold prepare_child_mount_directory. now intros ->. Qed.
+
+Example explicit_root_child_does_not_block_bare_child :
+  prepare_child_mount_directory (String.eqb "root/data") "data" = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions duplicate_child_refuses_directory_preparation.
+
 Definition admit_create_root_key (encrypted automatic valid_key : bool) admitted :=
   if (encrypted || automatic) && negb valid_key then Refuse else admitted.
 

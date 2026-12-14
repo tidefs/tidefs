@@ -4486,6 +4486,14 @@ fn create_dataset_request(
         ) {
             return live_admin_malformed("only filesystems can be mounted on create");
         }
+        // Check the exact catalog spelling before creating mount directories.
+        // The writer still checks for duplicates when it publishes the entry.
+        if dataset != "root" && mounts.primary.borrow().dataset_catalog().contains(dataset) {
+            return LivePoolAdminResponse::error(
+                1,
+                format!("filesystem create: object '{dataset}' already exists in the catalog"),
+            );
+        }
         let mountpoint = match mounts.automatic_mountpoint(dataset, AutomaticMountPurpose::Create) {
             Ok(Some(path)) => path,
             Ok(None) => return LivePoolAdminResponse::error(1, "parent filesystem is not mounted; mount it first or use --no-mount"),
