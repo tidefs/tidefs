@@ -3786,6 +3786,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, refuse unexpected snapshot receive staging entries.**
+Check the staging entry without following a symlink before opening its
+checkpoint. Preserve other entry types and keep valid directory resume.
+
 **Full snapshot receive does not replace an occupied destination.**
 On Linux loopback, both remote protocols refused a dangling destination symlink
 before creating staging. A local publication test preserved an empty directory
