@@ -1302,9 +1302,15 @@ fn print_live_owner_response(
             _ => {}
         }
     }
-    let checked_status = if exit_code == 0
-        && matches!((route.command, route.operation), ("pool" | "device", "status"))
+    let identified_status = matches!((route.command, route.operation), ("pool" | "device", "status"));
+    if identified_status && exit_code != 0
+        && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })
     {
+        return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+            "failed live status response must carry an error, not a report",
+        )));
+    }
+    let checked_status = if exit_code == 0 && identified_status {
         let value = parse_identified_status_reply(&response.body, route)?;
         if !route.json {
             let text = value.get("text").and_then(serde_json::Value::as_str)
