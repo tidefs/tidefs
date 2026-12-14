@@ -40312,6 +40312,11 @@ and after the named rollback queue fix, matched in every arm. Both witnesses
 and the child snapshot verified. The [Linux fixture and results](../validation/filesystem-rollback-refill/README.md#named-filesystem-on-a-singleton)
 separate durable queue selection from observed physical reuse.
 
+**Taken — session e384, trace named rollback's original payload receipts through reclaim.**
+On a raw singleton, compare the selected child queue and exact payload
+receipts across cold reopen and an idle worker attempt. Separate retiring
+a logical receipt from making its physical capacity reusable.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
