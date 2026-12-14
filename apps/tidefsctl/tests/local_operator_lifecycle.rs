@@ -9319,6 +9319,82 @@ fn scheduled_snapshot_prune_refuses_without_changing_live_pools() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn explicit_members_select_one_live_pool_for_qualified_snapshot_holds() {
+    // The usual fixture cleanup exports by name, which is ambiguous if an
+    // assertion fails with both owners still running.
+    struct ExportByMember<'a>(&'a Pool<'a>);
+    impl Drop for ExportByMember<'_> {
+        fn drop(&mut self) {
+            let pool = self.0;
+            let _ = ctl().args(["pool", "export", &pool.name, "--devices"])
+                .arg(&pool.member).output();
+        }
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "qualified-first");
+    let mut second = Pool::new(work.path(), "qualified-second");
+    second.name.clone_from(&first.name);
+    let _exports = [ExportByMember(&first), ExportByMember(&second)];
+    let child = format!("{}/child", first.name);
+    let snapshot = format!("{child}@saved");
+    let hold = |operation, member: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["snapshot", operation, &snapshot]);
+        if let Some(member) = member {
+            command.arg("--devices").arg(member);
+        }
+        command.output().unwrap()
+    };
+    let import = |pool: &Pool<'_>| {
+        // The foreground test helper waits by Pool name; that can see the
+        // first daemon before the second daemon has published its socket.
+        json(ctl().args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .arg("--mountpoint").arg(&pool.mount));
+    };
+    for pool in [&first, &second] {
+        json(pool.create().arg("--no-mount"));
+        fs::create_dir(&pool.mount).unwrap();
+        import(pool);
+        let created = json(ctl().args(["filesystem", "create", &child, "--devices"]).arg(&pool.member));
+        assert_eq!(created["mountpoint"], pool.mount.join("child").to_str().unwrap());
+        success(ctl().args(["snapshot", "create", &snapshot, "--devices"]).arg(&pool.member).output().unwrap());
+    }
+    let check = |operation, member: &Path, count| {
+        let report = String::from_utf8(success(hold(operation, Some(member)))).unwrap();
+        assert!(report.contains(&format!("'child@saved' kind=snapshot holds={count}")), "{report}");
+    };
+    check("hold", &first.member, 1);
+    check("hold", &second.member, 1);
+    check("hold", &second.member, 2);
+    for operation in ["hold", "holds", "release"] {
+        let refused = hold(operation, None);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("ambiguous live-owner identity"), "{refused:?}");
+    }
+    check("holds", &first.member, 1);
+    check("holds", &second.member, 2);
+    check("release", &second.member, 1);
+    check("holds", &first.member, 1);
+
+    success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
+    // The exported member still names a distinct Pool. Do not select the
+    // reachable sibling or reopen the exported filesystem for this command.
+    for operation in ["hold", "holds", "release"] {
+        let refused = hold(operation, Some(&first.member));
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("qualified holds require a live mounted filesystem"), "{refused:?}");
+    }
+    check("holds", &second.member, 1);
+    second.export();
+    import(&first);
+    check("holds", &first.member, 1);
+    first.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "qualified-holds");
