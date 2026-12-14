@@ -9,11 +9,11 @@
 //! but it is enough evidence to fail closed until an owner handles the request
 //! or the operator enters a recovery path that creates/cleans that owner state.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
@@ -998,9 +998,9 @@ pub(crate) fn launched_owner_ready(
     uuid: [u8; 16],
     pid: u32,
     mountpoint: Option<&Path>,
-    startup_remaining: Duration,
+    deadline: Instant,
 ) -> bool {
-    launched_owner_ready_at(&pool_runtime_root(), pool, uuid, pid, mountpoint, startup_remaining)
+    launched_owner_ready_at(&pool_runtime_root(), pool, uuid, pid, mountpoint, deadline)
 }
 
 fn launched_owner_ready_at(
@@ -1009,7 +1009,7 @@ fn launched_owner_ready_at(
     uuid: [u8; 16],
     pid: u32,
     mountpoint: Option<&Path>,
-    startup_remaining: Duration,
+    deadline: Instant,
 ) -> bool {
     let route = LivePoolRoute {
         command: "pool",
@@ -1024,22 +1024,14 @@ fn launched_owner_ready_at(
         let path = manifest_socket_endpoint(&manifest, &route)?;
         let stream = UnixStream::connect(path)
             .map_err(|err| LiveOwnerRequestError::Unavailable(err.to_string()))?;
-        // Only startup has a deadline: an unready child must be cleaned up.
-        stream
-            .set_read_timeout(Some(startup_remaining))
-            .and_then(|()| stream.set_write_timeout(Some(startup_remaining)))
-            .map_err(|err| {
-                LiveOwnerRequestError::Unavailable(format!(
-                    "configure mount readiness timeout: {err}"
-                ))
-            })?;
-        exchange_live_owner_request(stream, &live_owner_request(&route)?)
+        exchange_live_owner_request(
+            StartupSocket { stream, deadline },
+            &live_owner_request(&route)?,
+        )
     };
     match request() {
         Ok(LivePoolAdminResponse {
-            exit_code: 0,
-            body,
-            ..
+            exit_code: 0, body, ..
         }) => {
             let Ok(value) = parse_identified_status_reply(&body, &route) else {
                 return false;
@@ -1053,8 +1045,45 @@ fn launched_owner_ready_at(
                     (None, Some(serde_json::Value::Null)) => true,
                     _ => false,
                 }
+                && Instant::now() < deadline
         }
         _ => false,
+    }
+}
+
+// Socket timeouts are relative to each syscall. Recompute the remainder so
+// partial progress cannot extend startup's budget. Ordinary admin I/O is unchanged.
+struct StartupSocket {
+    stream: UnixStream,
+    deadline: Instant,
+}
+
+impl StartupSocket {
+    fn remaining(&self) -> io::Result<Duration> {
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "Pool readiness deadline elapsed")
+            })
+    }
+}
+
+impl Read for StartupSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for StartupSocket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
     }
 }
 
@@ -1066,7 +1095,7 @@ fn request_error_message(error: LiveOwnerRequestError) -> String {
 }
 
 fn exchange_live_owner_request(
-    mut stream: UnixStream,
+    mut stream: impl Read + Write,
     request: &LivePoolAdminRequest,
 ) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
     stream
@@ -2246,7 +2275,12 @@ mod tests {
                 }).to_string(),
             ));
             let actual = launched_owner_ready_at(
-                root.path(), "tank", [0x42; 16], 4800, Some(mountpoint), Duration::from_secs(2),
+                root.path(),
+                "tank",
+                [0x42; 16],
+                4800,
+                Some(mountpoint),
+                Instant::now() + Duration::from_secs(2),
             );
             let request = server.join().unwrap();
             assert_eq!(request.command, LivePoolAdminCommand::PoolStatus);

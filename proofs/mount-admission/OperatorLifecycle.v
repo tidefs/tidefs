@@ -651,6 +651,20 @@ Qed.
 
 Print Assumptions launched_pool_ready_requires_matching_identity.
 
+(* Progress on a socket does not create a new deadline. A complete reply
+   received or qualified at the deadline cannot establish readiness. *)
+Definition timely_pool_ready qualified now deadline :=
+  qualified && Nat.ltb now deadline.
+
+Theorem elapsed_startup_budget_refuses_readiness qualified now deadline :
+  deadline <= now -> timely_pool_ready qualified now deadline = false.
+Proof.
+  intro Late. apply Nat.ltb_ge in Late. unfold timely_pool_ready.
+  rewrite Late. apply andb_false_r.
+Qed.
+
+Print Assumptions elapsed_startup_budget_refuses_readiness.
+
 (* After device discovery selects the offline path, a valid key is needed
    to open the filesystem for inspection. Refusal uses the requested format. *)
 Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.

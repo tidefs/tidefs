@@ -195,7 +195,7 @@ impl AutoMount {
                 self.uuid,
                 pid,
                 self.mountpoint.as_deref(),
-                remaining,
+                deadline,
             ) {
                 self.remove_failed_mountpoint = false;
                 return Ok(pid);
