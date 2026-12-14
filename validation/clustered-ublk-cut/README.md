@@ -2012,6 +2012,31 @@ signed recovery case.
 | Console receipts | `13333d864aa56e58ccc4ecfc759f6f96634fc72ef0fce4aebc6455a0290d54c7` |
 | Switch trace | `d98dda3e9ade05a5abf8412f5be6887e45c39053b92e0ca383533911afdab9c5` |
 
+#### Complete voter restart with native pre-vote
+
+On December 14, 2026, the [pre-vote CLI package](#native-pre-vote-at-source-rejoin)
+passed three full restarts on Linux `7.0.0-44-generic`. Use the standard
+full-restart command above with `--rxe-root` and a fresh `--switch-trace`.
+Two runs used `--blocks 2 --member-mib 192`; the larger run used
+`--blocks 1024 --member-mib 640`. None injected a source link cut.
+
+In the larger run, the writer synced, verified all 1,024 blocks, and
+returned at index 1028. After the whole-kernel cut, a lone voter refused
+attachment. After all three journals reopened, the fresh reader verified
+all 1,024 blocks on its first pass and returned at index 1033. The frame
+source returned at index 1035. The switch counted 32,768 source-to-reader
+and 2,048 reader-to-source software RoCEv2 packets. Neither small run
+needed a retry, and both returned the reader and source grants.
+
+The stock kernel did not reproduce the signed-package TLS EOF. The signed
+`7.3.8` repeat remains open; this comparison does not locate the earlier
+refusal or qualify physical RDMA.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| 1,024-block restart log | `f34b7ff06d2836d7880410b188b17bcc09be64c9a6454e448e4e21eb787e000b` |
+| Three runs' consoles and switch traces | `ef256b3daa074ae3c5ee99633f563c2cdb00f961921ec01ab165cc3921e2da0a` |
+
 #### Distinguish a source witness failure from a pair failure
 
 A local diagnostic Nix build from `tidefs/tidefs@dda8c7482` logged the

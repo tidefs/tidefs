@@ -6901,7 +6901,10 @@ without a deliberate Raft link cut. Diagnose this arm on the installed
 return as the gate. A [comparison on a separately installed Linux CLI](../validation/clustered-ublk-cut/README.md#installed-linux-comparison-after-a-complete-voter-restart)
 passed all 1,024 blocks on the first read pass and confirmed both returns.
 A separate diagnostic cut identified a source block-witness timeout and
-no RXE payload; it did not reproduce the signed TLS EOF. Keep this arm open
+no RXE payload; it did not reproduce the signed TLS EOF. A
+[repeat after native pre-vote](../validation/clustered-ublk-cut/README.md#complete-voter-restart-with-native-pre-vote)
+passed three stock-kernel runs, including 1,024 exact blocks over RXE and
+both grant returns. Keep this arm open
 for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
