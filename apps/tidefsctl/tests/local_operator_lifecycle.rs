@@ -6893,14 +6893,14 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 }
 
 #[test]
-#[ignore = "requires writable TideFS runtime directories"]
-fn offline_mirror_filesystem_destroy_refuses_an_orphan_receipt_without_primary_payload() {
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mirror_filesystem_writable_reopen_clears_stranded_orphan_receipt() {
     use tidefs_local_filesystem::orphan_index_object_key;
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::{filesystem_object_key, PoolRuntime};
 
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "destroy-mirror-orphan");
+    let mut pool = Pool::new(work.path(), "destroy-mirror-orphan");
     let peer = work.path().join("mirror.img");
     File::create(&peer).unwrap().set_len(256 << 20).unwrap();
     assert_eq!(
@@ -6914,7 +6914,7 @@ fn offline_mirror_filesystem_destroy_refuses_an_orphan_receipt_without_primary_p
     let members = [pool.member.clone(), peer];
     let target = format!("{}/victim", pool.name);
     let sibling = format!("{}/sibling", pool.name);
-    for path in [&target, &sibling] {
+    for path in [&pool.name, &sibling] {
         json(
             ctl()
                 .args(["filesystem", "create", path, "--devices"])
@@ -6925,13 +6925,32 @@ fn offline_mirror_filesystem_destroy_refuses_an_orphan_receipt_without_primary_p
     fs::create_dir(&metadata).unwrap();
     let policy = PoolRedundancyPolicy::replicated(2);
     let options = StoreOptions::default();
+    let pool_name = pool.name.clone();
     let inspect = || {
-        PoolRuntime::open_block_devices_read_only(&metadata, &members, &pool.name, policy, &options)
+        PoolRuntime::open_block_devices_read_only(&metadata, &members, &pool_name, policy, &options)
             .unwrap()
     };
     let open = || {
-        PoolRuntime::open_block_devices(&metadata, &members, &pool.name, policy, &options).unwrap()
+        PoolRuntime::open_block_devices(&metadata, &members, &pool_name, policy, &options).unwrap()
     };
+    let witness = b"linked data remains readable";
+    let extras = &[members[1].as_path()];
+    pool.mount_again_on(&[], extras);
+    json(ctl().args(["filesystem", "create", &target]));
+    let child = pool.mount.join("victim");
+    let assert_child_mounted = || {
+        assert!(Command::new("mountpoint")
+            .arg("-q")
+            .arg(&child)
+            .status()
+            .unwrap()
+            .success());
+    };
+    assert_child_mounted();
+    let witness_path = child.join("witness");
+    fs::write(&witness_path, witness).unwrap();
+    File::open(&witness_path).unwrap().sync_all().unwrap();
+    pool.export();
     let (id, sibling_id, original, sibling_root) = {
         let reader = inspect();
         let id = reader.dataset_catalog().lookup("victim").unwrap();
@@ -6972,7 +6991,9 @@ fn offline_mirror_filesystem_destroy_refuses_an_orphan_receipt_without_primary_p
                 .unwrap(),
             Some(selected_marker.clone())
         );
-        assert!(raw.get_with_current_receipt(DeviceIoClass::Data, marker).is_err());
+        assert!(raw
+            .get_with_current_receipt(DeviceIoClass::Data, marker)
+            .is_err());
     }
     let images = || {
         members.each_ref().map(|member| {
@@ -7010,6 +7031,10 @@ fn offline_mirror_filesystem_destroy_refuses_an_orphan_receipt_without_primary_p
         "{response}"
     );
     assert_eq!(images(), before);
+    pool.mount_again_on(&["--read-only"], extras);
+    assert_child_mounted();
+    assert_eq!(fs::read(&witness_path).unwrap(), witness);
+    pool.export();
     {
         let reader = inspect();
         assert_eq!(reader.dataset_root(id), Some(&original));
@@ -7022,14 +7047,21 @@ fn offline_mirror_filesystem_destroy_refuses_an_orphan_receipt_without_primary_p
             Some(selected_marker)
         );
     }
-    {
-        let mut writer = open();
-        assert!(writer
-            .pool_mut()
-            .delete(DeviceIoClass::Data, marker)
-            .unwrap());
-        writer.pool_mut().sync_all().unwrap();
-    }
+    pool.mount_again_on(&[], extras);
+    assert_child_mounted();
+    assert_eq!(fs::read(&witness_path).unwrap(), witness);
+    pool.export();
+    let reader = inspect();
+    assert_eq!(reader.dataset_root(id), Some(&original));
+    assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
+    let remaining = reader
+        .pool()
+        .get_with_current_receipt(DeviceIoClass::Data, marker);
+    assert!(
+        matches!(remaining, Ok(None)),
+        "ordinary writable reopen did not clear the stranded orphan receipt: {remaining:?}"
+    );
+    drop(reader);
     assert_eq!(json(&mut destroy())["destroyed_entries"], 1);
     let reader = inspect();
     assert!(reader.dataset_root(id).is_none());
