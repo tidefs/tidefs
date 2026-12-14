@@ -23743,9 +23743,10 @@ The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handof
 keeps mixed span choices guarded and requires a separately funded no-copy
 checkpoint. The selectable completion format and carrier are open.
 
-**Taken — snajpagent: specify exact span observations at the ingest handoff.**
-Distinguish two identical `I3` copies from a lone survivor, a conflicting
-valid choice, or an unread slot. Design and model only.
+**Model checked — require the same exact span choice at ingest handoff.**
+The handoff gate distinguishes two identical `I3` copies from a lone
+survivor, a conflicting valid choice, or an unread slot. Both carriers
+still need runtime admission and recovery tests.
 
 **Model checked — bind the typed ingest completion without selecting the inspection envelope.**
 The [typed completion design](design/recovered-ingest-drain.md#bind-retirement-to-the-selectable-typed-composition)

@@ -414,33 +414,62 @@ End ClosedIngestStartup.
 
 Module ClosedIngestHandoff.
 
-(* Classify a matching I2/I3 link before dispatch; other valid choices
-   conflict. The publisher has already checked the ordinary R1 composition
-   before staging I3. A lone I3 still needs validation and mate repair. *)
-Inductive span_copy := I2 | I3 | Invalid.
+(* A natural stands for an exact span choice (generation and pointer).
+   A handoff's parent is the exact immediately preceding choice from the
+   checked descriptor. Invalid means the selector was read and failed
+   authentication. An unread slot or an authenticated choice whose image
+   cannot be verified supplies no repair destination. *)
+Inductive span_copy := I2 (choice : nat) | I3 (choice parent : nat) | Invalid | Unavailable.
 Inductive action := Refuse | RecoverI2 | VerifyI3BeforeRepair | Ordinary.
 
 Definition open_window a b (ordinary_receipt_valid : bool) :=
   match a, b with
-  | I3, I3 => if ordinary_receipt_valid then Ordinary else Refuse
-  | I3, _ | _, I3 => VerifyI3BeforeRepair
-  | I2, _ | _, I2 => RecoverI2
-  | Invalid, Invalid => Refuse
+  | I3 x p, I3 y q =>
+      if (x =? y) && (p =? q) && ordinary_receipt_valid then Ordinary else Refuse
+  | I2 old, I3 _ parent | I3 _ parent, I2 old =>
+      if old =? parent then VerifyI3BeforeRepair else Refuse
+  | I3 _ _, Invalid | Invalid, I3 _ _ => VerifyI3BeforeRepair
+  | I2 x, I2 y => if x =? y then RecoverI2 else Refuse
+  | I2 _, Invalid | Invalid, I2 _ => RecoverI2
+  | _, _ => Refuse
   end.
 
-Theorem either_mixed_order_stays_guarded valid :
-  open_window I2 I3 valid = VerifyI3BeforeRepair /\
-  open_window I3 I2 valid = VerifyI3BeforeRepair.
-Proof. split; reflexivity. Qed.
+Theorem either_mixed_order_stays_guarded old new valid :
+  open_window (I2 old) (I3 new old) valid = VerifyI3BeforeRepair /\
+  open_window (I3 new old) (I2 old) valid = VerifyI3BeforeRepair.
+Proof. simpl. rewrite Nat.eqb_refl. auto. Qed.
 
-Theorem an_i3_copy_prevents_resuming_the_i2_trial other valid :
-  open_window I3 other valid <> RecoverI2 /\
-  open_window other I3 valid <> RecoverI2.
-Proof. destruct other, valid; simpl; intuition discriminate. Qed.
+Theorem conflicting_mixed_choices_refuse old new parent valid :
+  old <> parent ->
+  open_window (I2 old) (I3 new parent) valid = Refuse /\
+  open_window (I3 new parent) (I2 old) valid = Refuse.
+Proof. intros H. apply Nat.eqb_neq in H. simpl. rewrite H. auto. Qed.
+
+Theorem an_i3_copy_prevents_resuming_the_i2_trial new parent other valid :
+  open_window (I3 new parent) other valid <> RecoverI2 /\
+  open_window other (I3 new parent) valid <> RecoverI2.
+Proof.
+  destruct other as [old | other other_parent | |]; simpl;
+    repeat (match goal with |- context [if ?c then _ else _] => destruct c end);
+    intuition discriminate.
+Qed.
+
+Theorem an_unavailable_slot_never_authorizes_recovery other valid :
+  open_window Unavailable other valid = Refuse /\
+  open_window other Unavailable valid = Refuse.
+Proof. destruct other; auto. Qed.
 
 Theorem ordinary_admission_requires_both_handoff_copies a b valid :
-  open_window a b valid = Ordinary -> a = I3 /\ b = I3 /\ valid = true.
-Proof. destruct a, b, valid; simpl; intuition discriminate. Qed.
+  open_window a b valid = Ordinary ->
+  exists choice parent, a = I3 choice parent /\ b = I3 choice parent /\ valid = true.
+Proof.
+  destruct a as [a | a p | |], b as [b | b q | |]; simpl;
+    try (intros H; discriminate H);
+    try (destruct (_ =? _); discriminate).
+  destruct ((a =? b) && (p =? q) && valid) eqn:E; [intros _ | discriminate].
+  rewrite !andb_true_iff, !Nat.eqb_eq in E.
+  destruct E as [[-> ->] ->]. eauto.
+Qed.
 
 (* Receipt authority has two normal copies and a third witness. Count
    settlement only when all three match before publishing the handoff. *)
@@ -452,7 +481,9 @@ Theorem handoff_staging_requires_the_receipt_witness verified a b witness :
 Proof. unfold may_stage. rewrite !andb_true_iff. tauto. Qed.
 
 Print Assumptions either_mixed_order_stays_guarded.
+Print Assumptions conflicting_mixed_choices_refuse.
 Print Assumptions an_i3_copy_prevents_resuming_the_i2_trial.
+Print Assumptions an_unavailable_slot_never_authorizes_recovery.
 Print Assumptions ordinary_admission_requires_both_handoff_copies.
 Print Assumptions handoff_staging_requires_the_receipt_witness.
 End ClosedIngestHandoff.

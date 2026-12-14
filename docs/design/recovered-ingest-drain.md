@@ -1706,25 +1706,41 @@ fund `I3` from the space that settling it will release. If the full image
 and a usable append window do not fit without copying, decline this
 handoff before starting the trial that depends on it.
 
-Give `I3` distinct sealed descriptor magic. A normal descriptor is not
-enough: userspace can repair a split ordinary span on its first append.
-Legacy readers must refuse the new magic. Readers that support it allow
-ordinary open only with two exact `I3` span copies and valid ordinary
-receipt authority. Guarded recovery checks a mixed `I2`/`I3` pair against
-the exact predecessor pointer and settled `R1`, then repairs only the
-span mate. Do not resume the `I2` trial while a valid `I3` points to the
-frozen replay state.
-An `I2`-only cut stays guarded. A lone `I3` needs guarded repair, not an
-ordinary open; validate the sealed `I3` inventory and the current
-ordinary receipt and replay on the retained member before repairing its
-mate. A lone copy can follow loss of a slot after earlier settlement, so
-do not require the old `I2` image or retired log to still be readable.
-Refuse conflicting valid choices and unreadable repair destinations.
+Give `I3` distinct sealed descriptor magic. An ordinary descriptor would
+let userspace choose the newer adjacent selector and repair the split on
+its first append. Both ordinary carriers currently use the shared span
+decoder. Pass the observation that both selector slots matched into its
+`I3` check. A missing split-predecessor pointer does not mean settlement:
+the selector chooser also returns no predecessor for a lone survivor.
+Refuse `I3` in ordinary open before inventory reads unless both slots
+name the same exact generation, address and descriptor digest. An
+unsupported descriptor or typed root still refuses; two `I3` copies do
+not replace ordinary receipt and composition validation.
+
+Under retained custody, route the observed choices as follows:
+
+| Span observations | Next step |
+| --- | --- |
+| Exact `I2` only, with an identical or conclusively invalid mate | Guarded `I2` startup. |
+| Adjacent `I2` and `I3` in either order; `I3` names the exact older pointer | Verify marked descriptors, `I3` inventory and settled `R1` in guarded recovery. Check the original observations again before repairing only the older span slot. Do not resume trial appends. |
+| One `I3` and a conclusively invalid mate | In guarded recovery, verify the sealed `I3` inventory and the current ordinary receipt and replay before repairing the mate. The slot may have been lost after settlement and later ordinary appends, so do not require the old `I2` image or the retired log. |
+| Two identical `I3` choices | Continue through ordinary admission; the span gate alone does not grant access. |
+| Conflicting valid choices, unread slot, or selected descriptor that fails verification | Refuse without fallback or repair. |
+
+A conclusively invalid mate is a selector whose bytes were read
+successfully but failed decoding or its seal check. An authenticated
+selector with unreadable or damaged metadata is not an invalid slot that
+can be overwritten. For a mixed pair, the older descriptor identifies
+the reclaim transition; do not load its inventory or the retired log to
+repeat the already frozen `I3` replay. Neither slot order changes the
+rules. Ordinary admission uses the two selector reads it already makes;
+it needs no additional inventory scan or per-request check.
 
 After both `I3` copies verify, ordinary operation can advance its receipt
 and replace the checkpoint under its existing rules. The next ordinary
-checkpoint can use ordinary magic. It cannot discard any evidence still
-needed by a selected root, pin or recoverable predecessor. `I3` itself
+checkpoint can use ordinary magic. Its publication must start from a
+settled `I3`, not bridge a mixed `I2`/`I3` state. It cannot discard evidence
+still needed by a selected root, pin or recoverable predecessor. `I3` itself
 does not mint a receipt, advance the record frontier, or authorize an ACK.
 Charge the extra image and span barriers once in the background handoff,
 not per application write. Let `I3` serve as the next checkpoint rather
@@ -1767,10 +1783,11 @@ sets must settle before exposing the trial window. It assumes verified
 observations and custody, not atomic writes or a working carrier.
 
 [RawReclaimInventory.ClosedIngestHandoff](../../proofs/local-root/RawReclaimInventory.v)
-checks that either mixed span order stays guarded, a lone `I3` grants no
-ordinary admission, and staging requires the receipt witness as well as
-the normal slots. An exact fitting layout and the selectable completion
-format remain implementation work.
+checks that either valid mixed span order stays guarded, conflicting
+choices or unread slots refuse, and ordinary admission requires two
+identical `I3` choices. Staging requires the receipt witness as well as the
+normal slots. The model assumes verified descriptor identities and does
+not implement admission or repair.
 
 Try this on the disposable raw singleton with a typed completion root,
 both cleanup queues pending, and an exact-fit scratch reservation. Refuse
