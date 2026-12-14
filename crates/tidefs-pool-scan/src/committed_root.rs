@@ -277,63 +277,59 @@ impl CommittedRootLocator {
         device_path: &std::path::Path,
         label: &PoolLabelV1,
     ) -> Result<Vec<CommittedRoot>, RootLocatorError> {
+        use crate::segment::{
+            parse_system_area_header, SEGMENT_TABLE_ENTRY_SIZE, SYSTEM_AREA_HEADER_SIZE,
+        };
+
+        let scan_size = label.system_area_size.min(16 * 1024 * 1024);
+        if scan_size < SYSTEM_AREA_HEADER_SIZE as u64 {
+            return Ok(Vec::new());
+        }
         let mut file = std::fs::File::open(device_path).map_err(|e| RootLocatorError::Io {
             device_path: device_path.to_path_buf(),
             msg: format!("open: {e}"),
         })?;
 
-        // Read the system area header first to get committed_root_count.
-        use crate::segment::SYSTEM_AREA_HEADER_SIZE;
         file.seek(SeekFrom::Start(label.system_area_pointer))
             .map_err(|e| RootLocatorError::Io {
                 device_path: device_path.to_path_buf(),
                 msg: format!("seek to system area: {e}"),
             })?;
 
-        let mut header_buf = [0u8; SYSTEM_AREA_HEADER_SIZE];
-        file.read_exact(&mut header_buf)
+        let mut header_bytes = [0; SYSTEM_AREA_HEADER_SIZE];
+        file.read_exact(&mut header_bytes)
             .map_err(|e| RootLocatorError::Io {
                 device_path: device_path.to_path_buf(),
                 msg: format!("read system area header: {e}"),
             })?;
-
-        let committed_root_count =
-            u32::from_le_bytes(header_buf[12..16].try_into().unwrap_or([0u8; 4]));
-
-        if committed_root_count == 0 {
+        let Some(header) = parse_system_area_header(&header_bytes) else {
+            return Ok(Vec::new());
+        };
+        let root_offset = SYSTEM_AREA_HEADER_SIZE as u64
+            + u64::from(header.segment_count) * SEGMENT_TABLE_ENTRY_SIZE as u64;
+        let entry_size = COMMITTED_ROOT_ENTRY_SIZE as u64;
+        if header.committed_root_count == 0 || root_offset + entry_size > scan_size {
             return Ok(Vec::new());
         }
-
-        // Read the whole system area to get committed-root entries.
-        let area_size = label.system_area_size as usize;
-        file.seek(SeekFrom::Start(label.system_area_pointer))
-            .map_err(|e| RootLocatorError::Io {
-                device_path: device_path.to_path_buf(),
-                msg: format!("seek to system area: {e}"),
-            })?;
-
-        let mut buf = vec![0u8; area_size.min(16 * 1024 * 1024)]; // cap at 16 MiB
-        let n = file.read(&mut buf).map_err(|e| RootLocatorError::Io {
+        // The relative offset is bounded by scan_size; the device offset
+        // still needs checked addition before the seek.
+        let Some(start) = label.system_area_pointer.checked_add(root_offset) else {
+            return Ok(Vec::new());
+        };
+        file.seek(SeekFrom::Start(start)).map_err(|e| RootLocatorError::Io {
             device_path: device_path.to_path_buf(),
-            msg: format!("read system area: {e}"),
+            msg: format!("seek to system area root entries: {e}"),
         })?;
-        buf.truncate(n);
-
-        // Committed-root entries come after segment table entries.
-        use crate::segment::SEGMENT_TABLE_ENTRY_SIZE;
-        let segment_count = u32::from_le_bytes(header_buf[8..12].try_into().unwrap_or([0u8; 4]));
-        let committed_root_offset =
-            SYSTEM_AREA_HEADER_SIZE + segment_count as usize * SEGMENT_TABLE_ENTRY_SIZE;
+        let max_bytes = (scan_size - root_offset).min(u64::from(header.committed_root_count) * entry_size);
+        let mut buf = Vec::new();
+        file.take(max_bytes).read_to_end(&mut buf).map_err(|e| RootLocatorError::Io {
+            device_path: device_path.to_path_buf(),
+            msg: format!("read system area root entries: {e}"),
+        })?;
 
         let mut roots = Vec::new();
-        for i in 0..committed_root_count as usize {
-            let off = committed_root_offset + i * COMMITTED_ROOT_ENTRY_SIZE;
-            if off + COMMITTED_ROOT_ENTRY_SIZE > buf.len() {
-                break;
-            }
-            let entry = &buf[off..off + COMMITTED_ROOT_ENTRY_SIZE];
-            if let Some(root) = Self::parse_entry(entry) {
-                let mut root = root;
+        for entry in buf.chunks_exact(COMMITTED_ROOT_ENTRY_SIZE) {
+            if let Some(mut root) = Self::parse_entry(entry) {
                 root.device_path = device_path.to_path_buf();
                 roots.push(root);
             }

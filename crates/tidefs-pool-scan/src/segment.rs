@@ -279,8 +279,8 @@ impl std::fmt::Display for SegmentScanError {
 
 /// Parse the system area header from a byte buffer.
 ///
-/// Returns `None` if the buffer is too small or the magic does not match.
-fn parse_system_area_header(buf: &[u8]) -> Option<SystemAreaHeader> {
+/// Returns `None` for a short header, unknown format, or invalid checksum.
+pub(crate) fn parse_system_area_header(buf: &[u8]) -> Option<SystemAreaHeader> {
     if buf.len() < SYSTEM_AREA_HEADER_SIZE {
         return None;
     }

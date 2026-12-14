@@ -251,6 +251,17 @@ Section AssemblyIdentity.
   Proof. unfold reports_offline_root. now rewrite Bool.andb_true_iff; intros []. Qed.
 End AssemblyIdentity.
 
+(* A system-area candidate gets its entry count and offset from the same
+   bytes as the checked header. A segment footer has its own check. *)
+Definition system_area_root_admitted header_valid entry_valid :=
+  andb header_valid entry_valid.
+
+Theorem invalid_system_area_header_denies_root_evidence entry_valid :
+  system_area_root_admitted false entry_valid = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions invalid_system_area_header_denies_root_evidence.
+
 Section AssemblyBounds.
   (* The label layout supplies the bound. Count is checked before work
      proportional to the declared roster, including missing-index output. *)
