@@ -2116,6 +2116,7 @@ pub fn verify_live_selected_members(
     verify_opened_roster(config, &report)?;
     verify_opened_pool_name(config, &report)?;
     verify_pool_state_agreement(report.members.iter().map(|member| member.pool_state))?;
+    ensure_committed_txgs_agree(&report)?;
     for member in &report.members {
         if let Some(bytes) = &member.device_layout_v1 {
             let (offset, size) = member.committed_root_extent;
