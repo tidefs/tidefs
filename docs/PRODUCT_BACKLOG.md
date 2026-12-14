@@ -4297,6 +4297,11 @@ injected directory-sync error left one complete, redacted bundle on ext4;
 the CLI returned exit 1 and reported the path without a success receipt.
 JSON stdout and non-Linux behavior are unchanged. No power-cut test was run.
 
+**Taken — snajpagent deeb, check passive kernel status stdout delivery.**
+Check the write and flush for `kernel status` in text and JSON modes.
+Keep the endpoint metadata probe passive and do not copy report fields
+to stderr when the output fails.
+
 **Diagnostics report JSON stdout write failures without panicking.**
 On Linux, `diag --json` directed to `/dev/full` now exits 1 with a clear
 error instead of panicking. Normal output is still redacted JSON, and the
