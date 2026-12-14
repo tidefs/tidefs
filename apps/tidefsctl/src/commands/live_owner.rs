@@ -1337,6 +1337,18 @@ fn print_live_owner_response(
             )));
         }
     }
+    if route.json && matches!((route.command, route.operation), ("filesystem", "mount" | "unmount")) {
+        if exit_code == 0 {
+            let value = parse_live_filesystem_carrier_receipt(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live filesystem carrier change must carry an error, not a receipt",
+            )));
+        }
+    }
     let device_remove_json = route.json && (route.command, route.operation) == ("device", "remove");
     let device_replace_json = route.json && (route.command, route.operation) == ("device", "replace");
     let device_rebuild_json = route.json && (route.command, route.operation) == ("device", "rebuild");
@@ -2155,6 +2167,50 @@ fn validate_live_device_rebuild_report(
         return Err(malformed("live device rebuild report did not confirm an outcome matching the exit code"));
     }
     Ok(())
+}
+
+fn parse_live_filesystem_carrier_receipt(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON filesystem carrier receipt"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) {
+        return Err(malformed("live filesystem carrier receipt did not confirm the requested Pool name and UUID"));
+    }
+    let Some(LivePoolAdminArg::String(dataset)) = route.args.0.get("dataset") else {
+        return Err(malformed("missing requested filesystem"));
+    };
+    // Mount reports a catalog path; unmount reports the qualified name.
+    let qualified;
+    let expected = if route.operation == "mount" {
+        dataset.as_str()
+    } else {
+        qualified = tidefs_dataset_lifecycle::qualified_dataset_name(route.pool, dataset);
+        qualified.as_str()
+    };
+    if value["ok"].as_bool() != Some(true)
+        || value["operation"].as_str() != Some(route.operation)
+        || value["dataset"].as_str() != Some(expected)
+    {
+        return Err(malformed("live filesystem carrier receipt did not confirm the requested operation and filesystem"));
+    }
+    if route.operation == "mount" {
+        let Some(LivePoolAdminArg::String(path)) = route.args.0.get("mountpoint") else {
+            return Err(malformed("missing requested filesystem mountpoint"));
+        };
+        if value["mountpoint"].as_str().map(Path::new) != Some(Path::new(path)) {
+            return Err(malformed("live filesystem mount receipt did not confirm the requested mountpoint"));
+        }
+        let requested_read_only = matches!(route.args.0.get("read_only"), Some(LivePoolAdminArg::Bool(true)));
+        if !value["read_only"].as_bool().is_some_and(|read_only| read_only || !requested_read_only) {
+            return Err(malformed("live filesystem mount receipt did not confirm an allowed access mode"));
+        }
+    }
+    Ok(value)
 }
 
 fn print_live_import_receipt(

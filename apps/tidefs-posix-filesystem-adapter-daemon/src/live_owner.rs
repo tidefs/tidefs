@@ -4507,7 +4507,13 @@ fn unmount_filesystem_request(
         }
         let name = tidefs_dataset_lifecycle::qualified_dataset_name(&manifest.pool_name, dataset);
         return if request.output.wants_json() {
-            LivePoolAdminResponse::ok_machine_json(json!({"ok": true, "dataset": name}).to_string())
+            LivePoolAdminResponse::ok_machine_json(json!({
+                "ok": true,
+                "operation": "unmount",
+                "pool_name": manifest.pool_name,
+                "pool_uuid": manifest.pool_uuid,
+                "dataset": name,
+            }).to_string())
         } else {
             LivePoolAdminResponse::ok_text(format!("Unmounted {name}"))
         };
@@ -4563,7 +4569,9 @@ fn mount_secondary_filesystem_request(
                 if request.output.wants_json() {
                     LivePoolAdminResponse::ok_machine_json(json!({
                         "ok": true,
+                        "operation": "mount",
                         "pool_name": manifest.pool_name,
+                        "pool_uuid": manifest.pool_uuid,
                         "dataset": dataset,
                         "mountpoint": path,
                         "read_only": read_only,

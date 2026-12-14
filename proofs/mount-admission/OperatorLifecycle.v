@@ -1100,6 +1100,27 @@ Qed.
 
 Print Assumptions live_device_state_receipt_requires_exact_pool_member_and_transition.
 
+(* A filesystem carrier receipt is published only on success. Its shape
+   includes an allowed access mode and matching path for a mount. *)
+Definition live_filesystem_carrier_receipt success expected reply dataset reported_dataset
+    operation reported_operation shape :=
+  lists_pool success expected reply && Nat.eqb dataset reported_dataset &&
+  Nat.eqb operation reported_operation && shape.
+
+Theorem live_filesystem_carrier_receipt_requires_exact_subject
+    success expected reply dataset reported_dataset operation reported_operation shape :
+  live_filesystem_carrier_receipt success expected reply dataset reported_dataset
+    operation reported_operation shape = true ->
+  success = true /\ reply = Some expected /\ dataset = reported_dataset /\
+  operation = reported_operation /\ shape = true.
+Proof.
+  unfold live_filesystem_carrier_receipt. rewrite !andb_true_iff, !Nat.eqb_eq.
+  intros [[[Pool Dataset] Operation] Shape].
+  apply pool_list_requires_matching_live_identity in Pool. tauto.
+Qed.
+
+Print Assumptions live_filesystem_carrier_receipt_requires_exact_subject.
+
 (* The requested path identifies the operation's subject. A failed
    evacuation can report progress but not a committed detach. *)
 Definition live_device_removal_report success expected reply path reported_path committed shape :=
