@@ -1523,16 +1523,41 @@ fn live_pool_status_reports_only_the_visible_direct_primary_mount() {
     assert_eq!(before["mountpoint"], serde_json::json!(&pool.mount), "{before}");
     assert!(before["carrier_statfs"].is_object(), "{before}");
 
+    let import = || {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .arg("--mountpoint").arg(&pool.mount);
+        command
+    };
+    let reused = json(&mut import());
+    assert_eq!(reused["pid"], before["pid"], "{reused}");
+    assert_eq!(reused["already_owned"], true, "{reused}");
+
     let cover = TestTmpfs::mount(&parent, "1m");
-    assert!(!file.exists(), "parent cover did not hide the primary mount");
+    fs::create_dir(&pool.mount).unwrap();
+    fs::write(&file, b"host-owned data").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"host-owned data");
     let covered = ready_pool_status(&pool.name);
     assert_eq!(covered["pid"], before["pid"], "{covered}");
     assert_eq!(covered["pool_uuid"], before["pool_uuid"], "{covered}");
     assert!(covered["physical_capacity"].is_object(), "{covered}");
     assert!(covered["mountpoint"].is_null(), "status reported a hidden direct primary mount: {covered}");
     assert!(covered["carrier_statfs"].is_null(), "{covered}");
+    let refusal = import().arg("--json").output().unwrap();
+    assert_eq!(refusal.status.code(), Some(1), "import reused a hidden direct primary mount: {refusal:?}");
+    assert!(refusal.stderr.is_empty(), "{refusal:?}");
+    let report: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert_eq!(report["pool_uuid"], before["pool_uuid"], "{report}");
+    assert!(report.get("already_owned").is_none() && report.get("pid").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("import does not move its mount"), "{report}");
+    let name_only = json(ctl().args(["pool", "import", &pool.name]));
+    assert_eq!(name_only["already_owned"], true, "{name_only}");
+    assert_eq!(name_only["pid"], before["pid"], "{name_only}");
 
     drop(cover);
+    let reused = json(&mut import());
+    assert_eq!(reused["pid"], before["pid"], "{reused}");
+    assert_eq!(reused["mountpoint"], before["mountpoint"], "{reused}");
     let restored = ready_pool_status(&pool.name);
     assert_eq!(restored["pid"], before["pid"], "{restored}");
     assert_eq!(restored["mountpoint"], before["mountpoint"], "{restored}");
