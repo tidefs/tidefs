@@ -29054,11 +29054,12 @@ mount without changing the members or retaining the import claim. A new
 relative destination still serves the retained bytes read-only. The check is
 made before mounting; keep the destination unchanged until the mount starts.
 
-**Taken — snajpagent a013, refuse a symlinked snapshot export parent before creating directories.**
-After authenticating the source, Linux snapshot export must not create
-mount directories through a parent it would refuse at mount time. Keep
-relative and nested plain destinations working. Check both the target tree
-and exact offline claim on the existing FUSE snapshot export carrier.
+**Linux snapshot export checks the existing parent before creating directories.**
+The old path refused the mount but left directories behind a symlink.
+Singleton, mirrored, and named-filesystem exports now leave the symlink
+target untouched and release the exact offline claim on refusal. A new
+nested relative path still mounts the retained bytes read-only. The check
+does not pin the path against concurrent changes before mounting.
 
 **Scheduled snapshot prune no longer reports success for unavailable work.**
 All seven subcommands returned zero before the fix, even for a nonexistent
