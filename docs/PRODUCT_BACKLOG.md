@@ -19240,8 +19240,10 @@ without fallback. A separate [grouped overwrite fixture](../validation/mounted-s
 staged two writes and selected them with one explicit barrier. The
 experiment uses two fixed inodes, blocks other mutators, and stages
 writes serially on the owner. At the [same commit cadence](../validation/mounted-successor-ingress/README.md#measure-grouped-write-throughput),
-it delivered no throughput gain. Keep it off `master` and identify
-avoidable copies and owner-side work before widening the route.
+it delivered no throughput gain. The [stage timings](../validation/mounted-successor-ingress/README.md#measure-staging-and-publication)
+put more time in serial materialization and publication than in codec
+work or the measured transport operations. Keep the fixture off `master`.
+Split those owner costs and test a smaller staging path before widening it.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An

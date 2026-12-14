@@ -1151,3 +1151,62 @@ every pair, not a scaling curve or a matched OpenZFS result.
 | Linux adapter executable with `data-policy` | `4b25d4ede6d5dd4b68f1f68deb3c49926e1fa8b6162ebe0b738b309e2a91bdd9` |
 | 24-run timing log with 1,536 raw group samples | `b2d5ef40a2d67bafb40167512064c2575a86ad703d0a5a0f7e98665151e1da0d` |
 | Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `bcbca8f3e743ba4fde54e57b0e07e9376f25a61b7e309894f824dab20de3239c` |
+
+## Measure staging and publication
+
+Serial materialization took more time than any other measured owner-side
+stage before the shared path replied to the two writes. The final barrier
+still spent most of its time publishing the root and its dependencies.
+Reducing transport copies alone does not address either cost.
+
+The Linux test repeated the two-writer benchmark above with wall-clock
+spans recorded in the mount dispatcher and the codec service. The
+recorders retained samples in memory and printed them outside the timed
+work. Each input and write path had six runs of 64 measured groups.
+The parser checked stage counts, that owner write spans fit inside the
+write interval, and that root selection was nested inside publication.
+It did not add worker spans to owner latency: workers can run in parallel
+and the samples do not measure scheduling or queue wait separately.
+
+| Stage | Unit of work | Compressible p50 (ms) | Dense p50 (ms) |
+| --- | --- | ---: | ---: |
+| Shared input seal | Pair | 0.189 | 0.173 |
+| Shared result receive and read | Pair | 0.072 | 0.171 |
+| Shared result verification | Pair | 0.204 | 0.049 |
+| Shared codec | One job | 0.108 | 0.207 |
+| Shared worker read, codec, output seal, and send | One job | 0.236 | 0.391 |
+| Shared write materialization | Pair | 2.928 | 6.857 |
+| All measured shared owner write stages | Pair | 4.350 | 8.276 |
+| Ordinary commit preparation | Pair | 3.187 | 7.366 |
+| Shared commit preparation | Pair | 0.050 | 0.054 |
+| Ordinary publication, including selection | Pair | 8.785 | 8.576 |
+| Shared publication, including selection | Pair | 8.704 | 8.419 |
+| Shared root selection within publication | Pair | 3.738 | 3.656 |
+| Shared final carrier sync | Pair | 1.184 | 1.159 |
+
+Values are medians of the six run p50s. Materialization includes the
+content rewrite and its side-state work. The selection span includes
+publishing required dependencies and is not a measurement of a single
+selector write. Only shared pre-barrier stages were instrumented; the
+ordinary write path's pre-barrier cost remains measured at the syscall.
+
+A second 24-run batch used the same executable with timing disabled.
+Durable-cycle p50s were 14.228–19.052 ms with timing enabled and
+15.269–22.537 ms in the later batch with timing disabled. The batch
+order does not isolate instrumentation overhead from guest and media
+variation. Every run used the same counted barrier and checked exact
+recovery. The regression matrix also passed on this executable.
+
+Next, split materialization into predecessor and allocation work,
+immutable member writes, and side-state updates. A replacement should
+reduce owner work under the same durability contract and pass the
+selected-root, corruption and failure checks before a promotion trial.
+These measurements do not compare against OpenZFS.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `1a7924b5a81bf46b7abb788dee3373bad2f478fb` |
+| Linux adapter executable with `data-policy` | `79fdda188749260d1111e20b2aa14ce22036fdde7a25b94d22d3a942621f6680` |
+| 24-run profiled batch with owner and worker spans | `e6ce5ca23edb812a10eb9d6cbea61b935cc9aaa99b037a56559348a62d9b1112` |
+| 24-run batch with timing disabled | `5be2fb62bc86003e5c1bf498d17421569273b10f9dbad95c17f4e4cde9c791d4` |
+| Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `52e7fd145d54635727fed454d2a048433d318fe15306f4ef14fbbf5eae475922` |

@@ -346,9 +346,12 @@ staging the successor fenced the owner and left the old root selected.
 The fixture still serializes staging and publication. In the [matched
 pair benchmark](../../validation/mounted-successor-ingress/README.md#measure-grouped-write-throughput),
 worker preparation moved work out of sync but did not make the durable
-cycle faster. Keep the fixture off the default path. Measure copies,
-verification, staging and root selection separately before increasing
-queue depth or widening write admission.
+cycle faster. Keep the fixture off the default path. The [stage timings](../../validation/mounted-successor-ingress/README.md#measure-staging-and-publication)
+showed that materialization dominated the measured owner-side write work.
+Publication remained a large cost in both arms. Before widening admission,
+separate predecessor and allocation work, member writes, and side-state
+updates inside materialization. Test a reduced staging path against the
+same selected-root and recovery checks.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
