@@ -2853,6 +2853,47 @@ fn live_repair_refusals_report_the_serving_pool_identity() {
     }
 }
 
+fn assert_repair_admission_refusal(pool: &str, owner: &Value, code: &str, message: &str) {
+    let output = ctl().args(["pool", "repair", pool, "--json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["pool_uuid"], owner["pool_uuid"], "repair admission did not identify the Pool: {report}");
+    assert_eq!(report["pool"], pool, "missing structured repair refusal: {report}");
+    assert_eq!(report["owner_state"], "PoolDatasetOwner", "{report}");
+    assert_eq!(report["pool_name"], pool, "{report}");
+    assert_eq!(report["state_source"], "live-owner", "{report}");
+    assert_eq!(report["outcome"], "refused", "{report}");
+    assert_eq!(report["refusal"]["code"], code, "{report}");
+    assert!(report["refusal"]["message"].as_str().unwrap().contains(message), "{report}");
+    for field in ["pass", "repair_attempted", "repair_completed", "repair_writeback", "authenticated_root_published"] {
+        assert_eq!(report[field], false, "{report}");
+    }
+    assert_eq!(report["receipt_publication"], "not-attempted", "{report}");
+    assert_eq!(report["authenticated_root_state"], "not-started", "{report}");
+    assert_eq!(report.get("initial_scrub"), Some(&Value::Null), "{report}");
+}
+
+#[test]
+#[ignore = "requires mount permissions and writable TideFS runtime directories"]
+fn headless_pool_repair_reports_admission_refusal() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "headless-repair-admission");
+    json(pool.create().arg("--no-mount"));
+    json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let owner = ready_pool_status(&pool.name);
+    let fingerprint = || {
+        let member = File::open(&pool.member).unwrap();
+        let modified = member.metadata().unwrap().modified().unwrap();
+        (modified, blake3::Hasher::new().update_reader(member).unwrap().finalize())
+    };
+    let before = fingerprint();
+    assert_repair_admission_refusal(&pool.name, &owner, "writable-root-required", "needs the live writable root");
+    assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+    assert_eq!(fingerprint(), before);
+    pool.export();
+}
+
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_pool_destroy_reports_headless_and_child_only_imports() {
@@ -10918,6 +10959,7 @@ fn live_topology_edits_refuse_a_covered_direct_primary() {
     refusal(remove(), "device removal requires a visible direct filesystem mount");
     refusal(replace(), "device replacement requires a visible direct filesystem mount");
     refusal(repair(), "repair requires a visible direct filesystem mount");
+    assert_repair_admission_refusal(&pool.name, &owner, "visible-direct-mount-required", "requires a visible direct filesystem mount");
     let covered = ready_pool_status(&pool.name);
     assert_eq!(covered["pid"], owner["pid"], "{covered}");
     assert_eq!(covered["members"], owner["members"], "{covered}");
@@ -10981,6 +11023,7 @@ fn live_topology_edits_refuse_a_direct_primary_after_a_failed_child_close() {
             "topology request bypassed the recorded child close failure: {error}");
         assert!(error.contains(&abort), "{error}");
     }
+    assert_repair_admission_refusal(&pool.name, &owner, "filesystem-close-failed", &abort);
     let after = ready_pool_status(&pool.name);
     assert_eq!(after["pid"], owner["pid"], "{after}");
     assert_eq!(after["members"], owner["members"], "{after}");
@@ -11052,6 +11095,7 @@ fn live_topology_edits_require_block_detach_from_a_direct_primary() {
     for (operation, output) in [("device removal", remove()), ("device replacement", replace()), ("repair", repair())] {
         refusal(output, &format!("{operation} requires all block attachments to be closed cleanly"));
     }
+    assert_repair_admission_refusal(&pool.name, &owner, "block-attachments-not-quiescent", "requires all block attachments to be closed cleanly");
     let mut readback = [0; 4096];
     disk.read_exact_at(&mut readback, 0).unwrap();
     assert_eq!(readback, bytes);
