@@ -1355,6 +1355,57 @@ fn live_pool_status_reports_only_the_visible_root_mount() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn explicit_pool_import_requires_the_visible_root_mount() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "visible-root-import");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let import = || {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .arg("--mountpoint").arg(&pool.mount);
+        command
+    };
+    let owner = json(&mut import());
+    let payload = pool.mount.join("file");
+    fs::write(&payload, b"TideFS contents").unwrap();
+    let held = File::open(&payload).unwrap();
+    held.sync_all().unwrap();
+
+    let cover = TestTmpfs::mount(&pool.mount, "1m");
+    fs::write(&payload, b"not TideFS contents").unwrap();
+    let covered = import().arg("--json").output().unwrap();
+    let name_only = json(ctl().args(["pool", "import", &pool.name]));
+    assert_eq!(fs::read(&payload).unwrap(), b"not TideFS contents");
+    drop(cover);
+    let restored = json(&mut import());
+    assert_eq!(fs::read(&payload).unwrap(), b"TideFS contents");
+
+    success(Command::new("umount").arg("--lazy").arg(&pool.mount).output().unwrap());
+    assert!(!payload.exists());
+    let detached = import().output().unwrap();
+    drop(held);
+    pool.export();
+
+    let reason = "import does not move its mount";
+    assert_eq!(covered.status.code(), Some(1), "{covered:?}");
+    assert!(covered.stderr.is_empty(), "{covered:?}");
+    let refusal: Value = serde_json::from_slice(&covered.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert_eq!(refusal["pool_uuid"], owner["pool_uuid"], "{refusal}");
+    assert!(refusal.get("already_owned").is_none() && refusal.get("pid").is_none(), "{refusal}");
+    assert!(refusal["error"].as_str().unwrap().contains(reason), "{refusal}");
+    assert_eq!(detached.status.code(), Some(1), "{detached:?}");
+    assert!(detached.stdout.is_empty(), "{detached:?}");
+    assert!(String::from_utf8_lossy(&detached.stderr).contains(reason), "{detached:?}");
+    assert_eq!(name_only["pid"], owner["pid"]);
+    assert_eq!(name_only["already_owned"], true);
+    assert_eq!(restored["pid"], owner["pid"]);
+    assert_eq!(restored["already_owned"], true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "root-carrier");
