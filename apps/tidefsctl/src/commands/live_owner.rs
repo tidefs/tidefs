@@ -1817,17 +1817,24 @@ fn print_live_owner_response(
             Ok(exit_code)
         }
         LivePoolAdminResponseBody::Text(text)
-            if !route.json && (route.command, route.operation) == ("snapshot", "holds") =>
+            if !route.json && route.command == "snapshot"
+                && matches!(route.operation, "hold" | "holds" | "release") =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();
                 writeln!(stdout, "{text}").and_then(|()| stdout.flush())
             };
             if let Err(error) = result {
+                let mut stderr = io::stderr().lock();
+                let operation = route.operation;
+                let pool = route.pool;
                 let _ = writeln!(
-                    io::stderr().lock(),
-                    "tidefsctl snapshot holds: failed to write live hold report to stdout: {error}"
+                    stderr,
+                    "tidefsctl snapshot {operation}: failed to write live hold report to stdout: {error}"
                 );
+                if operation != "holds" && exit_code == 0 {
+                    let _ = writeln!(stderr, "tidefsctl snapshot {operation}: Pool '{pool}' confirmed: {text}");
+                }
                 return Ok(1);
             }
             Ok(exit_code)
