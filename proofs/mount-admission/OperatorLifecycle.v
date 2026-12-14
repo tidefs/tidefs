@@ -168,8 +168,8 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_import_reuse_json_output_failure_preserves_outcome.
 
-(* Live rename, filesystem strategy and upgrade, and snapshot text responses
-   report the owner's result, including an upgrade with nothing to enable.
+(* Live dataset and snapshot text reports describe the owner's observed
+   outcome, including extent counts for defrag without a durability claim.
    A failed write or flush retains the whole response for stderr. *)
 Theorem live_mutation_text_delivery_failure_preserves_receipt {Receipt : Type}
     (receipt : Receipt) owner_exit written flushed :
