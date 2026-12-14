@@ -497,14 +497,27 @@ fn encrypted_create_does_not_replace_envelope_names_or_mutate_members() {
     let too_small = dir.path().join("too-small.img");
     File::create(&too_small).unwrap().set_len(4096).unwrap();
     let new_envelope = dir.path().join("new.envelope");
-    let refused = create(&new_envelope).arg(&too_small).output().unwrap();
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("is too small"),
-        "{refused:?}"
+    let short_before = digest(&too_small);
+    let refused = create(&new_envelope)
+        .args([&path, &too_small])
+        .arg("--json")
+        .output()
+        .unwrap();
+    let error = assert_create_admission_refusal(refused, "envelope-custody", "is too small");
+    let text = create(&new_envelope)
+        .args([&path, &too_small])
+        .output()
+        .unwrap();
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&text.stderr),
+        format!("tidefsctl: pool create failed: {error}\n")
     );
+    assert!(error.contains(too_small.to_str().unwrap()), "{error}");
     assert!(!new_envelope.exists());
     assert_eq!(digest(&path), before);
+    assert_eq!(digest(&too_small), short_before);
 
     let assert_report =
         |output: Output, envelope: &Path, created: bool, kind: &str, reason: &str| {
@@ -792,15 +805,27 @@ fn create_preserves_unused_media_unless_zero_is_requested() {
 
     // A conflicting member must be noticed before the first member is wiped.
     let refused = create("refused", &[&zeroed, &untouched], true);
-    assert!(!refused.status.success(), "{refused:?}");
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("already have TideFS labels"),
-        "{refused:?}"
-    );
+    assert_create_admission_refusal(refused, "refused", "already have TideFS labels");
     assert_unused(&untouched_file, &OLD_DATA);
     assert_unused(&zeroed_file, &OLD_DATA);
 
     let explicit = create("zeroed", &[&zeroed], true);
     assert!(explicit.status.success(), "{explicit:?}");
     assert_unused(&zeroed_file, &[0; OLD_DATA.len()]);
+}
+
+fn assert_create_admission_refusal(output: Output, pool: &str, reason: &str) -> String {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("expected a JSON admission refusal ({error}): {output:?}"));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["created"], false, "{report}");
+    assert_eq!(report["pool_name"], pool, "{report}");
+    for field in ["pool_guid", "attempted_pool_guid", "envelope_created_by_attempt"] {
+        assert!(report.get(field).is_none(), "{report}");
+    }
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(reason), "{report}");
+    error.to_owned()
 }
