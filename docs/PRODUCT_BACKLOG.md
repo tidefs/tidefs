@@ -1484,8 +1484,9 @@ evidence that it used combined file preparation.
      verified plan, not cached bytes or a pin between requests.
      **Taken — session six, remaining mounted read stalls:** 99 late reads
      still took at least 100 ms each (52.58 s total). The run also took
-     623 s versus 505 s before the change. Match read counts and
-     isolate writer cost. Separate missed offers from slow verification,
+     623 s versus 505 s before the change. [Matching read counts](../validation/local-volume-snapshot-identity/README.md#hold-the-number-of-reads-constant)
+     did not reproduce the slowdown. File syncs dominated both writer
+     times. Separate missed offers from slow verification,
      then reduce the wait without extending pins across requests or
      delaying inventory service. Keep the same synced file and cold
      recovery checks. This excludes checkpoint

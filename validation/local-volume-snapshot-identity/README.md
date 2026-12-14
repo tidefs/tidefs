@@ -616,6 +616,30 @@ Both members selected matching inventory offsets and lengths in each run.
 | `2fb512cbc` | `71a51d55ce1182ce22a04f8ba68e2b658ce0d1fda1878f8a04b3250fb7fb05bf` |
 | `21df738cd` | `3d2b2122e7e9af6cb5824b8a7620750a9b3bd051f1639b3a2d080b709e76dff7` |
 
+### Hold the number of reads constant
+
+Repeat the [last pair](#repeat-a-verified-read-during-a-file-operation)
+with the same binaries, control first. In a diagnostic copy of `mirror-busy`,
+signal the direct reader immediately before file syncs 1, 5, …, 1,277.
+On each signal wait 10 ms and read the same 4 KiB page once. Do not wait
+for the read before issuing the sync. Drain the reader before volume
+FLUSH. Time `convert()` separately from the reader join, and `pwrite`,
+`fsync` and `preadv` with the monotonic clock. In both runs the reader
+finished within 1 ms of the writer or earlier. All 320 reads matched,
+all 1,280 writes synced, and delayed FLUSH, export and cold recovery passed.
+
+| Build | Writer | Writes | File syncs | Reads ≥100 ms | Last 160 reads, median / p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `2fb512cbc` | 600.069 s | 2.661 s | 597.233 s | 187 | 570,381 / 2,444,111 µs |
+| `21df738cd` | 483.383 s | 1.763 s | 481.482 s | 9 | 368 / 553,569 µs |
+
+Matching read counts did not reproduce the longer writer time. It does
+not show that the writer got faster: CPU steal accounted for 22,510
+of 558,550 ticks on the control and 811 of 434,114 on the changed build.
+File syncs accounted for more than 99% of both writer times. In the
+changed build the last 640 syncs took 331.437 s versus 150.044 s for
+the first 640. Keep that growth separate from the reader stalls.
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file
