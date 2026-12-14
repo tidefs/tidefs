@@ -1307,16 +1307,7 @@ fn handle_pool_import(
         );
     }
 
-    // The scan measured the same handles it used to select the labels.
-    // Refuse a known-short member before launch; the child still admits its own handles.
-    for member in selected.entries.iter().filter(|member| selected.offsets.contains_key(&member.device_path)) {
-        if let Some(declared) = member.device_capacity_bytes.filter(|&bytes| bytes > member.size_bytes) {
-            refuse(&format!(
-                "{}: member has {} bytes, label declares {declared}",
-                member.device_path.display(), member.size_bytes,
-            ));
-        }
-    }
+    check_selected_import_capacities(&selected).unwrap_or_else(|error| refuse(&error));
 
     #[cfg(target_os = "linux")]
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
@@ -1374,6 +1365,25 @@ fn handle_pool_import(
         ),
         Err(error) => refuse(&error),
     }
+}
+
+/// Compare measured capacity with the label selected on the same scan handle.
+/// Startup still checks the capacity of the handles it reopens.
+pub(super) fn check_selected_import_capacities(
+    selected: &tidefs_pool_scan::SelectedLabels,
+) -> Result<(), String> {
+    for member in &selected.entries {
+        if !selected.offsets.contains_key(&member.device_path) {
+            continue;
+        }
+        if let Some(declared) = member.device_capacity_bytes.filter(|&bytes| bytes > member.size_bytes) {
+            return Err(format!(
+                "{}: member has {} bytes, label declares {declared}",
+                member.device_path.display(), member.size_bytes,
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn exit_pool_import_error(pool: &str, json: bool, pool_uuid: Option<&str>, error: &str) -> ! {

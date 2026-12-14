@@ -385,6 +385,20 @@ Proof. destruct preflight, present, well_formed; cbn; intuition discriminate. Qe
 
 Print Assumptions missing_or_malformed_key_denies_foreground_custody.
 
+(* Discovery can rule out a member that is already shorter than its label.
+   A fitting discovery size does not establish capacity after reopening. *)
+Theorem short_selected_member_denies_foreground_custody
+    preflight declared measured key_present key_well_formed :
+  measured < declared ->
+  foreground_import_may_take_custody
+    (preflight && Nat.leb declared measured) key_present key_well_formed = false.
+Proof.
+  intro H. apply Nat.leb_gt in H.
+  unfold foreground_import_may_take_custody. rewrite H, andb_false_r. reflexivity.
+Qed.
+
+Print Assumptions short_selected_member_denies_foreground_custody.
+
 (* Compare the transaction groups after label selection, not every copy.
    A mismatch in the selected set must stop startup before custody. *)
 Theorem disagreeing_selected_commit_groups_deny_foreground_custody

@@ -1019,6 +1019,11 @@ fn start_userspace(
         eprintln!("tidefsctl {operation}: committed transaction group: {error}");
         process::exit(1);
     }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = super::pool::check_selected_import_capacities(&selected) {
+        eprintln!("tidefsctl {operation}: {error}");
+        process::exit(1);
+    }
     drop(selected);
 
     let (mut runtime, coherency_profile) = build_mount_runtime(&args).unwrap_or_else(|error| {
