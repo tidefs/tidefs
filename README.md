@@ -799,6 +799,9 @@ For stdout, the command stages the file in the system temporary directory
 For a live Pool, omit `--devices`. `POOL/FILESYSTEM@SNAP` selects the named
 filesystem, which must be mounted by the live owner. If it is not mounted,
 the command refuses rather than reading a snapshot from the primary filesystem.
+On Linux, live extraction to stdout stages the file in a private directory
+under `TMPDIR`. Use a host directory, not a FUSE mount. The owner releases its
+Pool borrow before the CLI copies the staged file to stdout.
 
 Use the same qualified target with `snapshot hold`, `snapshot holds`, or
 `snapshot release` to manage a live filesystem's snapshot holds. A read-only

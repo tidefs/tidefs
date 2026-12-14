@@ -16856,10 +16856,13 @@ file and member-alias refusal, stdout extraction, and local live and offline
 send still pass. This does not qualify directory durability after power loss
 or cleanup of staging files left by a killed process.
 
-**Taken — snajpagent, bound live snapshot extraction to stdout.**
-Stage the retained file into a private non-FUSE CLI spool, return only a small
-owner acknowledgement, then copy to stdout after the owner releases the Pool.
-Keep explicit output paths and the general live-owner protocol unchanged.
+**Live snapshot extraction to stdout stages the file without buffering it.**
+On Linux, the old CLI failed to allocate 256 MiB under a 192 MiB address-space
+limit. With the same limit, the new CLI recovered the exact sparse file from a
+private spool. The mount still served reads while stdout was blocked. A missing
+file or FUSE-backed `TMPDIR` emits no bytes. The spool needs temporary storage
+for its allocated chunks and may remain if the CLI is killed. Explicit live
+output and exported extraction are unchanged.
 
 **Snapshot extraction can write back into the same mounted Pool.** The
 Linux regression timed out on the old build: the owner held the FUSE engine
