@@ -68,6 +68,10 @@ impl IncomingDemand {
     pub fn ordinal(&self) -> u64 {
         self.ordinal
     }
+    /// Share the original control deadline with any pre-SEND voter calls.
+    pub fn control_deadline(&self) -> std::time::Instant {
+        self.link.deadline()
+    }
     /// The caller obtained `reference` independently of this stream. `load`
     /// can stage source bytes only; it cannot change the expected reference.
     pub fn prepare_witnessed_send<'a>(

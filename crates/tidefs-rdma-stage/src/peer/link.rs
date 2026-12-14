@@ -137,12 +137,16 @@ impl Link {
         }
         Ok(Self { c, s })
     }
-    // A verified demand may require three 3s pair lookup rounds and one 3s
-    // frame read. Budget those once, relative to the original handshake
-    // deadline. Never refresh a deadline on partial progress or after a post.
+    // Pair lookup and the block witness share this budget with frame setup.
+    // Extend it once from the original handshake deadline, never on partial
+    // progress or after a post.
     #[cfg(feature = "verbs")]
     pub(super) fn allow_demand_control(&mut self) {
         self.s.end += Duration::from_secs(12);
+    }
+    #[cfg(feature = "verbs")]
+    pub(super) fn deadline(&self) -> Instant {
+        self.s.end
     }
     fn flush(&mut self) -> io::Result<()> {
         while self.c.wants_write() {

@@ -39,6 +39,11 @@ pub enum FrameSourceError {
         voter: u64,
     },
     Lookup(io::Error),
+    Witness {
+        first: u64,
+        block: u64,
+        cause: io::Error,
+    },
     /// The source did not enter the provider's SEND. Its peer must still
     /// drain any receive it posted independently.
     NotPosted(io::Error),
@@ -49,7 +54,10 @@ impl std::fmt::Display for FrameSourceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPair { voter } => write!(f, "voter {voter} found no current read pair"),
-            Self::Lookup(e) => write!(f, "read pair not established: {e}"),
+            Self::Lookup(e) => write!(f, "read pair not confirmed before SEND: {e}"),
+            Self::Witness { first, block, cause } => write!(
+                f, "block witness not confirmed for block {block} (starting at voter {first}): {cause}"
+            ),
             Self::NotPosted(e) => write!(f, "frame refused before SEND: {e}"),
             Self::Uncertain(e) => write!(f, "frame SEND not confirmed: {e}"),
         }
@@ -60,29 +68,30 @@ impl std::error::Error for FrameSourceError {
         match self {
             Self::NoPair { .. } => None,
             Self::Lookup(e) | Self::NotPosted(e) | Self::Uncertain(e) => Some(e),
+            Self::Witness { cause, .. } => Some(cause),
         }
     }
 }
-fn live_pair(
+async fn live_pair(
     client: &Client,
     holder: &Holder,
     offer: GrantOffer,
     sink: Scope,
-    rt: &Handle,
     first: u64,
 ) -> Result<(u64, ReadPair), FrameSourceError> {
     client
         .check_read_offer(holder, offer)
         .map_err(FrameSourceError::Lookup)?;
-    let (voter, pair) = rt
-        .block_on(client.locate_read_pair_outcome(
+    let (voter, pair) = client
+        .locate_read_pair_outcome(
             first,
             Lookup {
                 own: offer,
                 other: sink,
                 side: Role::Source,
             },
-        ))
+        )
+        .await
         .map_err(FrameSourceError::Lookup)?;
     Ok((voter, pair.ok_or(FrameSourceError::NoPair { voter })?))
 }
@@ -116,13 +125,31 @@ impl<'a> CanonicalFrameSource<'a> {
         let part = (ordinal % 2) as usize;
         let d = &self.client.domain;
         let at = block_witness::offset(d, block).map_err(FrameSourceError::NotPosted)?;
-        let (voter, pair) = live_pair(self.client, self.holder, self.offer, self.sink, rt, first)?;
-        let references = rt
-            .block_on(
-                self.client
-                    .canonical_block_witness(voter, self.holder, self.offer, block),
+        let deadline = req.control_deadline().into();
+        let (voter, pair, references) = rt.block_on(async {
+            let (pair_voter, pair) = tokio::time::timeout_at(
+                deadline,
+                live_pair(self.client, self.holder, self.offer, self.sink, first),
             )
-            .map_err(FrameSourceError::Lookup)?;
+            .await
+            .map_err(|_| FrameSourceError::Lookup(io::ErrorKind::TimedOut.into()))??;
+            // Only a transport interruption can advance the exact read-only
+            // witness request. No provider resource has been set up yet.
+            let (voter, references) = tokio::time::timeout_at(
+                deadline,
+                self.client.probe_read_roster(pair_voter, |id| {
+                    self.client.canonical_block_witness(id, self.holder, self.offer, block)
+                }),
+            )
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+            .map_err(|cause| FrameSourceError::Witness {
+                first: pair_voter,
+                block,
+                cause,
+            })?;
+            Ok::<_, FrameSourceError>((voter, pair, references))
+        })?;
         let reference = references[part];
         let endpoint = DemandEndpoint {
             holder: self.holder,

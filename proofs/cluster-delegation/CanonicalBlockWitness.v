@@ -211,3 +211,48 @@ Proof.
  apply andb_true_iff in E as [E Q]. apply andb_true_iff in E as [T C].
  now rewrite same_request_exact in Q; rewrite Nat.eqb_eq in B.
 Qed.
+
+(* Source routing runs before provider setup. Each reachable voter sees the
+   same request identity with a fresh round; only transport loss advances. *)
+Inductive witness_route :=
+ | TransportLost
+ | Rejected
+ | Replied (expected_round : nat) (trusted : bool) (reply : witness).
+Definition fresh_round q n :=
+ Query (requested q) (holder_id q) (incarnation q) (grant_serial q) n.
+Fixpoint route_source_witness q (routes : list witness_route) :=
+ match routes with
+ | TransportLost :: rest => route_source_witness q rest
+ | Replied n trusted reply :: _ => admit trusted (fresh_round q n) reply
+ | _ => None
+ end.
+
+Theorem source_witness_route_checks_exact_reply q routes refs :
+ route_source_witness q routes = Some refs ->
+ exists n reply, In (Replied n true reply) routes /\
+   answered reply = fresh_round q n /\ refs = [first reply; second reply].
+Proof.
+ induction routes as [|r rest IH]; simpl; [discriminate|].
+ destruct r as [| |n trusted reply]; simpl; try discriminate.
+ - intros H. destruct (IH H) as (n & reply & I & E & F).
+   exists n, reply. split; [now right|auto].
+ - unfold admit.
+   destruct (trusted && block_in_range (fresh_round q n) &&
+             same_request (fresh_round q n) (answered reply)) eqn:B;
+     [|discriminate].
+   apply andb_true_iff in B as [B E]. apply andb_true_iff in B as [T _].
+   apply same_request_exact in E. subst trusted. intros [= <-].
+   exists n, reply. split; [now left|auto].
+Qed.
+
+Theorem source_witness_rejection_stops_route q rest :
+ route_source_witness q (Rejected :: rest) = None.
+Proof. reflexivity. Qed.
+
+Theorem source_witness_transport_loss_alone_cannot_authorize q n :
+ route_source_witness q (repeat TransportLost n) = None.
+Proof. induction n; simpl; auto. Qed.
+
+Print Assumptions source_witness_route_checks_exact_reply.
+Print Assumptions source_witness_rejection_stops_route.
+Print Assumptions source_witness_transport_loss_alone_cannot_authorize.
