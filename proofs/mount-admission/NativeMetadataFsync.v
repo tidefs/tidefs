@@ -83,6 +83,40 @@ Proof. intros H. destruct H; simpl; intros E; try discriminate; auto. Qed.
 
 Theorem fence_never_acknowledges_full_sync : acknowledges Fenced = false.
 Proof. reflexivity. Qed.
+(* A full-sync write is a range append followed by the same selected
+   metadata fold, while the caller still owns the file and mount locks.
+   Unsupported layout/foreign pending work is checked before the append.
+   Once the append succeeded even a pre-publication fold error must fence:
+   data-only recovery could already expose this write. *)
+Inductive FullWrite := Unchanged | Appended | Completed | FailedAfterAppend.
+Inductive FullWriteStep : FullWrite -> FullWrite -> Prop :=
+| reject_before_append : FullWriteStep Unchanged Unchanged
+| append_exact_pending : FullWriteStep Unchanged Appended
+| cover_and_readmit : FullWriteStep Appended Completed
+| fold_fails_fenced : FullWriteStep Appended FailedAfterAppend.
+
+Definition written_count (bytes : nat) (p : FullWrite) : nat :=
+  match p with Completed => bytes | _ => 0 end.
+Definition recovered_full_write (w : Write) (p : FullWrite) : list Inode :=
+  match p with
+  | Completed => [fold_file (selected ++ [w]) base]
+  | _ => [] (* no full-metadata promise at these boundaries *)
+  end.
+
+Theorem full_write_completion_requires_fold bytes w p q :
+  FullWriteStep p q -> written_count bytes q <> 0 ->
+  p = Appended /\ q = Completed /\
+  recovered_full_write w q = [fold_file (selected ++ [w]) base] /\
+  modified (fold_file (selected ++ [w]) base) = stamp w /\
+  changed (fold_file (selected ++ [w]) base) = stamp w.
+Proof.
+  intros H Hcount. destruct H; try (exfalso; apply Hcount; reflexivity).
+  simpl. repeat split; apply newest_write_owns_times.
+Qed.
+
+Theorem post_append_error_does_not_consume bytes :
+  written_count bytes FailedAfterAppend = 0.
+Proof. reflexivity. Qed.
 End FileSync.
 
 Print Assumptions newest_write_owns_times.
@@ -90,3 +124,6 @@ Print Assumptions write_fold_preserves_other_times_and_identity.
 Print Assumptions foreign_entry_cannot_be_folded.
 Print Assumptions full_sync_ack_has_exact_data_and_times.
 Print Assumptions fence_never_acknowledges_full_sync.
+
+Print Assumptions full_write_completion_requires_fold.
+Print Assumptions post_append_error_does_not_consume.
