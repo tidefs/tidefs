@@ -75,6 +75,53 @@ fn diag(members: &[&Path]) -> Value {
 }
 
 #[test]
+fn offline_pool_evidence_requires_supported_agreeing_label_features() {
+    use tidefs_types_pool_label_core::{decode_label, features};
+
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("member-a");
+    let second = temp.path().join("member-b");
+    let future_feature = 1 << 63;
+    let rewrite_features = |path: &Path, incompat, ro_compat, compat| {
+        let file = File::options().read(true).write(true).open(path).unwrap();
+        let mut wire = [0; POOL_LABEL_V1_EXT_WIRE_SIZE];
+        file.read_exact_at(&mut wire, 0).unwrap();
+        let mut label = decode_label(&wire).unwrap();
+        label.features_incompat = incompat;
+        label.features_ro_compat = ro_compat;
+        label.features_compat = compat;
+        encode_label(&seal_label(label).unwrap(), &mut wire).unwrap();
+        file.write_all_at(&wire, 0).unwrap();
+        file.write_all_at(&wire, MEMBER_BYTES - POOL_LABEL_SIZE as u64).unwrap();
+        file.sync_all().unwrap();
+    };
+
+    write_member(&first, 0, PoolState::Exported, Some(40));
+    write_member(&second, 1, PoolState::Exported, Some(41));
+    let control = diag(&[&first, &second]);
+    assert_eq!(control["entries"][0]["latest_txg"], 41);
+
+    for (incompat, ro_compat, compat, fact_set) in [
+        (future_feature, 0, 0, "exported-label-only-unsupported-features"),
+        (0, future_feature, 0, "exported-label-only-unsupported-features"),
+        (0, 0, future_feature, "exported-label-only-unsupported-features"),
+        (0, 0, features::DEVICE_CLASS_AWARE, "exported-label-only-conflicting-features"),
+    ] {
+        rewrite_features(&first, 0, 0, 0);
+        rewrite_features(&second, incompat, ro_compat, compat);
+        for paths in [[first.as_path(), second.as_path()], [second.as_path(), first.as_path()]] {
+            let report = diag(&paths);
+            let entry = &report["entries"][0];
+            assert_eq!(entry["latest_txg"], Value::Null, "unadmitted label features: {report}");
+            assert_eq!(report["availability"], "limited", "{report}");
+            assert_eq!(entry["fact_set"], fact_set);
+            assert_eq!(entry["state"], "EXPORTED");
+            assert_eq!(entry["committed_root_count"], 0);
+        }
+    }
+}
+
+#[test]
 fn offline_pool_evidence_uses_the_extent_from_the_selected_label() {
     let temp = tempfile::tempdir().unwrap();
     let member = temp.path().join("member-with-different-label-copies");

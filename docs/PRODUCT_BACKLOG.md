@@ -3747,9 +3747,12 @@ redirect a retained read. This does not freeze media against concurrent
 writes. Ordinary Store inspection still takes its own claim and re-admits
 its members.
 
-**Taken — snajpagent ba0690, check label features before offline diagnostic root reads.**
-Keep unsupported or disagreeing feature words label-only. Reuse the existing
-Pool feature policy without changing `pool scan` or import admission.
+**Offline diagnostics require supported, agreeing Pool label features.**
+`diag --devices` preserves label facts but does not read a root when the
+selected feature words are unsupported or disagree. Linux reproduced a
+previously available TXG 41 and verified the label-only result in both member
+orders for unsupported bits in each feature word and for disagreement on a
+supported bit. `pool scan` and ordinary import are unchanged.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
