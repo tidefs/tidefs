@@ -4086,9 +4086,11 @@ now report both member paths directly in JSON without creating a mountpoint
 or claim or changing the backing image. Adjacent ranges still import and
 recover the synced file. The child still checks the handles it opens.
 
-**Taken — snajpagent bb61, report replay-key collisions before background Pool import.**
-Fresh writable import should report ambiguous placement replay IDs before
-launching an owner. Leave read-only import and live-owner reuse unchanged.
+**Fresh writable background Pool import reports colliding replay IDs.**
+Text and JSON errors identify the collision before owner launch. Linux tests
+verify that refusal does not create a mountpoint or claim or change the
+members. A distinct roster still imports. Read-only import and live-owner
+reuse bypass this launcher check; the child still validates its own roster.
 
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
