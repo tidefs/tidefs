@@ -944,9 +944,27 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
             if [ "$slot" = 6 ] || [ "$rebuild_after_expiry" = 1 ]; then
                 ip address del "192.0.2.$slot/24" dev "$iface" || fail 'remove consensus bind address'
             fi
+            if [ "$rebuild_stdout_full" = 1 ]; then
+                [ -c /dev/full ] || fail 'missing full stdout device'
+                rc=0
+                (rebuild "$journal") >/dev/full 2>/lost-rebuild || rc=$?
+                cat /lost-rebuild
+                if [ "$rc" != 1 ] || grep -Eq 'panicked|listening on|holder service on|journal ID [0-9a-f]{64}' /lost-rebuild ||
+                    ! grep -Eq "Rebuilt slot $rebuild_slot through local committed index [1-9][0-9]*; no voter started and no quorum checked\. Could not deliver the rebuild receipt to stdout" /lost-rebuild ||
+                    ! grep -Fq 'repeat the same offline rebuild with the same journal ID and devices' /lost-rebuild; then
+                    fail 'did not report the completed offline rebuild with full stdout'
+                fi
+                busybox sha256sum /dev/vdb >/rebuild.before || fail 'fingerprint rebuilt member'
+                echo CUT-REBUILD-STDOUT-FULL
+            fi
             (rebuild "$journal") >/rebuild.out 2>&1 || { cat /rebuild.out; fail 'resume rebuild'; }
             cat /rebuild.out
             grep -Eq "^Rebuilt slot $rebuild_slot through local committed index [1-9][0-9]*; no voter started and no quorum checked\.$" /rebuild.out || fail 'no offline receipt'
+            if [ "$rebuild_stdout_full" = 1 ]; then
+                busybox sha256sum -c /rebuild.before || fail 'retry changed the rebuilt disk'
+                receipt=$(cat /rebuild.out) || fail 'read rebuild receipt'
+                grep -Fq "$receipt" /lost-rebuild || fail 'retry did not confirm the same committed index'
+            fi
         fi
         ! grep -Eq 'listening on|holder service on|journal ID' /rebuild.out || fail 'rebuild started a voter'
         if [ "$mode" = rebuild-resume ] && [ "$rebuild_after_expiry" = 1 ]; then

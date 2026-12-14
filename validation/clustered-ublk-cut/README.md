@@ -809,8 +809,10 @@ tidefsctl cluster volume-voter --deployment /etc/tidefs/deployment.toml \
 
 This replays through the local committed index and exits without opening
 listeners or starting Raft. If interrupted, rerun with the same journal and
-replacement disk; do not reinstall the seed over the partial rebuild. After
-success, start the voter without `--rebuild-member` or `--create`. If the
+replacement disk; do not reinstall the seed over the partial rebuild. If the
+command reports a completed replay but cannot print the receipt, the same
+exact retry confirms the local committed index. After success, start the
+voter without `--rebuild-member` or `--create`. If the
 original consensus or holder-service leaf has expired, use the corresponding
 [same-key renewal procedure](../../docs/CLUSTERED_BLOCK_OPERATIONS.md#recover-after-a-voter-credential-expires).
 Do not supply renewed leaves to `--rebuild-member`. Check `cluster volume-status`
@@ -841,8 +843,10 @@ When you restart the promoted voter normally, supply its committed
 holder-service configuration again. Offline replay cannot promote a learner,
 change the roster, or establish that a quorum is available. The Linux scenario
 `--block-replace --rebuild-promoted-member --blocks 2` exercises this after
-promotion. To exercise rebuild after slot 4’s original consensus leaf
-expires, add `--rebuild-after-expiry` to the promoted consensus renewal
+promotion. Add `--rebuild-stdout-full` to either rebuild scenario to lose the
+receipt on `/dev/full`. The check requires the same local index on retry and
+unchanged disk and journal bytes. To exercise rebuild after slot 4’s original
+consensus leaf expires, add `--rebuild-after-expiry` to the promoted consensus renewal
 scenario below. After replay, require renewed slot 4 to lead the surviving
 pair and serve through its unchanged saved route.
 

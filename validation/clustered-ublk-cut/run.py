@@ -476,6 +476,7 @@ def stage(opts, report, tmp):
                                       f'live_consensus_leader_expiry={int(opts.live_consensus_leader_expiry)}\n'
                                       f'live_service_expiry={int(opts.live_service_expiry)}\n'
                                       f'rebuild_after_expiry={int(opts.rebuild_after_expiry)}\n'
+                                      f'rebuild_stdout_full={int(opts.rebuild_stdout_full)}\n'
                                       f'consensus_reissue={int(opts.consensus_reissue or (opts.member_rebuild and opts.rebuild_after_expiry))}\n'
                                       f'service_reissue={int(opts.service_reissue)}\n'
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
@@ -2122,6 +2123,8 @@ def replace_member_disk(lab, slot, journal):
     lab.spawn(slot, 'rebuild-resume', journal=journal)
     lab.wait('offline replay on new kernel', lambda: slot not in lab.vm, 90, holders=(slot,))
     require(lab.has(slot, 'CUT-MEMBER-rebuild-resume'), 'no offline replay receipt')
+    if lab.opts.rebuild_stdout_full:
+        require(lab.has(slot, 'CUT-REBUILD-STDOUT-FULL'), 'no classified offline receipt failure')
     if lab.opts.rebuild_after_expiry:
         require(lab.has(slot, 'CUT-REBUILD-EXPIRED-OFFLINE'), 'replay did not resume after expiry')
 
@@ -4429,6 +4432,8 @@ def main():
                         help='hold block acquisition under the sealed operator key across voter restart')
     parser.add_argument('--rebuild-after-expiry', action='store_true',
                         help='rebuild after the original leaves expire, then use same-key reissues for live quorum')
+    parser.add_argument('--rebuild-stdout-full', action='store_true',
+                        help='lose the completed rebuild receipt, then confirm the same offline replay')
     parser.add_argument('--member-rebuild', action='store_true',
                         help='cut and resume offline rebuild of the original voter on a blank replacement member')
     parser.add_argument('--issue-cut', action='store_true', help='drop the queued writer reply after both RXE grants return')
@@ -4550,6 +4555,8 @@ def main():
                 '--hold-source-recall requires RXE, --switch-trace and two blocks without other scenario or cache options')
     require(not opts.rebuild_after_expiry or (opts.member_rebuild or opts.promoted_consensus_reissue),
             '--rebuild-after-expiry requires --member-rebuild or --promoted-consensus-reissue')
+    require(not opts.rebuild_stdout_full or opts.member_rebuild or opts.rebuild_promoted_member,
+            '--rebuild-stdout-full requires --member-rebuild or --rebuild-promoted-member')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
     if opts.promoted_service_reissue or opts.promoted_consensus_reissue:
@@ -4805,7 +4812,7 @@ def main():
             allowed.add('learner_stdout_full')
 
         if selected in ('block_replace', 'member_rebuild'):
-            allowed.add('rebuild_after_expiry')
+            allowed.update({'rebuild_after_expiry', 'rebuild_stdout_full'})
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and (opts.service_reissue or bool(opts.rxe_root) == opts.replacement_reader) and

@@ -933,11 +933,21 @@ exact old and new ublk data and committed the writer return. This does not
 recover a lost journal, admit a new key, or extend live TLS validity.
 See [offline member rebuild](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk).
 
-**Taken — session nine, preserve the offline block member rebuild result when stdout fails.**
-The installed original-voter command panics on full stdout after rebuilding
-and releasing its member. Report the local position on stderr and retain
-exact-retry, journal custody, and the distinction from live quorum. Cover
-both original and promoted callers of the same offline rebuild path.
+**Fixed — report completed offline block member replay when stdout fails.**
+The old CLI panicked after replaying and releasing the member. Both rebuild
+commands now exit 1 and report the slot and local committed index on stderr
+if stdout fails. They do not start a voter or confirm quorum.
+The [installed Linux checks](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk)
+confirmed the same index on exact retry, without changing the rebuilt disk or
+journal bytes. Each rebuilt voter then helped form the only available quorum;
+a fresh ublk writer read both old blocks, synced and verified a third, and
+returned its grant. Ordinary rebuild and the Rocq checks also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Prior CLI panic and recovery on the original slot | `a670f90690588eaec650a61be18f875555504cf227affd9dac8534c23394faf3` |
+| Installed candidate CLI | `848f21c8678575d0cb7659bc44d12ca8739a4bd674c06ff9ea38a0cbd34940f7` |
+| Original, promoted, and ordinary Linux rebuild runs | `8c16ad4c641e335472eae785d7d1c59119ba07eb38958cdf0374a733ed632663` |
 
 **Delivered — session nine, discover a missing clustered block writer ticket ID.**
 `volume-status` reports only the authenticating writer’s pending ticket from
