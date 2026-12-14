@@ -15,6 +15,7 @@ description = "Fixed-membership pool Raft log for TideFS delegations and inline 
 delegated-frame-source = ["dep:tidefs-rdma-stage"]
 delegated-frame-sink = ["dep:tidefs-rdma-stage"]
 native-peer-tests = ["delegated-frame-source"]
+fixture-disk-surrender-reply = []
 
 [dependencies]
 tidefs-rdma-stage = { path = "../tidefs-rdma-stage", features = ["verbs"], optional = true }

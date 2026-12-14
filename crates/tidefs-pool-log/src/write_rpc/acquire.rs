@@ -371,15 +371,19 @@ impl Server {
             }
             let client = &e.as_ref().ok_or_else(denied)?.holder;
             v.barrier().await?;
-            let decision = match v.inspect(|table| table.surrender_disk(client, seq)) {
-                Some(QueuePlan::Reply(d)) => d,
-                Some(QueuePlan::Propose(cmd)) => v.propose(&cmd).await?.1,
-                None => Decision::Stale,
+            let (decision, _proposed) = match v.inspect(|table| table.surrender_disk(client, seq)) {
+                Some(QueuePlan::Reply(d)) => (d, false),
+                Some(QueuePlan::Propose(cmd)) => (v.propose(&cmd).await?.1, true),
+                None => (Decision::Stale, false),
             };
             let mut reply = [0; RESULT];
             reply[..32].copy_from_slice(&hash);
             reply[32] = match decision {
                 Decision::DiskSurrendered(index) => {
+                    #[cfg(feature = "fixture-disk-surrender-reply")]
+                    if disk_surrender_reply_fault(self.id, seq, index, _proposed) {
+                        return Err(io::ErrorKind::ConnectionAborted.into());
+                    }
                     reply[33..41].copy_from_slice(&index.get().to_le_bytes());
                     DISK_SURRENDERED
                 }
@@ -848,6 +852,22 @@ impl Client {
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
     }
+}
+
+// Compiled only for the disposable carrier fixture. The hook cannot
+// produce an acknowledgement; it can only suppress an already decided one.
+#[cfg(feature = "fixture-disk-surrender-reply")]
+fn disk_surrender_reply_fault(voter: u64, grant: Nz, index: Nz, proposed: bool) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DROPPED: AtomicBool = AtomicBool::new(false);
+    let mode = std::env::var("TIDEFS_TEST_DISK_SURRENDER_REPLY");
+    let outcome = match mode.as_deref() {
+        Ok("drop") if proposed && !DROPPED.swap(true, Ordering::Relaxed) => "omitted",
+        Ok("observe" | "drop") if !proposed => "replayed",
+        _ => return false,
+    };
+    eprintln!("CUT-SURRENDER-REPLY {outcome} voter={voter} grant={grant} index={index}");
+    outcome == "omitted"
 }
 
 #[cfg(test)]
