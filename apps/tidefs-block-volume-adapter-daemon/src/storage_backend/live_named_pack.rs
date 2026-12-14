@@ -226,7 +226,7 @@ fn block_dependencies(candidate: &NamedPackDirectoryCandidate) -> io::Result<Has
         None => {
             let dev = candidate.device().map_err(io::Error::other)?;
             let data = block_path(dev).map(|p| p.canonicalize()).transpose()?;
-            let journal = tidefs_pool_scan::linux_ext4_external_journal_block_node(candidate)?;
+            let journal = tidefs_pool_scan::linux_pack_external_log_block_node(candidate)?;
             data.into_iter().chain(journal).collect()
         }
     };

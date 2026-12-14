@@ -812,6 +812,21 @@ Qed.
 Redirect "named-pack-loop-source" Eval vm_compute in "block_path(source).map(|data| (data, journal))"%string.
 Print Assumptions completed_loop_edges_charge_observed_source.
 
+(* Geometry that reports an external log cannot supply a complete
+   dependency roster until the mounted log has been observed. *)
+Definition pack_external_log_missing {Key : Type}
+    (require_log : bool) (observed : option Key) : bool :=
+  require_log && match observed with Some _ => false | None => true end.
+
+Theorem completed_required_pack_log_is_observed {Key : Type}
+    (observed : option Key) :
+  pack_external_log_missing true observed = false ->
+  exists log, observed = Some log.
+Proof. destruct observed; simpl; intros done; [eauto | discriminate]. Qed.
+
+Redirect "named-pack-external-log-required" Eval vm_compute in "require_log && observed.is_none()"%string.
+Print Assumptions completed_required_pack_log_is_observed.
+
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(&serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.
 

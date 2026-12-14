@@ -2149,7 +2149,7 @@ pub fn linux_member_range(
 }
 
 /// Block dependencies of an open loop device and its verified sysfs node.
-/// For a regular image, include its ext4 filesystem's active journal, if any.
+/// For a regular image, include the hosting filesystem's external journal or log.
 #[cfg(target_os = "linux")]
 pub fn linux_loop_pack_dependencies(
     file: &fs::File,
@@ -2187,7 +2187,7 @@ pub fn linux_loop_pack_dependencies(
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    let journal = linux_ext4_external_journal_block_node(&readable)?;
+    let journal = linux_pack_external_log_block_node(&readable)?;
     Ok((info.device, journal))
 }
 
@@ -2280,20 +2280,61 @@ pub fn linux_btrfs_block_nodes(
     Ok(Some(nodes))
 }
 
-/// Find the external journal backing a held ext4 file or directory. Query ext4's
-/// live devices, not the primary superblock's recorded journal number.
+/// Find the external journal or log on the mounted ext4 or XFS filesystem
+/// of this file or directory. The caller must keep the block graph stable.
+#[cfg(target_os = "linux")]
+pub fn linux_pack_external_log_block_node(
+    file: impl std::os::fd::AsFd,
+) -> std::io::Result<Option<PathBuf>> {
+    const EXT4_SUPER_MAGIC: u32 = 0xef53;
+    const XFS_SUPER_MAGIC: u32 = 0x58465342;
+    let require_log = match rustix::fs::fstatfs(&file)?.f_type as u32 {
+        EXT4_SUPER_MAGIC => false,
+        XFS_SUPER_MAGIC if xfs_has_external_log(&file)? => true,
+        _ => return Ok(None),
+    };
+    let observed = linux_mounted_other_block_node(file)?;
+    if include!("named_pack_external_log_required.inc") {
+        return Err(std::io::Error::other("XFS external log device was not observed"));
+    }
+    Ok(observed)
+}
+
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-pub fn linux_ext4_external_journal_block_node(
+fn xfs_has_external_log(file: impl std::os::fd::AsFd) -> std::io::Result<bool> {
+    use rustix::ioctl::{ioctl, opcode, Getter, Opcode};
+
+    // XFS_IOC_FSGEOMETRY_V4 is a fixed-size prefix of newer geometry.
+    // logstart == 0 denotes an external log; rtblocks counts realtime blocks.
+    #[repr(C)]
+    struct Geometry {
+        dimensions: [u32; 8],
+        data_blocks: u64,
+        rt_blocks: u64,
+        rt_extents: u64,
+        log_start: u64,
+        uuid: [u8; 16],
+        features_and_alignment: [u32; 8],
+    }
+    const _: () = assert!(size_of::<Geometry>() == 112);
+    const GEOMETRY: Opcode = opcode::read::<Geometry>(b'X', 124);
+    // SAFETY: FSGEOMETRY_V4 initializes this exact layout on success.
+    let geometry = unsafe { ioctl(file, Getter::<GEOMETRY, Geometry>::new()) }?;
+    if geometry.rt_blocks != 0 {
+        return Err(std::io::Error::other("cannot verify realtime XFS pack dependencies"));
+    }
+    Ok(geometry.log_start == 0)
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn linux_mounted_other_block_node(
     dir: impl std::os::fd::AsFd,
 ) -> std::io::Result<Option<PathBuf>> {
     use rustix::ioctl::{ioctl, opcode, Opcode, Updater};
     use std::io::Error;
 
-    const EXT4_SUPER_MAGIC: u32 = 0xef53;
-    if rustix::fs::fstatfs(&dir)?.f_type as u32 != EXT4_SUPER_MAGIC {
-        return Ok(None);
-    }
     let device = rustix::fs::fstat(&dir)?.st_dev;
     let data = encode_fsmap_device(rustix::fs::major(device), rustix::fs::minor(device))?;
 
@@ -2329,9 +2370,9 @@ pub fn linux_ext4_external_journal_block_node(
     const GETFSMAP: Opcode = opcode::read_write::<Head>(b'X', 59);
     const DEVICE_NUMBERS: u32 = 1;
 
-    // ext4 reports at most one device besides its data device. Ask for the
-    // first record on either side of data, excluding its extents. ext4 only
-    // accepts a bound device that is mounted or an end-of-range sentinel.
+    // The caller has at most one device besides data. Probe each side of
+    // the data device number instead of scanning its extents; the bounds
+    // must use mounted device numbers or end-of-range sentinels.
     let query = |lo, hi| -> std::io::Result<Option<u32>> {
         let mut range = Query {
             head: Head {
@@ -2349,7 +2390,7 @@ pub fn linux_ext4_external_journal_block_node(
         unsafe { ioctl(&dir, Updater::<GETFSMAP, Query>::new(&mut range)) }?;
         if range.head.output_flags != DEVICE_NUMBERS {
             return Err(Error::other(
-                "ext4 getfsmap did not return kernel device numbers",
+                "getfsmap did not return kernel device numbers",
             ));
         }
         match range.head.entries {
@@ -2360,7 +2401,7 @@ pub fn linux_ext4_external_journal_block_node(
             // Some kernels return a data extent that starts at physical
             // byte zero for the inclusive high bound of the lower query.
             1 if range.record.device == data && hi.device == data => Ok(None),
-            _ => Err(Error::other("invalid ext4 getfsmap device result")),
+            _ => Err(Error::other("invalid getfsmap device result")),
         }
     };
     let below = query(
@@ -2406,13 +2447,13 @@ pub fn linux_ext4_external_journal_block_node(
 fn encode_fsmap_device(major: u32, minor: u32) -> std::io::Result<u32> {
     if major == 0 || major >= (1 << 12) || minor >= (1 << 20) {
         return Err(std::io::Error::other(
-            "ext4 data device cannot be encoded for getfsmap",
+            "data device cannot be encoded for getfsmap",
         ));
     }
     let encoded = (minor & 0xff) | (major << 8) | ((minor & !0xff) << 12);
     if encoded == u32::MAX {
         return Err(std::io::Error::other(
-            "ext4 data device collides with getfsmap sentinel",
+            "data device collides with getfsmap sentinel",
         ));
     }
     Ok(encoded)
