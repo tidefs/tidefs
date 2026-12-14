@@ -10,7 +10,7 @@
 use hashbrown::HashMap;
 use std::num::NonZeroU32;
 use std::sync::{Mutex, Weak};
-use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
+use std::{collections::{hash_map::RandomState, BTreeMap, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
 /// Default byte limit for the FUSE read cache (64 MiB).
@@ -288,11 +288,117 @@ struct HotScan {
     last: Option<(u64, u64, usize)>, // inode, generation, length
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct DataCacheGenerationSnapshot {
+    pub(super) generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DataCacheRangeFence {
+    start: u64,
+    end: u64,
+    generation: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct DataCacheInvalidationState {
+    next_generation: u64,
+    dataset_generation: u64,
+    inode_generations: BTreeMap<u64, u64>,
+    range_fences: BTreeMap<u64, Vec<DataCacheRangeFence>>,
+}
+
+impl DataCacheInvalidationState {
+    const RANGE_FENCE_LIMIT_PER_INODE: usize = 1024;
+
+    fn next_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.saturating_add(1);
+        self.next_generation
+    }
+
+    fn invalidate_inode(&mut self, ino: u64) -> u64 {
+        let generation = self.next_generation();
+        self.inode_generations.insert(ino, generation);
+        self.range_fences.remove(&ino);
+        generation
+    }
+
+    fn invalidate_dataset(&mut self) -> u64 {
+        let generation = self.next_generation();
+        self.dataset_generation = generation;
+        self.inode_generations.clear();
+        self.range_fences.clear();
+        generation
+    }
+
+    fn invalidate_range(&mut self, ino: u64, offset: u64, length: u64) -> u64 {
+        if length == 0 {
+            return self.current_generation(ino, offset, length);
+        }
+        if offset == 0 && length == u64::MAX {
+            return self.invalidate_inode(ino);
+        }
+
+        let generation = self.next_generation();
+        let end = offset.saturating_add(length);
+        let fences = self.range_fences.entry(ino).or_default();
+        fences.push(DataCacheRangeFence {
+            start: offset,
+            end,
+            generation,
+        });
+        if fences.len() > Self::RANGE_FENCE_LIMIT_PER_INODE {
+            self.inode_generations.insert(ino, generation);
+            self.range_fences.remove(&ino);
+        }
+        generation
+    }
+
+    fn current_generation(&self, ino: u64, offset: u64, length: u64) -> u64 {
+        let generation = self
+            .inode_generations
+            .get(&ino)
+            .copied()
+            .unwrap_or(self.dataset_generation)
+            .max(self.dataset_generation);
+        if length == 0 {
+            return generation;
+        }
+        let end = offset.saturating_add(length);
+        if let Some(fences) = self.range_fences.get(&ino) {
+            // invalidate_range appends in nondecreasing generation order.
+            // No older overlap can raise the first match from the back.
+            for fence in fences.iter().rev() {
+                if fence.start < end && offset < fence.end {
+                    return generation.max(fence.generation);
+                }
+            }
+        }
+        generation
+    }
+
+    fn snapshot(&self, ino: u64, offset: u64, length: u64) -> DataCacheGenerationSnapshot {
+        DataCacheGenerationSnapshot {
+            generation: self.current_generation(ino, offset, length),
+        }
+    }
+
+    fn snapshot_allows_range(
+        &self,
+        ino: u64,
+        offset: u64,
+        length: u64,
+        snapshot: DataCacheGenerationSnapshot,
+    ) -> bool {
+        snapshot.generation >= self.current_generation(ino, offset, length)
+    }
+}
+
 /// Bounded non-authoritative clock cache keyed by inode ID.
 ///
 /// Each inode holds a whole file or verified windows at one generation.
 /// Writes, truncates, and other content-modifying operations invalidate
-/// the corresponding cache entries via `invalidate`.
+/// the corresponding cache entry and advance its generation.
 ///
 /// The cache enforces a byte-size limit (`max_bytes`) on total cached data,
 /// evicting older entries that have not been reused. An entry larger than the
@@ -302,6 +408,7 @@ struct HotScan {
 /// truth.  Cache entries only accelerate repeated reads.
 #[derive(Debug)]
 pub struct ReadCache {
+    generations: DataCacheInvalidationState,
     data: Entries,
     order: VecDeque<u64>,
     bound: usize,
@@ -1311,6 +1418,7 @@ impl ReadCache {
     /// Create a new read cache with the given entry-count bound and byte limit.
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
+            generations: DataCacheInvalidationState::default(),
             data: Entries::default(),
             order: VecDeque::new(),
             bound,
@@ -2271,6 +2379,39 @@ impl ReadCache {
         (self.discard(oldest).expect("queue tracks resident entries"), limit)
     }
 
+    pub(super) fn snapshot(&self, ino: u64, offset: u64, length: u64) -> DataCacheGenerationSnapshot {
+        self.generations.snapshot(ino, offset, length)
+    }
+
+    pub(super) fn fill_if_current(
+        &mut self,
+        ino: u64,
+        offset: u64,
+        length: u64,
+        snapshot: DataCacheGenerationSnapshot,
+        window: Option<u32>,
+        data: &[u8],
+    ) {
+        if self.generations.snapshot_allows_range(ino, offset, length, snapshot) {
+            self.fill(ino, window, data, snapshot.generation);
+        }
+    }
+
+    pub(super) fn invalidate_written_range(&mut self, ino: u64, offset: u64, length: u64) {
+        self.generations.invalidate_range(ino, offset, length);
+        self.invalidate(ino);
+    }
+
+    pub(super) fn invalidate_dataset(&mut self) {
+        self.generations.invalidate_dataset();
+        self.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn dataset_generation(&self) -> u64 {
+        self.generations.dataset_generation
+    }
+
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
         self.forget_window_hint(ino);
@@ -2356,6 +2497,77 @@ impl Drop for ReadCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_data_cache_overlap_matches_full_scan_across_resets_and_saturation() {
+        let check = |state: &DataCacheInvalidationState| {
+            for ino in [1, 2, 3] {
+                let base = state.dataset_generation.max(
+                    state.inode_generations.get(&ino).copied().unwrap_or(0),
+                );
+                for (offset, length) in [
+                    (0_u64, 0), (0, 1), (0, u64::MAX), (1, 1), (3, 5), (8, 1),
+                    (16, 8), (24, 1), (u64::MAX - 2, 4), (u64::MAX, 1),
+                ] {
+                    let end = offset.saturating_add(length);
+                    let expected = state.range_fences.get(&ino).into_iter().flatten()
+                        .filter(|f| length != 0 && f.start < end && offset < f.end)
+                        .fold(base, |latest, f| latest.max(f.generation));
+                    let snapshot = state.snapshot(ino, offset, length);
+                    assert_eq!(snapshot.generation, expected, "{ino} {offset} {length}");
+                    assert!(state.snapshot_allows_range(ino, offset, length, snapshot));
+                }
+            }
+        };
+        let mut state = DataCacheInvalidationState::default();
+        state.invalidate_inode(1);
+        state.invalidate_range(2, 0, 24);
+        let whole = state.snapshot(1, 0, u64::MAX);
+        let prefix = state.snapshot(1, 0, 1);
+        state.invalidate_range(1, 16, 8);
+        assert!(!state.snapshot_allows_range(1, 0, u64::MAX, whole));
+        assert!(state.snapshot_allows_range(1, 0, 1, prefix));
+        for (start, len) in [(0, 4), (3, 5), (0, 1), (8, 16), (u64::MAX, 1)] {
+            state.invalidate_range(1, start, len);
+            check(&state);
+        }
+        state.invalidate_dataset();
+        check(&state);
+        for i in 0..DataCacheInvalidationState::RANGE_FENCE_LIMIT_PER_INODE {
+            state.invalidate_range(1, i as u64, 1);
+        }
+        check(&state);
+        state.invalidate_range(1, 0, 1);
+        assert!(!state.range_fences.contains_key(&1));
+        check(&state);
+        state.next_generation = u64::MAX - 1;
+        state.invalidate_range(1, 0, 1);
+        state.invalidate_range(1, u64::MAX - 2, 8);
+        check(&state);
+    }
+
+    #[test]
+    fn guarded_fill_cannot_install_old_bytes_after_write_or_replacement() {
+        let mut cache = ReadCache::new(4);
+        let old = cache.snapshot(1, 0, u64::MAX);
+        let neighbor = cache.snapshot(2, 0, u64::MAX);
+        cache.fill_if_current(1, 0, u64::MAX, old, None, b"old!");
+        assert_eq!(cache.get(1), Some(&b"old!"[..]));
+        // A write beyond the old EOF disqualifies a delayed whole-file fill.
+        cache.invalidate_written_range(1, 4096, 4);
+        cache.fill_if_current(1, 0, u64::MAX, old, None, b"old!");
+        assert!(cache.get(1).is_none());
+        assert_eq!(cache.used_bytes(), 0);
+        cache.fill_if_current(2, 0, u64::MAX, neighbor, None, b"live");
+        assert_eq!(cache.get(2), Some(&b"live"[..]));
+        let new = cache.snapshot(1, 0, u64::MAX);
+        cache.fill_if_current(1, 0, u64::MAX, new, None, b"new!");
+        assert_eq!(cache.get(1), Some(&b"new!"[..]));
+        cache.invalidate_dataset();
+        cache.fill_if_current(1, 0, u64::MAX, new, None, b"new!");
+        assert!(cache.get(1).is_none() && cache.get(2).is_none());
+        assert_eq!(cache.used_bytes(), 0);
+    }
 
     #[test]
     fn clearing_and_invalidating_the_last_entry_release_tables() {

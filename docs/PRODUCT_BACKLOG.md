@@ -26353,11 +26353,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, join read payload and generation fencing.**
-Use one mount-cache guard for generation validation and payload access.
-Keep range generations, owner permissions and writeback behavior. Compare
-warm writable reads and verify stale fill rejection after mutations and
-snapshot replacement.
+**One guard covers mounted read payloads and generation checks.**
+Validate/copy resident bytes, recheck fills and evict on write or rollback
+under one mount-cache guard. The [mounted comparison](../validation/mounted-ram-admission/README.md#guard-the-read-generation-and-payload-together)
+verified exact reads and reopen after mutation and rollback. The owner probe
+spent less time, but owner throughput did not improve and remained below
+OpenZFS. This change keeps the existing range fence tables.
 
 **Fixed Linux host mounts can reuse GETATTR replies.**
 [Warm reopens](../validation/mounted-ram-admission/README.md#reuse-fixed-attributes-on-warm-reopens)

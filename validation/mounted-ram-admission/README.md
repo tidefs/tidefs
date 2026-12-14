@@ -2022,6 +2022,67 @@ and hit the cache. Application time includes the advice and byte checks.
 | 2 | After | 1,024 | 4,280 | 146.716 |
 | 2 | After | 1,025 | 3,536 | 142.390 |
 
+### Guard the read generation and payload together
+
+Run `run.py --replacement read-fences` with the release CLI at
+`tidefs/tidefs@35785d331` and the build with one read-cache guard. Use
+an ABBA order on the same nine-vCPU Linux 6.8.0-147 guest. Each batch
+reads a warm 4 KiB file 1,024 times after `POSIX_FADV_DONTNEED`. All
+reads reached the owner and hit the cache. Application time includes
+that advice and byte checks. The median owner probe across the eight
+batches per build fell from 1.748 to 1.669 µs. Median application time
+was 83.629 ms before and 84.299 ms after. This is not a throughput win.
+
+| Sequence | Build | Prior overwrites | Probe ns per hit | Application ms per batch |
+|---:|---|---:|---:|---:|
+| 1 | Before | 0 | 1,797 | 85.330 |
+| 1 | Before | 1 | 1,950 | 82.790 |
+| 1 | Before | 1,024 | 1,806 | 84.854 |
+| 1 | Before | 1,025 | 1,928 | 86.185 |
+| 2 | After | 0 | 1,580 | 85.222 |
+| 2 | After | 1 | 1,555 | 80.738 |
+| 2 | After | 1,024 | 1,765 | 82.349 |
+| 2 | After | 1,025 | 1,690 | 84.069 |
+| 3 | After | 0 | 1,647 | 83.672 |
+| 3 | After | 1 | 1,641 | 84.530 |
+| 3 | After | 1,024 | 1,771 | 90.713 |
+| 3 | After | 1,025 | 1,704 | 86.107 |
+| 4 | Before | 0 | 1,627 | 80.571 |
+| 4 | Before | 1 | 1,685 | 83.733 |
+| 4 | Before | 1,024 | 1,700 | 81.153 |
+| 4 | Before | 1,025 | 1,688 | 83.524 |
+
+Each mounted run checked overwrite, sparse extension, truncate, and
+exact bytes after reimport. The candidate also passed
+`--rollback-observations below-limit` and `--replacement last-close`.
+The focused cache and adapter tests passed (148). Clippy passed with
+existing warnings. Rocq checked `CachedWholeFileRead.v`, including
+rejection of a delayed fill after a newer overlapping fence.
+
+Run `warm-reads.py` with the same binaries in ABBA order, alternating
+TideFS and OpenZFS 2.2.2-0ubuntu9.5 within each invocation. Both use a
+writable `noatime` mount, one sparse member, 4 KiB alignment and BLAKE3,
+with OpenZFS compression off. With `DONTNEED`, each batch has 4,096
+TideFS owner hits or OpenZFS ARC data hits and zero misses. The 65,536
+reads per batch without `DONTNEED` bypass TideFS's owner entirely. Their
+median throughput was 254,112 to 262,333 reads/s, versus 97,118 and
+102,944 reads/s for OpenZFS. Those batches do not measure owner latency.
+The table reports each `DONTNEED` batch as reads/s / pread p95 in µs.
+
+| Sequence | TideFS build | TideFS batches | OpenZFS batches |
+|---:|---|---|---|
+| 1 | Before | 12,077 / 89.68; 11,701 / 90.68; 11,709 / 90.48; 11,799 / 92.17 | 82,309 / 19.81; 81,951 / 17.87; 94,343 / 19.00; 102,039 / 7.67 |
+| 2 | After | 11,804 / 91.08; 11,879 / 91.79; 11,033 / 94.94; 12,083 / 87.42 | 85,266 / 20.43; 89,622 / 16.78; 88,295 / 20.00; 88,043 / 20.01 |
+| 3 | After | 12,236 / 88.02; 10,695 / 98.97; 10,878 / 96.08; 11,317 / 94.11 | 97,182 / 18.71; 95,399 / 19.27; 98,649 / 8.15; 101,714 / 7.68 |
+| 4 | Before | 11,892 / 85.91; 11,691 / 89.98; 12,185 / 89.11; 11,498 / 96.87 | 88,210 / 16.85; 91,158 / 13.72; 87,604 / 20.03; 89,924 / 19.80 |
+
+Across eight owner-hit batches per build, TideFS went from 11,754 to
+11,561 reads/s and from 90.23 to 92.95 µs p95. OpenZFS went from
+89,067 to 92,511 reads/s and from 18.44 to 18.99 µs p95 in the
+respective series. The guard prevents obsolete admissions and removes
+one lock acquisition, but these runs do not establish an application
+speedup. This test does not compare the clustered path or Ceph.
+
 ### Count forgotten inode numbers
 
 Run `--replacement file-history-loss-before` with the release CLI at

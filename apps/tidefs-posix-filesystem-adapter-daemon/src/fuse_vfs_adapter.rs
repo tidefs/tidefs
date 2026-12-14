@@ -35,6 +35,8 @@ use crate::lock_dispatch::{DaemonLockDispatch, LockDispatchError};
 use crate::materialized_cache::MaterializedSignatureCache;
 use crate::mmap_coherency::MmapCoherency;
 use crate::{getattr_cache::GetattrCache, read_cache::ReadCache};
+#[cfg(test)]
+use crate::read_cache::DataCacheGenerationSnapshot;
 use crate::reply::{LookupEntryAttr, LookupEntryReply};
 use crate::workers_meta::{
     handle_lookup, posix_attrs_to_fuse_attr, AttrStore, FuseAttr, FuseAttrOut, InodeTable,
@@ -762,112 +764,6 @@ impl DentryInvalidationState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct DataCacheGenerationSnapshot {
-    generation: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct DataCacheRangeFence {
-    start: u64,
-    end: u64,
-    generation: u64,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct DataCacheInvalidationState {
-    next_generation: u64,
-    dataset_generation: u64,
-    inode_generations: BTreeMap<u64, u64>,
-    range_fences: BTreeMap<u64, Vec<DataCacheRangeFence>>,
-}
-
-impl DataCacheInvalidationState {
-    const RANGE_FENCE_LIMIT_PER_INODE: usize = 1024;
-
-    fn next_generation(&mut self) -> u64 {
-        self.next_generation = self.next_generation.saturating_add(1);
-        self.next_generation
-    }
-
-    fn invalidate_inode(&mut self, ino: u64) -> u64 {
-        let generation = self.next_generation();
-        self.inode_generations.insert(ino, generation);
-        self.range_fences.remove(&ino);
-        generation
-    }
-
-    fn invalidate_dataset(&mut self) -> u64 {
-        let generation = self.next_generation();
-        self.dataset_generation = generation;
-        self.inode_generations.clear();
-        self.range_fences.clear();
-        generation
-    }
-
-    fn invalidate_range(&mut self, ino: u64, offset: u64, length: u64) -> u64 {
-        if length == 0 {
-            return self.current_generation(ino, offset, length);
-        }
-        if offset == 0 && length == u64::MAX {
-            return self.invalidate_inode(ino);
-        }
-
-        let generation = self.next_generation();
-        let end = offset.saturating_add(length);
-        let fences = self.range_fences.entry(ino).or_default();
-        fences.push(DataCacheRangeFence {
-            start: offset,
-            end,
-            generation,
-        });
-        if fences.len() > Self::RANGE_FENCE_LIMIT_PER_INODE {
-            self.inode_generations.insert(ino, generation);
-            self.range_fences.remove(&ino);
-        }
-        generation
-    }
-
-    fn current_generation(&self, ino: u64, offset: u64, length: u64) -> u64 {
-        let generation = self
-            .inode_generations
-            .get(&ino)
-            .copied()
-            .unwrap_or(self.dataset_generation)
-            .max(self.dataset_generation);
-        if length == 0 {
-            return generation;
-        }
-        let end = offset.saturating_add(length);
-        if let Some(fences) = self.range_fences.get(&ino) {
-            // invalidate_range appends in nondecreasing generation order.
-            // No older overlap can raise the first match from the back.
-            for fence in fences.iter().rev() {
-                if fence.start < end && offset < fence.end {
-                    return generation.max(fence.generation);
-                }
-            }
-        }
-        generation
-    }
-
-    fn snapshot(&self, ino: u64, offset: u64, length: u64) -> DataCacheGenerationSnapshot {
-        DataCacheGenerationSnapshot {
-            generation: self.current_generation(ino, offset, length),
-        }
-    }
-
-    fn snapshot_allows_range(
-        &self,
-        ino: u64,
-        offset: u64,
-        length: u64,
-        snapshot: DataCacheGenerationSnapshot,
-    ) -> bool {
-        snapshot.generation >= self.current_generation(ino, offset, length)
-    }
-}
-
 /// Cloneable live-owner entry point for operations that replace the mounted
 /// dataset generation.  It owns the adapter projections that the engine alone
 /// cannot invalidate after snapshot rollback.
@@ -875,7 +771,6 @@ impl DataCacheInvalidationState {
 pub struct DatasetReplacementHandle {
     engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     kernel_writeback_cache_enabled: bool,
-    data_cache_invalidations: Arc<Mutex<DataCacheInvalidationState>>,
     page_cache: Arc<Mutex<ReadCache>>,
     writeback_page_cache: Option<Arc<PageCache>>,
     write_page_cache: Arc<PageCache>,
@@ -1077,11 +972,7 @@ impl DatasetReplacementHandle {
     }
 
     fn publish_dataset_fence(&self) {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .invalidate_dataset();
-        self.page_cache.lock().unwrap().clear();
+        self.page_cache.lock().unwrap().invalidate_dataset();
         self.write_page_cache.invalidate_all_clean();
         if let Some(ref cache) = self.writeback_page_cache {
             cache.invalidate_all_clean();
@@ -1187,10 +1078,7 @@ impl DatasetReplacementHandle {
 
     #[cfg(test)]
     fn dataset_generation(&self) -> u64 {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .dataset_generation
+        self.page_cache.lock().unwrap().dataset_generation()
     }
 }
 
@@ -3333,7 +3221,6 @@ pub struct FuseVfsAdapter {
     prune_notify_sink: Arc<dyn FusePruneNotifySink>,
     prune_notify_rate_limit: usize,
     dentry_invalidations: Arc<Mutex<DentryInvalidationState>>,
-    data_cache_invalidations: Arc<Mutex<DataCacheInvalidationState>>,
     negative_cache: Arc<Mutex<NegativeLookupCache>>,
     poll_registrations: Mutex<PollRegistrationTable>,
     pub(crate) dirty_state: Arc<Mutex<BTreeMap<u64, DirtyRanges>>>,
@@ -3472,7 +3359,6 @@ impl FuseVfsAdapter {
             prune_notify_sink: Arc::new(UnsupportedFusePruneNotifySink),
             prune_notify_rate_limit: MAX_PRUNE_CANDIDATES_PER_TICK,
             dentry_invalidations: Arc::new(Mutex::new(DentryInvalidationState::default())),
-            data_cache_invalidations: Arc::new(Mutex::new(DataCacheInvalidationState::default())),
             negative_cache: Arc::new(Mutex::new(NegativeLookupCache::new(
                 256,
                 Duration::from_millis(250),
@@ -3540,7 +3426,6 @@ impl FuseVfsAdapter {
         DatasetReplacementHandle {
             engine: Arc::clone(&self.engine),
             kernel_writeback_cache_enabled: self.writeback_cache_enabled,
-            data_cache_invalidations: Arc::clone(&self.data_cache_invalidations),
             page_cache: Arc::clone(&self.page_cache),
             writeback_page_cache: self.writeback_page_cache.clone(),
             write_page_cache: Arc::clone(&self.write_page_cache),
@@ -4331,18 +4216,17 @@ impl FuseVfsAdapter {
         }
     }
 
+    #[cfg(test)]
     fn data_cache_generation_snapshot(
         &self,
         ino: u64,
         offset: u64,
         length: u64,
     ) -> DataCacheGenerationSnapshot {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .snapshot(ino, offset, length)
+        self.page_cache.lock().unwrap().snapshot(ino, offset, length)
     }
 
+    #[cfg(test)]
     fn data_cache_snapshot_still_current(
         &self,
         ino: u64,
@@ -4350,10 +4234,7 @@ impl FuseVfsAdapter {
         length: u64,
         snapshot: DataCacheGenerationSnapshot,
     ) -> bool {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .snapshot_allows_range(ino, offset, length, snapshot)
+        snapshot.generation >= self.data_cache_generation_snapshot(ino, offset, length).generation
     }
 
     fn invalidate_read_cache_entry(&self, ino: u64) {
@@ -6075,11 +5956,12 @@ impl FuseVfsAdapter {
         } else {
             (plan.offset, u64::from(plan.size))
         };
-        let read_snapshot =
-            retain.then(|| self.data_cache_generation_snapshot(ino, fence_start, fence_len));
+        let mut read_snapshot = None;
         let mut repeated_window = None;
-        if let Some(snapshot) = read_snapshot {
+        if retain {
             let cached = self.page_cache.lock().ok().and_then(|mut cache| {
+                let snapshot = cache.snapshot(ino, fence_start, fence_len);
+                read_snapshot = Some(snapshot);
                 let hit = cache.get_with_end(
                     ino, plan.offset, plan.size, snapshot.generation, through_eof, copy_hit,
                 );
@@ -6222,17 +6104,12 @@ impl FuseVfsAdapter {
                 !has_block_volume && got == requested
                     && (plan.offset != 0 || file_size.is_some_and(|size| got < size))
             });
-            if (complete || window.is_some())
-                && self.data_cache_snapshot_still_current(
-                    ino, fence_start, if through_eof { fence_len } else { got }, snapshot,
-                )
-            {
+            if complete || window.is_some() {
                 if let Ok(mut cache) = self.page_cache.lock() {
-                    if complete {
-                        cache.insert(ino, &engine_data, snapshot.generation);
-                    } else {
-                        cache.fill(ino, window, &engine_data, snapshot.generation);
-                    }
+                    cache.fill_if_current(
+                        ino, fence_start, if through_eof { fence_len } else { got }, snapshot,
+                        if complete { None } else { window }, &engine_data,
+                    );
                 }
             }
         }
@@ -6733,15 +6610,13 @@ impl FuseVfsAdapter {
             return;
         }
         let end = offset.saturating_add(length);
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .invalidate_range(ino, offset, length);
+        if let Ok(mut cache) = self.page_cache.lock() {
+            cache.invalidate_written_range(ino, offset, length);
+        }
         if let Some(ref wb_cache) = self.writeback_page_cache {
             wb_cache.invalidate_range(ino, offset, end);
         }
         self.write_page_cache.invalidate_range(ino, offset, end);
-        self.invalidate_read_cache_entry(ino);
         self.invalidate_inode_metadata_local(ino);
     }
 
@@ -6757,11 +6632,9 @@ impl FuseVfsAdapter {
     }
 
     fn fence_unreachable_read_cache(&self, ino: u64) {
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .invalidate_inode(ino);
-        self.invalidate_read_cache_entry(ino);
+        if let Ok(mut cache) = self.page_cache.lock() {
+            cache.invalidate_written_range(ino, 0, u64::MAX);
+        }
     }
 
     fn invalidate_caches_after_inode_data_unreachable(&self, ino: u64) {
@@ -6816,10 +6689,9 @@ impl FuseVfsAdapter {
         let mut ds = self.dirty_state.lock().unwrap();
         ds.entry(ino).or_default().mark_dirty(offset, written);
         drop(ds);
-        self.data_cache_invalidations
-            .lock()
-            .unwrap()
-            .invalidate_range(ino, offset, u64::from(written));
+        if let Ok(mut cache) = self.page_cache.lock() {
+            cache.invalidate_written_range(ino, offset, u64::from(written));
+        }
         let writeback_cache_aliases_write_page_cache = self
             .writeback_page_cache
             .as_ref()
@@ -6836,7 +6708,6 @@ impl FuseVfsAdapter {
                 pos = pos.saturating_add(page_size);
             }
         }
-        self.invalidate_read_cache_entry(ino);
         // The kernel issued this FUSE WRITE and already owns the page changes
         // represented by the reply. A synchronous page-range invalidation can
         // wait on that same request and deadlock the single FUSE dispatch
@@ -12781,19 +12652,15 @@ mod tests {
             .unwrap();
 
         // A disabled-cache read must not even consult the generation state.
-        let generations = &fixture.adapter.data_cache_invalidations;
-        let poisoned = std::panic::catch_unwind(|| {
-            let _guard = generations.lock().unwrap();
-            std::panic::resume_unwind(Box::new("unused generation state"));
-        });
-        assert!(poisoned.is_err());
+        let page_cache = &fixture.adapter.page_cache;
+        let guard = page_cache.lock().unwrap();
         for (off, size, bytes) in [(0, payload.len() as u32, &payload[..]), (4, 6, &payload[4..10])] {
             assert_eq!(
                 fixture.adapter.dispatch_read(&ctx, inode.get(), fh, off, size, None).unwrap(),
                 bytes
             );
         }
-        assert_eq!(fixture.adapter.page_cache.lock().unwrap().used_bytes(), 0);
+        assert_eq!(guard.used_bytes(), 0);
         assert_eq!(budget.total_used(), 0);
     }
 
@@ -18631,54 +18498,6 @@ mod tests {
                 .is_empty(),
             "punch-hole must clear worker writeback dirty range"
         );
-    }
-
-    #[test]
-    fn newest_data_cache_overlap_matches_full_scan_across_resets_and_saturation() {
-        let check = |state: &DataCacheInvalidationState| {
-            for ino in [1, 2, 3] {
-                let base = state.dataset_generation.max(
-                    state.inode_generations.get(&ino).copied().unwrap_or(0),
-                );
-                for (offset, length) in [
-                    (0_u64, 0), (0, 1), (0, u64::MAX), (1, 1), (3, 5), (8, 1),
-                    (16, 8), (24, 1), (u64::MAX - 2, 4), (u64::MAX, 1),
-                ] {
-                    let end = offset.saturating_add(length);
-                    let expected = state.range_fences.get(&ino).into_iter().flatten()
-                        .filter(|f| length != 0 && f.start < end && offset < f.end)
-                        .fold(base, |latest, f| latest.max(f.generation));
-                    let snapshot = state.snapshot(ino, offset, length);
-                    assert_eq!(snapshot.generation, expected, "{ino} {offset} {length}");
-                    assert!(state.snapshot_allows_range(ino, offset, length, snapshot));
-                }
-            }
-        };
-        let mut state = DataCacheInvalidationState::default();
-        state.invalidate_inode(1);
-        state.invalidate_range(2, 0, 24);
-        let whole = state.snapshot(1, 0, u64::MAX);
-        let prefix = state.snapshot(1, 0, 1);
-        state.invalidate_range(1, 16, 8);
-        assert!(!state.snapshot_allows_range(1, 0, u64::MAX, whole));
-        assert!(state.snapshot_allows_range(1, 0, 1, prefix));
-        for (start, len) in [(0, 4), (3, 5), (0, 1), (8, 16), (u64::MAX, 1)] {
-            state.invalidate_range(1, start, len);
-            check(&state);
-        }
-        state.invalidate_dataset();
-        check(&state);
-        for i in 0..DataCacheInvalidationState::RANGE_FENCE_LIMIT_PER_INODE {
-            state.invalidate_range(1, i as u64, 1);
-        }
-        check(&state);
-        state.invalidate_range(1, 0, 1);
-        assert!(!state.range_fences.contains_key(&1));
-        check(&state);
-        state.next_generation = u64::MAX - 1;
-        state.invalidate_range(1, 0, 1);
-        state.invalidate_range(1, u64::MAX - 2, 8);
-        check(&state);
     }
 
     #[test]

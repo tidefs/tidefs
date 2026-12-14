@@ -1576,6 +1576,33 @@ Proof.
 Qed.
 Print Assumptions newest_overlap_matches_scan.
 
+(* The lock serializes validation, payload removal and cache fill.
+   The generation here is the answer for the requested fence range;
+   a disjoint write can retain its generation. *)
+Definition guarded_insert (current observed : nat) (prior : option nat) :=
+  if current <=? observed then Some observed else prior.
+Definition guarded_copy (current : nat) (payload : option nat) :=
+  match payload with
+  | Some observed => if current <=? observed then Some observed else None
+  | None => None
+  end.
+Theorem guarded_fill_cannot_follow_newer_fence current observed prior :
+  observed < current -> guarded_insert current observed prior = prior.
+Proof. intro H. unfold guarded_insert. apply Nat.leb_gt in H. now rewrite H. Qed.
+Theorem guarded_copy_requires_current_generation current payload observed :
+  guarded_copy current payload = Some observed -> current <= observed.
+Proof.
+  destruct payload as [stored|]; simpl; [| discriminate].
+  destruct (current <=? stored) eqn:E; [| discriminate].
+  intro H. injection H as <-. now apply Nat.leb_le in E.
+Qed.
+Theorem guarded_fence_evicts_before_next_copy current :
+  guarded_copy current None = None.
+Proof. reflexivity. Qed.
+Print Assumptions guarded_fill_cannot_follow_newer_fence.
+Print Assumptions guarded_copy_requires_current_generation.
+Print Assumptions guarded_fence_evicts_before_next_copy.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

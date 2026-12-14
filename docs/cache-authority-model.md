@@ -638,6 +638,32 @@ Resolve groups outside the handle and payload locks. Check lookup counts
 in dispatch and compare the same non-root reader before and after the
 change. Root reads avoid the process lookup on both builds.
 
+### Validate and copy under one cache guard
+
+At `tidefs/tidefs@35785d331`, a warm owner hit could copy bytes without
+entering the filesystem engine. It still took one lock to sample the
+range generation and another to copy the payload. A write published its
+fence and later removed the entry. A fill could pass its generation
+check, then install an already obsolete copy after eviction. The next
+read rejected that copy, but the fill still spent cache credit.
+
+Put the existing generations under the mount's read-cache lock. Check
+the range and copy a hit under that guard. On a miss, keep the stamped
+generation but release the guard before entering the engine. Check the
+same range again inside the guard that installs the copy. Publish each
+write fence with its payload eviction, and replace the dataset fence
+with the cache clear. Keep the existing point where the owner publishes
+completed changes, and keep whole-inode fencing for short EOF replies.
+Do not take this guard around engine reads, timestamps, writeback page
+work or Linux invalidation. Do not combine independent mounts' locks.
+
+This moves the existing tables without changing their bounds. On a busy
+mount, cache probes and invalidation still serialize while a hit copies.
+A poisoned cache cannot serve or fill. An uncached read still bypasses
+both the payload and generation state. Verify overlapping, disjoint,
+sparse, and dataset replacement cases and compare warm writable reads
+with the previous build. Keep the same payload and history accounting.
+
 ### Resolve the read handle and its cache flags together
 
 At `tidefs/tidefs@e737dcb33`, read dispatch took the handle-table lock
