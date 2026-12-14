@@ -799,6 +799,77 @@ fn pool_status_refuses_a_mismatched_live_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_device_removal_json_checks_identity_and_committed_outcome() {
+    let path = "/dev/requested-member";
+    let completed = json!({
+        "pool_name": "exact", "pool_uuid": EXACT, "operation": "remove",
+        "device_path": path, "status": "removed", "topology_committed": true,
+        "objects_failed": 0, "remanence_guarantee": false,
+    });
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(
+            root.path(), "exact", EXACT, LivePoolAdminCommand::DeviceRemove,
+            LivePoolAdminOutput::MachineJson, response,
+        );
+        let output = run_command(root.path(), &["device", "remove", "exact", path], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    for (field, wrong, reason) in [
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool name and UUID"),
+        ("pool_name", json!("other"), "requested Pool name and UUID"),
+        ("device_path", json!("/dev/other-member"), "requested member path and operation"),
+        ("operation", json!("replace"), "requested member path and operation"),
+        ("topology_committed", json!(false), "outcome matching the exit code"),
+        ("objects_failed", json!(1), "outcome matching the exit code"),
+        ("remanence_guarantee", json!(true), "outcome matching the exit code"),
+    ] {
+        let mut reply = completed.clone();
+        reply[field] = wrong;
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(report["pool_uuid"], EXACT, "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("topology_committed").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::ok_machine_json(completed.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, completed);
+
+    let incomplete = json!({
+        "pool_name": "exact", "pool_uuid": EXACT, "operation": "remove", "device_path": path,
+        "status": "evacuation_incomplete", "topology_committed": false, "objects_failed": 1,
+        "marker_retained": true, "target_attached": true, "target_allocation_fenced": true,
+    });
+    let mut wrong_pool = incomplete.clone();
+    wrong_pool["pool_uuid"] = json!(WRONG_UUID);
+    let mut unfenced = incomplete.clone();
+    unfenced["target_allocation_fenced"] = json!(false);
+    let message = "evacuation did not complete";
+    for fraudulent in [&wrong_pool, &unfenced, &completed] {
+        let (output, report) = run(LivePoolAdminResponse::error_machine_json(1, message, fraudulent.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("topology_committed").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::error_machine_json(1, message, incomplete.to_string()));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], message, "{report}");
+    for (field, expected) in incomplete.as_object().unwrap() {
+        assert_eq!(&report[field], expected, "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::command_report_machine_json(1, completed.to_string()));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(report.get("topology_committed").is_none(), "{report}");
+    let (output, report) = run(LivePoolAdminResponse::error(1, "member is busy"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "member is busy", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_state_json_requires_the_exact_pool_member_and_transition() {
     const MEMBER: &str = "112233445566778899aabbccddeeff00";
     const OTHER_MEMBER: &str = "ffffffffffffffffffffffffffffffff";

@@ -1180,6 +1180,9 @@ fn live_device_remove_cli_commits_survivor_topology() {
     assert!(output.stderr.is_empty(), "{output:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).expect("parse device removal receipt");
     assert_eq!(receipt["status"], "removed", "{receipt}");
+    assert_eq!(receipt["pool_name"], pool_name, "{receipt}");
+    assert_eq!(receipt["pool_uuid"], hex_guid(&pool_uuid), "{receipt}");
+    assert_eq!(receipt["operation"], "remove", "{receipt}");
     assert_eq!(receipt["device_path"], devices[1].to_str().unwrap(), "{receipt}");
     assert_eq!(receipt["topology_committed"], true, "{receipt}");
     assert_eq!(receipt["objects_failed"], 0, "{receipt}");
