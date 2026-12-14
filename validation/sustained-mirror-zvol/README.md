@@ -1713,6 +1713,36 @@ experiment changed neither the default carrier nor the publisher.
 | Copied members and traced cold verification | `cfb5d177774728e52952620aead9636ceb5fa3772542dda3018136674d305de6` |
 | Cold virtio-blk control | `8d07fdb6a2fea6b43bcf5464c4e477bea615fa8a7b2e80da9961e57c63f34818` |
 
+## Cold attach on the same mirror members
+
+A complete, plain raw mirror now validates the receipt ceiling and its
+inventory on the retained writable Store handles. Raw Store replay does
+not write. The volume-access probe still runs first, and split repair
+still checks deletion records against the lower ceiling before writing
+and verifying the missing marker. Path-based opens and other layouts
+retain their prior preflight.
+
+On Linux `7.0.0-44-generic`, four fresh KVM guests reopened independent
+byte-identical copies of the post-cut members from the pmem diagnostic,
+now using ext4-backed virtio-blk for every arm. The two controls
+(`tidefs/tidefs@16d21d100`) took 15.69 and 14.11 seconds from owner start
+to the existing readiness marker. The two integrated candidate boots
+(`tidefs/tidefs@b2033ab7c`) took 10.31 and 12.24 seconds. Each control
+made 417,268 positioned reads before serving; each candidate made
+278,210. All four verified every page and exported. An earlier candidate
+repeat showed the same read reduction but variable elapsed time,
+including a control that missed readiness. The cut in read work is
+repeatable; these timings are not a startup bound.
+
+The same integrated CLI passed `--ordinary-ublk-siblings
+mirror-ceiling-readonly`: cut after the second marker append was held,
+verified that read-only attachment did not change either image, cut
+again at repair sync, then recovered the prior and successor bytes in
+separate boots. The [`ReceiptCeiling.v`](../../proofs/local-root/ReceiptCeiling.v)
+refinement assumes exclusive custody and non-mutating raw replay. The
+unit regression also checks refusal without media changes. No change
+to the durable-write timing gate follows from these startup results.
+
 ## Matched mixed repeat on ce405c21b
 
 **Cold recovery passed in all six runs. Sustained performance failed.**
