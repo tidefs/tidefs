@@ -122,6 +122,54 @@ fn unrelated_pool_does_not_change_diagnostic_topology_selection() {
     assert!(!ambiguous.to_string().contains("topology-member"));
 }
 
+#[test]
+fn conflicting_topology_does_not_hide_another_pools_evidence() {
+    use tidefs_types_pool_label_core::{
+        encode_label_with_extensions, seal_label_with_extensions, POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let conflict = temp.path().join("private-conflicting-member");
+    let healthy = temp.path().join("healthy-member");
+    let file = File::create(&conflict).unwrap();
+    file.set_len(MEMBER_BYTES).unwrap();
+    let layout = [0; POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
+    let roster = [[4; 16]];
+    for (name, offset) in [
+        ("first-name", 0),
+        ("second-name", MEMBER_BYTES - POOL_LABEL_SIZE as u64),
+    ] {
+        let mut label = PoolLabelV1::new([3; 16], roster[0], name);
+        label.pool_state = PoolState::Exported;
+        label.topology_generation = 7;
+        label.device_capacity_bytes = MEMBER_BYTES;
+        let sealed = seal_label_with_extensions(label, Some(&layout), Some(&roster)).unwrap();
+        let mut wire = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_extensions(&sealed, Some(&layout), Some(&roster), &mut wire).unwrap();
+        file.write_all_at(&wire, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    write_member(&healthy, 0, PoolState::Exported, Some(41));
+
+    let expected = diag(&[&healthy]);
+    assert_eq!(expected["availability"], "available", "{expected}");
+    assert_eq!(expected["entries"][0]["latest_txg"], 41);
+    for members in [
+        [conflict.as_path(), healthy.as_path()],
+        [healthy.as_path(), conflict.as_path()],
+    ] {
+        let together = diagnostic_pools(&members);
+        assert_eq!(together["entries"], expected["entries"], "healthy Pool evidence was lost");
+        assert_eq!(together["availability"], "limited", "{together}");
+        assert!(together["note"].as_str().unwrap().contains("label selection"));
+        assert!(!together.to_string().contains("private-conflicting-member"));
+    }
+    let failed = diagnostic_pools(&[&conflict]);
+    assert_eq!(failed["availability"], "unavailable", "{failed}");
+    assert_eq!(failed["entries"], serde_json::json!([]));
+    assert!(failed["note"].as_str().unwrap().contains("label selection"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]

@@ -3641,9 +3641,13 @@ regression checks both argument orders and preserves the other Pool's TXG.
 Copies on one member that disagree on Pool UUID make the scan unavailable
 without exposing member paths. Ordinary import and `pool scan` are unchanged.
 
-**Taken — snajpagent ba0690, preserve diagnostic evidence for a healthy sibling Pool.**
-When verified inputs have unambiguous Pool UUIDs, a topology conflict in one
-Pool must not suppress a different Pool's evidence in `diag --devices`.
+**Offline diagnostics preserve evidence from other Pools after a label selection failure.**
+When verified inputs have unambiguous Pool UUIDs, `diag --devices` omits a Pool
+whose label selection failed and retains the other entries in a limited report.
+On Linux, conflicting complete labels no longer suppress the healthy sibling's
+TXG 41 evidence in either input order. If no selection succeeds, the section
+remains unavailable. Input-wide failures, including conflicting Pool UUIDs on
+one member, still make the scan unavailable. Paths and detailed errors stay redacted.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
