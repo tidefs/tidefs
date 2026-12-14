@@ -5201,9 +5201,12 @@ a cold catalog read found the surviving volume and filesystem but not
 the destroyed volume. Live routing, filesystem destroy, and resize are
 unchanged by this slice.
 
-**Taken — session e384, validate reclaim candidates before offline volume destroy.**
-Refuse unreadable volume data before the command opens a writer. Preserve the
-admitted identity check and the existing live reclaim path.
+**Offline volume destroy validates reclaim candidates before activation.**
+On Linux, the old command wrote to a member before refusing a damaged volume
+payload. The same refusal now leaves the member untouched and the selected
+volume intact. After repair, deletion survived reopen. The writer still checks
+the admitted identity and repeats reclaim validation against the recovered
+state. The live path is unchanged.
 
 **Uncertain offline dataset creation releases the stopped import claim.**
 A failed selector write on the second mirror member returned an error asking
