@@ -7730,6 +7730,12 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, select the configured GID for clustered RDMA.**
+After three Linux voters restarted, the first cold ublk read refused even
+though both RXE endpoints had the configured GIDs at index 1. The peer
+provider opened index 0 regardless of configuration. Bind the queue to the
+exact configured GID on the existing adapter and port; refuse an absent GID.
+
 **Fixed — a full stderr pipe no longer strands a reader after receive discard.**
 In the [installed Linux handoff check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
 the switch withheld READY after the sink posted its receive. The Linux read
