@@ -39673,6 +39673,11 @@ after selecting the replacement. After killing the owner, cold read-only
 inspection found neither the inode nor its marker, and unrelated bytes
 were unchanged. This does not reclaim snapshot-owned payloads.
 
+**Taken — session e384, measure physical refill after local filesystem rollback.**
+On Linux FUSE, compare cold-reopen refill after retaining, unlinking, or
+rolling back a post-snapshot file on a raw singleton and a file-backed
+mirror. Verify the retained file and the reported capacity in every arm.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
