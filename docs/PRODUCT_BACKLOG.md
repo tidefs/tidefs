@@ -3967,10 +3967,12 @@ return an `already_owned` receipt. Explicit-device reuse now checks the label
 on the handle it measures. The replacement is refused without disturbing
 the running owner or changing the file. An intact copy still works.
 
-**Taken — snajpagent 1c37, reopened member identity before live dataset commands.**
-Check the selected labels on the reopened geometry handles before dispatching
-explicit filesystem or volume operations and dataset inventory to a live owner.
-Preserve offline admission and name-only routing.
+**Explicit dataset commands check reopened member identity before live dispatch.**
+On Linux, replacing a selected path with a same-size blank file after discovery
+previously returned the live inventory and let `volume create` change the
+owner's catalog. Both now refuse without changing the catalog, import claim,
+or replacement file. Exact members still work for live requests and exported
+inventory. Name-only routing is unchanged.
 
 **Explicit live Pool commands check the reopened member identity.**
 On Linux, replacing a discovered member with a same-size blank file used to
