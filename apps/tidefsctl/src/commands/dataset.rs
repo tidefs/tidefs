@@ -2672,7 +2672,7 @@ fn update_offline_volume_properties(
     let pool = &target.pool;
     let (devs, config, selected) =
         route_dataset_devices(pool, devices, "set", "volume set", json, live_args.clone());
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", "set", &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let options = StoreOptions::default();
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devs,
@@ -2786,7 +2786,7 @@ fn with_offline_filesystem_mutation<T>(
         live_args.clone(),
     );
     let key = super::required_root_authentication_key(&surface)?;
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let options = StoreOptions::default();
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devs,

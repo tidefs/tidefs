@@ -94,17 +94,17 @@ Proof. destruct r as [[b x|v]|]; destruct p; cbn; split; intros H;
  repeat match goal with H:_\/_ |- _ => destruct H | H:exists _,_ |- _=>destruct H | H:_/\_ |- _=>destruct H end;
  try congruence; eauto 8. Qed.
 
-(* Explicit-device creation prepares metadata after live routing but before
-   taking an offline import claim. Failure returns only a refusal. *)
-Inductive offline_create_setup_result := ClaimForCreate | RefuseCreateJson | RefuseCreateText.
-Definition offline_create_setup (prepared json : bool) :=
-  if prepared then ClaimForCreate else if json then RefuseCreateJson else RefuseCreateText.
+(* Explicit-device dataset creation and property changes prepare metadata
+   after live routing but before taking an offline import claim. *)
+Inductive offline_dataset_setup_result := ClaimForDatasetEdit | RefuseDatasetJson | RefuseDatasetText.
+Definition offline_dataset_setup (prepared json : bool) :=
+  if prepared then ClaimForDatasetEdit else if json then RefuseDatasetJson else RefuseDatasetText.
 
-Theorem failed_metadata_setup_refuses_create_before_claim json :
-  offline_create_setup false json = (if json then RefuseCreateJson else RefuseCreateText).
+Theorem failed_metadata_setup_refuses_dataset_edit_before_claim json :
+  offline_dataset_setup false json = (if json then RefuseDatasetJson else RefuseDatasetText).
 Proof. reflexivity. Qed.
 
-Print Assumptions failed_metadata_setup_refuses_create_before_claim.
+Print Assumptions failed_metadata_setup_refuses_dataset_edit_before_claim.
 
 (* The ordinary create path checks the immediate parent of a nested name.
    A top-level name has no parent lookup, even on a Pool without root. *)
