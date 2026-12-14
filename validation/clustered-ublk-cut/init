@@ -1266,7 +1266,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-minority-pipe|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-missing-gid|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-minority-pipe|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-missing-gid|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-cluster-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1861,6 +1861,10 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             cat </reader-stderr >/holder.log 4>&- &
             stderr_reader=$!
             reader "$reader_2_holder" 2 /state/private "$source" 2>/reader-stderr 4>&- &
+        elif [ "$mode" = read-cluster-ram ]; then
+            (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'host slot not initially free'
+            echo CUT-CLUSTER-HOST-FREE
+            reader "$cluster_reader" "$cluster_reader_key" /state/private "$source" >/holder.log 2>&1 &
         else
             reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
         fi
@@ -1990,6 +1994,48 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replacement reader left a socket or device'
         echo 'CUT-REPLACEMENT-RETURNED'
         poweroff -f
+    fi
+    if [ "$mode" = read-cluster-ram ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        ram=/run/tidefs/cache-ram/slot-0
+        if [ "$cluster_ram" = capped ] && [ "$slot" = 7 ]; then
+            disposition=bypassed
+            grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log || fail 'missing cluster budget refusal'
+            ! grep -Fq 'cache host admission' /holder.log || fail 'contender used host admission'
+            (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'contender held the local slot'
+        else
+            disposition=retained
+            if [ "$cluster_ram" = capped ]; then
+                grep -Fxq 'cluster block attach-reader: cache cluster admission allowed' /holder.log || fail 'missing cluster allowance'
+            fi
+            grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'no host RAM reservation'
+            (exec 4<>"$ram"; consumer check-cache-slot-held) || fail 'allowed reader did not lock host RAM'
+        fi
+        seq=$(cat /sys/class/block/ublkb0/diskseq) || fail 'missing disk identity'
+        disk=$(busybox stat -Lc '%d:%i:%t:%T' /dev/ublkb0)
+        endpoint=$(busybox stat -Lc '%d:%i' "$socket")
+        echo "CUT-CLUSTER-READY $disposition"
+        while IFS= read -r action </dev/ttyS0; do
+            case "$action" in
+                READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN|READ-AFTER-REUSE)
+                    consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail "exact $action"; }
+                    kill -0 "$pid" && [ "$(busybox stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
+                        [ "$(busybox stat -Lc '%d:%i' "$socket")" = "$endpoint" ] &&
+                        [ "$(cat /sys/class/block/ublkb0/diskseq)" = "$seq" ] || fail 'attachment changed'
+                    echo "CUT-CLUSTER-EXACT $action";;
+                RETURN-READER)
+                    kill -TERM "$pid" || fail 'signal cluster reader'
+                    wait "$pid" || { cat /holder.log; fail 'cluster reader did not drain'; }
+                    cat /holder.log
+                    check_reader_return
+                    [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'cluster reader left a socket or device'
+                    (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'cluster reader kept host RAM after return'
+                    echo 'CUT-CLUSTER-RETURNED'
+                    poweroff -f;;
+                *) fail 'invalid cluster RAM command';;
+            esac
+        done
+        fail 'ended cluster RAM history without return'
     fi
     if [ "$mode" = read-same-dataset-ram ]; then
         second_socket=/state/reader4/block.sock
