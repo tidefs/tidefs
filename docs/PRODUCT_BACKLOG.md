@@ -20313,6 +20313,17 @@ cut to compare cold read-only observation of the same selected successor.
 Check what proves coverage before changing admission. Do not change the
 writer or on-media format, power-cut apparatus, or fresh-extent design here.
 
+The independent offline install of `10da8c6ff1b5501fb86a53e6a36256778d658ee5`
+reproduced the remaining carrier mismatch with `--read-only-covered-only`.
+The cut stopped the writer before retiring the exact raw head; all three
+selectors named a successor, from birth 159 to birth 276, while the old
+head of 32 stayed in place. The fixture restored the exported labels only.
+Two cold native opens returned the acknowledged bytes. Two cold read-only
+FUSE attempts refused; neither changed the member. This is safe refusal
+but not successful recovery in both carriers. Strict test exit: 1.
+Evidence in `tidefs-dev-b851`, `m3-native-log-ro-covered-baseline.KYMcMA`,
+checkset SHA-256 `5d7dd059d4ced9e57f8b847b4d65c2c48353b1e82572cfa614578becd055c56c`.
+
 **M3 fixed for selected native overwrites of existing extents.** An ordinary
 local read-only FUSE mount now verifies the selected overwrite prefix and
 serves it without changing the saved root or adding dirty writeback state.

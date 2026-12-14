@@ -191,3 +191,10 @@ both FUSE opens of the pending filesystem must refuse activation with
 the intent-recovery diagnostic, with no child mount published. The
 clean and post-fold controls must still mount and serve the correct
 bytes. Refusal does not pass the read-only prefix recovery row.
+
+To check the later cut, run the same command with `--read-only-covered-only`.
+The fixture stops writable recovery at the exact head-retirement write,
+verifies the successor is selected on all three Pool selectors, and restores
+only the exported labels if needed. Two cold opens on each carrier must
+return the acknowledged bytes with the same full-member hash. FUSE
+refusal is not a pass. This models a VM cut, not physical power loss.
