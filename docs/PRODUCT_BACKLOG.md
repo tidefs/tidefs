@@ -22297,10 +22297,12 @@ the underlying I/O error and the attempted Pool UUID, without claiming
 completion. Text and JSON warn that members may have changed. Exact retries
 completed; conflicting labels and unsupported features still refused.
 
-**Taken — snajpagent 065d, separate offline destroy label and claim outcomes.**
-Report the verified tombstones or zeroed label areas when releasing the
-exact claim fails. Exercise both outcomes on Linux without changing live
-destroy, unconfirmed publication, or the successful receipt.
+**Offline Pool destroy reports verified labels when claim release fails.**
+On Linux, offline destroy now identifies the Pool and reports whether it
+verified tombstones or zeroed discovery areas, even when the exact import
+claim could not be released. Text and JSON still report failure without a
+successful receipt. An exact retry succeeded in both modes. Live destroy
+and unconfirmed publication reports are unchanged.
 
 **Offline Pool destroy receipts identify the confirmed Pool.** Successful
 JSON includes the exact UUID, including when a retry uses the retained
