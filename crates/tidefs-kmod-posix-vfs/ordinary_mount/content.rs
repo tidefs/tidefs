@@ -65,11 +65,20 @@ impl Extent {
         match &self.data {
             Backing::Resident { bytes, .. } => Ok(with(self.slice(bytes, offset, len)?)),
             Backing::Selected(object) => {
-                let bytes = object.read(member)?;
+                let bytes = object.read(member, read_leaves)?;
                 Ok(with(self.slice(&bytes, offset, len)?))
             }
         }
     }
+}
+
+fn read_leaves(data: &crate::blake3::ChunkBatch, counter: u64, out: &mut crate::blake3::LeafBatch) -> bool {
+    unsafe extern "C" {
+        fn tidefs_blake3_read_leaves(data: *const u8, counter: u64, out: *mut [u32; 8]) -> bool;
+    }
+    // SAFETY: data covers eight full chunks, and out has room for all eight
+    // disjoint chaining values. The C wrapper owns the CPU-state checks.
+    unsafe { tidefs_blake3_read_leaves(data.as_ptr(), counter, out.as_mut_ptr()) }
 }
 
 pub(super) type File = KVVec<Extent>;

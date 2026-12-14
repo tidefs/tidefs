@@ -360,6 +360,8 @@ const FUSER_GPLV2_EXAMPLE_FILES: &[&str] = &[
 
 const KERNEL_GPL2_SPDX_FILES: &[&str] = &[
     "crates/tidefs-block-kmod/tidefs_block_main.rs",
+    "crates/tidefs-kmod-posix-vfs/read_blake3.c",
+    "crates/tidefs-kmod-posix-vfs/read_blake3.h",
     "crates/tidefs-kmod-posix-vfs/src/kernel_intent_writer.rs",
     "crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_main.rs",
     "crates/tidefs-kmod-posix-vfs/tidefs_posix_vfs_shim.c",
@@ -384,6 +386,9 @@ const REQUIRED_PROVENANCE_DOC_ENTRIES: &[(&str, &str)] = &[
     ),
     ("crates/tidefs-fuser/examples/poll.rs", "GPLv2"),
     ("crates/tidefs-fuser/examples/poll_client.rs", "GPLv2"),
+    ("crates/tidefs-kmod-posix-vfs/read_blake3.c", "GPL-2.0"),
+    ("crates/tidefs-kmod-posix-vfs/read_blake3.h", "GPL-2.0"),
+    ("crates/tidefs-kmod-posix-vfs/read_blake3_avx2.c", "CC0-1.0"),
     ("crates/tidefs-block-kmod/tidefs_block_main.rs", "GPL-2.0"),
     (
         "crates/tidefs-kmod-posix-vfs/src/kernel_intent_writer.rs",
@@ -726,6 +731,8 @@ fn is_registered_provenance_marker(rel_path: &str, marker: &ProvenanceMarker) ->
         ProvenanceMarkerKind::SpdxLicense => {
             marker.value == TIDEFS_LICENSE
                 || (marker.value == "GPL-2.0" && KERNEL_GPL2_SPDX_FILES.contains(&rel_path))
+                || (marker.value == "CC0-1.0"
+                    && rel_path == "crates/tidefs-kmod-posix-vfs/read_blake3_avx2.c")
         }
         ProvenanceMarkerKind::ManifestLicense => {
             marker.value == TIDEFS_LICENSE

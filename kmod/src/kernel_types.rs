@@ -3702,7 +3702,33 @@ pub mod blake3 {
     #[inline(never)]
     fn hash_with_key_depth<const N: usize>(data: &[u8], key_words: [u32; 8], flags: u32) -> [u8; OUT_LEN] {
         let mut frontier = [[0u32; 8]; N];
-        hash_with_frontier(data, key_words, flags, &mut frontier)
+        hash_with_frontier(data, key_words, flags, &mut frontier, no_batch)
+    }
+
+    pub(crate) type ChunkBatch = [u8; 8 * CHUNK_LEN];
+    pub(crate) type LeafBatch = [[u32; 8]; 8];
+
+    #[inline(always)]
+    fn no_batch(_: &ChunkBatch, _: u64, _: &mut LeafBatch) -> bool {
+        false
+    }
+
+    /// Compute the same unkeyed digest, optionally replacing eight full
+    /// non-final chunk compressions with their exact ordered leaf values.
+    #[allow(dead_code)]
+    #[inline(never)]
+    pub(crate) fn hash_with_leaf_batches(
+        data: &[u8], batch: impl FnMut(&ChunkBatch, u64, &mut LeafBatch) -> bool,
+    ) -> Hash {
+        // The frontier needs at most one CV per binary digit of the
+        // completed-chunk count. Keep the read stack small; very large
+        // inputs use the unrestricted scalar backend.
+        const READ_DEPTH: usize = 16;
+        if data.len() <= core::mem::size_of::<ChunkBatch>() || data.len() > (1 << READ_DEPTH) * CHUNK_LEN {
+            return hash(data);
+        }
+        let mut frontier = [[0; 8]; READ_DEPTH];
+        Hash(hash_with_frontier(data, IV, 0, &mut frontier, batch))
     }
 
     /// Use the same one-shot tree reduction with caller-provided scratch.
@@ -3710,12 +3736,13 @@ pub mod blake3 {
     #[allow(dead_code)]
     #[inline(never)]
     pub(crate) fn hash_with_scratch(data: &[u8], frontier: &mut [[u32; 8]; 64]) -> Hash {
-        Hash(hash_with_frontier(data, IV, 0, frontier))
+        Hash(hash_with_frontier(data, IV, 0, frontier, no_batch))
     }
 
     #[inline(never)]
     fn hash_with_frontier(
         data: &[u8], key_words: [u32; 8], flags: u32, frontier: &mut [[u32; 8]],
+        mut batch: impl FnMut(&ChunkBatch, u64, &mut LeafBatch) -> bool,
     ) -> [u8; OUT_LEN] {
         let chunk_count = if data.is_empty() {
             1
@@ -3729,7 +3756,23 @@ pub mod blake3 {
 
         let mut stack_len = 0usize;
 
-        for chunk_index in 0..(chunk_count - 1) {
+        let mut chunk_index = 0;
+        let mut leaves = [[0; 8]; 8];
+        let mut use_batches = true;
+        while chunk_index < chunk_count - 1 {
+            if use_batches && chunk_count - 1 - chunk_index >= leaves.len() {
+                let begin = chunk_index * CHUNK_LEN;
+                let chunks = data[begin..begin + core::mem::size_of::<ChunkBatch>()].try_into().unwrap();
+                // If this read is not allowed to use SIMD, remain scalar.
+                use_batches = batch(chunks, chunk_index as u64, &mut leaves);
+                if use_batches {
+                    for cv in leaves {
+                        chunk_index += 1;
+                        add_chunk_cv(frontier, &mut stack_len, cv, chunk_index, key_words, flags);
+                    }
+                    continue;
+                }
+            }
             let start = chunk_index * CHUNK_LEN;
             let end = (start + CHUNK_LEN).min(data.len());
             let cv = chunk_output(&data[start..end], chunk_index as u64, key_words, flags)
@@ -3742,6 +3785,7 @@ pub mod blake3 {
                 key_words,
                 flags,
             );
+            chunk_index += 1;
         }
 
         let last_start = (chunk_count - 1) * CHUNK_LEN;

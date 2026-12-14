@@ -216,11 +216,14 @@ pub(crate) struct SelectedObject {
 
 impl SelectedObject {
     #[inline(never)]
-    pub(crate) fn read(&self, member: &Member) -> Result<KVVec<u8>> {
+    pub(crate) fn read(
+        &self, member: &Member,
+        batch: impl FnMut(&blake3::ChunkBatch, u64, &mut blake3::LeafBatch) -> bool,
+    ) -> Result<KVVec<u8>> {
         self.envelope.matches(member, self.range)?;
         let mut body = KVVec::from_elem(0u8, self.len, GFP_KERNEL)?;
         member.read_exact(self.range.payload_offset, &mut body)?;
-        if *blake3::hash(&body).as_bytes() != self.digest {
+        if *blake3::hash_with_leaf_batches(&body, batch).as_bytes() != self.digest {
             return Err(corrupt(self.range.payload_offset, "selected object body changed"));
         }
         Ok(body)
