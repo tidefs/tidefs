@@ -205,7 +205,8 @@ def stage(opts, report, tmp):
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     learner = opts.block_learner or opts.block_replace
-    operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
+    operator = (opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or
+                opts.credential_preflight or opts.source_pipe_full or learner)
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
                      'w2' if opts.cancel_after_expiry else 'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
@@ -353,6 +354,8 @@ def stage(opts, report, tmp):
                               'local_gid': gid(slot), 'sink_gid': gid(target), 'listen': f'{addr}:19203'}
                     (role / 'source.json').write_text(json.dumps(source))
                     readers += f'source_target={target}\n'
+                    if opts.source_pipe_full:
+                        readers += f'source_holder={source["source"]}\n'
                 if slot == target:
                     stage_key(f'r{sink}', role / f'cert/r{sink}.key')
                     reader = {'source': READERS[sender-1], 'source_address': f'{addr}:19203',
@@ -406,7 +409,8 @@ def stage(opts, report, tmp):
         if opts.source_return_reissue and slot == SOURCE_SLOT:
             for name in ('return-current', 'return-other-key', 'return-other-role', 'return-other-name'):
                 shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
-        if operator and (slot == 4 or ((opts.operator_expiry or opts.cancel_writer_ticket) and slot == 6)):
+        if operator and (slot == 4 or ((opts.operator_expiry or opts.cancel_writer_ticket) and slot == 6)
+                         or (opts.source_pipe_full and slot == SOURCE_SLOT)):
             stage_key('o1', role / 'cert/operator.key')
             if opts.operator_expiry and slot == 6:
                 for name in ('operator-current', 'operator-other-key', 'operator-other-role'):
@@ -627,6 +631,7 @@ class Lab:
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}'
                     + (' tfs_rx_route_cut=1' if self.opts.first_rx_route_cut and mode == 'read-minority' else '')
+                    + (' tfs_source_pipe_full=1' if self.opts.source_pipe_full and mode == 'source' else '')
                     + (f' tfs_seed_cut={self.opts.seed_install_interrupt}' if mode in ('seed-interrupt', 'seed-resume') else '')
                     + (f' tfs_test_expiry={self.guest_expiry_window[0]}:{self.guest_expiry_window[1]}'
                        if self.guest_expiry_window is not None else ''),
@@ -2974,7 +2979,8 @@ def run(opts, tmp, expiry_window):
             for s in votes:
                 if s != first:
                     lab.spawn(s, 'reopen')
-        lab.wait('recovered quorum', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
+        lab.wait('recovered quorum', lambda: leader() and all(
+            lab.has(s, 'holder service on') for s in votes if not (opts.source_pipe_full and s == source)), 120)
         if opts.reader_host_refusal:
             lab.spawn(6, 'read-host-refusal', source)
             lab.wait('unsuitable reader host refusal', lambda: 6 not in lab.vm, 90, holders=(6,))
@@ -3038,7 +3044,8 @@ def run(opts, tmp, expiry_window):
             print(f'PASS: {reason}, no reader device or RXE payload; host slot free and distinct writer exact', flush=True)
             return
         if opts.rxe_root:
-            lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
+            ready = 'CUT-SOURCE-PIPE-GRANTED' if opts.source_pipe_full else 'cluster frame source: grant '
+            lab.wait('source grant', lambda: lab.has(source, ready), 60, holders=(source,))
         mode = 'read'
         if opts.rxe_source_kill:
             mode = 'read-source-kill'
@@ -3767,8 +3774,10 @@ def run(opts, tmp, expiry_window):
                 with lab.vm[source].stdin as commands:
                     commands.write(b'STOP-SOURCE\n')
                 lab.wait('source return and clean stop', lambda: source not in lab.vm, 90, holders=(source,))
-                require(lab.has(source, 'cluster frame source: grant returned at committed index') and
-                        lab.has(source, 'CUT-SOURCE-DONE'), 'no committed source return')
+                returned = ('CUT-SOURCE-PIPE-RETURNED' if opts.source_pipe_full else
+                            'cluster frame source: grant returned at committed index')
+                require(lab.has(source, returned) and lab.has(source, 'CUT-SOURCE-DONE'),
+                        'no committed source return')
         require(len(lab.boot_ids) == opts.guests + 3 + 2 * opts.minority_read,
                 f'missing independent Linux boots: {lab.boot_ids}')
         if opts.reader_acquire_cut:
@@ -3848,6 +3857,8 @@ def main():
     parser.add_argument('--rxe-root', type=Path, help='guest tree with RXE provider, userspace tools and any required modules')
     parser.add_argument('--rxe-driver', choices=['module', 'builtin'], default='module',
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')
+    parser.add_argument('--source-pipe-full', action='store_true',
+                        help='keep frame-source voter stderr full through the first read and grant return')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--source-witness-leader-cut', action='store_true',
                         help='cut the elected voter on the first frame source witness after a full restart')
@@ -4285,7 +4296,7 @@ def main():
                 not any(type(v) is bool and v for v in vars(opts).values()) and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--source-route-expiry requires the isolated two-block RXE fixture')
-    for recovery in ('reader_return_reissue', 'source_return_reissue'):
+    for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full'):
         if getattr(opts, recovery):
             conflicting = {name for name, value in vars(opts).items()
                            if type(value) is bool and value and name != recovery}

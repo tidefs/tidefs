@@ -61,6 +61,7 @@ source=0
 successor_probe=0
 test_expiry=
 rx_route_cut=0
+source_pipe_full=0
 seed_cut=payload
 for word in $(cat /proc/cmdline); do
     case "$word" in
@@ -68,6 +69,7 @@ for word in $(cat /proc/cmdline); do
         tfs_test_expiry=*) test_expiry=${word#*=};;
         tfs_source=*) source=${word#*=};;
         tfs_rx_route_cut=1) rx_route_cut=1;;
+        tfs_source_pipe_full=1) source_pipe_full=1;;
         tfs_seed_cut=*) seed_cut=${word#*=};;
         tfs_successor_probe=*) successor_probe=${word#*=};;
     esac
@@ -861,7 +863,31 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
             check_source || fail 'current frame route preflight failed'
             echo 'CUT-CURRENT-SOURCE-PREFLIGHT'
         fi
-        if [ "$source_return_reissue" = 1 ]; then
+        if [ "$source_pipe_full" = 1 ]; then
+            busybox mkfifo -m 600 /source-stderr || fail 'make source stderr pipe'
+            exec 4<>/source-stderr
+            consumer fill-source-pipe || fail 'fill source stderr pipe'
+            voter "$@" 2>/source-stderr 4>&- &
+            pid=$!
+            source_status() {
+                tidefsctl cluster volume-status --deployment /deployment.toml --operator \
+                    --private-key /cert/operator.key --json >/source-status 2>&1 || return 1
+                grep -Fq '"status":"confirmed"' /source-status
+            }
+            attempts=0
+            until source_status && grep -Fq "\"holder\":\"$source_holder\"" /source-status; do
+                kill -0 "$pid" && [ "$attempts" -lt 12 ] || {
+                    cat /source-status
+                    cat /proc/"$pid"/task/*/wchan 2>/dev/null || :
+                    fail 'source grant did not open with stderr full'
+                }
+                attempts=$((attempts + 1))
+                sleep 1
+            done
+            consumer check-source-pipe || fail 'stderr changed while acquiring the source grant'
+            cat /source-status
+            echo 'CUT-SOURCE-PIPE-GRANTED'
+        elif [ "$source_return_reissue" = 1 ]; then
             voter "$@" >/source-voter.log 2>&1 &
             pid=$!
             tail -n +1 -f /source-voter.log &
@@ -884,6 +910,15 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
             fail 'expected a source kernel cut'
         fi
         wait "$pid" || fail 'source voter did not stop cleanly'
+        if [ "$source_pipe_full" = 1 ]; then
+            consumer check-source-pipe || fail 'stderr changed while returning the source grant'
+            source_status && grep -Fq '"grants":[]' /source-status || {
+                cat /source-status
+                fail 'source return was not confirmed by the surviving quorum'
+            }
+            cat /source-status
+            echo 'CUT-SOURCE-PIPE-RETURNED'
+        fi
         echo 'CUT-SOURCE-DONE'
         poweroff -f
     fi

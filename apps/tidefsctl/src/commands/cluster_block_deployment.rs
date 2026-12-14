@@ -2,7 +2,7 @@
 //! Static inputs for the canonical block voter. The member, journal and
 //! committed Raft prefix still decide what that voter may serve.
 use super::{
-    bad, check_directory, export, frame_source, identity, open_pool, read_der, serve_voter,
+    bad, check_directory, cluster_message, export, frame_source, identity, open_pool, read_der, serve_voter,
     IMPORT_DIR,
 };
 use crate::commands::{pool::canonical_hex, quorum_holder::check_address};
@@ -848,7 +848,10 @@ impl Validated {
             owner, sink.holder.scope, route.listen, route.local_gid, route.sink_gid,
         )?;
         if let Some(label) = expired {
-            eprintln!("cluster voter {}: optional frame source disabled: {label} expired; no grant returned", args.slot);
+            cluster_message(format_args!(
+                "cluster voter {}: optional frame source disabled: {label} expired; no grant returned",
+                args.slot
+            ));
             return Ok(None);
         }
         Ok(Some(binding))
@@ -1615,12 +1618,14 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
                 let v = Voter::open_canonical(
                     state_dir, domain, args.slot, net.clone(), open_member, volume, args.create, None,
                 ).await?;
-                eprintln!(
+                cluster_message(format_args!(
                     "cluster voter {}: verified canonical volume {}",
                     args.slot, volume_name
-                );
+                ));
                 let journal_id = v.volume_journal_id().ok_or_else(|| bad("missing block journal ID"))?;
-                eprintln!("cluster voter {}: journal ID {}", args.slot, blake3::Hash::from_bytes(journal_id));
+                cluster_message(format_args!(
+                    "cluster voter {}: journal ID {}", args.slot, blake3::Hash::from_bytes(journal_id)
+                ));
                 if args.create && args.slot == 1 {
                     v.bootstrap().await?;
                 }

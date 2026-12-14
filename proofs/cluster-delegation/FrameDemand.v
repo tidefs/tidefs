@@ -1,6 +1,7 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import PeanoNat Bool.
 Require Import Holder CachePublish.
+Require QueueRecall.
 (* Local map and cache are distinct. A selector designates an ordinal, not a
    self-authorizing digest. Context fields stand for injectively bound identities
    after TLS peer authentication; cryptographic implementation is not modeled. *)
@@ -70,6 +71,21 @@ Theorem demand_with_pending_poll_needs_same_send_gate h closed g root view es ch
   submit_selected (run es (recall h closed)) g root view ready accepted chosen = NotSubmitted.
 Proof. apply recall_between_load_and_submit. Qed.
 
+(* A diagnostic attempt is not an authority step. A full destination
+   returns OutputError and cannot alter the next checked transition. *)
+Definition after_source_message (checked : bool) (output : QueueRecall.progress_result) :=
+  match output with QueueRecall.Printed | QueueRecall.OutputError => checked end.
+
+Theorem full_source_pipe_preserves_checked_steps staged recovered granted stopped recalled pair drained returned :
+  let output := QueueRecall.pipe_progress staged false in
+  output = QueueRecall.OutputError /\
+  after_source_message (recovered && granted) output = (recovered && granted) /\
+  after_source_message (admit_source_demand stopped recalled pair) output =
+    admit_source_demand stopped recalled pair /\
+  after_source_message (drained && returned) output = (drained && returned).
+Proof. destruct staged; repeat split; reflexivity. Qed.
+
+Print Assumptions full_source_pipe_preserves_checked_steps.
 Print Assumptions demand_ingress_requires_current_pair.
 Print Assumptions ready_recall_excludes_new_demand.
 Print Assumptions demand_with_pending_poll_needs_same_send_gate.

@@ -505,7 +505,23 @@ static int check_last_peer_cell(const char *path, short expected) {
     return 0;
 }
 
+/* Init keeps both ends open and does not drain this pipe. */
+static int source_pipe(int fill) {
+    enum { capacity = 4096 };
+    int pending = -1;
+    if (fill) {
+        char bytes[capacity] = {0};
+        if (fcntl(4, F_SETPIPE_SZ, capacity) != capacity ||
+            write(4, bytes, sizeof(bytes)) != sizeof(bytes)) return 1;
+    }
+    int flags = fcntl(4, F_GETFL);
+    return flags < 0 || (flags & O_NONBLOCK) || ioctl(4, FIONREAD, &pending) < 0 ||
+        pending != capacity;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "fill-source-pipe")) return source_pipe(1);
+    if (argc == 2 && !strcmp(argv[1], "check-source-pipe")) return source_pipe(0);
     long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;
     if (argc == 3 && !strcmp(argv[1], "write-zeroout"))
         return zeroout(argv[2], 0);

@@ -299,7 +299,7 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         }
         ClusterCommand::VolumeVoter(args) => {
             if let Err(e) = quorum::block_deployment::run(args) {
-                eprintln!("cluster volume-voter: {e}");
+                cluster_message(format_args!("cluster volume-voter: {e}"));
                 process::exit(1);
             }
         }

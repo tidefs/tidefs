@@ -102,6 +102,17 @@ After reboot, the retry must return the same report without writing the
 member. This also checks refusal when the payload, either label, or the
 required write order does not match the seed.
 
+### Frame source with a full stderr pipe
+
+Run with `--rxe-root RXE_TREE --source-pipe-full --blocks 2 --member-mib 192`.
+The frame-source voter reopens after all three voter kernels stop. Its
+stderr pipe is full from startup through shutdown and is never drained.
+The runner checks that the pipe stays full and blocking. It uses
+`cluster volume-status --operator` to verify the source grant before
+the read and an empty reservation set after both grants return. The
+first direct ublk read must return exact bytes over RXE without a retry.
+This covers Linux pipes, not stalled non-pipe sinks or physical RDMA.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the

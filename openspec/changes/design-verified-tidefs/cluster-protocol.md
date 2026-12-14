@@ -1754,6 +1754,11 @@ checks. A successful diagnostic does not grant authority. A missing
 message does not mean the voter has failed; check the journal term and
 the actual holder operation. No change to election timers or network I/O.
 
+The block voter and its frame source use the same diagnostic writer.
+Check startup and return through quorum, not by waiting for a log line.
+A dropped message neither admits a frame nor releases a grant. Pair
+checks, provider completion, and committed return still apply.
+
 ### Queued writer and holder recall poll
 
 Use `queue_writer` when the caller needs exclusive access even if other holders

@@ -7137,10 +7137,21 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
-**Taken — session nine, blocked diagnostics on the clustered block frame source.**
-Check the installed `volume-voter` with an unread full stderr pipe on its
-frame-source node. Logging must not block source startup, authorized cold
-ublk reads or durable grant return. Keep admission and wire behavior unchanged.
+**Fixed — a full stderr pipe no longer stops the clustered block frame source.**
+The block voter and its source use the existing nonblocking pipe writer.
+Missing log lines do not grant authority or substitute for committed return.
+The [installed Linux check](../validation/clustered-ublk-cut/README.md#frame-source-with-a-full-stderr-pipe)
+first showed the old source voter waiting in a pipe write with no committed
+source grant. With the fix, the same full pipe remained unread and blocking.
+After all three voters restarted, the first reader verified two exact blocks
+through ublk and RXE. Quorum confirmed the source grant before the read and an
+empty reservation set after both grants returned. Ordinary stderr also passed.
+This does not explain the separate signed TLS EOF or qualify physical RDMA.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `e9ed25e564ecf29dd30dc5fda6ea60be61cfd594aecd03b37c1245b9aaaabbe8` |
+| Full-pipe and ordinary consoles and switch traces | `377aec1581bdb6f62e62e32e04dc1d36046ca00b5923ee35b60cd6b83e675f6d` |
 
 **Fixed — transient RXE route loss before READY on the first cold read.**
 A traced restart reproduced `ENETUNREACH` during reader queue-pair setup,

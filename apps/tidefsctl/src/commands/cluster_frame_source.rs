@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! A single admitted peer source on the voter that already owns the Pool.
+use super::cluster_message;
 use crate::commands::quorum_holder::{
     acquire_reader, check_address, paired_gids, return_grant, route, Owner,
 };
@@ -119,7 +120,7 @@ impl Prepared {
             self.run(&rt, &voter, &flag).inspect_err(|e| {
                 // Leave the voter accessible for quorum and other holders.
                 // Error is not proof of retirement or of a committed return.
-                eprintln!("cluster frame source refused: {e}");
+                cluster_message(format_args!("cluster frame source refused: {e}"));
             })
         });
         Worker { stop, join }
@@ -139,11 +140,11 @@ impl Prepared {
         rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
         let (mut slot, offer) = rt.block_on(acquire_reader(&client, &holder, stop))?;
-        eprintln!(
+        cluster_message(format_args!(
             "cluster frame source: grant {} on {}",
             offer.serial,
             listener.local_addr()?
-        );
+        ));
         let src = CanonicalFrameSource {
             client: &client,
             holder: &holder,
@@ -202,7 +203,8 @@ impl Prepared {
                 };
                 // No leaf from an unauthenticated request. Use the already
                 // committed reader row, then check it again before provider work.
-                let Ok((id, Some(pair))) = rt.block_on(client.locate_read_pair_outcome(slot, lookup))
+                let Ok((id, Some(pair))) =
+                    rt.block_on(client.locate_read_pair_outcome(slot, lookup))
                 else {
                     continue;
                 };
@@ -210,7 +212,9 @@ impl Prepared {
                 let req = match IncomingDemand::accept(&identity, socket, &pair.sink().1) {
                     Ok(req) => req,
                     Err(e) => {
-                        eprintln!("cluster frame demand refused before SEND: {e}");
+                        cluster_message(format_args!(
+                            "cluster frame demand refused before SEND: {e}"
+                        ));
                         continue;
                     }
                 };
@@ -227,7 +231,7 @@ impl Prepared {
                     }
                     Err(FrameSourceError::NoPair { voter }) => slot = voter,
                     Err(FrameSourceError::Uncertain(e)) => return Err(retained(e)),
-                    Err(e) => eprintln!("cluster frame demand refused: {e}"),
+                    Err(e) => cluster_message(format_args!("cluster frame demand refused: {e}")),
                 }
             }
         };
@@ -250,7 +254,9 @@ impl Prepared {
                 .map_err(retained)?;
         }
         let committed = rt.block_on(return_grant(&client, &holder, offer, slot))?;
-        eprintln!("cluster frame source: grant returned at committed index {committed}");
+        cluster_message(format_args!(
+            "cluster frame source: grant returned at committed index {committed}"
+        ));
         failure.map_or(Ok(()), Err)
     }
 }
