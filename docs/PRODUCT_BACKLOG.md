@@ -48965,6 +48965,11 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
+**Taken — session 6952, clustered FUSE file attributes after leader loss.**
+Check `fstat` on an original descriptor after an acknowledged resize
+and a leader cut. Keep the pending-edit gate and exact inode selection.
+Do not change guest lookup, opens, resize retries or election timers.
+
 **Intermittent clustered FUSE directory capture remains open.** Earlier
 `--shared-directories` runs failed while opening additional handles, with
 all three journals on the same committed term at cleanup. That does not
