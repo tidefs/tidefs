@@ -6717,10 +6717,11 @@ Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
 owner refusal on stderr. Text, offline routes, and mutations are unchanged.
 
-**Taken — snajpagent deeb, preserve live snapshot rollback confirmations on stdout failure.**
-Check the text write and flush after a live filesystem or volume rollback;
-keep the owner's confirmation on stderr. Offline and canonical rollback
-are out of scope.
+**Live snapshot rollback preserves its confirmation when stdout fails.**
+If writing or flushing the text confirmation fails, the CLI exits 1 and
+preserves the owner's confirmation on stderr. Linux verified that the restored
+file contents and volume capacity persisted after export and read-only reimport.
+Normal text output, offline rollback, and canonical rollback are unchanged.
 
 **Live Pool destroy preserves its refusal when JSON stdout fails.**
 If writing or flushing the JSON refusal fails, the CLI exits 1 and reports
