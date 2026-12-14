@@ -1167,3 +1167,38 @@ Integrated log SHA-256:
 `2cbb3be9358fd554840825a9aeef7640929219ec9b2f95d30da49630c7060b7b`.
 This covers preflight refusal, not external cleanup after a later fault,
 physical power loss, installed operator commands, or performance.
+
+### Refuse cold open with missing selected packs
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL cold-custody`. The writer
+uses the original ublk descriptor to read a snapshot-backed extent, then
+replaces it on the live volume and packs a second extent. The harness kills
+QEMU while that descriptor is still open. On the next boot, it tries to
+attach with an empty bind mount at the backing path. It then restores the
+mount and removes only the `.selected` link for the first pack, leaving its
+staging link and the pack referenced by the live image intact.
+
+Both attempts must fail before exposing a ublk disk. The test hashes the
+whole Pool member before and after each refusal. Restoring the missing
+link lets a separate cold attachment verify the complete 64 MiB live and
+64 MiB snapshot images. The old owner instance is refused. Before the fix,
+replacing the mount let a new owner move another range into the empty
+directory, leaving selected ranges on two different backings.
+
+Pool open now validates the pack ranges in the selected live and snapshot
+volume maps before completing recovery. This reads referenced pack ranges
+and their map metadata, not ordinary raw payloads or unreferenced backing
+files. Work scales with the selected references, including snapshots that
+share a map. The checked rule in `VolumeHandleRetirement.v` assumes a
+complete authenticated map traversal and stable owner-controlled custody.
+No on-disk fields or write barriers change.
+
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@3349f8fc9` passed this test and
+the placement, staging-cut, custody-cut, coalesce-before, coalesce-after,
+unbound, and retirement controls, with exact cold images in all eight.
+The cold-custody cut held disk sequence 12. CLI SHA-256:
+`70c9c3d22820d2bb5c1badb94a12f206d3bd4b79c1b2d72b42ea100274d3bc5c`.
+Cold console SHA-256:
+`94d50a14e30daf0ff89148536109d04451a281c428cf0ce4a806fbbf889d791e`.
+This covers local ublk custody, not native or remote backing, physical
+power loss, or throughput parity.

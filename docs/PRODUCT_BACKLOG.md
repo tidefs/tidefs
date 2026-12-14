@@ -5,12 +5,12 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
-**Taken — verify named pack custody before cold Pool open (snajpagent 926a).**
-After a guest kill, replacing the backing mount with a private empty
-directory let the standalone ublk owner acknowledge a second pack move
-with the first pack absent. Refuse missing selected live or snapshot pack
-ranges before activation, without reading ordinary raw payload or changing
-the on-disk format. Restore the original mount and verify exact cold bytes.
+**Cold ublk attach refuses missing selected pack ranges.** An empty replacement
+mount or a missing snapshot-only custody link stops attach before exposing a
+block device. Neither refusal changes the Pool member. Restoring the original
+custody recovers exact live and snapshot bytes. See the
+[matched Linux test](../validation/pack-power/README.md#refuse-cold-open-with-missing-selected-packs).
+This does not close the durable-write timing gate.
 
 **Live local pack configuration refuses Linux iSCSI backing.** The standalone
 ublk owner rejects the mount and its bind alias before selection. On the
