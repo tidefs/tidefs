@@ -47,7 +47,7 @@ fn write_member_with_system_area(path: &Path, index: u8, state: PoolState, syste
     file.sync_all().unwrap();
 }
 
-fn diag(members: &[&Path]) -> Value {
+fn diagnostic_pools(members: &[&Path]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args(["diag", "--json", "--devices"])
         .args(members)
@@ -55,8 +55,71 @@ fn diag(members: &[&Path]) -> Value {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let bundle: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(bundle["pools"]["entries"].as_array().unwrap().len(), 1);
     bundle["pools"].clone()
+}
+
+fn diag(members: &[&Path]) -> Value {
+    let pools = diagnostic_pools(members);
+    assert_eq!(pools["entries"].as_array().unwrap().len(), 1);
+    pools
+}
+
+#[test]
+fn unrelated_pool_does_not_change_diagnostic_topology_selection() {
+    use tidefs_types_pool_label_core::{
+        encode_label_with_extensions, seal_label_with_extensions, POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("topology-member");
+    let other = temp.path().join("unrelated-member");
+    let file = File::create(&member).unwrap();
+    file.set_len(MEMBER_BYTES).unwrap();
+    let mut label = PoolLabelV1::new([3; 16], [4; 16], "selected-topology");
+    let roster = [label.device_guid];
+    let layout = [0; POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
+    label.device_capacity_bytes = MEMBER_BYTES;
+    for (generation, state, offset) in [
+        (7, PoolState::Exported, 0),
+        (8, PoolState::Active, MEMBER_BYTES - POOL_LABEL_SIZE as u64),
+    ] {
+        label.pool_state = state;
+        label.topology_generation = generation;
+        let sealed = seal_label_with_extensions(label.clone(), Some(&layout), Some(&roster)).unwrap();
+        let mut wire = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_extensions(&sealed, Some(&layout), Some(&roster), &mut wire).unwrap();
+        file.write_all_at(&wire, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    write_member(&other, 0, PoolState::Exported, Some(41));
+
+    let alone = diag(&[&member]);
+    let selected = &alone["entries"][0];
+    assert_eq!(selected["fact_set"], "imported-active-label-only", "{alone}");
+    for members in [
+        [member.as_path(), other.as_path()],
+        [other.as_path(), member.as_path()],
+    ] {
+        let together = diagnostic_pools(&members);
+        let entries = together["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{together}");
+        let actual = entries.iter().find(|entry| entry["guid"] == selected["guid"]).unwrap();
+        assert_eq!(actual, selected, "unrelated Pool changed selected label evidence");
+        let unrelated = entries.iter().find(|entry| entry["name"] == "diagnostic").unwrap();
+        assert_eq!(unrelated["latest_txg"], 41);
+    }
+
+    // The same member cannot establish two Pool identities.
+    label.pool_guid = [5; 16];
+    let sealed = seal_label_with_extensions(label, Some(&layout), Some(&roster)).unwrap();
+    let mut wire = vec![0; POOL_LABEL_SIZE];
+    encode_label_with_extensions(&sealed, Some(&layout), Some(&roster), &mut wire).unwrap();
+    file.write_all_at(&wire, MEMBER_BYTES - POOL_LABEL_SIZE as u64).unwrap();
+    file.sync_all().unwrap();
+    let ambiguous = diagnostic_pools(&[&member, &other]);
+    assert_eq!(ambiguous["availability"], "unavailable", "{ambiguous}");
+    assert_eq!(ambiguous["entries"], serde_json::json!([]));
+    assert!(!ambiguous.to_string().contains("topology-member"));
 }
 
 #[cfg(target_os = "linux")]

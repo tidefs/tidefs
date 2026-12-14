@@ -3624,9 +3624,13 @@ stale records produce label-only recovery evidence. Idle exported Pools
 still report checked compositions without changing member bytes. Explicit
 import and recovery retain their existing claim rules.
 
-**Taken — snajpagent ba0690, isolate diagnostic topology selection by Pool.**
-Adding an unrelated Pool to `diag --devices` must not change an agreeing
-Pool's selected redundant labels. Preserve single-Pool import and scan rules.
+**Offline diagnostics select topology independently for each Pool.** Adding
+an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
+copy instead of the selected `ACTIVE` copy. Diagnostics now group verified
+members by Pool UUID before selecting their redundant labels. The Linux
+regression checks both argument orders and preserves the other Pool's TXG.
+Copies on one member that disagree on Pool UUID make the scan unavailable
+without exposing member paths. Ordinary import and `pool scan` are unchanged.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
