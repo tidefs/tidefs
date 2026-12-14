@@ -996,6 +996,35 @@ existing rule that SEND needs matching READY after a posted receive.
 This does not explain why the route was briefly unreachable on an uncut
 boot or qualify signed rejoin, physical RDMA, or a permanent route outage.
 
+### Independent signed block-witness recovery checks
+
+The disconnected signed install of `tidefs/tidefs@3c40c2e7` passed both
+witness cuts using packaged Linux 7.3.8 guests and built-in RXE on one
+physical host. The switch trace attributed both cuts to the intended
+first witness stream.
+
+- **Source witness:** After all three voter kernels restarted, the switch
+  cut voter 1 during the source witness lookup, before any RXE packets.
+  Voter 3 confirmed a fresh majority. The first direct reader verified
+  both blocks, the switch observed bidirectional RoCEv2, and the source
+  returned its grant at committed index 13.
+- **Warm reader witness:** The original direct descriptor refused warm
+  and cold reads in minority. After voter 2 confirmed a majority, the
+  switch withheld the first warm witness stream. The same descriptor
+  read the warm block and hole exactly without another frame, then read
+  the cold block through RXE. The source returned at committed index 11,
+  the reader drained, and a distinct writer synced and read back a third
+  block.
+
+The cuts did not reproduce or resolve the intermittent frame-source TLS
+EOF before SEND, uncontrolled warm refusal, or source Raft rejoin failure.
+These are single-host guest tests, not physical RDMA acceptance.
+
+| Test | Log SHA-256 | Switch trace SHA-256 |
+| --- | --- | --- |
+| Source witness cut | `2b93f823ee99862eaaa74e4f596a3d0b6543ab640eb6ff6b187e4481e943f83a` | `745440b769870254f9f7dd25d2b2201b8b02da18dfcddc992505b7fe60697642` |
+| Warm reader witness cut | `d30b9dcfe62c8d96dc6e7780e479b523e30475c75db058be6ec46170e665400f` | `5561333d67deb36243a6822c31f961f0430a1cb8ca02331b34cc62bff8757e17` |
+
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
 metadata on the voter, holder, and RDMA frame control ports. The trace lists
 host monotonic nanoseconds, source and destination slot and port, TCP sequence and
