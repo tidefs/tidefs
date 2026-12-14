@@ -3029,38 +3029,45 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
 }
 
 #[test]
-fn pool_import_conflicting_mount_options_preserve_output_format() {
+fn pool_import_invalid_mount_options_preserve_output_format() {
     let work = tempfile::tempdir().unwrap();
     let mount = work.path().join("mount");
     let member = work.path().join("missing.img");
-    let reason = "--no-mount and --mountpoint cannot be used together";
+    let conflict = "--no-mount and --mountpoint cannot be used together";
     for owner in ["userspace", "kernel"] {
-        for machine in [true, false] {
-            let result = ctl()
-                .args(["pool", "import", "exact", "--owner", owner, "--read-only", "--no-mount", "--mountpoint"])
-                .arg(&mount)
-                .arg("--devices").arg(&member)
-                .args(machine.then_some("--json"))
-                .output().unwrap();
-            if machine {
-                assert!(result.stderr.is_empty(), "{result:?}");
-                let report: Value = serde_json::from_slice(&result.stdout)
-                    .unwrap_or_else(|error| panic!("expected a JSON refusal: {error}: {result:?}"));
-                assert_eq!(report["ok"], false, "{report}");
-                assert_eq!(report["pool_name"], "exact", "{report}");
-                assert_eq!(report["error"], reason, "{report}");
-                if owner == "kernel" {
-                    assert_eq!(report["owner"], "kernel", "{report}");
+        for (no_mount, devices, reason) in [
+            (true, true, conflict),
+            (true, false, conflict),
+            (false, false, "--mountpoint requires --devices"),
+        ] {
+            for machine in [true, false] {
+                let mut command = ctl();
+                command.args(["pool", "import", "exact", "--owner", owner, "--read-only", "--mountpoint"])
+                    .arg(&mount).args(no_mount.then_some("--no-mount"));
+                if devices {
+                    command.arg("--devices").arg(&member);
                 }
-                for field in ["pid", "mountpoint", "pool_uuid", "already_owned"] {
-                    assert!(report.get(field).is_none(), "{report}");
+                let result = command.args(machine.then_some("--json")).output().unwrap();
+                if machine {
+                    assert!(result.stderr.is_empty(), "{result:?}");
+                    let report: Value = serde_json::from_slice(&result.stdout)
+                        .unwrap_or_else(|error| panic!("expected a JSON refusal: {error}: {result:?}"));
+                    assert_eq!(report["ok"], false, "{report}");
+                    assert_eq!(report["pool_name"], "exact", "{report}");
+                    assert_eq!(report["error"], reason, "{report}");
+                    if owner == "kernel" {
+                        assert_eq!(report["owner"], "kernel", "{report}");
+                    }
+                    for field in ["pid", "mountpoint", "pool_uuid", "already_owned"] {
+                        assert!(report.get(field).is_none(), "{report}");
+                    }
+                } else {
+                    assert!(result.stdout.is_empty(), "{result:?}");
+                    assert!(String::from_utf8_lossy(&result.stderr).starts_with(&format!("tidefsctl pool import: {reason}")), "{result:?}");
                 }
-            } else {
-                assert!(result.stdout.is_empty(), "{result:?}");
-                assert!(String::from_utf8_lossy(&result.stderr).starts_with(&format!("tidefsctl pool import: {reason}")), "{result:?}");
+                assert_eq!(result.status.code(), Some(1), "{result:?}");
+                assert!(!mount.exists(), "{result:?}");
             }
-            assert_eq!(result.status.code(), Some(1), "{result:?}");
-            assert!(!mount.exists(), "{result:?}");
         }
     }
 }
