@@ -53435,15 +53435,13 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
-**Taken — session 6952, verify a lost direct grant on the cold FUSE followers.**
-Lose the acquisition reply, then reopen only the two followers. Check
-that the new majority still refuses another writer and names the grant.
-
 **Unconfirmed clustered filesystem writer at startup.** A direct writer
 that times out now warns that a reservation may remain. In the
 [lost-grant test](../validation/clustered-filesystem/README.md#lost-direct-grant),
-neither writer mounted. The second writer confirmed the first writer's
-grant. The warning does not release that grant or change queued handoff.
+neither writer mounted. After restarting only the two followers, the
+second writer still confirmed the first writer's grant and could not
+mount. No release or member change occurred. The warning does not
+release the grant or change queued handoff.
 
 **Clustered FUSE reads after a delayed reply.** Observation streams now
 measure their 100 ms reuse window from the last frame send, not local

@@ -121,6 +121,20 @@ majority granted the writer. Both before and after the diagnostic fix,
 the second writer found grant 1 at applied index 4. A timeout alone
 cannot tell you whether the voters issued a grant.
 
+With OpenRaft `0.10.2`, a separate run stopped all three voters after
+the first writer exited without mounting. Only voters 2 and 3
+restarted. They committed a new term without the original leader,
+refused the second writer, and reported the original write grant at
+applied index 4. The stopped journals preserved the original acquisition
+at index 2 and contained no recall, release, or filesystem edit. The
+restarted pair added only the refused writer attempt to the command
+history. All member bytes stayed unchanged. An earlier run stopped at
+the first election and did not reach acquisition.
+
+| Cold two-voter control | SHA-256 |
+| --- | --- |
+| Original grant preserved and replacement refused | `6eaad896da238bc8ce864c5c69601a8a2999b03149e5f48cfd61f346b2c9f1b8` |
+
 Pass `--interrupt-waiter` to stop a queued FUSE successor with
 `SIGTERM`. It must confirm withdrawal before the existing mount is
 unmounted. A third, separately enrolled holder must then mount and
