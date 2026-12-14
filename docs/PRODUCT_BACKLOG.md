@@ -29041,6 +29041,10 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
+**Taken — preserve clustered FUSE edit recovery under directory RAM pressure.**
+Revalidate the directory cell bound on the current mount. A pending edit
+must still admit a sync-only handle without cache credit.
+
 **Verified experimentally — share host RAM across local FUSE snapshots.**
 The [matched Linux FUSE runs](../validation/mounted-ram-admission/README.md#share-one-slot-across-two-read-only-snapshot-exports)
 confirmed two dataset cells in one slot. Both snapshots read exact bytes;
