@@ -7951,6 +7951,24 @@ fn offline_snapshot_hold_and_release_require_exclusive_admission() {
     check(2, "hold", "held");
     check(1, "release", "released");
     check(0, "release", "released");
+    let target = format!("{}/root@retained", pool.name);
+    let delivery = [("hold", 1), ("release", 0)].map(|(operation, count)| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = command(operation).stdout(Stdio::from(full)).output().unwrap();
+        // Reopen the exported Pool. The mutation must not be retried just
+        // because the CLI could not deliver its receipt.
+        assert!(!claim.exists());
+        let expected = format!("snapshot hold 'retained' kind=snapshot holds={count}\n");
+        assert_eq!(success(command("holds").output().unwrap()), expected.as_bytes());
+        (operation, count, output)
+    });
+    for (operation, count, output) in &delivery {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{operation}: {delivery:?}");
+        assert!(stderr.contains(&format!("hold count committed for '{target}' (holds={count})")), "{stderr}");
+        assert!(stderr.contains("failed to write receipt to stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
     let unheld = digest();
     refuse("release", "retained", "no active holds to release");
     assert_eq!(digest(), unheld);
