@@ -76,7 +76,10 @@ impl Prefix<'_> {
         self.replay_for(dataset, None)
     }
     fn replay_for(&self, dataset: [u8; 16], slots: Option<u8>) -> Reservations {
-        let mut r = Reservations::with_peer_cache_slots(POOL, dataset, slots);
+        self.replay_for_tiers(dataset, slots, None)
+    }
+    fn replay_for_tiers(&self, dataset: [u8; 16], ram: Option<u8>, disk: Option<u8>) -> Reservations {
+        let mut r = Reservations::with_peer_cache_limits(POOL, dataset, ram, disk);
         let mut file = File::open(self.path).unwrap();
         for (i, want) in self.expected.iter().enumerate() {
             let mut term = [0; 8];
@@ -227,6 +230,36 @@ fn one_peer_allowance_survives_replay_and_recall_until_exact_return() {
     let c = another(3, &t);
     assert!(matches!(log.append(&mut t, c), Decision::OfferedCached(_)));
     log.replay_for(DATASET, Some(1));
+}
+
+#[test]
+fn disk_and_ram_admit_independently_and_replay_the_exact_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = Prefix { path: &dir.path().join("committed-input"), index: 0, term: 1, expected: Vec::new() };
+    let mut table = Reservations::with_peer_cache_limits(POOL, DATASET, Some(2), Some(1));
+    let enrolled = |n| EnrolledHolder {
+        scope: Scope { pool: POOL, dataset: DATASET, holder: [n; 16], incarnation: Nz::MIN },
+        leaf: vec![n].into(),
+    };
+    let a = enrolled(1);
+    assert!(table.try_acquire_with_tiers(a.clone(), Access::Write, Nz::MIN, CacheTiers::Disk).is_err());
+    let command = |t: &Reservations, n, tiers| t.try_acquire_with_tiers(enrolled(n), Access::Read, Nz::MIN, tiers).unwrap();
+    let initial = command(&table, 1, CacheTiers::Both);
+    let payload = initial.log_payload();
+    assert!(!ReservationCommand::valid_with_tiers(POOL, DATASET, true, CacheTiers::Ram, &payload));
+    assert!(!ReservationCommand::valid_with_tiers(POOL, DATASET, true, CacheTiers::Disk, &payload));
+    assert!(ReservationCommand::valid_with_tiers(POOL, DATASET, true, CacheTiers::Both, &payload));
+    let Decision::OfferedBoth(first) = log.append(&mut table, initial.clone()) else { panic!("expected both tiers") };
+    table = log.replay_for_tiers(DATASET, Some(2), Some(1));
+    log.term = 2;
+    assert_eq!(log.append(&mut table, initial), Decision::OfferedBoth(first));
+    let changed = command(&table, 1, CacheTiers::Ram);
+    assert_eq!(log.append(&mut table, changed), Decision::Stale);
+    let next = command(&table, 2, CacheTiers::Both);
+    assert!(matches!(log.append(&mut table, next), Decision::OfferedCached(_)));
+    let full = command(&table, 3, CacheTiers::Both);
+    assert!(matches!(log.append(&mut table, full), Decision::Offered(_)));
+    log.replay_for_tiers(DATASET, Some(2), Some(1));
 }
 
 #[test]

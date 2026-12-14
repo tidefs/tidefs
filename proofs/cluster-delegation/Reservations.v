@@ -68,6 +68,48 @@ Proof.
     - exact H. }
   apply H. apply Nat.le_0_l.
 Qed.
+(* Both projections describe one row, with the same exact release. Process
+   and voter loss can erase local state but never remove this committed row. *)
+Definition tier_row := (row * (bool * bool))%type.
+Definition tier_project (disk : bool) (rs : list tier_row) :=
+  map (fun '(r, (ram, flash)) => (r, if disk then flash else ram)) rs.
+Inductive tier_event := TierIssue (ram disk : bool) (r : row)
+  | TierRecall (who g : nat) | TierReturn (who g : nat) | TierLoss.
+Definition tier_project_event disk e := match e with
+  | TierIssue ram flash r => Charge (if disk then flash else ram) r
+  | TierRecall who g => Calling who g
+  | TierReturn who g => Released who g
+  | TierLoss => NewTerm
+end.
+Definition tier_step ram_cap disk_cap (rs : list tier_row) e := match e with
+  | TierIssue ram flash r => (r,
+      (ram && (cache_count (tier_project false rs) <? ram_cap),
+       flash && (cache_count (tier_project true rs) <? disk_cap))) :: rs
+  | TierRecall who g => map (fun '(r, tiers) => (mark who g r, tiers)) rs
+  | TierReturn who g => filter (fun '(r, _) => negb (exact who g r && closing r)) rs
+  | TierLoss => rs
+end.
+Lemma tier_step_projects ram disk rs e tier :
+  tier_project tier (tier_step ram disk rs e) =
+  cache_step (if tier then disk else ram) (tier_project tier rs) (tier_project_event tier e).
+Proof.
+  destruct e; simpl; try (destruct tier; reflexivity).
+  - induction rs as [|[r [a b]] rs IH]; simpl; now rewrite ?IH.
+  - induction rs as [|[r [a b]] rs IH]; simpl; [reflexivity|].
+    destruct (negb (exact who g r && closing r)); simpl; now rewrite IH.
+Qed.
+Theorem tier_history_bounded ram disk es :
+  let rs := fold_left (tier_step ram disk) es [] in
+  cache_count (tier_project false rs) <= ram /\ cache_count (tier_project true rs) <= disk.
+Proof.
+  assert (forall es rs tier,
+    tier_project tier (fold_left (tier_step ram disk) es rs) =
+    fold_left (cache_step (if tier then disk else ram)) (map (tier_project_event tier) es)
+      (tier_project tier rs)) as H.
+  { induction es; simpl; intros; [reflexivity|now rewrite IHes, tier_step_projects]. }
+  cbn zeta. split; rewrite H; apply cache_history_bounded.
+Qed.
+
 Lemma safe_filter xs f : safe xs -> safe (filter f xs).
 Proof. intros H. induction H; simpl; [constructor|]. destruct (f a); auto.
  constructor; auto. apply Forall_forall. intros x I; apply filter_In in I as [I _]. now apply (proj1 (Forall_forall _ _) H). Qed.
