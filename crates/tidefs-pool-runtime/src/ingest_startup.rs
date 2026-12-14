@@ -4,9 +4,9 @@ use super::{decode_pool_root, take_array, take_u16, take_u32, take_u64, Canonica
     IngestStartupRootIdentity, ObjectKey, Pool, PoolRuntimeError, ReplacementReadCredit, Result};
 use tidefs_local_object_store::pool::IngestDependencyIdentity;
 
-const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP1";
+const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP2";
 const MAX_DEPENDENCIES: usize = 64;
-const DEPENDENCY_BYTES: usize = 80;
+const MAPPING_ROW_BYTES: usize = 88;
 const DEPENDENCY_READ_CREDIT: ReplacementReadCredit = ReplacementReadCredit {
     reads: 4 * MAX_DEPENDENCIES as u64,
     bytes: 8 << 20,
@@ -26,6 +26,7 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     let receipt_birth = take_u64(bytes, &mut at)?;
     let start = take_u64(bytes, &mut at)?;
     let end = take_u64(bytes, &mut at)?;
+    let head_bytes = take_u64(bytes, &mut at)?;
     let count = usize::from(take_u16(bytes, &mut at)?);
     let composition_len = take_u32(bytes, &mut at)? as usize;
     if pool_id != pool.pool_guid() || !identity.matches_position(member, topology, root_birth, receipt_birth)
@@ -33,7 +34,7 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     {
         return Err(invalid());
     }
-    let composition_at = at + count * DEPENDENCY_BYTES;
+    let composition_at = at + count * MAPPING_ROW_BYTES;
     if composition_at.checked_add(composition_len) != Some(bytes.len()) {
         return Err(invalid());
     }
@@ -43,16 +44,32 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     {
         return Err(invalid());
     }
+    // Consecutive whole objects cover [0, head_bytes). The same rows
+    // supply the dependency identities, so no second list can omit one.
+    let mut mapped_bytes = 0_u64;
     let mut dependencies = Vec::with_capacity(count);
     for _ in 0..count {
-        dependencies.push(IngestDependencyIdentity {
+        let dep = IngestDependencyIdentity {
             pool: pool_id, member, topology,
             key: ObjectKey::from_bytes32(take_array(bytes, &mut at)?),
+            payload_len: take_u64(bytes, &mut at)?,
             payload_birth: take_u64(bytes, &mut at)?,
             receipt_birth: take_u64(bytes, &mut at)?,
             receipt_digest: take_array(bytes, &mut at)?,
-        });
+        };
+        mapped_bytes = mapped_bytes.checked_add(dep.payload_len)
+            .filter(|&sum| dep.payload_len != 0 && sum <= head_bytes)
+            .ok_or_else(invalid)?;
+        dependencies.push(dep);
     }
+    if mapped_bytes != head_bytes {
+        return Err(invalid());
+    }
+    dependencies.sort_unstable_by_key(|dep| dep.key);
+    if dependencies.windows(2).any(|pair| pair[0].key == pair[1].key && pair[0] != pair[1]) {
+        return Err(invalid());
+    }
+    dependencies.dedup();
     pool.verify_ingest_startup_workspace(start..end)?;
     // The descriptor does not get to set its own verification budget.
     let mut budget = DEPENDENCY_READ_CREDIT;

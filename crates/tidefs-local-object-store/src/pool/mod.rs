@@ -789,6 +789,7 @@ pub struct IngestDependencyIdentity {
     pub member: [u8; 16],
     pub topology: u64,
     pub key: ObjectKey,
+    pub payload_len: u64,
     pub payload_birth: u64,
     pub receipt_birth: u64,
     pub receipt_digest: [u8; 32],
@@ -13719,6 +13720,7 @@ impl Pool {
             let birth = self.raw_receipt_identity_at(dep.key).ok_or_else(invalid)?;
             if birth.member != dep.member || birth.topology != dep.topology
                 || birth.payload.sequence != dep.payload_birth || birth.receipt.sequence != dep.receipt_birth
+                || birth.payload.payload_len != dep.payload_len
                 || !birth.fits_replacement_reader()
             {
                 return Err(invalid());

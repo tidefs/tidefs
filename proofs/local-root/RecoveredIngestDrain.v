@@ -303,11 +303,27 @@ End DependencyReadBudget.
 
 Module InspectSelectedDescriptor.
 Import BindFrozenAssignment.
+Record extent := Extent { extent_bytes : nat; object : dependency }.
+
+Fixpoint mapped_bytes (mapping : list extent) :=
+  match mapping with [] => 0 | row :: rest => extent_bytes row + mapped_bytes rest end.
+
+(* Rows start at the prior row's end, and each covers its whole object.
+   Reusing an identical object does not add another dependency. The wire
+   reader rejects conflicting identities for the same key. *)
 Record descriptor := Descriptor {
   enclosing : slot;
-  dependencies : list dependency;
+  mapping : list extent;
+  interval : range;
   workspace : range
 }.
+
+Definition dependencies d := map object (mapping d).
+
+Definition complete_mapping d :=
+  (0 <? width (interval d)) &&
+  forallb (fun row => 0 <? extent_bytes row) (mapping d) &&
+  (mapped_bytes (mapping d) =? width (interval d)).
 
 (* The decoder supplies only the record authenticated by the selected
    composition. The observers take their inputs from that record. *)
@@ -316,7 +332,7 @@ Definition inspect closed (selected : selected_root) decoded verify_dependencies
   | true, Some d =>
       match bind (enclosing d) selected true with
       | Some _ =>
-          if verify_workspace (workspace d) && verify_dependencies (dependencies d)
+          if complete_mapping d && verify_workspace (workspace d) && verify_dependencies (dependencies d)
           then Some d else None
       | None => None
       end
@@ -326,16 +342,29 @@ Definition inspect closed (selected : selected_root) decoded verify_dependencies
 Theorem inspection_uses_the_selected_list_and_range closed selected decoded deps space d :
   inspect closed selected decoded deps space = Some d ->
   closed = true /\ decoded = Some d /\ enclosing d = position selected /\
-  deps (dependencies d) = true /\ space (workspace d) = true.
+  deps (dependencies d) = true /\ space (workspace d) = true /\
+  mapped_bytes (mapping d) = width (interval d).
 Proof.
   destruct closed, decoded as [record|]; simpl; try discriminate.
   destruct (bind (enclosing record) selected true) as [bound|] eqn:H; try discriminate.
-  destruct (space (workspace record) && deps (dependencies record)) eqn:Checked; try discriminate.
+  destruct (complete_mapping record && space (workspace record) && deps (dependencies record)) eqn:Checked; try discriminate.
   intros [= <-]. apply bind_checks_the_exact_enclosing_slot in H as [_ [_ Slot]].
-  apply andb_true_iff in Checked. tauto.
+  apply andb_true_iff in Checked as [Checked D]. apply andb_true_iff in Checked as [Cover S].
+  unfold complete_mapping in Cover. apply andb_true_iff in Cover as [_ Bytes].
+  apply Nat.eqb_eq in Bytes. tauto.
 Qed.
 
+Theorem every_mapped_object_is_a_dependency d row :
+  In row (mapping d) -> In (object row) (dependencies d).
+Proof. unfold dependencies. apply in_map. Qed.
+
+Theorem no_extra_dependency d dep :
+  In dep (dependencies d) -> exists row, In row (mapping d) /\ dep = object row.
+Proof. unfold dependencies. rewrite in_map_iff. intros [row [E H]]. now exists row. Qed.
+
 Print Assumptions inspection_uses_the_selected_list_and_range.
+Print Assumptions every_mapped_object_is_a_dependency.
+Print Assumptions no_extra_dependency.
 End InspectSelectedDescriptor.
 
 Inductive startup := Unfunded | Funded (remaining : nat).
