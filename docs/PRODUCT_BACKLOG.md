@@ -26456,13 +26456,16 @@ admitting a walk. Child turns still rotate on the same worker; their
 reads, foreground pressure, paged manifests, mirrors and retirement
 selection are unchanged.
 
-**Taken — snajpagent, detach inline envelope reads for attached singleton idle turns.**
-Keep the existing Pool worker rotation. While it verifies a writable
-child's small signed envelope, a root writer should sync. Apply the result
-only to the same live cursor; detach, read-only transition, or changed
-physical births must not advance another walk. Check the discarded child
-payload actually retires and surviving bytes reopen exactly. No change to
-pressure, publication, or mirror reclaim.
+**Attached writable filesystems on raw singletons also read small inline envelopes off-lock.**
+In the [mounted Linux comparison](../validation/local-read-progress/README.md#let-singleton-idle-reclaim-read-its-inline-envelope-without-the-owner),
+a root writer synced while the idle worker held an exact child manifest
+read; the primary-only baseline waited. In a separate cut, a read-only
+replacement mounted during the hold. The discarded payload stayed
+pending until a writable child returned, then retired before export.
+The child anchor and synced root bytes reopened exactly. Recheck access,
+cursor identity, generation and physical births before adopting a walk.
+The worker rotation is unchanged; mirrors and foreground pressure stay
+on their guarded paths.
 
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh
