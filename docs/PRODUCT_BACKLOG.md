@@ -44939,6 +44939,29 @@ the exact acknowledged data, EOF, inode and metadata on all 231 paths.
 This confirms recovery of accepted work, not sustained reuse. No refill
 fix was selected for delivery.
 
+**Mounted `generic/077` — byte-precise relocation is not the fix.**
+On VM 104, the unmodified runtime at `027e3e1b2` and the pinned mixed
+fixture reached 257,357,566 first-copy bytes and 194 complete files in
+both profiles, with no path below its reference. Strict accepted
+178,584,503 replacement bytes and left 53 files short; Writeback accepted
+173,162,078 and left 52 short. Both verified all 434 destination opens
+and recovered the exact 231-path tree after 232 `fsync`s, foreground
+owner loss and read-only import on a fresh loop. The upstream stdout
+matched even though both reuse checks failed.
+
+The separate 256 MiB six-copy companion stopped on copy two at
+189,530,112 bytes with 25 short files in both profiles. A same-base
+private trial used the byte-precise complement only when aligned
+scattered relocation could not fund the append. It left the inventory,
+append geometry and recovery reserve aligned and unchanged. Strict
+had identical file lengths; Writeback reached 209,977,344 bytes but
+still left 24 short. Neither companion reached its recovery phase.
+Rocq checked containment and non-overlap of placement ranges, not
+Rust or media. Keep the extra search off `master`. The next change must
+reduce the selected and staged representation while funding both the
+current request and subsequent bounded retirement; more legal holes
+alone do not establish that budget.
+
 **Mounted `generic/077` — refresh parent link counts.**
 After the first copy, Writeback reported two directories with link count 2
 although their child directories required counts of 3 and 14. `mkdir` and

@@ -1891,6 +1891,54 @@ would have to save at least one sector in this placement, including any
 index and authentication overhead. This is not a bound on all placements,
 a selected checkpoint, or evidence that subsequent replacements fit.
 
+### Let the selected file mapping own plain singleton body placement
+
+The existing path pays for a body and its separate placement receipt, then
+includes the same body's address in raw inventory. Both inventory
+spelling changes and alternate inventory banks still pay that live cost
+and must fund a separate physical release. The other alternative, the
+private root-bound trial, demonstrated that the signed root can bind
+body custody without selecting a new raw inventory. Its one 32-slot
+fixed group, with 132 KiB slots for 128 KiB chunks, is not a capacity
+model for the full filesystem. At 1,964 such chunks, that padding alone
+would cost 8,044,544 bytes before mapping pages. Neither expanding that
+group nor disabling receipts on the ordinary path is the design.
+
+Take the bounded changed-path route in the [foreground design](foreground-storage-redesign.md#select-a-bounded-mapping-update-not-a-new-member-inventory).
+On a plain singleton, the file map names the complete range, birth and
+verified digest directly. The selected Pool root binds the file map and
+physical allocation changes together. The raw inventory keeps its
+existing role for legacy Store control records; it does not hold a
+second writable row for the new body. Start by using the existing
+root-bound trial's checks of exact birth, selector settlement and read
+lifetime rather than creating a second writer or an adapter-level
+allocator. Use the actual encoded record length instead of fixed slot
+padding; bound fragmentation and staged records explicitly. This changes
+body authority, not the recovery allowance or the publication barriers.
+Store owns disjoint physical reservations and verifies their bytes; the
+filesystem alone can say which ranges an inode or retained view names.
+
+The first integration must select zero truncate and its exact release
+obligations through the same mounted entrypoint used by `cp`. Charge all
+coexisting live and staged bytes for the next real publication, including
+control receipts and forward retirement, before accepting it. Live file
+and snapshot maps, the recoverable predecessor, exact reader pins and
+nonterminal I/O each keep their ranges held. Cold open verifies the
+selected closure and reconstructs those exclusions before granting
+writes. A clean no-fit leaves the selected state intact; a possible
+selection fences reuse until recovery. A damaged selected body must not
+return bytes from its predecessor or read as a hole.
+
+Compare unchanged Strict and Writeback six-copy and pinned mixed-tree
+gates. Keep every stock first-copy prefix, then require every replacement
+prefix and exact metadata after owner loss, successful writable continuation,
+and read-only reopen. Cut separately before and between selector writes;
+protect a retained snapshot and a held read across deallocation. Include
+write volume and tail latency against the equivalent OpenZFS path. A
+small fixture proving exact reuse, an offline packing witness, or a more
+compact mapping that does not make the next mounted publication payable
+is not an acceptance result.
+
 ## Check the recovery boundary on the carrier
 
 [RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)
