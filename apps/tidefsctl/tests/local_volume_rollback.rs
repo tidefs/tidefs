@@ -839,6 +839,58 @@ fn offline_snapshot_prune_reports_commit_when_claim_removal_fails() {
     assert!(!error.contains("reopen to establish the durable outcome"), "{error}");
 }
 
+#[test]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
+fn offline_snapshot_prune_full_stdout_preserves_commit_and_noop() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-prune-stdout", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let created = json(ctl()
+        .args(["pool", "create", &pool, "--file-devices", "--no-mount", "--devices"])
+        .args(&members));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path(), &members, &pool, PoolRedundancyPolicy::default(), StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.write_file("/payload", 0, b"old!").unwrap();
+        fs.create_snapshot("old").unwrap();
+        fs.replace_file("/payload", b"keep").unwrap();
+        fs.create_snapshot("keep").unwrap();
+        fs.close_mounted().unwrap();
+    }
+    let prune = || {
+        let mut command = ctl();
+        command.args(["snapshot", "prune", &pool, "--keep-latest", "1", "--devices"])
+            .args(&members);
+        command
+    };
+    let full_stdout = |expected| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failure = prune().stdout(full).output().unwrap();
+        assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+        let error = String::from_utf8_lossy(&failure.stderr);
+        assert!(error.contains("failed to write report to stdout"), "{error}");
+        assert!(error.contains(expected), "{error}");
+        assert!(!claim.exists(), "prune retained the import claim: {error}");
+    };
+    full_stdout("deletions committed (count=1, generation=");
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+    assert_no_member_writes(&members, || full_stdout("no snapshots pruned"));
+    let report = String::from_utf8(success(prune().output().unwrap())).unwrap();
+    assert!(report.contains("pruned snapshots: -\nretained snapshots: keep\n"), "{report}");
+    assert!(!claim.exists());
+}
+
 fn check_faulted_offline_snapshot_hold(fault_env: &str, marker: &str, expected_holds: Option<u32>) {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
