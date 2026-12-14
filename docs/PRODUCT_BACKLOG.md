@@ -55766,10 +55766,10 @@ all voters restarted; the replacement did not mount.
 This profile tested three voter processes and a Linux guest, not
 independently powered voters or recovery of an unrecoverable holder.
 
-**Taken — session 6952, keep FUSE abort teardown from waiting on full stderr.**
-Fix the blocking request-loop exit diagnostic in `tidefs-fuser` and
-verify clustered writer return after a real connection abort. The
-earlier queued-mount timeout did not recur in the sampled trials.
+**Fixed — a full stderr pipe can no longer block the FUSE abort diagnostic.**
+The [abort regression](../validation/clustered-filesystem/README.md#return-a-grant-after-an-abort-with-full-stderr)
+checks that the clustered holder returns its grant before stderr is
+drained. This does not resolve the earlier queued-mount timeout.
 
 **Fixed — return an unused filesystem grant after a failed signal check.**
 The [queued writer test](../validation/clustered-filesystem/README.md#fail-the-last-signal-check-after-receiving-an-offer)

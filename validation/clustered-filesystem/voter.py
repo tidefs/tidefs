@@ -249,6 +249,8 @@ def main():
                    help='test bounded observation TLS reuse and force a warm stream closed')
     p.add_argument('--check-read-report', action='store_true',
                    help='check the stopped holder reports the first failed range read')
+    p.add_argument('--abort-full-stderr', action='store_true',
+                   help='abort the test mount and verify handback with a full stderr pipe')
     p.add_argument('--observe-window', action='store_true',
                    help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
@@ -399,6 +401,9 @@ def main():
                                        and ((args.observe_stream and not args.reply_cut)
                                             or (args.reply_cut == 'retry' and not args.observe_stream))):
         p.error('--check-read-report needs a mounted overwrite with --observe-stream or --reply-cut retry')
+    if args.abort_full_stderr and (not args.mounted or not args.overwrite or cut_leader or waiter
+                                  or args.reply_cut or args.observe_stream):
+        p.error('--abort-full-stderr requires a separate --mounted --overwrite run')
     interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
                          args.cut_edit_connect, args.delay_read_reply))
     unsent_resize = args.cut_edit_connect and args.resize and not args.reply_cut
@@ -1251,12 +1256,12 @@ def main():
         want = [f'cluster filesystem-mount: {expected}'] if expected else []
         require(warnings == want, f'expected size warnings {want}, got {warnings}')
 
-    def start_mount(number, *additional, env=None):
+    def start_mount(number, *additional, env=None, stderr=None):
         target, argv = mount_cmd(number)
         argv.extend(additional)
         log = args.work / f'holder-{number}.log'
         with log.open('wb') as out:
-            proc = sp.Popen([args.cli, *argv], stdout=out, stderr=out, env=env)
+            proc = sp.Popen([args.cli, *argv], stdout=out, stderr=out if stderr is None else stderr, env=env)
         def ready_mount():
             require(proc.poll() is None, f'mount exited: {log.read_text()}')
             return target.is_mount()
@@ -1682,8 +1687,83 @@ def main():
                 env['TIDEFS_TEST_FUSE_RENAME'] = '1'
             elif args.lookup_minority:
                 env['TIDEFS_TEST_FUSE_LOOKUP'] = '1'
-        mount, client, log = start_mount(1, env=env)
+        if args.abort_full_stderr:
+            require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
+                    'abort test needs a private mount namespace')
+            control = Path('/sys/fs/fuse/connections')
+
+            def mount_entries(path):
+                return [r.split() for r in Path('/proc/self/mountinfo').read_text().splitlines()
+                        if r.split()[4] == str(path)]
+
+            require(any(r[r.index('-') + 1] == 'fusectl' for r in mount_entries(control)),
+                    'fusectl must be mounted')
+            prior_connections = set(control.iterdir())
+            reader, writer = os.pipe()
+            stack.callback(os.close, reader)
+            stack.callback(os.close, writer)
+            capacity = fcntl.fcntl(writer, fcntl.F_GETPIPE_SZ)
+            require(os.write(writer, bytes(capacity)) == capacity, 'short pipe fill')
+            mount, client, log = start_mount(1, env=env, stderr=writer)
+        else:
+            mount, client, log = start_mount(1, env=env)
         mounted.append((mount, client, log))
+        if args.abort_full_stderr:
+            with (mount / 'source').open('r+b', buffering=0) as opened:
+                require(os.pwrite(opened.fileno(), b'END', len(DATA)) == 3, 'short extending write')
+                os.fsync(opened.fileno())
+            leader, term = current_leader()
+            edits = committed_edits(journal(leader), 1)
+            wait_for(lambda: all(applied(i, 1, edits[0][0]) for i in SLOTS), 'write did not settle')
+            device = mount.stat().st_dev
+            connection = control / str(os.minor(device))
+            rows = mount_entries(mount)
+            require(len(rows) == 1 and rows[0][2] == f'{os.major(device)}:{os.minor(device)}'
+                    and rows[0][rows[0].index('-') + 1:][:2] == ['fuse', 'tidefs-cluster']
+                    and set(control.iterdir()) - prior_connections == {connection},
+                    'cannot identify the test connection')
+            try:
+                (connection / 'abort').write_text('1')
+                require(client.wait(timeout=15) == 1, 'aborted mount did not exit with status 1')
+                os.set_blocking(reader, False)
+                require(os.read(reader, capacity) == bytes(capacity) and os.get_blocking(writer),
+                        'holder changed the inherited stderr pipe')
+            except sp.TimeoutExpired:
+                wait = Path(f'/proc/{client.pid}/wchan').read_text().strip()
+                raise RuntimeError(f'aborted holder timed out with stderr full (wait: {wait})') from None
+            finally:
+                if mount_entries(mount):
+                    sp.run(['umount', '-c', '-l', mount], timeout=10, check=True)
+            returned = tuple(journal_commands(journal(leader), committed_only=True))
+            grant = [p for _, _, p in returned if p.startswith(b'TDLG\x01')]
+            require([p[5] for p in grant] == [8, 5, 6]
+                    and all(p[48:80] == bytes.fromhex('aa' * 16) + struct.pack('<QQ', 1, 1) for p in grant)
+                    and journal_edits(journal(leader), 1, committed_only=False) == edits,
+                    'aborted mount did not return the exact grant')
+            wait_for(lambda: all(tuple(journal_commands(journal(i), committed_only=True)) == returned
+                                 for i in SLOTS), 'release did not settle')
+            for i in SLOTS:
+                check_retry_commands(journal(i), returned)
+            stop()
+            for i in SLOTS:
+                start('abort-stderr-cold', i)
+            wait_for(lambda: ready(term), 'no fresh majority after abort')
+            second = start_mount(2)
+            mounted.append(second)
+            require((second[0] / 'source').read_bytes() == DATA + b'END', 'cold successor read wrong bytes')
+            sp.run(['umount', '-c', second[0]], timeout=10, check=True)
+            require(second[1].wait(timeout=15) == 0, 'successor did not return')
+            final = tuple(journal_commands(journal(current_leader()[0]), committed_only=True))
+            require(final[:len(returned)] == returned
+                    and [p[:6] for _, _, p in final[len(returned):]] == [b'TDLG\x01\x08', b'TDLG\x01\x05', b'TDLG\x01\x06'],
+                    'successor changed the edit history')
+            wait_for(lambda: all(tuple(journal_commands(journal(i), committed_only=True)) == final
+                                 for i in SLOTS), 'successor release did not settle')
+            for i in SLOTS:
+                check_retry_commands(journal(i), final)
+            print(f'FUSE abort returned the writer grant at index {returned[-1][1]} with stderr still full',
+                  flush=True)
+            return
         if args.statfs_refusal:
             def refuse_capacity(query):
                 try:

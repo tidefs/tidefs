@@ -693,6 +693,21 @@ index 7. With only one voter available for handback, it reported the
 return as unconfirmed instead. A cold majority then refused a second
 writer on the original grant. Ordinary unmount still exited successfully.
 
+#### Return a grant after an abort with full stderr
+
+Run `--mounted --overwrite --abort-full-stderr` in a private Linux mount
+namespace with `fusectl` mounted. The fixture syncs an extending write,
+then aborts only its own FUSE connection. The holder must exit with status
+1 and return its grant before the fixture drains stderr. A cold successor
+must read the exact bytes and return without adding another edit.
+
+Before the fix, the holder blocked writing its exit diagnostic to stderr
+and did not start recall. Draining the pipe let the same process return
+its grant. The request loop now makes a best-effort diagnostic write: a
+full Linux stderr pipe can lose the line without delaying teardown.
+This does not explain the earlier queued-mount timeout. Four matched
+queued trials with full stderr completed without that timeout.
+
 <a id="lose-the-truncating-open-reply"></a>
 **Lose the truncating open reply.** If `open` with `O_TRUNC` returns
 `EIO`, the voters may already have truncated the file. Keep the original
