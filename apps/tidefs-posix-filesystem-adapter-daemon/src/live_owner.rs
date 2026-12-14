@@ -1899,13 +1899,12 @@ fn dispatch_request(
                         has_filesystem_mount = mounts.primary_mount.is_some()
                             || mounts.mounts.iter().any(|mount| !mount.session.guard.is_finished());
                     }
+                    // Status and explicit reuse must observe the captured
+                    // carrier; name-only reuse does not require visibility.
+                    let verify_visibility = status
+                        || matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
                     mounts.root_profile.map(|_| {
                         let mut current = manifest.clone();
-                        // A carrier can still be running after Linux detaches
-                        // or covers its path. Status and explicit mountpoint
-                        // reuse need the captured mount to be visible there.
-                        let verify_visibility = status
-                            || matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
                         current.mountpoint = mounts.mounts.iter()
                             .find(|mount| {
                                 mount.primary && !mount.session.guard.is_finished()
@@ -1917,7 +1916,7 @@ fn dispatch_request(
                         // Direct local mounts keep a separate captured primary.
                         // Its manifest path is not a visibility observation.
                         let primary = mounts.primary_mount.as_ref()?;
-                        if !status || primary.is_visible_for_report() {
+                        if !verify_visibility || primary.is_visible_for_report() {
                             return None;
                         }
                         let mut current = manifest.clone();
