@@ -1853,6 +1853,21 @@ Qed.
 
 Print Assumptions live_snapshot_extract_requires_visible_source.
 
+(* The two-operand command always requests the root, even when the primary
+   mounted engine belongs to a named filesystem. *)
+Definition live_legacy_hold_carrier root carrier running expected observed covers :=
+  live_snapshot_extract_carrier root carrier running expected observed covers.
+
+Theorem live_legacy_hold_requires_visible_root root carrier running expected observed covers path :
+  live_legacy_hold_carrier root carrier running expected observed covers = Some path ->
+  carrier = root /\ running = true /\ observed = Some expected /\ ~ In true covers.
+Proof.
+  unfold live_legacy_hold_carrier. intro Selected.
+  apply live_snapshot_extract_requires_visible_source in Selected. intuition congruence.
+Qed.
+
+Print Assumptions live_legacy_hold_requires_visible_root.
+
 (* Defrag may dispatch an unmatched name for a diagnostic but may only edit
    the exact filesystem on a visible writable mount. *)
 Definition live_defrag_admits source carrier running writable expected observed covers :=

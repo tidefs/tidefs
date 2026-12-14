@@ -2008,6 +2008,8 @@ fn dispatch_request(
         | LivePoolAdminCommand::SnapshotRollback
         | LivePoolAdminCommand::SnapshotBookmarkCreate
         | LivePoolAdminCommand::SnapshotBookmarkDelete
+        | LivePoolAdminCommand::SnapshotHold
+        | LivePoolAdminCommand::SnapshotRelease
         | LivePoolAdminCommand::SnapshotPrune => snapshot_mutation(
             &request,
             admin,
@@ -2016,8 +2018,9 @@ fn dispatch_request(
             #[cfg(feature = "block-volume")]
             block_export,
         ),
-        LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease
-        | LivePoolAdminCommand::SnapshotHolds if request.args.0.contains_key("target") => snapshot_mutation(
+        LivePoolAdminCommand::SnapshotHolds
+            if request.args.0.contains_key("target")
+                || !matches!(request.args.0.get("name"), None | Some(LivePoolAdminArg::Null)) => snapshot_mutation(
             &request,
             admin,
             export_completion,
@@ -2649,9 +2652,17 @@ fn snapshot_mutation(
         LivePoolAdminCommand::SnapshotBookmarkCreate
             | LivePoolAdminCommand::SnapshotBookmarkDelete
     );
-    let requires_mounted_filesystem = bookmark_edit || request.command == LivePoolAdminCommand::SnapshotPrune;
+    let hold = matches!(request.command, LivePoolAdminCommand::SnapshotHold
+        | LivePoolAdminCommand::SnapshotRelease | LivePoolAdminCommand::SnapshotHolds);
+    let legacy_hold = hold && !request.args.0.contains_key("target");
+    if legacy_hold {
+        if let Err(error) = required_request_arg_str(&request.args, "name") {
+            return live_admin_typed_error(error);
+        }
+    }
+    let requires_mounted_filesystem = bookmark_edit || request.command == LivePoolAdminCommand::SnapshotPrune || legacy_hold;
     let root_only = request.command == LivePoolAdminCommand::SnapshotPrune
-        || (bookmark_edit && !request.args.0.contains_key("target"));
+        || legacy_hold || (bookmark_edit && !request.args.0.contains_key("target"));
     let source = if root_only {
         if !matches!(admin, LiveOwnerAdmin::Fuse { .. }) {
             return filesystem_snapshot_unmounted("root");
@@ -2708,9 +2719,7 @@ fn snapshot_mutation(
     match source_kind {
         SnapshotSourceKind::MountedFilesystem => primary_snapshot_mutation(request, admin),
         SnapshotSourceKind::Volume if requires_mounted_filesystem => filesystem_snapshot_unmounted(source),
-        SnapshotSourceKind::Volume if matches!(request.command,
-            LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease | LivePoolAdminCommand::SnapshotHolds
-        ) => LivePoolAdminResponse::error(1, "qualified snapshot holds require a mounted filesystem"),
+        SnapshotSourceKind::Volume if hold => LivePoolAdminResponse::error(1, "qualified snapshot holds require a mounted filesystem"),
         SnapshotSourceKind::Volume => {
             #[cfg(feature = "block-volume")]
             {

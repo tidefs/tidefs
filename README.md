@@ -831,6 +831,8 @@ mount permits inspection, but cannot place or release a hold. If two live
 Pools share a name, pass `--devices MEMBER...` to select the intended Pool.
 When a Pool is live, the named filesystem must be mounted and writable to
 place or release a hold.
+The two-argument form (`POOL SNAPSHOT`) selects the root filesystem, even if
+the Pool was imported with a named filesystem as its first mount.
 
 For an exported Pool, `snapshot holds POOL --devices MEMBER...` lists holds
 from both the root and named filesystems without mounting them. Use
