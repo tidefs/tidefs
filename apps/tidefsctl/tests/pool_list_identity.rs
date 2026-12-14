@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#![cfg(target_os = "linux")]
+
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
+use tidefs_vfs_engine::{
+    LivePoolAdminCommand, LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse,
+};
+
+const EXACT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const WRONG_NAME: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const WRONG_UUID: &str = "cccccccccccccccccccccccccccccccc";
+const NO_STATUS: &str = "dddddddddddddddddddddddddddddddd";
+const INVALID_JSON: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+fn status(name: &str, uuid: &str) -> LivePoolAdminResponse {
+    LivePoolAdminResponse::ok_machine_json(
+        json!({"pool_name": name, "pool_uuid": uuid}).to_string(),
+    )
+}
+
+fn run_list(root: &Path, json: bool) -> Output {
+    let mut servers = Vec::new();
+    for (name, uuid, response) in [
+        ("exact", EXACT, status("exact", &EXACT.to_uppercase())),
+        ("wrong-name", WRONG_NAME, status("other", WRONG_NAME)),
+        ("wrong-uuid", WRONG_UUID, status("wrong-uuid", EXACT)),
+        (
+            "no-status",
+            NO_STATUS,
+            LivePoolAdminResponse::ok_text("no status payload"),
+        ),
+        (
+            "invalid-json",
+            INVALID_JSON,
+            LivePoolAdminResponse::ok_machine_json("{"),
+        ),
+    ] {
+        let directory = root.join(uuid);
+        fs::create_dir(&directory).unwrap();
+        let socket = directory.join("owner.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        fs::write(
+            directory.join("owner.json"),
+            json!({
+                "pool_name": name, "pool_uuid": uuid, "owner_kind": "fuse", "socket_path": socket,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        servers.push(thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(connection) => break connection,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => {
+                        panic!("owner fixture for {name} did not receive request: {error}")
+                    }
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: LivePoolAdminRequest = serde_json::from_str(&line).unwrap();
+            assert_eq!(request.command, LivePoolAdminCommand::PoolStatus);
+            assert_eq!(request.output, LivePoolAdminOutput::MachineJson);
+            assert_eq!(request.pool, name);
+            assert_eq!(request.pool_uuid.as_deref(), Some(uuid));
+            writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+        }));
+    }
+
+    let mut command = Command::new("timeout");
+    command
+        .args([
+            "8s",
+            "unshare",
+            "--mount",
+            "--propagation",
+            "private",
+            "sh",
+            "-ec",
+        ])
+        .arg("mount --bind \"$1\" /run/tidefs/pools; shift; exec \"$@\"")
+        .arg("sh")
+        .arg(root)
+        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "list"]);
+    if json {
+        command.arg("--json");
+    }
+    let output = command.output().unwrap();
+    assert_ne!(output.status.code(), Some(124), "{output:?}");
+    for server in servers {
+        server
+            .join()
+            .unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+    }
+    output
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_list_requires_a_matching_status_reply() {
+    for json in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let output = run_list(root.path(), json);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let errors = if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(
+                report["pools"],
+                json!([{"pool_name": "exact", "pool_uuid": EXACT}])
+            );
+            report["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|error| error.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            let stdout = std::str::from_utf8(&output.stdout).unwrap();
+            assert_eq!(
+                stdout,
+                format!("{:<24} POOL UUID\n{:<24} {EXACT}\n", "NAME", "exact")
+            );
+            String::from_utf8(output.stderr).unwrap()
+        };
+        for uuid in [WRONG_NAME, WRONG_UUID, NO_STATUS, INVALID_JSON] {
+            assert!(errors.contains(uuid), "{errors}");
+        }
+        assert_eq!(
+            errors
+                .matches("did not confirm the requested Pool name and UUID")
+                .count(),
+            2,
+            "{errors}"
+        );
+        assert!(
+            errors.contains("expected a machine JSON Pool status reply"),
+            "{errors}"
+        );
+        assert!(
+            errors.contains("decode live-owner machine JSON"),
+            "{errors}"
+        );
+    }
+}
