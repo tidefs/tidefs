@@ -1956,9 +1956,11 @@ impl PoolRuntime {
             return self.finish_root_publication(next, len, true);
         }
         before_unscoped();
-        if protected != 0 && self.can_protect_coupled_raw_root() {
-            // A declined shared prepare cannot license staging dependencies
-            // on their own: the same member must still fit the root and peers.
+        // A mounted mirror can drain before the first grant. Even with
+        // no peers, fund the selector on both members before staging.
+        if (protected != 0 && self.can_protect_coupled_raw_root())
+            || (!publication.standalone && self.pool.has_complete_raw_protection_mirror())
+        {
             return self.publish_root_with_required_dependencies(next, dependencies, Some(protected));
         }
         self.stage_immutable_dependencies(dependencies)?;
@@ -3677,12 +3679,13 @@ impl PoolRuntime {
     /// Check live pressure even after a notification. This does not admit
     /// a checkpoint under a held claim.
     pub fn mounted_volume_writeback_due(&self) -> bool {
-        self.mounted_volume_grant_active() && self.mounted_mirror_near_scan_limit()
+        self.root.file_reservations.total != 0
+            && self.may_drain_mounted_volume()
+            && self.mounted_mirror_near_scan_limit()
     }
 
-    fn mounted_volume_grant_active(&self) -> bool {
-        self.root.file_reservations.total != 0
-            && self.root.replicated_volume.is_none()
+    fn may_drain_mounted_volume(&self) -> bool {
+        self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none()
             && self.pending_metadata.is_none()
             && !self.publication_requires_reopen()
@@ -5051,7 +5054,9 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     /// guarded flush if admitting this one could strand a file grant.
     /// A caller must finish that flush before continuing the edit.
     pub fn mounted_prefix_for_writeback(&mut self, runtime: &PoolRuntime) -> Option<&mut PoolVolume> {
-        if !runtime.mounted_volume_grant_active() || !self.volume.has_bounded_flush_leaves() {
+        // The first file reservation can arrive after the last block write.
+        // Bound the dirty map now; only background polling needs a live grant.
+        if !self.volume.has_bounded_flush_leaves() || !runtime.may_drain_mounted_volume() {
             return None;
         }
         let count = self.operation.bounded_block_count()?;
@@ -7818,8 +7823,7 @@ impl PoolVolume {
     }
 
     fn needs_guarded_mirror_plan(&self, runtime: &PoolRuntime, publication: LocalVolumePublication) -> bool {
-        runtime.root.file_reservations.total != 0
-            && !publication.standalone && self.export_pin.is_some()
+        !publication.standalone && self.export_pin.is_some()
             && runtime.root.replicated_volume.is_none()
             && self.has_bounded_flush_leaves()
             && self.local_flush_map_fits(self.root.geometry.map_level())
@@ -7867,8 +7871,8 @@ impl PoolVolume {
                         .is_some_and(|len| len as u64 <= tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)));
         if batch || mirror_batch {
             // Pool can decline a shared barrier and still admit the ordinary
-            // coupled plan. Do not stage a large mirror graph piecemeal
-            // while a file grant competes for the same member credit.
+            // coupled plan. Do not stage a bounded mounted mirror graph
+            // piecemeal, even if it precedes the first file reservation.
             let dependencies = objects.iter().map(|(key, bytes)| (*key, bytes.as_slice()))
                 .chain(std::iter::once((reference.object_key, bytes.as_slice())));
             let mut inline = [(ObjectKey::default(), &[][..]); Self::MAX_MIRROR_DEPENDENCIES];
