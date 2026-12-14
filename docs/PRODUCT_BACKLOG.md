@@ -14977,12 +14977,13 @@ bytes, and regrowth returned zeros beyond the cut. Only the admission
 manifest read moved outside the Pool owner; live repricing and publication
 remain guarded. A flush-only change did not reach this mounted path.
 
-**Taken — verify the data boundary beside a sparse FUSE range boundary off-lock (snajpagent).**
-On a complete raw mirror, use the exact manifest to prove the one absent
-partial boundary of a clean punch or in-bounds keep-size zero range.
-An unrelated writer must sync while the other boundary's peer data read
-is held. Verify exact bytes and hole or reserved-space accounting after
-reopen. A failed data read is never evidence of a hole.
+**A mirrored FUSE range edit can verify a data boundary beside a hole off-lock.**
+On Linux, an unrelated writer synced while the peer data read was held
+for a clean punch and an in-bounds keep-size zero range, with a hole at
+either boundary. The baseline waited; zero range past EOF still waited.
+Reopen checked exact bytes, sparse boundaries, and freed or newly
+reserved blocks. Only the exact live manifest proves a hole; a failed
+data read discards the plan.
 
 **Two materialized mirrored FUSE range boundaries verify off-lock.**
 On Linux, an unrelated writer synced while either peer boundary read

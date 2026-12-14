@@ -362,8 +362,10 @@ fetching boundary data. Punch may clip to live EOF to cover a whole short
 tail. Recheck the live inode and whole-chunk geometry in the stored layout.
 For up to two materialized plain boundary chunks, verify both copies and
 receipts outside the owner. Reuse the edges only if all required rows
-verify and their births and geometry still match the live manifest. A
-hole at a partial boundary or a zero range extending past EOF stays guarded.
+verify and their births and geometry still match the live manifest. If
+one of two partial boundaries is a hole, the live manifest must prove
+its absence before reuse of the other boundary. An edit with no data
+boundary or a zero range extending past EOF stays guarded.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.
