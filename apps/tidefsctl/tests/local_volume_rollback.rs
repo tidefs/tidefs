@@ -195,6 +195,52 @@ fn standalone_block_attach_missing_volume_retires_pending_record() {
     assert_eq!(status["state"], "EXPORTED");
 }
 
+#[cfg(all(feature = "block-volume", target_env = "gnu"))]
+#[test]
+#[ignore = "requires real Linux ublk, a C compiler and writable TideFS runtime directories"]
+fn standalone_block_attach_late_control_refusal_releases_custody() {
+    tidefs_block_volume_adapter_daemon::ublk_control_open::check_standalone_export_host()
+        .expect("standalone ublk preflight");
+
+    let work = tempfile::tempdir().unwrap();
+    let fault = work.path().join("fail-late-ublk-control-open.so");
+    success(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&fault)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_late_ublk_control_open.c"))
+        .arg("-ldl").output().unwrap());
+
+    let pool = format!("cli-{}-late-control", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let created = json(ctl().args([
+        "pool", "create", &pool, "--file-devices", "--no-mount", "--devices",
+    ]).args(&members));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let startup = Path::new("/run/tidefs/pools").join(uuid).join("ublk-disk");
+    let volume = format!("{pool}/vol");
+    success(ctl().args(["volume", "create", &volume, "--size", "8MiB", "--devices"])
+        .args(&members).output().unwrap());
+    assert!(!claim.exists() && !startup.exists());
+
+    let output = Command::new("timeout").args(["--kill-after=5", "30", "env"])
+        .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+        .arg(format!("LD_PRELOAD={}", fault.display()))
+        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["block", "attach", &volume, "--devices"]).args(&members)
+        .output().unwrap();
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{diagnostic}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(diagnostic.contains("injected late ublk control open failure"), "{diagnostic}");
+    assert!(diagnostic.contains("ublk attach refused:") && diagnostic.contains("control_open_failed"), "{diagnostic}");
+    assert!(!claim.exists(), "pre-allocation refusal retained its import claim");
+    assert!(!startup.exists(), "pre-allocation refusal retained its ublk startup record");
+    let status = json(ctl().args(["pool", "status", &pool, "--devices"]).args(&members));
+    assert_eq!(status["state"], "EXPORTED");
+}
+
 #[test]
 fn offline_filesystem_hold_setup_failure_does_not_leave_an_import_claim() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
