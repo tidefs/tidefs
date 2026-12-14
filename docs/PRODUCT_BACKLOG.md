@@ -1352,6 +1352,10 @@ evidence that it used combined file preparation.
      where the Pool controls every settlement. Keep the grant spendable
      if the scan cannot install. Cut during settlement and selection.
      **[A complete mirror still broke the grant](../validation/local-volume-snapshot-identity/README.md#spend-a-grant-across-the-mounted-mirror-scan-limit).**
+     **Taken — session six:** check the missing early inventory turn in
+     `serve_raw_file_checkpoint` after a settled mounted file sync. Use
+     `--file-grant mirror-first` to require full spend and cold reads.
+     Keep the pending claim guard, scan limit, inventory and queue formats.
      On `71309142a` the volume was already synced. The file exhausted
      the 1,024-root scan window after only 596 of 1,280 chunks. At
      `ENOSPC` it still had 835,584 bytes reserved. Record each eligible
