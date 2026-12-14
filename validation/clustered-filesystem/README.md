@@ -1353,6 +1353,31 @@ recovery before reporting the original error. With the CLI from
 voter 2. The second sync and handback succeeded, but the test exited
 with the original `EIO`.
 
+### Read during a leader election
+
+Run `--mounted --overwrite --read-election`. Immediately after the
+second acknowledged overwrite, stop the leader and call `pread` on the
+original descriptor. The first call must return 321 bytes from offset 3,
+including `QUORUM` at offset 7. Check that the pair committed a new term
+and kept exactly two edits. If the read returns `EIO`, check recovery on
+the same descriptor after the election, but still fail the test.
+
+At `tidefs/tidefs@622ede685` the first read failed in 40 ms. Both
+survivors had committed the new term by 1.470 seconds. A second read
+succeeded. With the [bounded wait](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-open-file-after-leader-loss),
+the first read succeeded in 1.770, 1.807 and 1.773 seconds. All three
+trials refused minority reads and verified the journals after cold
+restart, the file contents and grant return. One earlier attempt with
+the change stopped before mounting: the voters reached term 8 without
+committing the initial log. The read change does not address startup.
+
+These runs used three voter processes on one Linux VM. In one
+`--measure-read time` comparison with no siblings, 512 normal reads
+ran at 163/s before and 279/s after. A single pair on a shared host
+does not establish a speedup or a failover time bound. The
+[partial reply](#partial-observation-replies) and lost overwrite reply
+(`--reply-cut retry`) controls also passed.
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one

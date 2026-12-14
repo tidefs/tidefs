@@ -175,6 +175,8 @@ def main():
                           help='require sync EIO with one voter, then confirm on the original descriptor')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite or resize an open file immediately after leader loss')
+    election.add_argument('--read-election', action='store_true',
+                          help='read an acknowledged overwrite immediately after leader loss')
     election.add_argument('--return-cut', choices=('leader', 'minority', *RETURN_REPLIES),
                           help='lose voters before unmount or withhold a recall or release reply')
     p.add_argument('--stop-holder', action='store_true',
@@ -288,7 +290,7 @@ def main():
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
-    cut_leader = args.sync_election or args.sync_minority or args.write_election or args.return_cut
+    cut_leader = args.sync_election or args.sync_minority or args.write_election or args.read_election or args.return_cut
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
@@ -2325,10 +2327,15 @@ def main():
                     return
                 # Time only the first call. Check recovery separately on EIO.
                 step = 'ftruncate' if resize_election else 'write' if args.write_election else 'sync'
+                if args.read_election:
+                    step = 'pread'
                 with trace_election(leader, term) as (pair, started):
                     try:
                         if args.write_election:
                             mutate()
+                        elif args.read_election:
+                            require(os.pread(opened.fileno(), 321, 3) == expected[3:324],
+                                    'first read returned a short or stale range after leader loss')
                         else:
                             os.fsync(opened.fileno())
                     except OSError as exc:
@@ -2343,6 +2350,9 @@ def main():
                         wait_after_eio(pair, term, started)
                         if args.write_election:
                             expected = after_write_eio(opened.fileno(), leader)
+                        elif args.read_election:
+                            require(os.pread(opened.fileno(), 321, 3) == expected[3:324],
+                                    'retained descriptor failed to recover the acknowledged range')
                         else:
                             after_sync_eio(opened.fileno(), leader, pair)
                     else:

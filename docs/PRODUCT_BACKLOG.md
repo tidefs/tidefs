@@ -48373,11 +48373,13 @@ for the old leader. A lone voter could not confirm a return. A pending
 edit still prevented the old holder from starting one. Prolonged outages
 or a killed holder can still leave the next writer blocked.
 
-**Taken — session 6952, clustered FUSE read after leader loss.**
-Check the first `pread` on an open file immediately after stopping the
-leader. Address premature `EIO` in the mounted read and filesystem queue
-without publishing partial replies or serving from one voter. Cover the
-election and refusal in `validation/clustered-filesystem`.
+**Clustered FUSE read after leader loss.** An open file can now
+[wait for a new leader](../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-open-file-after-leader-loss)
+when the preferred voter refuses the connection and both other routes
+close. In [three mounted trials](../validation/clustered-filesystem/README.md#read-during-a-leader-election),
+the first `pread` returned the acknowledged overwrite without a second
+call. A lone voter still refused the read. Longer elections can exhaust
+the wait. Initial quorum formation and metadata lookups are unchanged.
 
 **Clustered FUSE sync through an election.** The holder can now
 [recheck the final barrier](../openspec/changes/design-verified-tidefs/cluster-protocol.md#sync-after-a-filesystem-leader-disappears)
@@ -48392,7 +48394,7 @@ edit that cannot reach a majority.
 [rechecks the inode](../openspec/changes/design-verified-tidefs/cluster-protocol.md#overwrite-after-a-filesystem-leader-disappears)
 before submitting an overwrite. Closing one observation on every route
 with all voters up caused `EIO` at `8d19be61f`. The same call now succeeds
-and adds one edit. Ordinary reads and edit retries are unchanged.
+and adds one edit. The write preflight does not retry the edit.
 
 **Clustered FUSE recovery after a split vote.** Four of six writes in the
 [leader-loss test](../validation/clustered-filesystem/README.md#recovery-after-a-split-vote)
