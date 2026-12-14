@@ -20273,6 +20273,60 @@ mod block_device_open_tests {
         let reserve = raw_span::Active::checkpoint_metadata_bytes(image_bytes).unwrap();
         let scratch = parent_end..parent_end + reserve;
         assert!(scratch.end <= limit && reserve >= 2 * align);
+        let project = |payload| {
+            let checkpoint = raw_span::Checkpoint {
+                device_end: limit,
+                metadata: scratch.clone(),
+                window: returning.clone(),
+                hold: None,
+                payload,
+            };
+            raw_inventory::ingest_reclaim_projection(
+                &checkpoint, id, index[&root].sequence, index[&receipt].sequence,
+            ).map(|(_, digest)| digest)
+        };
+        let planned_projection = project(reclaim.clone()).unwrap();
+        // Encode an independent reference transcript with the same two
+        // fields zeroed. Its checksum bytes must not feed back into R1.
+        let mut masked = reclaim.clone();
+        let width = raw_inventory::Layout::for_member(limit).row_bytes();
+        let count = history.values().map(Vec::len).sum::<usize>();
+        let rows = &mut masked[raw_inventory_wire::HEADER..];
+        assert_eq!(rows.len(), count * width);
+        let pair = [index[&root], index[&receipt]];
+        for (row, loc) in rows.chunks_exact_mut(width).zip(history.values().flatten()) {
+            if pair.contains(loc) {
+                row[width - 9..width - 1].fill(0);
+            }
+        }
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&id.pool_guid);
+        expected.extend_from_slice(&id.device_guid);
+        for n in [limit, scratch.start, scratch.end, returning.start, returning.end, count as u64] {
+            expected.extend_from_slice(&n.to_le_bytes());
+        }
+        expected.extend_from_slice(&masked);
+        assert_eq!(planned_projection, blake3::derive_key("tidefs:raw-member:ingest-reclaim-projection", &expected));
+        assert_eq!(project(masked).unwrap(), planned_projection);
+        let row_start = |key| {
+            let ordinal = history.values().flatten().position(|loc| *loc == index[&key]).unwrap();
+            raw_inventory_wire::HEADER + ordinal * width
+        };
+        let mut changed_guard = reclaim.clone();
+        changed_guard[row_start(guard) + width - 9] ^= 1;
+        assert_ne!(project(changed_guard).unwrap(), planned_projection);
+        let mut moved_root = reclaim.clone();
+        let address_width = raw_inventory::Layout::for_member(limit).address_bytes;
+        let address = row_start(root) + 32;
+        moved_root[address..address + address_width]
+            .copy_from_slice(&old_window.start.to_le_bytes()[..address_width]);
+        assert_ne!(project(moved_root).unwrap(), planned_projection);
+        let mut wrong_kind = reclaim.clone();
+        wrong_kind[row_start(root) + width - 1] = 0;
+        assert!(project(wrong_kind).is_err());
+        let mut changed_frontier = reclaim.clone();
+        changed_frontier[..8].copy_from_slice(&(frontier + 1).to_le_bytes());
+        assert_ne!(project(changed_frontier).unwrap(), planned_projection);
         let cold = inspect();
         cold.verify_ingest_workspace_exclusion(scratch.clone()).unwrap();
         for unavailable in [old_window.clone(), returning.clone(), parent_descriptor..parent_end] {
@@ -20292,6 +20346,26 @@ mod block_device_open_tests {
             for key in [root, receipt, guard] { assert_eq!(store.location_of(key), index.get(&key).copied()); }
         };
         let disk = OpenOptions::new().read(true).write(true).open(&member).unwrap();
+        let observer = File::open(&member).unwrap();
+        for key in [root, receipt] {
+            let mut changed_checksum = reclaim.clone();
+            changed_checksum[row_start(key) + width - 9] ^= 1;
+            let ((_, decoded_history, _, _, _), projection) = raw_inventory::ingest_reclaim_projection(
+                &raw_span::Checkpoint {
+                    device_end: limit,
+                    metadata: scratch.clone(),
+                    window: returning.clone(),
+                    hold: None,
+                    payload: changed_checksum,
+                },
+                id, index[&root].sequence, index[&receipt].sequence,
+            ).unwrap();
+            assert_eq!(projection, planned_projection);
+            let exact = index[&key];
+            let changed = decoded_history[&key].iter().find(|row| row.sequence == exact.sequence).unwrap();
+            assert!(LocalObjectStore::read_indexed_frame_once(&observer, &member, limit, *changed).is_err());
+            assert!(LocalObjectStore::read_indexed_frame_once(&observer, &member, limit, exact).is_ok());
+        }
         let read = |range: std::ops::Range<u64>| {
             let mut bytes = vec![0; (range.end - range.start) as usize];
             disk.read_exact_at(&mut bytes, range.start).unwrap();
@@ -20322,6 +20396,16 @@ mod block_device_open_tests {
         let i2 = writer.span_slots_for_test();
         drop(writer);
         let reclaim_before = read(scratch.clone());
+        let sealed_projection = || {
+            let (_, _, checkpoint) = raw_span::Active::recover_settled_checkpoint(
+                &observer, &member, id, limit,
+            ).unwrap();
+            let (_, digest) = raw_inventory::ingest_reclaim_projection(
+                &checkpoint.unwrap(), id, index[&root].sequence, index[&receipt].sequence,
+            ).unwrap();
+            digest
+        };
+        assert_eq!(sealed_projection(), planned_projection);
 
         // Mark the same projected inventory as ingest reclaim. The outer
         // Store open must refuse it rather than repairing or replaying it.
@@ -20403,6 +20487,7 @@ mod block_device_open_tests {
         assert_eq!(cold.location_of(next).unwrap().record_offset, returning.start);
         assert_eq!(cold.get(next).unwrap().unwrap(), bytes);
         assert_eq!(cold.next_sequence, frontier + 1);
+        assert_eq!(sealed_projection(), planned_projection);
         assert_eq!(read(scratch), reclaim_before);
     }
 
