@@ -1105,6 +1105,13 @@ it cannot mount, acquire a grant, start recall, or unblock an unresolved edit.
 A dead holder or an absent mount does not prove drain. If the holder never
 saved a checkpoint, this command cannot recover its grant.
 
+The debug CLI previously panicked because the command was missing from
+the local-only registry. With the registration, the command refused a
+saved resize case with no drain checkpoint, both with no voters and with
+a cold majority. A second writer remained blocked on the original grant.
+The journals retained the committed resize without a recall, release, or
+extra edit. Member bytes and the original holder state stayed unchanged.
+
 ## Separate Linux VM recovery
 
 Run `machine.py` in private mount and network namespaces on a Linux test

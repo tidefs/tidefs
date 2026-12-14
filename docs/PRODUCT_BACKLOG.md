@@ -55642,16 +55642,15 @@ hardware qualification.
 | Installed CLI | `1b3f0f7a817d7799a720953b000a3923a0366ca1d7eeb6fd798bb38c544aa096` |
 | Status, ordinary and interrupted return runs | `d37df1de1d5ceaa81605c28d997a625aec2c7c13a7f9f6591c2507c1bf3b3c95` |
 
-**Taken — session 6952, verify recovery refuses an undrained clustered filesystem resize.**
-Use copies of the failed holder and voter state to check that no return
-authority can be recovered without a drain checkpoint.
-
 **Fixed — recover a drained clustered filesystem writer return.**
 The old CLI lost its return authority if the holder died after unmount but
 before submitting the return. The holder now saves the authenticated drain
 before submission. Use [the exact return recovery command](../validation/clustered-filesystem/README.md#recover-a-drained-filesystem-writer-return)
 with the original private state and credentials. It does not activate the
 holder, reconstruct drain from an absent mount, or release an unresolved edit.
+The command is registered as local-only. On copies of the failed resize
+state, it refused recovery without a drain checkpoint and left the
+original writer grant outstanding after quorum returned.
 
 On installed Linux `7.0.0-44-generic`, the switch cut the unmounted holder
 before the return connection reached any voter. An independent writer was
