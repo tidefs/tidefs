@@ -9,6 +9,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef TIDEFS_TEST_SNAPSHOT_DELAY_MS
+#define TIDEFS_TEST_SNAPSHOT_DELAY_MS 1500
+#endif
+
 int fdatasync(int fd)
 {
     int (*sync)(int) = dlsym(RTLD_NEXT, "fdatasync");
@@ -27,7 +31,10 @@ int fdatasync(int fd)
     int proof = open(marker, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
     if (proof < 0 || close(proof))
         _exit(81);
-    struct timespec delay = {1, 500000000};
+    struct timespec delay = {
+        TIDEFS_TEST_SNAPSHOT_DELAY_MS / 1000,
+        (TIDEFS_TEST_SNAPSHOT_DELAY_MS % 1000) * 1000000L,
+    };
     while (nanosleep(&delay, &delay))
         if (errno != EINTR)
             _exit(82);

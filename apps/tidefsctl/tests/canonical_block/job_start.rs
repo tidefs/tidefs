@@ -9,6 +9,16 @@ use std::process::Stdio;
 #[test]
 #[ignore = "requires isolated Linux ublk, a C compiler and local TMPDIR"]
 fn live_block_snapshot_waits_for_a_delayed_member_barrier() {
+    delayed_capture(false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk, a C compiler and local TMPDIR"]
+fn live_block_snapshot_can_be_observed_after_the_capture_reply_times_out() {
+    delayed_capture(true);
+}
+
+fn delayed_capture(observe: bool) {
     assert_eq!(std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(), Ok("1"));
     let directory = tempfile::tempdir().unwrap();
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -23,34 +33,103 @@ fn live_block_snapshot_waits_for_a_delayed_member_barrier() {
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(
             "../../validation/guest-block/delay-snapshot-barrier.c",
         ))
+        .args(if observe { ["-DTIDEFS_TEST_SNAPSHOT_DELAY_MS=11500"] } else { ["-DTIDEFS_TEST_SNAPSHOT_DELAY_MS=1500"] })
         .arg("-ldl").status().unwrap().success());
 
     let mut pool = LocalPool::create_replayable(&member, ID, 4 << 20).unwrap();
-    let tip = pool.create_volume(VOL, 8192).unwrap();
+    let mut tip = pool.create_volume(VOL, 8192).unwrap();
+    let id = [0x62; 16];
+    let snapshot = "62".repeat(16);
+    let other = tidefs_local_member::DatasetId([0x19; 16]);
+    if observe {
+        tip = pool.create_volume(other, 8192).unwrap();
+    }
     drop(pool);
+    if observe {
+        // A snapshot with the same ID on a different volume is not ours.
+        tip = LocalPool::snapshot_volume_offline(&member, ID, tip.generation.get(), other, id).unwrap();
+    }
     let mut attach = export_command(&member, VOL, tip.generation.get(), None);
     attach.arg("--job-socket").arg(&socket)
         .env("LD_PRELOAD", &library)
         .env("TIDEFS_TEST_SNAPSHOT_MEMBER", &member)
         .env("TIDEFS_TEST_SNAPSHOT_DELAY_ARM", &arm)
         .env("TIDEFS_TEST_SNAPSHOT_DELAY_MARKER", &marker);
-    let (owner, dev, _) = wait_for_device(Server(attach.spawn().unwrap()), true);
+    let (owner, dev, sys) = wait_for_device(Server(attach.spawn().unwrap()), true);
     let direct = OpenOptions::new().read(true).write(true).custom_flags(libc::O_DIRECT)
         .open(format!("/proc/self/fd/{}", dev.as_raw_fd())).unwrap();
     let status = cli(&["block", "reclaim", "status", "--json", "--socket", socket.to_str().unwrap()]);
     let generation = status["generation"].as_u64().unwrap();
+    let instance = status["instance"].as_str().unwrap();
+    let observation = |token: &str| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["block", "snapshot-status", &snapshot, "--instance", token, "--socket"])
+            .arg(&socket).arg("--json").output().unwrap()
+    };
     let bytes = Page([0x6a; 4096]);
     direct.write_all_at(&bytes.0, 0).unwrap();
+    let diskseq = fs::read_to_string(sys.join("diskseq")).unwrap();
+    if observe {
+        let before = fs::read(&member).unwrap();
+        let absent = observation(instance);
+        assert!(absent.status.success(), "{absent:?}");
+        let report: serde_json::Value = serde_json::from_slice(&absent.stdout).unwrap();
+        assert_eq!(report["instance"], instance);
+        assert_eq!(report["snapshot_id"], snapshot);
+        assert_eq!(report["present"], false);
+        assert!(report["captured_generation"].is_null());
+        assert_eq!(report["observed_generation"], generation);
+        assert_eq!(fs::read(&member).unwrap(), before, "status checkpointed a pending write");
+    }
     // The dirty write is acknowledged. Only the next real member fdatasync
     // on this idle attachment is delayed, with no modification to its result.
     File::create_new(&arm).unwrap();
-    let id = [0x62; 16];
-    let snapshot = "62".repeat(16);
     let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args([
             "block", "snapshot", &snapshot, "--expected-generation", &generation.to_string(),
             "--instance", status["instance"].as_str().unwrap(), "--socket",
         ]).arg(&socket).arg("--json").output().unwrap();
+    let observed = if observe {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("snapshot result unknown") && diagnostic.contains("block snapshot-status"), "{diagnostic}");
+        assert!(marker.is_file() && !arm.exists(), "delay did not run: {output:?}");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        // First join the capture on the same socket. It may still be unwinding
+        // from the timed-out reply. Only status is retried.
+        let present = loop {
+            let result = observation(instance);
+            if result.status.success() {
+                break result;
+            }
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(Instant::now() < deadline && (stderr.contains("snapshot status unavailable") || stderr.contains("live writer busy")), "lost live snapshot observation: {result:?}");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let report: serde_json::Value = serde_json::from_slice(&present.stdout).unwrap();
+        assert_eq!(report["instance"], instance);
+        assert_eq!(report["snapshot_id"], snapshot);
+        assert_eq!(report["present"], true);
+        assert_eq!(report["captured_generation"], generation + 1);
+        assert_eq!(report["observed_generation"], generation + 2);
+        assert!(report.get("published_generation").is_none());
+        let before = fs::read(&member).unwrap();
+        let stale = observation(&"00".repeat(16));
+        assert_eq!(stale.status.code(), Some(1), "{stale:?}");
+        assert!(stale.stdout.is_empty() && String::from_utf8_lossy(&stale.stderr).contains("stale attachment instance"), "{stale:?}");
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let blocked = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["block", "snapshot-status", &snapshot, "--instance", instance, "--socket"])
+            .arg(&socket).stdout(Stdio::from(full)).output().unwrap();
+        assert_eq!(blocked.status.code(), Some(1), "{blocked:?}");
+        assert!(String::from_utf8_lossy(&blocked.stderr).contains("failed to write live snapshot status to stdout"), "{blocked:?}");
+        assert_eq!(fs::read(&member).unwrap(), before);
+        assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), diskseq);
+        Some(report)
+    } else {
+        None
+    };
     drop(direct);
     drop(dev);
     stop_export(owner);
@@ -60,6 +139,11 @@ fn live_block_snapshot_waits_for_a_delayed_member_barrier() {
     let view = reader.recover_pool(generation + 2).unwrap();
     assert_eq!(view.stamp().generation.get(), generation + 2);
     assert_eq!(view.read_volume_snapshot(VOL, id, 0, bytes.0.len()).unwrap(), bytes.0);
+    if let Some(report) = observed {
+        assert_eq!(report["observed_root_digest"], blake3::Hash::from_bytes(view.stamp().digest).to_hex().as_str());
+        assert_eq!(view.read_volume_snapshot(other, id, 0, bytes.0.len()).unwrap(), [0; 4096]);
+        return;
+    }
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(receipt["instance"], status["instance"]);
