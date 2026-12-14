@@ -51666,6 +51666,12 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
+**Taken — session b851, signed card owner installation.**
+Include the existing Linux `tidefs-card-owner` worker in the offline host
+profile. Verify the signed receiver installs that exact executable and
+use it in the card fixture. This covers packaging and installed launch,
+not card handback changes, firmware or physical board acceptance.
+
 **Taken — FPGA gateware maintainer: recover an interrupted card handback.**
 An owner exit without a drain leaves the manager's attachment record busy.
 Keep ordinary restart fail-closed. Add an explicit recovery path for the
