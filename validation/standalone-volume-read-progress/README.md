@@ -66,8 +66,10 @@ For the mirror comparison, use `--pair-mirror --hold-allocation-receipt
 held receipt read, and a damaged peer receipt must still return exact
 bytes and both holes. Replace `--mapped-padding` with `--same-leaf-receipt`
 to hold the second allocation's receipt. Omit the two candidate flags on
-the baseline. Use `--cross-leaf-receipt` without those flags to verify
-that two allocations across a leaf boundary still wait.
+the in-leaf baseline. Use `--cross-leaf-receipt` instead of
+`--same-leaf-receipt` to hold the second receipt across a leaf boundary.
+For that comparison, omit `--require-overlap --check-range-fallback`
+on the cross-leaf baseline and add both flags on the candidate.
 Replace `--mapped-padding` with `--absent-neighbor left` or
 `--absent-neighbor right` to hold the one allocation beside a cross-leaf
 hole. Both placements require overlap and exact data and zeros on the

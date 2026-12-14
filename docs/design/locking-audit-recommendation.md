@@ -328,11 +328,11 @@ which may select the peer. Standalone reads of up to 64 KiB can also
 include adjacent holes within one leaf or across two checked leaves when
 exactly one plain span intersects the range. Add the zero padding only
 after verifying the whole allocation. A clean standalone range of up to
-64 KiB can also read two distinct plain allocations in the same leaf,
-with at most one block of hole between them. The same two member leases
+64 KiB can also read two distinct plain allocations in one leaf or one
+in each of two adjacent leaves. The range must begin and end in the two
+spans, with at most one intervening hole block. The same two member leases
 cover both bindings; verify both receipt pairs and both whole allocations
-before returning either slice. Keep packed reads and two allocations across
-a leaf boundary guarded.
+before returning either slice. Keep packed reads and other shapes guarded.
 
 For a clean, positioned FUSE overwrite on a complete raw mirror, verify
 both copies of a bounded predecessor manifest outside the owner. Check
