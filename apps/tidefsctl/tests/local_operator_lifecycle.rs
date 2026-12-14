@@ -1525,6 +1525,58 @@ fn live_import_refuses_a_blank_member_substituted_after_discovery() {
     pool.export();
 }
 
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn explicit_live_requests_refuse_a_same_uuid_member_renamed_after_discovery() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-member-name");
+    json(pool.create().arg("--no-mount"));
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let selected = work.path().join("selected.img");
+    let renamed = work.path().join("renamed.img");
+    let replacement = work.path().join("replacement.img");
+    let trace = work.path().join("discovery.trace");
+    let other = "renamed-live-pool";
+    copy_member_with_pool_name(&pool.member, &renamed, other);
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let foreign = digest(&renamed);
+    let original = digest(&pool.member);
+    let exact = || {
+        fs::copy(&pool.member, &selected).unwrap();
+        json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&selected))
+    };
+    assert_eq!(exact()["pid"], owner["pid"]);
+
+    fs::hard_link(&renamed, &replacement).unwrap();
+    let import = replace_discovered_pool_member(
+        &trace, &selected, &replacement, &["pool", "import", &pool.name, "--no-mount", "--json"],
+    );
+    assert_eq!(digest(&selected), foreign);
+    fs::remove_file(&selected).unwrap();
+    fs::copy(&pool.member, &selected).unwrap();
+    fs::hard_link(&renamed, &replacement).unwrap();
+    let status = replace_discovered_pool_member(&trace, &selected, &replacement, &["pool", "status", &pool.name]);
+    assert_eq!(digest(&selected), foreign);
+    fs::remove_file(&selected).unwrap();
+    assert_eq!(exact()["pid"], owner["pid"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(digest(&pool.member), original);
+    pool.export();
+
+    let expected = format!("opened member {} belongs to Pool {other:?}, not {:?}", selected.display(), pool.name);
+    assert_eq!(import.status.code(), Some(1), "{import:?}");
+    assert!(import.stderr.is_empty(), "{import:?}");
+    let report: Value = serde_json::from_slice(&import.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains(&expected), "{report}");
+    assert_eq!(status.status.code(), Some(1), "{status:?}");
+    assert!(status.stdout.is_empty(), "{status:?}");
+    assert!(String::from_utf8_lossy(&status.stderr).contains(&expected), "{status:?}");
+}
+
 fn replace_discovered_pool_member(
     trace: &Path, selected: &Path, replacement: &Path, args: &[&str],
 ) -> Output {
