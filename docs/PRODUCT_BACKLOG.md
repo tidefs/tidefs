@@ -52025,6 +52025,10 @@ verification with OpenRaft `0.9.26`. Earlier trials stopped before
 mounting. The fixture now reports each guest's last serial stage on
 timeout without changing boot or election deadlines.
 
+**Taken — session 6952, raw clustered FUSE follower replay with pre-vote.**
+Interrupt follower replay at the full-window boundary. Check the exact
+committed edit, the repaired root sector, and grant return on cold media.
+
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames
 below the previous allocator frontier before the first SIGKILL of the
