@@ -1216,6 +1216,9 @@ evidence that it used combined file preparation.
      original fields, including identical repetitions and a valid value
      after a malformed one. Keep the unrelated volume write payable
      through every refusal and reopen.
+     **Taken — session six:** reject unbound placement in the original
+     filesystem and volume create fields before staging, including direct
+     Pool runtime calls. Check the first held volume flush and reopen.
      The [read-only build](../validation/local-dataset-identity/README.md#build-without-changing-the-lockfile)
      now runs the same dependency check without rewriting `Cargo.lock`.
      The diagnostic still reports 20 unexpected creates and eight edits.
