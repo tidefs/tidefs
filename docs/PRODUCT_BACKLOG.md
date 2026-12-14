@@ -27796,6 +27796,11 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery: a bounded witness for one managed ublk request.**
+Try one fresh check for at most 32 KiB on the reader's existing grant and
+selected root. Keep the 4 KiB and source routes unchanged. Prove complete
+publication and test the original device, late misses and minority refusal.
+
 **Measured — Linux splits a warm 128 KiB managed read into 32 requests.**
 On three separate boots, one aligned 128 KiB direct read and 32 separate
 4 KiB reads each completed 32 device reads. Both returned exact bytes
