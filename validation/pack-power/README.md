@@ -1202,3 +1202,40 @@ Cold console SHA-256:
 `94d50a14e30daf0ff89148536109d04451a281c428cf0ce4a806fbbf889d791e`.
 This covers local ublk custody, not native or remote backing, physical
 power loss, or throughput parity.
+
+
+### Refuse an opaque backing graph on cold open
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL cold-nbd-backing` on
+Linux/KVM with the matching `nbd` module and `qemu-nbd`. The writer places
+packs on an independent ext4 disk and syncs a write on the original ublk
+descriptor. The guest is killed with the descriptor open at disk sequence
+12. On the next boot the test mounts the same ext4 filesystem and sealed
+inodes through Linux NBD, whose server is reached by a guest Unix socket.
+The kernel reports no block slave behind that NBD frontend.
+
+Stock `tidefs/tidefs@7ac8c316a` attached and read the selected bytes. With
+the fix (`tidefs/tidefs@7256d87a1`), attach refuses before exposing a
+ublk device. A whole-member hash confirms the refusal did not change the
+member. After mounting the same disk directly, the guest checks all
+64 MiB of live data and 64 MiB of snapshot data and rejects the old
+attachment instance.
+
+Live configuration and cold open now inspect the same held directory
+and apply one block-graph rule before accepting it. The checked
+`VolumeHandleRetirement` rules assume complete, stable kernel graph
+observations. They do not authenticate the storage behind an opaque
+frontend, model physical power loss, or establish performance.
+
+The optimized CLI from `tidefs/tidefs@c7c28ff33` passed on Linux
+`7.0.0-44-generic`. Missing selected custody, live NBD refusal, independent
+ext4 external journal, and the cut after the first synced selector all
+recovered exact live and snapshot bytes with the same build.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock CLI | `5095e7358c0899d9504c77a74d5849447cb43a59083a9633c6d5a4d8b9e37bd8` |
+| Stock cold console | `d9513f0e46cbe16e1358ee8bc29f542f1e4cf296518c173848177353fa9f8a2f` |
+| Integration CLI | `99f8a4d432dfdadd689333996cc5792f1132309802676e384e67b5173c186266` |
+| Fixed write console | `76d806f101f0d10558d76ee1fd8244a12f52d0e8a695fe6982f8649c001c2646` |
+| Fixed cold console | `3f06f115c9b6b1ea43b5e2cc6a7fcf6888a9254585aa18dba4c667d3e8808b00` |

@@ -5,13 +5,12 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
-**Taken — snajpagent 926a2f2b, cold local-pack backing admission.**
-Check the Linux dependency graph of the backing directory on recovery as
-well as live configuration. Use the same graph rules on the exact held
-handle. Test a valid previously selected pack moved behind an opaque
-block frontend across a guest cut; refuse before exposing the volume,
-then recover exact live and snapshot bytes on independent backing. This
-does not claim the mirror durability publisher or new backing tiers.
+**Cold ublk attach checks the local pack backing graph.** The Pool now
+applies the same bounded check at import and live configuration. The
+Linux test presents the same sealed pack disk through NBD after a guest
+kill. Attach refuses without exposing a device or changing the member.
+Presenting the disk directly again recovers exact live and snapshot bytes.
+[Matched Linux evidence](../validation/pack-power/README.md#refuse-an-opaque-backing-graph-on-cold-open).
 
 **Cold ublk attach refuses missing selected pack ranges.** An empty replacement
 mount or a missing snapshot-only custody link stops attach before exposing a
