@@ -3773,10 +3773,19 @@ fn handle_send(args: SnapshotSendArgs) {
 
 #[cfg(feature = "replication-io")]
 fn report_snapshot_send_file(output: &Path, bytes: u64, format: SnapshotSendFormat) {
-    println!(
-        "wrote stream to {} ({}, format={})",
-        output.display(), crate::output::bytes(bytes), format.label()
-    );
+    let size = crate::output::bytes(bytes);
+    let format = format.label();
+    let delivered = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "wrote stream to {} ({size}, format={format})", output.display())
+            .and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivered {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "tidefsctl snapshot send: wrote stream to {output:?} ({size}, format={format})");
+        let _ = writeln!(stderr, "tidefsctl snapshot send: failed to write receipt to stdout: {error}");
+        process::exit(1);
+    }
 }
 
 #[cfg(feature = "remote-snapshot")]
