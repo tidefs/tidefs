@@ -416,6 +416,49 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print('writes honored current O_DIRECT and exact bytes survived reopen', flush=True)
 
+    def current_direct_read_flag():
+        failures = []
+        data = bytes(range(251)) * ((2 * PAGE + 250) // 251)
+        data = data[:2 * PAGE]
+        path = mount / 'direct-read'
+        options = ('--options', 'noatime')
+        start('seed-direct-read', options=options)
+        with path.open('xb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        sync_dir()
+        stop()
+        for phase, extra in (('normal', ()), ('writeback', ('--writeback-cache',)),
+                             ('readonly', ('--read-only',))):
+            start(f'direct-read-{phase}', options=options + extra)
+            for opened_direct in (False, True):
+                fd = os.open(path, os.O_RDONLY | (os.O_DIRECT if opened_direct else 0))
+                try:
+                    with mmap.mmap(-1, PAGE) as aligned:
+                        for direct, off in ((True, 1), (False, 1), (True, PAGE), (True, 1)):
+                            flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+                            flags = flags | os.O_DIRECT if direct else flags & ~os.O_DIRECT
+                            fcntl.fcntl(fd, fcntl.F_SETFL, flags)
+                            assert bool(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_DIRECT) == direct
+                            aligned[:] = b'\xFF' * PAGE
+                            want = -errno.EINVAL if direct and off == 1 else PAGE
+                            try:
+                                got = os.preadv(fd, [aligned], off)
+                            except OSError as error:
+                                got = -error.errno
+                            if got != want:
+                                failures.append((phase, opened_direct, direct, off, got, want))
+                            elif got == PAGE and aligned[:] != data[off:off + PAGE]:
+                                failures.append((phase, opened_direct, direct, off, 'bytes'))
+                            elif got == -errno.EINVAL and aligned[:] != b'\xFF' * PAGE:
+                                failures.append((phase, opened_direct, direct, off, 'refusal wrote buffer'))
+                finally:
+                    os.close(fd)
+            stop()
+        assert not failures, failures
+        print('reads honored current O_DIRECT on writable and read-only mounts', flush=True)
+
     def equal_timestamp_updates():
         class Timespec(ctypes.Structure):
             _fields_ = [('sec', ctypes.c_long), ('nsec', ctypes.c_long)]
@@ -916,6 +959,7 @@ def run(cli, scratch, mode):
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
              'current-direct-flag': current_direct_flag,
+             'current-direct-read-flag': current_direct_read_flag,
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'relatime-noatime-read': relatime_noatime_read,
@@ -1024,6 +1068,8 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--current-direct-read-flag', dest='mode', action='store_const',
+                      const='current-direct-read-flag', help='check F_SETFL O_DIRECT on positioned reads')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',
