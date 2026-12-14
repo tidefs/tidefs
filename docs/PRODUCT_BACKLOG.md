@@ -4418,10 +4418,11 @@ refuse without changing the source root, creating a snapshot, or advancing
 the member write position. Restoring the node allows exact capture and reopen.
 Filesystem and clustered snapshot creation are unchanged.
 
-**Taken — session e384, refuse ordinary volume snapshot creation on read-only sources.**
-Apply the committed source volume's effective `access.readonly` in the shared
-offline and live planner before advancing its snapshot generation. Filesystem
-and clustered snapshot creation remain unchanged.
+**Ordinary volume snapshot creation honors read-only access.** Linux offline
+creation previously advanced a read-only source volume and published a new
+snapshot. Offline and live creation now refuse; offline refusal leaves the
+member unchanged. Clearing `access.readonly` allows the same 8 MiB snapshot
+to be created. Filesystem and clustered snapshot creation remain unchanged.
 
 **Ordinary volume resize honors read-only access.** Linux offline resize
 previously shrank a read-only volume from 8 MiB to 4 MiB. Offline grow and
