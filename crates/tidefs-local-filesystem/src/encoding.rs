@@ -1593,23 +1593,40 @@ pub(crate) fn decode_content_chunk_frame(bytes: &[u8]) -> Result<ContentChunkFra
 }
 
 pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
-    decode_content_chunk_with_length(bytes, None)
+    decode_content_chunk_frame(bytes)?.into_chunk(None)
 }
 
-/// The manifest, not the encoded frame, sets the output allocation.
+#[cfg(any(test, feature = "replication-io"))]
 pub(crate) fn decode_content_chunk_exact(
     bytes: &[u8],
     expected_len: u32,
 ) -> Result<ContentChunkObject> {
-    decode_content_chunk_with_length(bytes, Some(expected_len))
+    decode_content_chunk_frame(bytes)?.decode_exact(expected_len)
 }
 
-fn decode_content_chunk_with_length(
-    bytes: &[u8],
+impl ContentChunkFrame<'_> {
+    /// The manifest, not the encoded frame, sets the output allocation.
+    pub(crate) fn decode_exact(self, expected_len: u32) -> Result<ContentChunkObject> {
+        self.into_chunk(Some(expected_len))
+    }
+
+    fn into_chunk(self, expected: Option<u32>) -> Result<ContentChunkObject> {
+        let bytes = decode_chunk_payload(self.algorithm, self.payload, expected)?;
+        Ok(ContentChunkObject {
+            inode_id: self.inode_id,
+            data_version: self.data_version,
+            chunk_index: self.chunk_index,
+            bytes,
+        })
+    }
+}
+
+// The codec needs only the algorithm, payload and caller's output bound.
+fn decode_chunk_payload(
+    algorithm: ContentCompressionAlgorithm,
+    payload: &[u8],
     expected: Option<u32>,
-) -> Result<ContentChunkObject> {
-    let ContentChunkFrame { inode_id, data_version, chunk_index, algorithm, payload } =
-        decode_content_chunk_frame(bytes)?;
+) -> Result<Vec<u8>> {
     let mismatch = || FileSystemError::CorruptState {
         reason: "decoded content chunk length does not match manifest",
     };
@@ -1680,12 +1697,7 @@ fn decode_content_chunk_with_length(
         }
     };
 
-    Ok(ContentChunkObject {
-        inode_id,
-        data_version,
-        chunk_index,
-        bytes: result_bytes,
-    })
+    Ok(result_bytes)
 }
 
 pub(crate) struct Decoder<'a> {

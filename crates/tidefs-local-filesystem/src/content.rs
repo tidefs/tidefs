@@ -2571,7 +2571,19 @@ fn try_decode_checked_chunk(
     } else {
         (raw_bytes, false)
     };
-    let Ok(chunk) = crate::encoding::decode_content_chunk_exact(chunk_bytes, chunk_ref.len) else {
+    let Ok(frame) = decode_content_chunk_frame(chunk_bytes) else {
+        return Ok(None);
+    };
+    // A redirect authenticates content by the canonical key, not the
+    // identity in its frame. Direct chunks must match before decoding.
+    if !resolved_via_dedup
+        && (frame.inode_id != inode_id
+            || frame.data_version != chunk_ref.data_version
+            || frame.chunk_index != chunk_ref.chunk_index)
+    {
+        return Ok(None);
+    }
+    let Ok(chunk) = frame.decode_exact(chunk_ref.len) else {
         return Ok(None);
     };
     if let Some(canonical_key) = resolved_canonical_key {
@@ -2579,17 +2591,6 @@ fn try_decode_checked_chunk(
         if content_dedup_object_key(&fingerprint) != canonical_key {
             return Ok(None);
         }
-    }
-    // For dedup-resolved chunks, skip inode_id, data_version, and
-    // chunk_index checks: the canonical data may have been written by
-    // a different inode, with a different data version, and at a
-    // different chunk offset (cross-file and intra-file dedup, #841).
-    if !resolved_via_dedup
-        && (chunk.inode_id != inode_id
-            || chunk.data_version != chunk_ref.data_version
-            || chunk.chunk_index != chunk_ref.chunk_index)
-    {
-        return Ok(None);
     }
     Ok(Some((chunk, resolved_via_dedup)))
 }
