@@ -80,3 +80,25 @@ Proof. reflexivity. Qed.
 
 Print Assumptions only_directory_admits_checkpoint.
 Print Assumptions unexpected_staging_refuses.
+
+(* Rename is the visibility boundary. A failed parent sync changes the
+   receipt, not the namespace that the caller can presently observe. *)
+Inductive receive_receipt := NotPublished | PublishedSyncUnconfirmed | Confirmed.
+
+Definition receive_receipt_after_rename (renamed synced : bool) :=
+  match renamed, synced with
+  | false, _ => NotPublished
+  | true, false => PublishedSyncUnconfirmed
+  | true, true => Confirmed
+  end.
+
+Theorem failed_parent_sync_reports_publication_without_confirmation :
+  receive_receipt_after_rename true false = PublishedSyncUnconfirmed.
+Proof. reflexivity. Qed.
+
+Theorem confirmed_receipt_requires_rename_and_sync renamed synced :
+  receive_receipt_after_rename renamed synced = Confirmed -> renamed = true /\ synced = true.
+Proof. destruct renamed, synced; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_parent_sync_reports_publication_without_confirmation.
+Print Assumptions confirmed_receipt_requires_rename_and_sync.

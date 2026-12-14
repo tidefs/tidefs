@@ -1847,7 +1847,10 @@ pub(crate) fn receive_changed_records_into_empty_root(
             // remove staging on non-retryable errors that make the
             // checkpoint unrecoverable (export identity mismatch,
             // decode failure, target pool corruption).
-            if !is_receive_error_retryable(&e) {
+            // After rename there is no staged receive to clean up or resume.
+            if !matches!(e, FileSystemError::ReceiveParentSyncFailed { .. })
+                && !is_receive_error_retryable(&e)
+            {
                 let _ = fs::remove_dir_all(&staging);
             }
             // Return the original error unchanged regardless of cleanup;
@@ -2656,8 +2659,9 @@ fn publish_receive_directory(parent: &fs::File, staging: &Path, target: &Path) -
                 fs_io_error("publish receive without replacement", target, error.into())
             }
         })?;
-        parent.sync_all().map_err(|error| {
-            fs_io_error("sync receive parent", receive_parent(target), error)
+        parent.sync_all().map_err(|source| FileSystemError::ReceiveParentSyncFailed {
+            target: target.to_path_buf(),
+            source,
         })
     }
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]

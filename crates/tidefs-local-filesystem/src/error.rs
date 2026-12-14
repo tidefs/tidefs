@@ -70,6 +70,11 @@ pub enum FileSystemError {
         live_state_reconciled: bool,
         source: StoreError,
     },
+    /// Full receive renamed the staging directory, but could not sync its parent.
+    ReceiveParentSyncFailed {
+        target: std::path::PathBuf,
+        source: std::io::Error,
+    },
     /// This mounted instance observed a final-root publication whose
     /// durability outcome could not be determined. Reopen is required before
     /// any further mutation so recovery can select one authenticated root.
@@ -368,6 +373,11 @@ impl fmt::Display for FileSystemError {
                 completed_boundary.human_name(),
                 recovery_expectation.human_name()
             ),
+            Self::ReceiveParentSyncFailed { target, source } => write!(
+                f,
+                "receive directory was published at {}, but syncing its parent failed: {source}; durability is unconfirmed; inspect the destination before retrying",
+                target.display(),
+            ),
             Self::MutationRequiresReopen { operation } => write!(
                 f,
                 "cannot perform {operation} while filesystem recovery is required; reopen the filesystem first"
@@ -574,6 +584,7 @@ impl std::error::Error for FileSystemError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store(err) | Self::PublishOutcomeUncertain { source: err, .. } => Some(err),
+            Self::ReceiveParentSyncFailed { source, .. } => Some(source),
             Self::PoolRuntime(err) => Some(err),
             Self::SnapshotDeleteHandoffFailed { source, .. }
             | Self::SnapshotDeleteRetainedManifestUnreadable { source, .. }
