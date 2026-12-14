@@ -5349,10 +5349,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, non-regular live owner manifests.**
-Refuse special-file `owner.json` entries without blocking or treating them
-as readable discovery records. Verify that inventory still reaches a valid
-owner when an earlier record is a FIFO.
+**Live owner discovery refuses non-regular manifests before reading.**
+The old `pool list` stalled on a FIFO at `owner.json` and did not query a
+later healthy owner. It now checks the opened file, reports the invalid
+record, and keeps the healthy Pool row. A real headless owner still passed
+inventory and export.
 
 **Aggregate inventory stops waiting for a stalled connected owner.**
 The old `pool list` stalled on a partial reply and never queried a later
