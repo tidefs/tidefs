@@ -1831,12 +1831,44 @@ fn live_device_state_json_requires_the_exact_pool_member_and_transition() {
         let (output, report) = run(LivePoolAdminResponse::command_report_machine_json(1, exact.to_string()));
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(report["error"].as_str().unwrap().contains("must carry an error, not a receipt"), "{report}");
-        let (output, report) = run(LivePoolAdminResponse::error_machine_json(
-            1, "member transition refused", r#"{"status":"refused"}"#,
-        ));
+        let refusal = json!({
+            "status": "refused", "operation": operation, "device_guid": MEMBER,
+            "pool_name": "exact", "pool_uuid": EXACT,
+        });
+        let error = |detail: &Value| LivePoolAdminResponse::error_machine_json(
+            1, "member transition refused", detail.to_string(),
+        );
+        for (field, wrong, reason) in [
+            ("pool_uuid", WRONG_UUID, "requested Pool name and UUID"),
+            ("pool_name", "other", "requested Pool name and UUID"),
+            ("device_guid", OTHER_MEMBER, "requested member GUID"),
+            ("operation", "status", "refusal of the requested operation"),
+            ("status", "completed", "refusal of the requested operation"),
+        ] {
+            let mut detail = refusal.clone();
+            detail[field] = json!(wrong);
+            let (output, report) = run(error(&detail));
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+            assert!(report.get("device_guid").is_none() && report.get("status").is_none(), "{report}");
+        }
+        let mut detail = refusal;
+        detail["operational_state"] = json!(state);
+        detail["topology_generation"] = json!(7);
+        detail["error"] = json!("unverified completion message");
+        let (output, report) = run(error(&detail));
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert_eq!(report["status"], "refused", "{report}");
+        assert_eq!(report["pool_uuid"], EXACT, "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+        assert_eq!(report["device_guid"], MEMBER, "{report}");
         assert_eq!(report["error"], "member transition refused", "{report}");
+        for field in ["operational_state", "topology_generation"] {
+            assert!(report.get(field).is_none(), "{report}");
+        }
+        let (output, report) = run(LivePoolAdminResponse::error(1, "plain refusal"));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report["error"], "plain refusal", "{report}");
     }
 }
 

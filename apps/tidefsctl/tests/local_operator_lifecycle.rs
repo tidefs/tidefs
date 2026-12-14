@@ -9448,6 +9448,20 @@ fn administrative_mirror_member_survives_export_and_returns_online() {
             "{text}"
         );
     };
+    let absent = ["11111111111111111111111111111111", "22222222222222222222222222222222", "33333333333333333333333333333333"]
+        .into_iter().find(|candidate| *candidate != guid && *candidate != survivor).unwrap();
+    let refused = ctl().args(["device", "online", &pool.name, absent, "--json"])
+        .output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let refused: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert_eq!(refused["operation"], "online", "{refused}");
+    assert_eq!(refused["pool_name"], pool.name, "{refused}");
+    assert_eq!(refused["pool_uuid"], devices["pool_uuid"], "{refused}");
+    assert_eq!(refused["device_guid"], absent, "{refused}");
+    assert!(refused.get("operational_state").is_none(), "{refused}");
+
     let result = json(ctl().args(["device", "offline", &pool.name, guid]));
     assert_identity(&result, &pool.name, "offline");
     assert_eq!(result["operational_state"], "Offline");
