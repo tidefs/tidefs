@@ -6825,6 +6825,36 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&
         .unwrap();
     fs.sync_all().unwrap();
     let discarded = payload_key(&fs, "/discarded");
+    let trace = (named.is_some() && copies == 1).then(|| {
+        let pool = fs.store.pool();
+        let (bytes, _) = pool
+            .get_with_current_receipt(DeviceIoClass::Data, discarded)
+            .unwrap()
+            .unwrap();
+        let ContentLayout::Chunked(layout) = decode_content_layout(&bytes).unwrap() else {
+            panic!("expected a chunked fixture");
+        };
+        let mut keys = vec![discarded];
+        keys.extend(
+            layout
+                .chunks
+                .iter()
+                .filter(|chunk| !chunk.is_hole())
+                .map(|chunk| {
+                    keyspace.content_chunk(layout.inode_id, chunk.data_version, chunk.chunk_index)
+                }),
+        );
+        assert!(keys.len() >= 2);
+        keys.into_iter()
+            .map(|key| {
+                let (_, receipt) = pool
+                    .get_with_current_receipt(DeviceIoClass::Data, key)
+                    .unwrap()
+                    .unwrap();
+                (key, receipt)
+            })
+            .collect::<Vec<_>>()
+    });
     for (path, key) in [
         ("witness", witness),
         ("pinned", pinned),
@@ -6886,9 +6916,60 @@ fn check_snapshot_rollback_selects_discarded_payload(copies: u8, named: Option<&
         Err(FileSystemError::NotFound { .. })
     ));
     assert_eq!(cold.scrub_retained_snapshot("later").unwrap(), later);
+    if let Some(trace) = &trace {
+        for (key, original) in trace {
+            assert_eq!(
+                cold.store
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Data, *key)
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                *original
+            );
+            let entry = queue_entry(*key);
+            assert_eq!(queue.get(&entry.object_key), Some(entry));
+        }
+    }
     drop(cold);
 
     let mut recovered = open(RecoveryPolicy::default());
+    if let Some(trace) = &trace {
+        recovered.enable_idle_reclaim();
+        assert!(recovered.has_idle_reclaim_work());
+        for _ in 0..64 {
+            recovered
+                .idle_reclaim_slice(16, 256, Duration::MAX)
+                .unwrap();
+            if trace.iter().all(|(key, _)| {
+                recovered
+                    .store
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Data, *key)
+                    .unwrap()
+                    .is_none()
+            }) {
+                break;
+            }
+        }
+        let after = selected_queue(&recovered);
+        for (key, _) in trace {
+            assert!(
+                !after.contains(&queue_entry(*key).object_key),
+                "still queued: {key:?}"
+            );
+            assert!(
+                recovered
+                    .store
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Data, *key)
+                    .unwrap()
+                    .is_none(),
+                "receipt survived: {key:?}"
+            );
+            assert!(recovered.store.pool().raw_retirement_slots_empty(*key));
+        }
+    }
     recovered.drain_local_reclaim_queue_into_store().unwrap();
     assert_eq!(recovered.scrub_retained_snapshot("later").unwrap(), later);
     assert!(recovered
