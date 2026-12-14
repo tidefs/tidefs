@@ -3236,11 +3236,23 @@ fn print_live_import_receipt(
         }
     }
     let mode = if read_only { "read-only" } else { "read-write" };
+    let outcome = || format!("already imported; reused {kind:?} owner (pid {pid}), {mode}, mountpoint {mountpoint:?}");
     if route.json {
-        let outcome = format!("already imported; reused {kind:?} owner (pid {pid}), {mode}, mountpoint {mountpoint:?}");
-        write_live_pool_lifecycle_json_or_exit(route, &value, &outcome);
+        write_live_pool_lifecycle_json_or_exit(route, &value, &outcome());
     } else {
-        println!("pool already imported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  import mode: {mode}", route.pool);
+        let pool = route.pool;
+        let delivery = {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "pool already imported: {pool}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  import mode: {mode}")
+                .and_then(|()| stdout.flush())
+        };
+        if let Err(error) = delivery {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "tidefsctl pool import: failed to write live Pool import text to stdout: {error}");
+            let uuid = hex_uuid(&route.pool_uuid.expect("validated Pool UUID"));
+            let _ = writeln!(stderr, "tidefsctl pool import: Pool {pool:?} ({uuid}): {}", outcome());
+            process::exit(1);
+        }
     }
     Ok(())
 }

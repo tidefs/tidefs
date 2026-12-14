@@ -168,6 +168,17 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_import_reuse_json_output_failure_preserves_outcome.
 
+(* Text receipt delivery also retains the confirmed owner without implying
+   that a fresh import happened or that the existing owner stopped. *)
+Theorem live_import_reuse_text_output_failure_preserves_owner {Owner Reason : Type}
+    (owner : Owner) written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery (@LiveImportReused Owner Reason owner) 0 written flushed =
+    (1, Some (LiveImportReused Owner Reason owner)).
+Proof. apply live_import_reuse_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_import_reuse_text_output_failure_preserves_owner.
+
 (* Live Pool property updates and dataset and snapshot text reports describe
    the owner's observed outcome, including defrag counts without a durability
    claim. A failed write or flush retains the whole response for stderr. *)
