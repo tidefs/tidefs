@@ -54,6 +54,23 @@ Proof. destruct claim, valid, same_clone, same_lineage; cbn; intuition discrimin
 
 Print Assumptions clone_change_needs_the_admitted_target.
 
+(* Promotion removes lineage but keeps the clone's own map. The exported
+   path must verify its entry point before activation; both carriers verify
+   the currently selected clone map before removing lineage. *)
+Definition activate_promotion claim valid retained :=
+  claim && valid && verified_clone_map retained.
+
+Definition publish_promotion claim valid same_clone same_lineage retained :=
+  may_publish_clone_change claim valid same_clone same_lineage && verified_clone_map retained.
+
+Theorem unreadable_promoted_map_cannot_activate claim valid :
+  activate_promotion claim valid (Some false) = false.
+Proof. unfold activate_promotion. cbn. apply andb_false_r. Qed.
+
+Theorem unreadable_recovered_promoted_map_cannot_sever_lineage claim valid same_clone same_lineage :
+  publish_promotion claim valid same_clone same_lineage (Some false) = false.
+Proof. unfold publish_promotion. cbn. apply andb_false_r. Qed.
+
 (* Proposed placement check in addition to the current identity gate.
    None is a failed resolution, not an omitted request. Some p names an
    authenticated decision scoped to its policy source and revision.

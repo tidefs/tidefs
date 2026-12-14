@@ -3212,12 +3212,15 @@ impl PoolRuntime {
         path: &str,
         change: VolumeCloneChange,
     ) -> Result<(VolumeCloneSummary, CanonicalPoolRoot)> {
-        let summary = self.open_volume_clone(path)?;
+        let (summary, clone_root) = self.open_volume_clone(path)?;
         let mut next = self.root.clone();
         match change {
             VolumeCloneChange::Promote => {
                 self.ensure_volume_not_exported(summary.clone_id, "promoting the volume clone")?;
                 Arc::make_mut(&mut next.catalog).promote_clone(path)?;
+                // Promotion keeps this exact volume map after it drops the
+                // snapshot lineage. Authenticate the retained entry point.
+                verify_volume_map_root(&self.pool, &clone_root)?;
             }
             VolumeCloneChange::Delete => {
                 self.ensure_volume_not_exported(summary.clone_id, "destroying the volume clone")?;
@@ -4385,7 +4388,7 @@ impl PoolRuntime {
         Ok(())
     }
 
-    fn open_volume_clone(&self, path: &str) -> Result<VolumeCloneSummary> {
+    fn open_volume_clone(&self, path: &str) -> Result<(VolumeCloneSummary, VolumeRoot)> {
         let clone_id = self.root.catalog.lookup(path)?;
         let (_, _, dataset_type, _, flags, _) =
             self.root
@@ -4432,7 +4435,7 @@ impl PoolRuntime {
             &snapshot_root,
         )?;
         let clone = self.open_volume(path)?;
-        Ok(VolumeCloneSummary {
+        let summary = VolumeCloneSummary {
             path: path.to_string(),
             clone_id,
             source_snapshot_path,
@@ -4442,7 +4445,8 @@ impl PoolRuntime {
             generation: clone.root.generation,
             geometry: clone.root.geometry,
             promoted: false,
-        })
+        };
+        Ok((summary, clone.root))
     }
 }
 
