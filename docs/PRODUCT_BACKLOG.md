@@ -5,6 +5,11 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — check the write barrier policy of Btrfs pack backing (snajpagent).**
+Exercise actual pack publication on Btrfs with barriers disabled and the
+same live and cold owner boundaries as the ext4 check. This does not
+change ordinary member durability, the format, or remote pack policy.
+
 **Local ublk packs require ext4 write barriers.** Configuration, moves
 and cold attach refuse when ext4 disables barriers, including on an ext4
 filesystem hosting a loop image. After restoring barriers, the original
