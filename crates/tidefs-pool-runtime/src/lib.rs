@@ -3184,6 +3184,7 @@ impl PoolRuntime {
         }
         let dataset_id = self.open_volume(path)?.dataset_id;
         self.ensure_volume_not_exported(dataset_id, "destroying the volume")?;
+        self.require_local_volume_root_change(dataset_id)?;
         if self
             .list_volume_snapshots()?
             .iter()

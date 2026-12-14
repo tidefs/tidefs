@@ -77,6 +77,20 @@ Proof.
   rewrite !andb_true_iff, Nat.leb_le. tauto.
 Qed.
 
+(* A matching voter binding denies local authority before checking the
+   proposed reclaim graph. Report it as refusal, not damage to the Pool. *)
+Inductive volume_destroy_admission := QuorumRequired | InvalidDestroyPlan | DestroyAllowed.
+
+Definition check_volume_destroy (bound : option nat) (target : nat)
+    (catalog graph : bool) (count limit : nat) :=
+  if match bound with Some dataset => dataset =? target | None => false end then QuorumRequired
+  else if admits_offline_volume_destroy catalog graph count limit then DestroyAllowed
+  else InvalidDestroyPlan.
+
+Theorem matching_voter_binding_precedes_destroy_plan target catalog graph count limit :
+  check_volume_destroy (Some target) target catalog graph count limit = QuorumRequired.
+Proof. unfold check_volume_destroy. now rewrite Nat.eqb_refl. Qed.
+
 (* Promotion only changes lineage. Deletion also needs the reclaim plan. *)
 Definition admits_offline_volume_clone_change (deleting lineage graph : bool) (count limit : nat) :=
   lineage && (if deleting then admits_volume_snapshot_delete graph count limit else true).
