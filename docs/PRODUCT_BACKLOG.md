@@ -5102,6 +5102,10 @@ refuses without member writes. Releasing the child's grant allows rollback and
 cold reopen shows the restored reservation. Writable admission still checks
 actual free space; live rollback is unchanged.
 
+**Taken — session e384, check current filesystem quota at snapshot rollback.**
+Exercise a saved filesystem above the selected logical quota. Check refusal
+before member writes and exact rollback after the operator raises the quota.
+
 **Offline rollback retains the exact admitted snapshot through recovery.**
 The filesystem and volume writers compare the typed reference before rollback.
 In Linux QA, a recreated volume snapshot at the same name was refused without
