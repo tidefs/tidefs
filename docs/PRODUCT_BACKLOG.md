@@ -5324,6 +5324,10 @@ member writes when a child or snapshot blocked deletion, even under
 `--force`. Wrong keys and held claims still refuse, and a durable target
 intent requires recovery before destruction. Live destruction is unchanged.
 
+**Taken — session e384, validate detached filesystem roots before live destruction.**
+Exercise the mounted Pool owner deleting an unmounted named filesystem. Keep
+the target selected if its authenticated root cannot be read.
+
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target
 was missing. The Linux FUSE trace now shows no member writes for a missing
