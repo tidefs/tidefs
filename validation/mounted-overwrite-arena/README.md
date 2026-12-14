@@ -100,3 +100,10 @@ On `experiment/arena-whole-host-post`, set
 custody, and the wide publication cuts. Run `compare.py --compare-whole`
 for the one- and two-client comparison against split host posts and
 OpenZFS. This is a private experiment and does not change installed mounts.
+
+On `experiment/arena-host-phases`, `compare.py --trace-host <barriers.so>`
+compares split and whole host WRITEs. Build the interposer from `barriers.c`
+and use the private Linux mount namespace with `/run` on tmpfs. The runner
+puts bounded phase records there, checks one complete record sequence per
+Pool and birth, and removes the logs when each arm finishes. Use
+`--compare-whole` without tracing for performance qualification.

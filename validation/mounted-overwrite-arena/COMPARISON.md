@@ -1070,3 +1070,47 @@ of a whole-job terminal packet while the owner remains alive, or power loss.
 | Focused Linux tests, 213 passed and two ignored | `9c196b3e5975538ccae7dc91458362dfe2b0e2f52a9639643bb473cbbe1c12b6` |
 | Rocq compile and kernel check; 19 closed results | `81f586bfbd3f35f05ac2932a6cd4ef157b02ce0c30264f58f2f74067791cf9bf` |
 | 36 paired runs | `06708c2b4faacd64cb2418ae6a4ac2700ce9a76be87fec28e39140c7e33cd32d` |
+
+## Measure the cost of host body placement
+
+The owner, the WRITE service, and the publisher record monotonic times
+against the exact Pool and birth. The parser rejects missing, duplicate,
+misordered, or wrong-Pool records. It groups the two births by their
+shared publication. A separate interposer measures both durability
+barriers. Neither diagnostic changes the worker count or durability
+contract. Trace appends and clock reads add overhead, so these runs
+attribute time; they are not a performance qualification.
+
+All 24 runs completed and verified exact live and retained bytes on
+reimport. There were 4,608 timed wide publications and 2,304 narrow
+publications. Only 49 of 2,304 split wide publications overlapped at the
+positioned body writes. The two calls in the whole job do not overlap.
+
+At 256 grains and two clients, these values are medians of the three
+run medians of wide requests, in milliseconds:
+
+| Phase | Split posts | Whole job |
+| --- | ---: | ---: |
+| Owner hash, summed over host jobs | 0.200 | 0.182 |
+| Owner memfd allocation, copy, and seal | 0.171 | 0.140 |
+| Owner socket setup | 0.085 | 0.043 |
+| Maximum packet-to-admission wait | 0.241 | 0.220 |
+| Maximum admission-to-worker wait | 0.065 | 0.065 |
+| First worker entry to first body write | 0.251 | 0.337 |
+| First body write entry to last body write return | 0.294 | 0.058 |
+| First send entry to last terminal result collection | 0.979 | 0.880 |
+| Publisher interval | 3.131 | 3.092 |
+
+These intervals overlap and should not be added. In the whole arm, the
+median of the run means for the two barriers together was 2.098 ms per
+publication, including the narrow client. Serial body placement is not
+large enough in this fixture to justify requiring a second worker.
+Keep the one-worker saturation advantage. Further work must reduce
+shared durable work per application write rather than count worker
+threads or compare these instrumented throughput numbers.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Optimized instrumented mount and host binaries | `37c42cb5006e5b5ca4a053843965e13958880fda542d58e836cd11011125218b`; `962fde4b739209f5b1c50c4b3a61b10d13da8812e1d68fea0d1efb3d585d8603` |
+| 24 run summaries with trace digests | `8329997911354567b3eb35af1fe940a92b0f32dd5495ac963beb31b3ae5726a8` |
+| Focused Linux tests, 213 passed and two ignored | `6a0b6e424c0f2ad145e2109fb2bde00489c29f51c09842a81099ec638e557177` |

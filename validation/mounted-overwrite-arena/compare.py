@@ -299,7 +299,63 @@ def publication_phases(path, window, count):
             for key, values in columns.items()}
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False):
+def host_phases(path, window, pool, clients, whole):
+    raw = path.read_bytes()
+    stages = set("PHCSAWBEDRTUV")
+    by_birth, publications = {}, {}
+    for tag, stamp, identity, epoch, birth in struct.iter_unpack("<B7xQ16sQQ", raw):
+        tag = chr(tag)
+        assert tag in stages and identity == bytes.fromhex(pool) and epoch and birth
+        row = by_birth.setdefault((epoch, birth), {})
+        assert tag not in row, (epoch, birth, tag)
+        row[tag] = stamp
+    for key, row in by_birth.items():
+        assert row.keys() == stages, (key, set(row))
+        ordered = [row[tag] for tag in "PHCSAWBEDRTUV"]
+        assert ordered == sorted(ordered), (key, row)
+        if window[0] <= row["P"] and row["V"] <= window[1]:
+            publications.setdefault(row["U"], []).append(row)
+    results = {}
+    for width in range(1 if clients == 2 else 2, 3):
+        columns = {}
+        count, overlapping = 0, 0
+        for rows in publications.values():
+            if len(rows) != width:
+                continue
+            count += 1
+            assert len({r["V"] for r in rows}) == 1
+            jobs = {row["S"]: row for row in rows}.values()
+            assert len(jobs) == (1 if whole else width)
+            if len(jobs) == 1 and width == 2:
+                assert all(len({r[tag] for r in rows}) == 1 for tag in "PHCSAWDRTUV")
+            lo = lambda tag: min(row[tag] for row in rows)
+            hi = lambda tag: max(row[tag] for row in rows)
+            overlap = max(0, lo("E") - hi("B")) if width == 2 else 0
+            overlapping += overlap > 0
+            phases = dict(owner_hash=sum(row["H"] - row["P"] for row in jobs),
+                          owner_copy_seal=sum(row["C"] - row["H"] for row in jobs),
+                          owner_connect=sum(row["S"] - row["C"] for row in jobs),
+                          handoff_max=max(row["A"] - row["S"] for row in jobs),
+                          worker_wait_max=max(row["W"] - row["A"] for row in jobs),
+                          host_prepare_wall=lo("B") - lo("W"),
+                          body_span=hi("E") - lo("B"),
+                          body_sum=sum(row["E"] - row["B"] for row in rows), body_overlap=overlap,
+                          reply_max=max(row["T"] - row["D"] for row in jobs),
+                          posted_to_collected=hi("T") - lo("S"),
+                          before_publication=lo("U") - hi("T"),
+                          publisher=hi("V") - lo("U"))
+            for k, v in phases.items():
+                assert v >= 0
+                columns.setdefault(k, []).append(v)
+        assert count == STEPS, (width, count)
+        results[str(width)] = dict(count=count, overlapping=overlapping,
+                                   phases={k: dict(median_ms=round(statistics.median(v) / 1e6, 6), p95_ms=metrics(v))
+                                           for k, v in columns.items()})
+    assert len(publications) == clients * STEPS
+    return results
+
+
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False, host_trace=False):
     size = DATA + grains * GRAIN + 256 * 1024
     arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole")
     live_grains = 3 if wide else 2
@@ -320,7 +376,11 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
     zfs_created = False
     log = (root / "owner.log").open("w+b")
 
-    barrier_log = root / "barriers.bin" if not publication else pathlib.Path("/run") / f"arena-phases-{suffix}.bin"
+    barrier_log = (pathlib.Path("/run") / f"arena-phases-{suffix}.bin" if publication or host_trace else root / "barriers.bin")
+    host_log = pathlib.Path("/run") / f"arena-host-phase-{suffix}.bin"
+    if host_trace:
+        host_log.touch(mode=0o600, exist_ok=False)
+        env["TIDEFS_ARENA_QA_HOST_TRACE"] = str(host_log)
 
     def launch(*args, data=None, proc_env=None, title=None):
         executable = args[0] if title else None
@@ -485,6 +545,9 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             else:
                 row["barriers"] = split_barriers(barrier_log, window)
                 assert row["barriers"]["overwrite"]["count"] == clients * STEPS
+        if host_trace:
+            row["host_phases"] = host_phases(host_log, window, ids[0], clients, kind == "arena-whole")
+            row["host_trace_sha256"] = hashlib.sha256(host_log.read_bytes()).hexdigest()
         assert member.stat().st_size == size
         detach()
         begin = time.monotonic_ns()
@@ -550,8 +613,10 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 worker.kill()
             worker.wait(timeout=10)
         log.close()
-        if publication:
+        if publication or host_trace:
             barrier_log.unlink(missing_ok=True)
+        if host_trace:
+            host_log.unlink(missing_ok=True)
 
 
 def main():
@@ -573,8 +638,9 @@ def main():
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
+    modes.add_argument("--trace-host", type=pathlib.Path, help="trace owner, worker, and publisher phases for a wide WRITE")
     args = parser.parse_args()
-    wide = args.compare_wide or args.compare_mixed or args.compare_whole
+    wide = args.compare_wide or args.compare_mixed or args.compare_whole or args.trace_host is not None
     grids = (64, 256) if wide else CAPACITY_GRIDS
     capacity = wide or args.compare_capacity or args.trace_publication is not None
     headroom = args.compare_headroom or args.compare_zfs_fill
@@ -582,9 +648,9 @@ def main():
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
             or os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")):
         parser.error("requires the named disposable host, a private mount namespace, and its scratch mount")
-    if args.trace_publication and (command("stat", "-f", "-c", "%T", "/run").strip() != b"tmpfs"
+    if (args.trace_publication or args.trace_host) and (command("stat", "-f", "-c", "%T", "/run").strip() != b"tmpfs"
                                    or os.stat("/run").st_dev == os.stat("/proc/1/root/run").st_dev):
-        parser.error("publication trace requires private tmpfs at /run")
+        parser.error("phase traces require private tmpfs at /run")
     disk_id = command("findmnt", "-rn", "-M", scratch, "-o", "MAJ:MIN").decode().strip()
     disk = pathlib.Path("/sys/dev/block") / disk_id / "stat"
     if not disk.exists() or command("findmnt", "-rn", "-M", scratch, "-o", "FSTYPE").strip() != b"ext4":
@@ -610,19 +676,22 @@ def main():
         workloads = {"sync": ("arena-wide", "arena-mixed", "zfs")}
     if args.compare_whole:
         workloads = {"sync": ("arena-mixed", "arena-whole", "zfs")}
+    if args.trace_host:
+        workloads = {"sync": ("arena-mixed", "arena-whole")}
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
             for clients in (1,) if args.compare_wide else (2,) if args.compare_mixed else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
-                    for kind in arms[idx:] + arms[:idx]:
+                    order = idx % len(arms)
+                    for kind in arms[order:] + arms[:order]:
                         with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
                             result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk,
-                                             trace=args.trace_barriers or args.trace_publication,
+                                             trace=args.trace_barriers or args.trace_publication or args.trace_host,
                                              workload=workload, headroom=headroom, grains=grains,
                                              capacity=capacity, publication=args.trace_publication is not None,
-                                             wide=wide, mixed=args.compare_mixed)
+                                             wide=wide, mixed=args.compare_mixed, host_trace=args.trace_host is not None)
                             if result is not None:
                                 rows[kind].append(result)
                 for kind, samples in rows.items():
