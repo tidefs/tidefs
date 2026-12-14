@@ -1606,12 +1606,69 @@ On a slow member those barriers can still dominate
 restart latency. Keep the singleton recovery turn local to its member;
 do not make other members wait on it unless they share the same authority.
 
+#### Bind retirement to the selectable typed composition
+
+For a future selectable completion, build `R1` as the ordinary typed Pool
+composition with the completed dataset root and one fixed-size inline
+retirement record. The current `TFSICMP1` inspection envelope is not a
+selectable root. Do not feed it to the ordinary decoder or accept a
+failed ordinary decode as an instruction to try inspection.
+
+Use the shared `pool_root_wire` layout with an explicit presence bit and
+exact length; no new root version or alternate decoder. The record binds
+the selected predecessor receipt, closed stream and exact terminal
+birth and digest, typed dataset root and target length, funded ranges,
+and the expected `I2` projection, geometry and frontier. Check duplicated
+identities against the ordinary typed fields. The ordinary composition's
+checksum and the existing receipt authenticate the whole value. Keep the
+ordinary member replay lower bound distinct from the exactly committed
+inventory frontier. The latter is checked on the sealed checkpoint,
+not against the cursor after ordinary replay.
+
+Derive the bytes from the verified predecessor, frozen assignment and
+exact signed coverage, then quote and stage the typed root and receipt
+in the exact landing slots. Bind the projected inventory before encoding
+the root: omit only these two self rows from its digest, and authenticate
+both separately. A separately stored retirement record would add a body
+and receipt and would introduce two more checksum-dependent rows to
+handle. Keep the evidence inline instead. Verify `I1` and the installed
+typed pair under the same retained custody before permitting the `R1`
+witness. A structurally valid but different binding is a refusal, not a
+new plan. The existing pre-witness write budget and coverage gates still
+apply; no check here authorizes a replayable reply.
+
+Keep the binding with `R1` while that root is selected or recoverable.
+An unrelated edit cannot erase the binding under `I1` or `I2`. After
+settled, reverified `I3`, the next unrelated ordinary root may omit it
+without publishing a separate cleanup root. This is not permission to
+delete `R1` while it is still reachable. An `I3` that remains selected
+after a later receipt choice is checked as an ordinary image; do not
+require the new root to name retired log births or to repeat the binding.
+
+`PoolRuntime::open` and native `ordinary::catalog` and `ordinary::publish`
+consume the shared layout. The native writer currently patches ordinary
+rows in a copy of the old root; it cannot silently carry a stale binding
+forward. Update shared decoding and each caller together. A reader that
+does not implement binding validation must refuse that root before
+mutation or cleanup. For the first carrier only guarded userspace is
+eligible to verify the binding and finish handoff. Even a settled `I3`
+does not grant native admission while the selected root carries an
+unsupported binding. Test native refusal on those bytes before admitting
+a bound root there. This singleton binding needs no per-request object
+read, root growth per append, or all-member lock. It does not qualify
+equal-guarantee throughput.
+
+[IngestCompletionWorkspace.SelectableCompletion](../../proofs/local-root/IngestCompletionWorkspace.v)
+checks that only the exact installed and verified typed candidate can be
+selected, and that omitting the binding needs reverified handoff. The
+model assumes exact encoding and custody. Test wrong closure and wrong
+projection with otherwise valid placement receipts, an inspection body
+in the exact slot, and a successor that omits the binding before handoff.
+Each must refuse without changing a selector. No format or selection
+path is implemented here.
+
 #### Publish an ordinary handoff without another root choice
 
-For a future selectable completion, make `R1` an ordinary typed Pool
-composition that carries an immutable, authenticated reference to the
-bounded retirement evidence. The current `TFSICMP1` inspection envelope
-does not qualify and must not become selectable by loosening its decoder.
 Verify the ordinary composition and its exact signed dependencies while
 still guarded. Do not select a second receipt just to change startup mode:
 that adds another commit and allows cuts where the receipt and span imply

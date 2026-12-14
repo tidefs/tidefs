@@ -574,3 +574,39 @@ Proof. repeat split; reflexivity. Qed.
 
 Print Assumptions witness_requires_current_coverage_and_funded_transition.
 End PreWitness.
+
+Module SelectableCompletion.
+
+(* Exact identities stand for authenticated bytes. The two self rows are
+   checked separately from the projected inventory. The inspection shape
+   never authorizes R1, even if its payload matches the same operation. *)
+Inductive shape := Inspection | Typed (binding : nat).
+Inductive span := Prepare | Reclaimed | HandoffSettled.
+
+Definition may_select candidate expected installed verified :=
+  match candidate with
+  | Inspection => false
+  | Typed binding => (binding =? expected) && installed && verified
+  end.
+
+Theorem only_the_exact_verified_typed_candidate_selects candidate expected installed verified :
+  may_select candidate expected installed verified = true ->
+  candidate = Typed expected /\ installed = true /\ verified = true.
+Proof.
+  destruct candidate; simpl; try discriminate.
+  rewrite !andb_true_iff, Nat.eqb_eq. intros [[-> I] V]. auto.
+Qed.
+
+(* This is permission to omit the inline binding from a new root, not to
+   delete R1. A retained R1 has its evidence in the same authenticated body. *)
+Definition may_omit_from_successor selected reverified :=
+  match selected with HandoffSettled => reverified | _ => false end.
+
+Theorem omission_requires_verified_handoff selected reverified :
+  may_omit_from_successor selected reverified = true ->
+  selected = HandoffSettled /\ reverified = true.
+Proof. destruct selected; simpl; intuition discriminate. Qed.
+
+Print Assumptions only_the_exact_verified_typed_candidate_selects.
+Print Assumptions omission_requires_verified_handoff.
+End SelectableCompletion.

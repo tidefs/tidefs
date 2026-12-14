@@ -23393,9 +23393,10 @@ The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handof
 keeps mixed span choices guarded and requires a separately funded no-copy
 checkpoint. The selectable completion format and carrier are open.
 
-**Taken — snajpagent: bind the selectable ingest composition to retirement evidence.**
-Define the root edge, its publication and lifetime, and native admission
-without allowing the read-only inspection envelope to become selectable.
+**Model checked — bind the typed ingest completion without selecting the inspection envelope.**
+The [typed completion design](design/recovered-ingest-drain.md#bind-retirement-to-the-selectable-typed-composition)
+puts the evidence in the receipt-authenticated root and keeps it through
+guarded handoff. Shared format changes, publication and native admission are open.
 
 **Private Store trial — append into a returned ingest log range.**
 On Linux file and loop block members, partial writes to fixed scratch
