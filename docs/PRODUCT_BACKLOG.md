@@ -6899,6 +6899,13 @@ exact bytes on its original read. Only an endpoint confirmed still in INIT
 can repeat route setup, once, within the original control deadline. The
 reason for the spontaneous kernel routing error remains unknown.
 
+**Taken — session nine, durable recall-worker retry check.** The Linux
+socket test for a failed return checkpoint times out on unchanged master:
+the outbox rejects its invalid destination before creating the temporary
+file the test watches. Restore a causal check that the same worker retries
+without admitting the queued writer, and that only a durable, committed
+return unblocks the writer. Scope: the socket fixture, not the live protocol.
+
 **Fixed on the installed Linux carrier — source Raft rejoin after minority.**
 An isolated frame-source voter could advance its term before getting a vote
 from another voter. On reconnect, its higher vote made the serving leader
