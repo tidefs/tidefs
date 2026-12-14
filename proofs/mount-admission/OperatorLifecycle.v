@@ -1739,6 +1739,21 @@ Qed.
 
 Print Assumptions live_repair_report_requires_exact_pool_and_truthful_completion.
 
+(* An admission refusal reports the serving owner, not a repair result.
+   No scrub, repair, or receipt publication has started. *)
+Definition live_repair_admission_report (owner : nat) :=
+  (owner, RepairRefused, false, false, false).
+
+Theorem live_repair_admission_report_preserves_owner_without_progress
+    owner reported outcome scrub_started repair_attempted published :
+  live_repair_admission_report owner =
+    (reported, outcome, scrub_started, repair_attempted, published) ->
+  reported = owner /\ outcome = RepairRefused /\ scrub_started = false /\
+  repair_attempted = false /\ published = false.
+Proof. unfold live_repair_admission_report. intros H. now inversion H. Qed.
+
+Print Assumptions live_repair_admission_report_preserves_owner_without_progress.
+
 (* Reusing a live owner needs the exact identity and a receipt for reuse,
    not a status reply for the same Pool. Projection happens afterward. *)
 Definition live_pool_import_reuse success expected reply reuse_receipt :=

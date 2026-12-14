@@ -1818,6 +1818,14 @@ fn dispatch_request(
         LivePoolAdminCommand::PoolRepair => Some("repair"),
         _ => None,
     };
+    #[cfg(target_os = "linux")]
+    let topology_refusal = |code, message: String| {
+        if request.command == LivePoolAdminCommand::PoolRepair && request.output.wants_json() {
+            pool_repair_admission_json(manifest, "PoolDatasetOwner", code, &message)
+        } else {
+            LivePoolAdminResponse::error(1, message)
+        }
+    };
     // Lock block admission before the filesystem inventory, as export does.
     // Keep both guards through dispatch so no sibling can attach while the
     // owner repairs or relocates selected receipts.
@@ -1836,8 +1844,8 @@ fn dispatch_request(
     #[cfg(all(target_os = "linux", feature = "block-volume"))]
     let block_attachment_refusal = |operation| {
         (!topology_exports.as_deref().is_some_and(BlockExportActivity::is_quiescent_for_topology))
-            .then(|| LivePoolAdminResponse::error(
-                1,
+            .then(|| topology_refusal(
+                "block-attachments-not-quiescent",
                 format!("{operation} requires all block attachments to be closed cleanly"),
             ))
     };
@@ -1866,8 +1874,8 @@ fn dispatch_request(
                     || manifest.read_only
                     || !mounts.sole_writable_root_is_serving()
                 {
-                    return LivePoolAdminResponse::error(
-                        1,
+                    return topology_refusal(
+                        "writable-root-required",
                         format!(
                             "pool-wide repair or device changes require a single filesystem mount; \
                              {operation} needs the live writable root",
@@ -1879,9 +1887,9 @@ fn dispatch_request(
                     return response;
                 }
             } else if !mounts.mounts.is_empty() {
-                return LivePoolAdminResponse::error(
-                    1,
-                    "pool-wide repair or device changes require a single filesystem mount",
+                return topology_refusal(
+                    "single-filesystem-required",
+                    "pool-wide repair or device changes require a single filesystem mount".into(),
                 );
             } else if let (Some(operation), Some(primary)) = (mounted_mutation, &mounts.primary_mount) {
                 if let Some(response) = read_only_pool_repair_gate(&request, manifest) {
@@ -1889,14 +1897,14 @@ fn dispatch_request(
                 }
                 if !manifest.rebuild_only {
                     if !primary.is_visible_for_report() {
-                        return LivePoolAdminResponse::error(
-                            1,
+                        return topology_refusal(
+                            "visible-direct-mount-required",
                             format!("{operation} requires a visible direct filesystem mount"),
                         );
                     }
                     if let Err(error) = mounts.close_result() {
-                        return LivePoolAdminResponse::error(
-                            1,
+                        return topology_refusal(
+                            "filesystem-close-failed",
                             format!("{operation} requires all filesystems to close cleanly: {error}"),
                         );
                     }
@@ -2266,37 +2274,7 @@ fn read_only_pool_repair_gate(
         manifest.pool_name
     );
     if request.output.wants_json() {
-        return Some(LivePoolAdminResponse::command_report_machine_json(
-            1,
-            json!({
-                "pool": manifest.pool_name,
-                "pool_name": manifest.pool_name,
-                "pool_uuid": manifest.pool_uuid,
-                "pass": false,
-                "state_source": "live-owner",
-                "owner_state": "mounted PoolDatasetOwner",
-                "outcome": "refused",
-                "repair_attempted": false,
-                "repair_completed": false,
-                "repair_writeback": false,
-                "receipt_publication": "not-attempted",
-                "refusal": {
-                    "code": "read-only-owner",
-                    "message": message,
-                },
-                "failure": serde_json::Value::Null,
-                "initial_scrub": serde_json::Value::Null,
-                "comparison": serde_json::Value::Null,
-                "previous_receipt_generation": serde_json::Value::Null,
-                "replacement_receipt_generation": serde_json::Value::Null,
-                "clean_source": serde_json::Value::Null,
-                "corrupt_target": serde_json::Value::Null,
-                "authenticated_root_published": false,
-                "authenticated_root_state": "not-started",
-                "re_scrub": serde_json::Value::Null,
-            })
-            .to_string(),
-        ));
+        return Some(pool_repair_admission_json(manifest, "mounted PoolDatasetOwner", "read-only-owner", &message));
     }
 
     Some(LivePoolAdminResponse::command_report_text(
@@ -2306,6 +2284,45 @@ fn read_only_pool_repair_gate(
             manifest.pool_name
         ),
     ))
+}
+
+fn pool_repair_admission_json(
+    manifest: &LiveOwnerManifest,
+    owner_state: &str,
+    code: &str,
+    message: &str,
+) -> LivePoolAdminResponse {
+    LivePoolAdminResponse::command_report_machine_json(
+        1,
+        json!({
+            "pool": manifest.pool_name,
+            "pool_name": manifest.pool_name,
+            "pool_uuid": manifest.pool_uuid,
+            "pass": false,
+            "state_source": "live-owner",
+            "owner_state": owner_state,
+            "outcome": "refused",
+            "repair_attempted": false,
+            "repair_completed": false,
+            "repair_writeback": false,
+            "receipt_publication": "not-attempted",
+            "refusal": {
+                "code": code,
+                "message": message,
+            },
+            "failure": serde_json::Value::Null,
+            "initial_scrub": serde_json::Value::Null,
+            "comparison": serde_json::Value::Null,
+            "previous_receipt_generation": serde_json::Value::Null,
+            "replacement_receipt_generation": serde_json::Value::Null,
+            "clean_source": serde_json::Value::Null,
+            "corrupt_target": serde_json::Value::Null,
+            "authenticated_root_published": false,
+            "authenticated_root_state": "not-started",
+            "re_scrub": serde_json::Value::Null,
+        })
+        .to_string(),
+    )
 }
 
 #[cfg(feature = "block-volume")]
