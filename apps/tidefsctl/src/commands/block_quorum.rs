@@ -180,10 +180,10 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let result = (|| {
         rt.block_on(owner.discover());
+        let scope = owner.scope;
         let (client, holder) = owner.start()?;
         let budget = client.peer_cache_slots();
         let mut reservation = if budget.is_some_and(|n| n != 0) && config.cache_frames != Some(0) {
-            let scope = holder.scope();
             let local = PeerReadReservation::on_host(scope.pool, scope.dataset);
             eprintln!("cluster block attach-reader: cache host preflight {}", local.status());
             local.is_reserved().then_some(local)
