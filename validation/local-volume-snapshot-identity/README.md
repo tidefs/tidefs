@@ -514,6 +514,15 @@ bytes before `ENOSPC`. The delayed FLUSH succeeded. Cold import found
 `EXPORTED`, all five new ranges, the saved clone, the synced file prefix
 and 1,064,960 reserved zero bytes. Neither selector named an inventory.
 
+`mirror-stream` passed on `7824f4b3c` in 416 s. All five writes and the
+live read passed. FUSE synced all 20 MiB before the client FLUSH. FLUSH,
+detach and export succeeded. The next owner admitted `EXPORTED` and
+verified both 8 MiB volumes, the whole file and zero bytes reserved. Both
+members selected a 235,537-byte inventory. The optimized Linux CLI SHA-256
+was `78c01661eee410aecbed9d8c284eb690d3bbcd1b6b61f1a06f6dc9a8e108c1ae`.
+The grant already existed when the writes started. This test does not
+cover a grant issued while the block client holds a larger dirty image.
+
 **One busy export.** On optimized `58efbfab6`, all 42,863 direct reads
 returned the new page. The file synced 20,135,936 bytes before `ENOSPC`.
 The delayed block FLUSH and detach failed. Cold import found `ACTIVE`,

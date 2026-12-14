@@ -1611,12 +1611,16 @@ evidence that it used combined file preparation.
      with a delayed 256 KiB direct overwrite. FLUSH, clean shutdown and
      cold verification passed. The protected publisher checks both members
      without increasing the shared prepare limit.
-     **Taken — session six, mounted writes across the drain limit:** keep
-     the same grant spendable when successive writes on one open volume
-     would exceed the guarded work bound. Check progress before the client
-     FLUSH, the first export and cold file, source and clone bytes. Cover
-     mounted edit admission and writeback, not claim pricing, singleton
-     refill, checkpoint preparation or small equal-member pressure.
+     **Crossing the drain limit:** `7824f4b3c` [spent the full grant](../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
+     after five adjacent 256 KiB direct writes without a client barrier.
+     Runtime can now publish earlier requests before a new one exceeds
+     the guarded limit. Delayed FLUSH, clean export and cold reads passed.
+     **Taken — session six, volume dirty before the file grant:** reverse
+     admission order on the same local mirror. If the owner accepts a file
+     reservation with a larger image already buffered, require full spend
+     before the client's next FLUSH and exact recovery of both datasets.
+     Cover mounted coordination, not the Runtime ledger, singleton refill,
+     checkpoint preparation or small equal-member pressure.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
