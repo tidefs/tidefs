@@ -255,3 +255,12 @@ its resulting allocation state. Both arms run the same binary, write
 the same checkpoint pages, and use exact member readback before
 selection. Compare the fold's build-and-dispatch interval, separately
 from the barriers and body verification.
+
+`compare.py --compare-compact write-phase --compact-trace <library>`
+rotates untraced, owner-plus-publisher, and full WRITE traces from the
+same release binary. The full trace joins the broker's authenticated
+peer and ticket to the owner record on the guest monotonic clock.
+`compact-write.py --write-trace` checks that the held pair spans the
+gate, another Pool's narrow write completes, and a rejected pair
+has no worker timestamps. Worker execution includes reopening and
+checking the member, copying and hashing input, and placing the body.

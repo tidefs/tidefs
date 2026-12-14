@@ -12,6 +12,7 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import time
 
 helpers = runpy.run_path(str(pathlib.Path(__file__).with_name("compact-read.py")))
 KEY, GRAIN, DATA = [helpers[key] for key in ("KEY", "GRAIN", "DATA")]
@@ -34,9 +35,10 @@ except OSError as e:
 
 
 class Case:
-    def __init__(self, path, bins, shim, wire, pair, overlap=False):
+    def __init__(self, path, bins, shim, wire, pair, overlap=False, write_trace=False):
         self.path, self.bins, self.shim, self.wire, self.pair = path, bins, shim, wire, pair
         self.overlap = overlap
+        self.write_trace = write_trace
         self.sockets, self.locks = [path / name for name in ("sockets", "locks")]
         for directory in (self.sockets, self.locks):
             directory.mkdir(mode=0o700)
@@ -65,6 +67,8 @@ class Case:
         gate = (*self.ids[0][:2], 3, self.path) if hold else ()
         cap = 1 if self.pair and not self.overlap and lane == "write" else 2
         env = self.cut_env(0, stage) if stage else None
+        if lane == "write" and self.write_trace:
+            env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(self.path / "write.rows"))
         worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gate, env=env)
         until(lambda: (self.sockets / f"arena-{lane}.sock").exists(), f"{lane} lane startup")
         return worker
@@ -179,6 +183,7 @@ def progress(case):
         case.grain(0, 4, 0)
         case.check_wire(0, [4096, 2 * GRAIN])
     exact(case.read(0, "beta"), b"C" * GRAIN)
+    held_start = time.monotonic_ns()
     if case.pair:
         # Two workers and three charged grains: a second pair does not fit.
         old = case.head(1)
@@ -190,8 +195,21 @@ def progress(case):
     exact(case.write(1, "beta", ord("Z")), b"")
     exact(case.read(1, "beta"), b"Z" * GRAIN)
     assert held.poll() is None
+    release = time.monotonic_ns()
     (case.path / "release").touch(exist_ok=False)
     exact(held, b"")
+    if case.write_trace:
+        decoder = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+        until(lambda: (case.path / "write.rows").stat().st_size == 3 * decoder["BROKER"].size,
+              "missing broker gate records")
+        busy, other, held_row = decoder["broker_rows"](case.path / "write.rows")
+        assert [row[-1] for row in (busy, other, held_row)] == [2, 1, 1]
+        for row, idx, owner in ((busy, 1, b), (other, 1, b), (held_row, 0, a)):
+            assert row[:3] == (*map(bytes.fromhex, case.ids[idx][:2]), owner.pid)
+        assert busy[7] == 2 and busy[9:12] == (0, 0, 0)
+        assert other[7] == 1 and held_row[7] == 2
+        assert held_row[10] <= held_start <= busy[8] <= other[10] <= other[11] <= release <= held_row[11]
+        print("PASS WRITE trace distinguishes a held worker, cross-Pool progress, and a Busy without execution", flush=True)
     turn = 3 if case.pair else 2
     assert case.head(0) == (4, 15, 2, turn)
     case.check_alpha(0, ord("X"))
@@ -543,10 +561,13 @@ def main():
     parser.add_argument("--overlap", action="store_true", help="exercise ordered same-Pool body overlap")
     parser.add_argument("--authority", action="store_true", help="exercise failed barriers and exact cold authority")
     parser.add_argument("--closure", action="store_true", help="damage old and new metadata before selection")
+    parser.add_argument("--write-trace", action="store_true", help="validate broker rows with the held pair fixture")
     args = parser.parse_args()
+    if args.write_trace and any((args.overlap, args.authority, args.closure)):
+        parser.error("--write-trace runs only the pair progress fixture")
     if sum((args.overlap, args.authority, args.closure)) > 1:
         parser.error("--authority, --closure and --overlap select different runs")
-    if args.overlap or args.authority or args.closure:
+    if args.overlap or args.authority or args.closure or args.write_trace:
         args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
@@ -566,10 +587,12 @@ def main():
             entries = ("witness-sync", "normal-sync", "corrupt-selected", "stale-witness")
         if args.closure:
             entries = ("new-delta", "prior-delta", "checkpoint", "retained", "fold-leaf")
+        if args.write_trace:
+            entries = ("progress",)
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
-            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap)
+            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap, args.write_trace)
             try:
                 if args.closure:
                     damage_metadata(case, entry)

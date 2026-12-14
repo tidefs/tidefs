@@ -10,6 +10,7 @@ import math
 import mmap
 import os
 import pathlib
+import runpy
 import secrets
 import statistics
 import struct
@@ -19,6 +20,7 @@ import threading
 import time
 
 from run import COPIES, DATA, FRAME, GRAIN, KEY, pread, until, word
+write_phases = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
 
 STEPS = 192
 WARM = 8
@@ -363,7 +365,7 @@ def ready_pairs(rows):
     return pairs
 
 def mixed_compact_phases(publisher_path, owner_path, window, start_generation):
-    owner_rows = [r for r in struct.iter_unpack("<8Q", owner_path.read_bytes())
+    owner_rows = [r for r in write_phases["OWNER"].iter_unpack(owner_path.read_bytes())
                   if window[0] <= r[3] and r[7] <= window[1]]
     pub_rows = [r for r in struct.iter_unpack("=13Q", publisher_path.read_bytes())
                 if window[0] <= r[1] and r[6] <= window[1]]
@@ -371,7 +373,7 @@ def mixed_compact_phases(publisher_path, owner_path, window, start_generation):
     assert {ino: sum(row[1] == ino for row in owner_rows) for ino in (2, 3)} == {2: STEPS, 3: STEPS}
     groups = {name: [] for name in ("all", "alpha", "beta", "delta", "fold")}
     for i, (owner, pub) in enumerate(zip(owner_rows, pub_rows), 1):
-        generation, ino, size, submit, ready, eligible, dispatch, collected = owner
+        generation, ino, size, submit, ready, eligible, dispatch, collected = owner[:8]
         gen, begin, wb, we, nb, ne, end, prior, staged, pages, bodies, pread_ns, pwrite_ns = pub
         assert generation == gen == start_generation + i
         assert submit <= ready <= eligible <= dispatch <= begin <= wb <= we <= nb <= ne <= end <= collected
@@ -394,13 +396,13 @@ def mixed_compact_phases(publisher_path, owner_path, window, start_generation):
                    for stage, values in ((stage, [row[stage] for row in group]) for stage in group[0])}
             | {"count": len(group), "barrier_share": round(sum(row["barriers"] for row in group) /
                                                           sum(row["total"] for row in group), 5)}
-            for name, group in groups.items()}, ready_pairs(owner_rows)
+            for name, group in groups.items()}, ready_pairs(owner_rows), owner_rows
 
 def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False, compact_compare=False):
     size = DATA + grains * GRAIN + 256 * 1024
     arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole")
     compact = kind in ("compact", "compact-overlap", "compact-overlap-phase", "compact-replay-phase",
-                       "compact-replay", "compact-fold-once-phase", "compact-fold-twice-phase")
+                       "compact-replay", "compact-fold-once-phase", "compact-fold-twice-phase", "compact-write-phase")
     traced_overlap = compact and kind.endswith("-phase") and trace is not None
     tidefs = arena or compact
     live_grains = 3 if wide or compact_compare else 2
@@ -424,6 +426,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
     barrier_log = root / "barriers.bin" if not publication else pathlib.Path("/run") / f"arena-phases-{suffix}.bin"
 
     owner_trace = barrier_log.with_suffix(".owner")
+    broker_trace = barrier_log.with_suffix(".write")
+    trace_broker = kind == "compact-write-phase"
 
     def launch(*args, data=None, proc_env=None, title=None):
         executable = args[0] if title else None
@@ -495,7 +499,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             for lane in ("read", "write"):
                 service = (binaries / "tidefs-compact-qa-media", lane, sockets, locks, "2") if compact else (
                     binaries / "tidefs-arena-host", lane, sockets, locks, "3", "2")
-                workers.append(launch(*service))
+                service_env = dict(env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(broker_trace)) if trace_broker and lane == "write" else None
+                workers.append(launch(*service, proc_env=service_env))
                 until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} socket")
             attach(trace_owner=trace is not None and (traced_overlap or clients != 2 or not compact_compare))
         elif kind == "stock":
@@ -619,8 +624,12 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         assert member.stat().st_size == size
         detach()
         if traced_overlap:
-            row["mixed_phases"], row["ready_pairs"] = mixed_compact_phases(
+            row["mixed_phases"], row["ready_pairs"], owner_rows = mixed_compact_phases(
                 barrier_log, owner_trace, window, timing_use["generation"])
+            if trace_broker:
+                observed = write_phases["broker_rows"](broker_trace)
+                assert len(observed) == 2 * (warm + STEPS) and all(r[-1] == 1 for r in observed)
+                row["write_phases"] = write_phases["summarize"](owner_rows, observed, ids, metrics)
         begin = time.monotonic_ns()
         if zfs_created:
             command("zpool", "import", "-d", member, "-o", "cachefile=none", name)
@@ -687,6 +696,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         if publication or compact_compare:
             barrier_log.unlink(missing_ok=True)
             owner_trace.unlink(missing_ok=True)
+            broker_trace.unlink(missing_ok=True)
 
 
 def main():
@@ -708,16 +718,16 @@ def main():
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
-    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase", "fold-phase"))
+    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase", "fold-phase", "write-phase"))
     parser.add_argument("--compact-width", type=int, choices=(1, 2), default=1)
     parser.add_argument("--compact-grid", type=int, choices=(64, 256))
     parser.add_argument("--compact-trace", type=pathlib.Path)
     parser.add_argument("--compact-scratch", type=pathlib.Path)
     args = parser.parse_args()
     compact_compare = args.compare_compact is not None
-    if (args.compare_compact in ("trace", "phase", "closure-phase", "fold-phase")) != (args.compact_trace is not None):
+    if (args.compare_compact in ("trace", "phase", "closure-phase", "fold-phase", "write-phase")) != (args.compact_trace is not None):
         parser.error("compact trace mode requires --compact-trace")
-    if compact_compare and (args.compact_width == 2 or args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase")):
+    if compact_compare and (args.compact_width == 2 or args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase", "write-phase")):
         args.compare_wide = True
     wide = args.compare_wide or args.compare_mixed or args.compare_whole
     grids = (64, 256) if wide else CAPACITY_GRIDS
@@ -777,12 +787,13 @@ def main():
             "closure": ("compact-replay", "compact-overlap"),
             "closure-phase": ("compact-replay-phase", "compact-overlap-phase"),
             "fold-phase": ("compact-fold-twice-phase", "compact-fold-once-phase"),
+            "write-phase": ("compact-overlap", "compact-overlap-phase", "compact-write-phase"),
         }
         workloads = {"sync": arms[args.compare_compact]}
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
-            for clients in (2,) if args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase") else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
+            for clients in (2,) if args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase", "write-phase") else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
                     order = idx % len(arms)
