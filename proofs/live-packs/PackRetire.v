@@ -391,3 +391,27 @@ Proof. reflexivity. Qed.
 Print Assumptions changed_owner_issues_no_unlink.
 Print Assumptions changed_charge_issues_no_unlink.
 Print Assumptions post_unlink_retry_edits_no_name.
+
+(* On the same filesystem a foreign project contributes to the shared
+   group, not to the exact dataset project. Checks are on the allocated
+   inode; a rejected candidate retains no budget for an extent. *)
+Definition two_disk_limits project shared bytes project_max group_max :=
+  Nat.leb (project + bytes) project_max && Nat.leb (shared + bytes) group_max.
+
+Theorem admitted_extent_fits_both_limits project shared bytes project_max group_max :
+  two_disk_limits project shared bytes project_max group_max = true ->
+  project + bytes <= project_max /\ shared + bytes <= group_max.
+Proof.
+  unfold two_disk_limits. rewrite andb_true_iff, !Nat.leb_le. auto.
+Qed.
+
+Theorem foreign_project_cannot_replace_shared_credit project shared bytes project_max group_max :
+  group_max < shared + bytes ->
+  two_disk_limits project shared bytes project_max group_max = false.
+Proof.
+  unfold two_disk_limits. intros full.
+  apply Nat.leb_gt in full. now rewrite full, andb_false_r.
+Qed.
+
+Print Assumptions admitted_extent_fits_both_limits.
+Print Assumptions foreign_project_cannot_replace_shared_credit.
