@@ -4,7 +4,7 @@ use std::{
     fs,
     os::unix::fs::FileExt,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES};
 use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, MemberReader, LABEL_AREA_BYTES};
@@ -17,19 +17,21 @@ const VOL: DatasetId = DatasetId([0xcc; 16]);
 const SNAP: [u8; 16] = [0xdd; 16];
 const B: u64 = FRAME_BYTES as u64;
 fn command(path: &Path, op: &str, snap: &str) -> Output {
+    snapshot_command(path, op, snap).output().unwrap()
+}
+fn snapshot_command(path: &Path, op: &str, snap: &str) -> Command {
     let target = format!("{}/{}@{snap}", "aa".repeat(16), "cc".repeat(16));
-    Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args([
-            "snapshot",
-            op,
-            &target,
-            "--canonical-member",
-            &"bb".repeat(16),
-            "--devices",
-        ])
-        .arg(path)
-        .output()
-        .unwrap()
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    cmd.args([
+        "snapshot",
+        op,
+        &target,
+        "--canonical-member",
+        &"bb".repeat(16),
+        "--devices",
+    ])
+    .arg(path);
+    cmd
 }
 fn status(path: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
@@ -61,6 +63,55 @@ fn refused(out: Output, err: &str) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn canonical_snapshot_preserves_verified_confirmations_when_stdout_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let mut pool = LocalPool::create_new(&path, ID, 2 * LABEL_AREA_BYTES + 80 * B).unwrap();
+    pool.create_volume(VOL, 4 * B).unwrap();
+    let before = pool.write_volume(VOL, 0, b"snapshot-A").unwrap();
+    drop(pool);
+
+    let snap = "dd".repeat(16);
+    let on_full = |operation| {
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        snapshot_command(&path, operation, &snap)
+            .stdout(Stdio::from(full))
+            .output()
+            .unwrap()
+    };
+    let create = on_full("create");
+    let captured = {
+        let reader = MemberReader::open(&path, ID).unwrap();
+        let view = reader.recover_pool(before.generation.get() + 1).unwrap();
+        assert_eq!(view.read_volume_snapshot(VOL, SNAP, 0, 10).unwrap(), b"snapshot-A");
+        view.stamp()
+    };
+
+    let mut pool = LocalPool::import(&path, ID, captured.generation.get()).unwrap();
+    let overwritten = pool.write_volume(VOL, 0, b"current--B").unwrap();
+    assert_eq!(pool.view().unwrap().read_volume(VOL, 0, 10).unwrap(), b"current--B");
+    drop(pool);
+    let rollback = on_full("rollback");
+    let reader = MemberReader::open(&path, ID).unwrap();
+    let view = reader.recover_pool(overwritten.generation.get() + 1).unwrap();
+    assert_eq!(view.read_volume(VOL, 0, 10).unwrap(), b"snapshot-A");
+    assert_eq!(view.read_volume_snapshot(VOL, SNAP, 0, 10).unwrap(), b"snapshot-A");
+
+    let target = format!("{}/{}@{snap}", "aa".repeat(16), "cc".repeat(16));
+    for (operation, output, stamp) in [("create", create, captured), ("rollback", rollback, view.stamp())] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+        assert_eq!(output.status.code(), Some(1), "{operation}: {stderr}");
+        assert!(stderr.contains(&format!("snapshot {operation}:")), "{stderr}");
+        assert!(stderr.contains(&target) && stderr.contains(&"bb".repeat(16)), "{stderr}");
+        assert!(stderr.contains(&format!("verified generation {}", stamp.generation)), "{stderr}");
+        assert!(stderr.contains(digest.as_str()), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+    }
 }
 
 #[test]

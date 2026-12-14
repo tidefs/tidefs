@@ -5432,9 +5432,11 @@ member path, and damaged metadata as one JSON error without inventory rows.
 Text errors, successful filesystem and volume inventory, and member bytes
 are unchanged. Ordinary snapshot listing is unchanged.
 
-**Taken — snajpagent ba0690, preserve canonical snapshot create and rollback receipts when stdout fails.**
-When a verified confirmation cannot be delivered, report the target and
-selected root on stderr. Leave the ordinary and live snapshot paths unchanged.
+**Canonical snapshot create and rollback preserve their confirmations when stdout fails.**
+On Linux, both commands exited 1 and reported the target, member, verified
+generation, and root digest on stderr. Fresh reads recovered the captured
+snapshot and the original volume bytes after rollback. Ordinary and live
+snapshot paths are unchanged.
 
 **Canonical Pool descriptor repair reports JSON failures.** A wrong root
 digest, busy member, damaged data, or interrupted rotation returns an error
