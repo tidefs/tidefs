@@ -9740,12 +9740,9 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
     let refusal: Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(refusal["status"], "refused");
     assert_eq!(refusal["topology_committed"], false);
-    let result = json(&mut rebuild(missing_guid));
-    assert_eq!(result["status"], "completed");
-    assert_eq!(result["topology_committed"], true);
-    assert_eq!(result["namespace_read_only"], true);
-    assert_eq!(result["objects_failed"], 0);
-    assert!(result["verified_receipt_count"].as_u64().unwrap() > 0);
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let result = rebuild(missing_guid).arg("--json")
+        .stdout(Stdio::from(full)).output().unwrap();
     assert_eq!(fs::read(&file).unwrap(), new);
     let denied = File::create(pool.mount.join("forbidden")).unwrap_err();
     assert_eq!(denied.raw_os_error(), Some(libc::EROFS));
@@ -9764,8 +9761,13 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
         .collect();
     assert_eq!(guids.len(), 2);
     assert!(guids.contains(&survivor_guid));
-    assert!(guids.contains(&result["new_device_guid"].as_str().unwrap()));
     assert!(!guids.contains(&missing_guid));
+    let rebuilt_guid = guids.into_iter().find(|guid| *guid != survivor_guid).unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("failed to write live device rebuild JSON to stdout:"), "{stderr}");
+    assert!(stderr.contains(&format!("missing member \"{missing_guid}\" rebuilt onto \"{rebuilt_guid}\"")), "{stderr}");
+    assert!(stderr.contains("topology committed") && !stderr.contains("panicked"), "{stderr}");
     assert_eq!(fs::read(&file).unwrap(), new);
     success(
         ctl()

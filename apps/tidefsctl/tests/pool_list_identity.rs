@@ -1839,6 +1839,68 @@ fn pool_status_refuses_a_mismatched_live_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_device_topology_json_preserves_outcome_when_stdout_fails() {
+    let old = "/dev/old-test-member";
+    let new = "/dev/new-test-member";
+    let missing = "aabbccdd00112233aabbccdd00112233";
+    let replacement_guid = "22222222222222222222222222222222";
+    for (operation, command, subject, operands, fields, outcome) in [
+        ("remove", LivePoolAdminCommand::DeviceRemove, "device removal", vec![old], json!({
+            "device_path": old, "status": "removed", "remanence_guarantee": false,
+        }), format!("member \"{old}\" removed; topology committed")),
+        ("replace", LivePoolAdminCommand::DeviceReplace, "device replacement", vec![old, new], json!({
+            "old_device_path": old, "new_device_path": new, "status": "completed",
+            "old_device_guid": "11111111111111111111111111111111", "new_device_guid": replacement_guid,
+            "old_device_detach_allowed": true, "media_privacy_claimed": false,
+            "secure_erase_claimed": false, "sanitization_claimed": false, "decommissioning_claimed": false,
+        }), format!("member \"{old}\" replaced by \"{new}\"; old member may be detached; topology committed")),
+        ("rebuild", LivePoolAdminCommand::DeviceRebuild, "device rebuild", vec![missing, new], json!({
+            "missing_device_guid": missing, "new_device_path": new, "new_device_guid": replacement_guid,
+            "status": "completed", "recovery_mode": "device-rebuild-only", "namespace_read_only": true,
+        }), format!("missing member \"{missing}\" rebuilt onto \"{replacement_guid}\" at \"{new}\"; topology committed")),
+    ] {
+        let mut completed = fields;
+        completed["pool_name"] = json!("exact");
+        completed["pool_uuid"] = json!(EXACT);
+        completed["operation"] = json!(operation);
+        completed["topology_committed"] = json!(true);
+        completed["objects_failed"] = json!(0);
+        let mut incomplete = completed.clone();
+        incomplete["topology_committed"] = json!(false);
+        incomplete["objects_failed"] = json!(1);
+        incomplete["status"] = json!(if operation == "remove" { "evacuation_incomplete" } else { "incomplete" });
+        if operation == "remove" {
+            incomplete["target_attached"] = json!(true);
+            incomplete["target_allocation_fenced"] = json!(true);
+            incomplete["marker_retained"] = json!(true);
+        } else if operation == "replace" {
+            incomplete["old_device_detach_allowed"] = json!(false);
+        }
+        let refusal = "owner did not commit the topology change";
+        let mut args = vec!["device", operation, "exact"];
+        args.extend(operands);
+        for (response, expected) in [
+            (LivePoolAdminResponse::ok_machine_json(completed.to_string()), outcome.as_str()),
+            (LivePoolAdminResponse::error_machine_json(2, refusal, incomplete.to_string()), refusal),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, command,
+                LivePoolAdminOutput::MachineJson, response);
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &args, true)
+                .stdout(Stdio::from(full)).output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("failed to write live {subject} JSON to stdout:")), "{stderr}");
+            assert!(stderr.contains(expected), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_rebuild_json_checks_member_path_and_recovery_outcome() {
     let missing = "aabbccdd00112233aabbccdd00112233";
     let path = "/dev/rebuild-test-member";
