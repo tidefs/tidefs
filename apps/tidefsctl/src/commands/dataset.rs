@@ -1063,26 +1063,32 @@ fn inspect_offline_catalog(
     json: bool,
     live_args: LivePoolAdminArgs,
 ) -> DatasetCatalog {
+    use tidefs_pool_import::ImportError;
+
     let (config, selected) = scan_device_pool_config(pool, devices, surface, json);
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
     let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
         .unwrap_or_else(|error| exit_dataset_error(surface, error, json));
-    let result = tidefs_pool_import::with_exported_pool(
+    let result = tidefs_pool_import::try_with_exported_pool(
         devices, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
             if admitted.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
+                return Err(ImportError::Inspection {
+                    msg: "opened member name no longer matches the requested Pool".into(),
+                });
             }
             PoolRuntime::open(admitted)
                 .map(|runtime| runtime.dataset_catalog().clone())
-                .map_err(|err| format!("read-only Pool open failed: {err}"))
+                .map_err(|err| ImportError::Inspection {
+                    msg: format!("read-only Pool open failed: {err}"),
+                })
         },
     );
     match result {
-        Ok(Ok(catalog)) => catalog,
-        Ok(Err(error)) => exit_dataset_error(surface, error, json),
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+        Ok(catalog) => catalog,
+        Err(ImportError::Inspection { msg }) => exit_dataset_error(surface, msg, json),
+        Err(ImportError::AlreadyImported { pool_uuid }) => {
             // The live claim prevents offline admission from opening the roster.
             require_reopened_dataset_members(&config, &selected, surface, json);
             super::live_owner::route_imported_with_format_and_args(
