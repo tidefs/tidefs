@@ -52191,7 +52191,7 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — session b851, cumulative VM replay on the signed card-owner package.**
+**One signed card-owner install passed the listed M2–M5 VM recovery rows.**
 The QA-signed `dad0a4a7e30b35eeea6266add4f523c64444ffef` archive below
 passed the M2–M4 VM replays after independent offline installs:
 
@@ -52200,19 +52200,30 @@ passed the M2–M4 VM replays after independent offline installs:
 | M2 seven recovery rows (both cuts and refusal cases), Coq and Kôika/RTL correspondence with file-backed receipts | `m6-card-package-m2.djbCXJ` | `634df96c6196679369168185b091636ade7df99ab9dba312fa1e26d9b83c08be` |
 | M3 same-member owner loss, native block and 506 native VFS cold boots | `m6-card-package-m3.n5nXmu` | `e4853fe7ee84111b1c943ff5df36e9bc0b544eefab167bab4cc0bace59c14252` |
 | M4 seven named and pinned guest rows, including virtiofs reset and vhost-user-blk in-flight reset, failed barrier and failed selector | `m6-card-package-m4.Pe1DxX` | `5a91c6dc77c4c022dfd715df6a1191b2a72924f19cea1a9d519b163cc173ff6e` |
+| M5 clustered FUSE warm lost reply and minority refusal | `m6-card-package-m5-retry.gxglxt/fuse-voter` | `3fdbfd4cccc568f3c23339637a6ba76bbae651fd003139e3d0ef7b7730ffd396` |
+| M5 clustered ublk holder and voter cuts, recall renewal and committed return replay | `m5-ublk-return-fixture.rCc6vc/ublk-holder-loss` | `d426b86e6d1a1fb2f9cdc6a47baa39af61fd01e713010e480831c8c7dcad7b07` |
+| M5 clustered virtiofs attach, retry, recall and lost reply | `m6-card-package-m5-guests.Lv3Dgs/virtiofs` | `c1eecc48800f4349eae3d5c7bb220d9a8515b83ef2bfcd20c6a484c17ae86e48` |
+| M5 clustered vhost-user-blk lost receipt across a leader cut, host ublk round trip and minority refusal | `m6-card-package-m5-guests.Lv3Dgs/guest-block` | `b7b922fe3f443e259452a7991d1cc0c4e91572401254899a0f0ab8ba38665633` |
 
-The first M5 attempt stopped before installation: the staging parent did
-not match the runner's expected checkout location. Run the clustered FUSE,
-ublk, virtiofs and vhost-user-blk fixtures again from their expected nesting
-with the same archive, not a newer build. These VM and circuit checks do
-not qualify independent power cuts, hardware fencing or the real board.
+The first M5 attempt stopped before install because the staging directory
+was one level too high. The corrected staging exposed a second fixture
+error: blocking the return still let a separate authenticated recall
+refresh advance the saved checkpoint. `0912d3e1c` tests these independently.
+With both calls held, the checkpoint stayed byte-identical. With only the
+return held, the same scope and grant advanced from round/term/config
+`(5, 1, 1)` to `(7, 2, 1)` and stayed charged. With both allowed, two
+submissions reported receipt index 8 without changing that record; a
+successor read the exact two old blocks and extended the volume. The
+holder and committed-return cut controls passed again. The runner applied
+only the recorded fixture diff to the signed revision's test sources;
+it did not rebuild or replace any installed executable or module.
+Coq 8.20.1 and `coqchk` rechecked `ReleaseReceipt.renewed_drain_is_monotone`,
+`ack_requires_exact_release` and `closing_does_not_ack` without additional
+assumptions (Stdlib import spelling adjusted in scratch).
 
-**Taken — session b851, M5 clustered ublk return checkpoint after a leader cut.**
-The signed `dad0a4a7e30b` return-renewal row reports that the held
-return checkpoint changed before a reply was seen. Holder hard-stop and
-committed-return replay passed, as did clustered FUSE. Compare the saved
-and reopened checkpoint and the packet hold, then repeat the exact row.
-No claim on warm read transport, provisioning, or the aligned block path.
+These are VM and circuit results, not full milestone acceptance. They do
+not qualify independent power cuts, native clustered custody, physical
+fencing, performance, the real board or production signing.
 
 **Linux card owner-loss recovery from a disconnected install.**
 The [Linux card fixture](../gateware/frame/README.md#boot-linux-against-the-litex-card)
