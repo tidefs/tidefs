@@ -2034,7 +2034,8 @@ pub fn verify_live_selected_members(
     let mut members = open_admitted_members(&config.device_tree, &selected.offsets, true)?;
     verify_opened_member_capacities(&config.device_tree, &mut members)?;
     let report = build_label_agreement_report_for_devices(&mut members, false)?;
-    verify_opened_roster(config, &report)
+    verify_opened_roster(config, &report)?;
+    verify_opened_pool_name(config, &report)
 }
 
 /// Check a fresh launcher's selected ranges before starting an owner. The
@@ -3413,16 +3414,7 @@ impl PoolImport {
             verify_opened_roster(&self.pool_config, &report)?;
         }
         if require_pool_name {
-            for member in &report.members {
-                if member.pool_name != self.pool_config.pool_name {
-                    return Err(ImportError::Assembly {
-                        msg: format!(
-                            "opened member {} belongs to Pool {:?}, not {:?}",
-                            member.device_path.display(), member.pool_name, self.pool_config.pool_name,
-                        ),
-                    });
-                }
-            }
+            verify_opened_pool_name(&self.pool_config, &report)?;
         }
         let first = &report.members[0];
         if admission == SuperblockAdmission::ImmediateWriter {
@@ -3841,6 +3833,20 @@ fn verify_opened_roster(
                 opened.device_class,
             ),
         )?;
+    }
+    Ok(())
+}
+
+fn verify_opened_pool_name(config: &PoolConfig, report: &LabelAgreementReport) -> Result<(), ImportError> {
+    for member in &report.members {
+        if member.pool_name != config.pool_name {
+            return Err(ImportError::Assembly {
+                msg: format!(
+                    "opened member {} belongs to Pool {:?}, not {:?}",
+                    member.device_path.display(), member.pool_name, config.pool_name,
+                ),
+            });
+        }
     }
     Ok(())
 }

@@ -396,6 +396,17 @@ Proof. apply andb_false_r. Qed.
 
 Print Assumptions renamed_retained_member_denies_foreground_start.
 
+(* Explicit live routing checks the name on the same reopened labels that
+   establish member identity. Reachability alone is not device evidence. *)
+Definition explicit_live_dispatch owner_reachable reopened_roster reopened_names :=
+  owner_reachable && reopened_roster && reopened_names.
+
+Theorem renamed_reopened_member_denies_explicit_live_dispatch :
+  explicit_live_dispatch true true false = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions renamed_reopened_member_denies_explicit_live_dispatch.
+
 (* Ordinary Linux imports that mount need a usable directory before taking
    custody and again before mounting. Headless imports need neither check. *)
 Definition foreground_mount_custody mounted directory_ok :=
