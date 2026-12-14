@@ -689,7 +689,7 @@ write)
     if [ -n "$barrier_mount" ]; then pack_flush_trace_check flush; fi
     packs move "$move_chunk" --instance "$inst" | tee /tmp/noop
     grep -q '"moved":[[:space:]]*false' /tmp/noop
-    [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    [ "$(ls "$pack_dir/.selected" | wc -l)" = 1 ]
     fd-check read "$((move_chunk*1048576))" /tmp/second
     if [ "$move_chunk" = 2 ] || [ "$pack_case" = nbd-backing ] || [ "$pack_case" = iscsi-backing ]; then
         fd-check read "$guard_offset" /tmp/first
@@ -905,7 +905,9 @@ cold)
     elif [ "$pack_case" = nbd-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
         echo PACK-NBD-COLD-OK
-    elif [ -n "$barrier_mount" ] || [ "$pack_case" = placement ] || [ "$pack_case" = volatile-backing ] || [ "$pack_case" = dm-snapshot-backing ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
+    elif [ "$pack_case" = dm-snapshot-backing ]; then
+        [ "$(ls /dmtest/packs/.selected | wc -l)" = 1 ]
+    elif [ -n "$barrier_mount" ] || [ "$pack_case" = placement ] || [ "$pack_case" = volatile-backing ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
             [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
             [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then
