@@ -2394,6 +2394,40 @@ Do not promote the early-reply runtime based on this pressure control.
 | 24 pressure arms on Linux `7.0.0-44-generic` | `154817445503517baa38baa13daf2ae23db317164a2c4ab51bc7f962e5560197` |
 | 12 filled and roomy OpenZFS arms | `4aeb234457c54ad30c18d870f6b95ed7c3a4c3f5945ba22b624f0488527c052b` |
 
+#### Drain retirement rows before they block placement
+
+The equal-content sweep used two 128 KiB live files and their retained
+predecessors, with no filler. The first run completed the 32- and 64-grain
+arms. All 12 arena arms at 256 grains returned `EAGAIN` after 128 writes,
+including warmup. The selected graph still had 126 free grains. The
+writer had exhausted its retirement-row budget and only attempted
+folded retirement when the number of free grains was low.
+
+The candidate folds an eligible retirement at 126 selected rows as well
+as under free-grain pressure. This leaves two row credits for pending
+placements. The selected-free destination and the retired birth remain
+separate. The fold uses the existing page charge and both barriers. The
+eligible-retirement check still excludes retained and read-pinned births.
+If no retirement is eligible, the existing hard limit still applies.
+
+The rerun completed all 54 mounted arms and verified exact live and
+retained bytes after reimport. At 256 grains both arena modes ended with
+126 retired rows and 128 free grains. The runtime still needs a bounded
+drain path for imports already at the hard row limit. The fold keeps the
+work progressing on this fixture; it does not reduce publication work.
+At 256 grains and two clients, early-reply arena reached 36.12 MiB/s at
+9.30 ms p95 against OpenZFS `sync=standard` at 46.04 MiB/s and 6.53 ms.
+The two reported headroom measures were about 31.5 and 39 MiB. Keep the
+runtime on its experimental branch; this does not establish parity.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Equal-content comparison and row-pressure candidate on `experiment/arena-live-write` | `cbc3f83b9efba0757a59ed4c36016aeac4ddd430` |
+| Baseline, 42 completed and 12 refused | `c77aef631ae2ef1964d46ad99f52363fdc66579294d6980706170884c431b812` |
+| Rerun, all 54 completed | `2dd579165945a8b41f06bea4ced33d4f1b9dd81b8c192b23e9347364490f59a3` |
+| Focused Linux tests, 211 passed and two ignored | `b0d2168745e027845424f279f8d21e772b74f9e8ffcbab585e46759dbab8d3da` |
+| Rocq compile and kernel check, 14 closed results | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
+
 #### Check a split write on every required target
 
 An 8 KiB mirrored payload needs all 8 KiB on both members. Suppose A

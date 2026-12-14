@@ -20607,7 +20607,11 @@ throughput barely moved. The explicit-sync loop trailed roomy OpenZFS
 and beat the filled OpenZFS arms. The [pressure control](design/foreground-storage-redesign.md#separate-usable-headroom-from-physical-occupancy)
 matched headroom by adding data only to OpenZFS, so it does not qualify
 parity. Keep both selector barriers and the experimental runtime off
-`master`; run a capacity series with equal live and retained content.
+`master`. The [equal-content sweep](design/foreground-storage-redesign.md#drain-retirement-rows-before-they-block-placement)
+found retirement rows could run out with free grains still available.
+The experimental fold restores progress on the fixture. The two-client
+sync loop remains behind OpenZFS, and import at the hard retirement-row
+limit still needs a bounded drain path.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
