@@ -1064,30 +1064,33 @@ Redirect "named-pack-singleton-fits" Eval vm_compute in
   "count <= usize::from(volume_map_wire::MAX_PACK_BLOCKS)"%string.
 Print Assumptions coalescing_reads_at_most_four_with_singletons.
 
-(* The backend reports this refusal only while it owns a fresh unnamed
-   inode and before linkat. A started Pool append has a different result.
-   The retry uses a single source's already authenticated output interval. *)
+(* Only space and quota refusals on a fresh still-unnamed inode grant a
+   retry. Naming and entering the Pool append are separate boundaries. *)
 Inductive pack_prepare_result :=
-| PackUnnamedNoSpace | PackNamedOrOtherFailure | PackPublicationUncertain | PackPublished.
+| PackUnnamedNoSpace | PackUnnamedQuota
+| PackNamedOrOtherFailure | PackPublicationUncertain | PackPublished.
 
 Definition may_retry_compacted_pack (sources : nat) (outcome : pack_prepare_result) :=
   (1 <? sources) &&
-  match outcome with PackUnnamedNoSpace => true | _ => false end.
+  match outcome with PackUnnamedNoSpace | PackUnnamedQuota => true | _ => false end.
 
 Theorem smaller_pack_retry_only_before_naming sources outcome :
-  may_retry_compacted_pack sources outcome = true ->
-  1 < sources /\ outcome = PackUnnamedNoSpace.
+  may_retry_compacted_pack sources outcome = true <->
+  1 < sources /\ (outcome = PackUnnamedNoSpace \/ outcome = PackUnnamedQuota).
 Proof.
   unfold may_retry_compacted_pack. rewrite Bool.andb_true_iff, Nat.ltb_lt.
   destruct outcome; cbn; intuition discriminate.
 Qed.
+
+Redirect "named-pack-unnamed-capacity" Eval vm_compute in
+  "source.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error()) || source.raw_os_error() == Some(rustix::io::Errno::DQUOT.raw_os_error())"%string.
 
 Theorem smaller_pack_retry_keeps_source_rank base rank :
   base + rank - base = rank.
 Proof. lia. Qed.
 
 Redirect "named-pack-retry-unnamed-pressure" Eval vm_compute in
-  "candidates.len() > 1 && matches!(&error, PoolRuntimeError::Store(StoreError::UnnamedPackNoSpace { .. }))"%string.
+  "candidates.len() > 1 && matches!(&error, PoolRuntimeError::Store(StoreError::UnnamedPackCapacity { .. }))"%string.
 Print Assumptions smaller_pack_retry_only_before_naming.
 Print Assumptions smaller_pack_retry_keeps_source_rank.
 

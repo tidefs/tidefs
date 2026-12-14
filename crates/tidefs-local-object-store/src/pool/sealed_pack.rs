@@ -371,11 +371,11 @@ impl Directory {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::existing(&self.dir, &name),
             other => other,
         };
-        // A failure before naming drops only our unnamed inode. Never
+        // Space or quota refusal here drops only our unnamed inode. Never
         // offer that retry after linkat or for an existing staging inode.
         let unnamed_err = |source: io::Error| {
-            if source.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error()) {
-                StoreError::UnnamedPackNoSpace { path: self.path.clone(), source }
+            if include!("named_pack_unnamed_capacity.inc") {
+                StoreError::UnnamedPackCapacity { path: self.path.clone(), source }
             } else {
                 err(source)
             }

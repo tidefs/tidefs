@@ -29,8 +29,8 @@ pub enum StoreError {
         path: PathBuf,
         source: io::Error,
     },
-    /// Backing ENOSPC before an unnamed pack could acquire any name.
-    UnnamedPackNoSpace {
+    /// Backing space or quota refusal before a new pack could acquire any name.
+    UnnamedPackCapacity {
         path: PathBuf,
         source: io::Error,
     },
@@ -123,7 +123,7 @@ impl fmt::Display for StoreError {
             Self::Io { operation, path, source } => {
                 write!(f, "{operation} {}: {source}", path.display())
             }
-            Self::UnnamedPackNoSpace { path, source } => {
+            Self::UnnamedPackCapacity { path, source } => {
                 write!(f, "named pack I/O {}: {source}", path.display())
             }
             Self::ImmutableKeyOccupied { key } => write!(f, "immutable staging key {key:?} is occupied"),
@@ -186,7 +186,7 @@ impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. }
-            | Self::UnnamedPackNoSpace { source, .. }
+            | Self::UnnamedPackCapacity { source, .. }
             | Self::LifecycleMediaAdmission { source, .. } => Some(source),
             _ => None,
         }
