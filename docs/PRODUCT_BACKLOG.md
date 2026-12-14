@@ -21705,6 +21705,11 @@ the first write. Linux file and loop tests kept the same hold while `I1/R0`
 returned the predecessor and `I1/R1` returned the completion. An oversized
 frame refused without changing the member. No writer API or hold retirement.
 
+**Taken — snajpagent: bind the closed ingest assignment to its landing range.**
+Authenticate the two-slot range in the existing fixture envelope and check
+its geometry under the retained hold and exact selectors. No writer grant
+or recovery from an installed completion inventory.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
