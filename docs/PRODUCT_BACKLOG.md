@@ -55119,10 +55119,15 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: qualify the trusted SUME launcher across Ethernet bridges.**
-Use both Linux guest devices through separate TAP bridges rather than direct
-socket pairs, check durable writes and verified cold reattach with the
-named owners, and refuse a missing or misbound port before serving I/O.
+**Taken — FPGA gateware maintainer: recover from a single Ethernet path loss.**
+Cut one forwarding path while Linux uses both devices. Check that the other
+path continues, the affected attachment does not return cleanly after an
+ambiguous operation, and a verified successor can read the durable state.
+
+The trusted SUME launcher verified the two inherited TAP bindings before
+admission. Unbound and swapped ports sent no board command and changed
+neither Pool nor attachment history. Linux synced both devices and read the
+same payloads after cold handback through two isolated Ethernet bridges.
 
 Linux punched a range spanning a complete virtio-fs content chunk and
 partial edges. `SEEK_HOLE` and `SEEK_DATA` identified the released chunk;
