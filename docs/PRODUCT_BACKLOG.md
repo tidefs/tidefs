@@ -4571,10 +4571,11 @@ refusal only to stderr. Both now return `created: false` without changing
 members or creating an envelope. Text diagnostics and the separate envelope
 and unconfirmed member initialization reports are unchanged.
 
-**Taken — snajpagent 065d, exact Pool identity in live integrity JSON.**
-Bind successful ordinary live `pool integrity-check --json` evidence to the
-checked Pool name and UUID. Keep text and offline verification unchanged.
-Verify mounted same-name Pools and reject mismatched success replies.
+**Live integrity JSON confirms the checked Pool.**
+On Linux, two mounted Pools with the same name returned distinct UUIDs
+from their checked filesystems. The CLI rejects a successful live JSON
+reply that lacks the matching name and UUID or a passing filesystem check.
+Legacy Pool names, filesystem scope, text, and offline checks are unchanged.
 
 **Live `pool scrub --json` verifies the Pool identity.**
 The old CLI printed findings from a mismatched reply. It now checks the
