@@ -1374,19 +1374,7 @@ impl LocalFileSystem {
 
     /// Query hold state for a snapshot or clone.
     pub fn hold_info(&self, name: impl AsRef<str>) -> Result<HoldInfo> {
-        let name_bytes = snapshot_name_bytes(name.as_ref())?;
-        let record = self.state.snapshots.get(&name_bytes).ok_or_else(|| {
-            FileSystemError::SnapshotNotFound {
-                name: name.as_ref().to_string(),
-            }
-        })?;
-
-        Ok(HoldInfo {
-            snapshot_name: name.as_ref().to_string(),
-            hold_count: record.hold_count,
-            kind: record.kind,
-            hold_tag: record.hold_tag.clone(),
-        })
+        Ok(snapshot_hold_info(self.snapshot_record_for_hold(name.as_ref())?))
     }
 
     /// List all held snapshots and clones.
@@ -1395,13 +1383,29 @@ impl LocalFileSystem {
             .snapshots
             .values()
             .filter(|r| r.hold_count > 0)
-            .map(|r| HoldInfo {
-                snapshot_name: String::from_utf8_lossy(&r.name).into_owned(),
-                hold_count: r.hold_count,
-                kind: r.kind,
-                hold_tag: r.hold_tag.clone(),
-            })
+            .map(snapshot_hold_info)
             .collect()
+    }
+
+    /// Validate every selected hold row before returning any from a live owner.
+    pub(crate) fn checked_live_snapshot_holds(&self, name: Option<&str>) -> Result<Vec<HoldInfo>> {
+        let runtime = self.pool_runtime();
+        let source = self.mounted_dataset_path();
+        let dataset_id = DatasetId::from_bytes(self.mounted_dataset_id());
+        let checked = |record: &SnapshotRecord| {
+            check_retained_snapshot_authority(runtime, record, source, dataset_id)?;
+            Ok(snapshot_hold_info(record))
+        };
+        if let Some(name) = name {
+            return checked(self.snapshot_record_for_hold(name)?).map(|row| vec![row]);
+        }
+        self.state.snapshots.values().filter(|record| record.hold_count > 0).map(checked).collect()
+    }
+
+    fn snapshot_record_for_hold(&self, name: &str) -> Result<&SnapshotRecord> {
+        self.state.snapshots.get(&snapshot_name_bytes(name)?).ok_or_else(|| {
+            FileSystemError::SnapshotNotFound { name: name.to_string() }
+        })
     }
 
     /// Guard deletion: returns Ok(()) if the snapshot/clone can be deleted,
@@ -1422,6 +1426,15 @@ impl LocalFileSystem {
             });
         }
         Ok(())
+    }
+}
+
+fn snapshot_hold_info(record: &SnapshotRecord) -> HoldInfo {
+    HoldInfo {
+        snapshot_name: snapshot_record_display_name(record),
+        hold_count: record.hold_count,
+        kind: record.kind,
+        hold_tag: record.hold_tag.clone(),
     }
 }
 
@@ -1457,7 +1470,6 @@ fn checked_snapshot_catalog_names(
     source_dataset_path: &str,
     source_dataset_id: DatasetId,
 ) -> Result<Vec<String>> {
-    let catalog = runtime.dataset_catalog();
     let mut expected_catalog_names = Vec::new();
 
     for record in state.snapshots.values() {
@@ -1465,13 +1477,7 @@ fn checked_snapshot_catalog_names(
             continue;
         }
 
-        if !snapshot_catalog_entry_matches(catalog, record, source_dataset_path, source_dataset_id)
-        {
-            return Err(FileSystemError::CorruptState {
-                reason: "snapshot authority catalog entry does not match snapshot state",
-            });
-        }
-        ensure_snapshot_record_typed_root(runtime, record, source_dataset_id)?;
+        check_retained_snapshot_authority(runtime, record, source_dataset_path, source_dataset_id)?;
 
         expected_catalog_names.push(snapshot_record_catalog_name_for_dataset(
             record,
@@ -1481,6 +1487,23 @@ fn checked_snapshot_catalog_names(
 
     expected_catalog_names.sort();
     Ok(expected_catalog_names)
+}
+
+fn check_retained_snapshot_authority(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    record: &SnapshotRecord,
+    source: &str,
+    dataset_id: DatasetId,
+) -> Result<()> {
+    if !snapshot_record_retains_data(record) {
+        return Ok(());
+    }
+    if !snapshot_catalog_entry_matches(runtime.dataset_catalog(), record, source, dataset_id) {
+        return Err(FileSystemError::CorruptState {
+            reason: "snapshot authority catalog entry does not match snapshot state",
+        });
+    }
+    ensure_snapshot_record_typed_root(runtime, record, dataset_id)
 }
 
 fn ensure_no_orphan_snapshot_entries<'a>(

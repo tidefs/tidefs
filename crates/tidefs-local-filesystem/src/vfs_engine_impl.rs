@@ -3007,25 +3007,24 @@ impl VfsLocalFileSystem {
 
     fn live_snapshot_holds(&self, args: &Value) -> LivePoolAdminResponse {
         let fs = self.fs.borrow();
-        if args.get("target").is_some() || !matches!(args.get("name"), None | Some(Value::Null)) {
-            let (name, qualified) = match live_hold_name(&fs, args) {
-                Ok(name) => name,
+        let (name, qualified) = if args.get("target").is_some() || !matches!(args.get("name"), None | Some(Value::Null)) {
+            match live_hold_name(&fs, args) {
+                Ok((name, qualified)) => (Some(name), qualified),
                 Err(response) => return response,
-            };
-            return match fs.hold_info(name) {
-                Ok(mut info) => {
-                    if let Some(target) = qualified {
-                        info.snapshot_name = target.to_owned();
-                    }
-                    live_admin_ok_text(info.to_string())
-                }
-                Err(err) => live_admin_error(
-                    1,
-                    format!("snapshot holds: failed to inspect '{name}': {err}"),
-                ),
-            };
+            }
+        } else {
+            (None, None)
+        };
+        let mut holds = match fs.checked_live_snapshot_holds(name) {
+            Ok(holds) => holds,
+            Err(error) => return live_admin_error(1, format!(
+                "snapshot holds: could not verify retained snapshot authority: {error}"
+            )),
+        };
+        drop(fs);
+        if let (Some(row), Some(target)) = (holds.first_mut(), qualified) {
+            row.snapshot_name = target.to_owned();
         }
-        let mut holds = fs.list_holds();
         if holds.is_empty() {
             return live_admin_ok_text("no snapshot holds");
         }

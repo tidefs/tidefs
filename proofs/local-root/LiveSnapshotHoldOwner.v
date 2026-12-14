@@ -65,3 +65,18 @@ Proof. cbn. now intros ->. Qed.
 
 Print Assumptions explicit_hold_routes_only_to_admitted_uuid.
 Print Assumptions explicit_hold_refuses_an_unreachable_uuid.
+
+(* Admission checks the requested rows only. A refusal yields no prefix of
+   the report, even when earlier rows passed. *)
+Definition live_hold_report {Row : Type} (verified : Row -> bool) (rows : list Row) :=
+  if forallb verified rows then Some rows else None.
+
+Theorem live_hold_report_requires_verified_rows {Row : Type}
+    (verified : Row -> bool) (rows : list Row) row :
+  live_hold_report verified rows = Some rows -> In row rows -> verified row = true.
+Proof.
+  unfold live_hold_report. destruct (forallb verified rows) eqn:ok; [|discriminate].
+  intros _ member. now apply forallb_forall with (x := row) in ok.
+Qed.
+
+Print Assumptions live_hold_report_requires_verified_rows.
