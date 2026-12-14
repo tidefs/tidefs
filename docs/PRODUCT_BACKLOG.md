@@ -3764,9 +3764,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve the remote snapshot send confirmation when stdout fails.**
-After the remote receiver acknowledges the stream, finish the requested local
-copy attempt and retain the remote confirmation on stderr if stdout fails.
+**Remote snapshot send preserves the acknowledgement when stdout fails.**
+After the receiver acknowledges the stream, the sender attempts the optional
+local copy before delivering the acknowledgement. On Linux loopback, full
+stdout caused exit status 1 with the acknowledgement on stderr. The receiver
+reopened with the exact bytes, the local copy matched the normal send, and an
+existing file was not replaced. See the [loopback test](../validation/remote-snapshot-receipt/README.md).
 
 **Cluster and device status preserve JSON refusals when stdout fails.**
 Linux verified exit status 1 and the original JSON on stderr for requests
