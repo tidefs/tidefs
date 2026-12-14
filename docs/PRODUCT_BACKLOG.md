@@ -52944,16 +52944,13 @@ leader loss. The 18-frame case returned `ENOSPC` without changing member
 bytes, then replayed the accepted write and rename through leader loss.
 Independent raw-member crash recovery remains a separate case.
 
-**Taken — session 6952, verify raw reused-frame replay with separate VM CPU groups.**
-Repeat the two raw-member cuts with separate CPU sets for the guests.
-Keep the boot and replay checks unchanged.
-
-**Clustered FUSE reused-frame replay with pre-vote remains unverified.**
-Three [attempts](../validation/clustered-filesystem/README.md#reused-frame-replay-with-pre-vote)
-stopped before the holder started: one at initial quorum and two during
-guest startup. Copies of the stalled voter's disks reached the listener
-when booted alone and alongside a disconnected control. None of these
-runs reached the reused-frame cut.
+**Clustered FUSE reused-frame replay with pre-vote.** Two
+[pinned VM runs](../validation/clustered-filesystem/README.md#reused-frame-replay-with-pre-vote)
+reached both raw-member cuts and preserved all eight edits. In the
+staggered cold-start run, only the missing primary root sector changed.
+The original holder read back the bytes and returned its grant. The
+replacement timed out before mounting, so successor readback and return
+remain unverified on this build.
 
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames

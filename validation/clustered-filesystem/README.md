@@ -1426,6 +1426,34 @@ images reached their listeners in 16.783 and 15.587 seconds. The boot
 stall did not recur. These controls did not run an election, mount FUSE,
 or test replay. The clustered fixture's boot deadline is unchanged.
 
+Two follow-up runs pinned each QEMU guest to its own host CPU set.
+Both stopped voter 2 after it staged six reused frames, with the prior
+roots still intact and verifiable read-only. Both then stopped voter 2
+again after it published the replayed root to the backup slot only.
+The original descriptor reported the expected bytes through the
+surviving pair in both runs.
+
+In the first pinned run, all three restarted voters reached their
+listeners but the cold majority check timed out. The repaired primary
+root matched the saved backup. The second run staggered the cold boots
+within the same 45-second budget. The original holder completed cold
+readback and returned its grant. Comparing the complete member image
+against the saved pre-repair image showed that only the missing 4 KiB
+primary root sector changed. Read-only verification after each run
+confirmed the same eight committed overwrites on all three members.
+
+The replacement holder in the second run timed out before mounting, so
+successor readback and grant return remain unverified. These controls do
+not establish what caused the earlier startup failures. The default
+fixture is unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Pinned run with cold majority timeout | `5989a673dc8de86619c03f10af95ec5d5cf0f89165fdda5b1c4859ab4a1624a8` |
+| Pinned run with staggered cold boot | `3c865d7f86e7cde0546bb1539fd2513c6e5bb7e3c8a76ebf6942c4b4035ab0d9` |
+| Staggered run's original holder log | `cef13a99e5906ad6a59e09842c5a7c4bfe88b5a52e770b505469ae78e39f183d` |
+| Staggered run's replacement holder log | `b47818a24dfca2ee4387bcc1e0bc8aa17e198ba31fd1bed8832a43e4b2bd7df4` |
+
 ### Cost of an offline voter
 
 Compare the same last 24 writes with voter 2 missing 0, 24 or 96 writes.
