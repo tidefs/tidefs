@@ -1641,6 +1641,9 @@ evidence that it used combined file preparation.
      first successor write after confirmed replacement and resume. Time
      the slowest required reply and recovery. Virtual cuts alone do not
      qualify independent sites.
+   - **Taken — session six:** specify which clustered acknowledgments can
+     protect a dataset through site and disk loss. Trace the block voter
+     journal and Pool member paths; separate replay evidence from a vote.
    - **Replay admission:** [price interruptions across the full suffix](design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay).
      The [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      checks admission before commit at exact fit and one frame short. Fresh
