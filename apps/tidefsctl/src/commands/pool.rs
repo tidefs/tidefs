@@ -3054,14 +3054,16 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
         process::exit(1);
     }
 
-    if is_clear {
-        println!(
-            "cleared '{}' (now using default/inherited value)",
-            prop_name
-        );
+    let confirmation = if is_clear {
+        format!("cleared '{prop_name}' (now using default/inherited value)")
     } else {
-        println!("{} = {}", prop_name, crate::output::property(&value));
-    }
+        format!("{prop_name} = {}", crate::output::property(&value))
+    };
+    write_pool_stdout(
+        "set",
+        Some(format_args!("tidefsctl pool set: Pool '{}' confirmed: {confirmation}", pool.escape_debug())),
+        |out| writeln!(out, "{confirmation}"),
+    );
 }
 
 fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Option<&str>) {
