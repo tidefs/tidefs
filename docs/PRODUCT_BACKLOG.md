@@ -38588,6 +38588,10 @@ once per inode, and skips symlinks. Linux verified the counts, read-only and
 non-directory refusals, and unchanged contents after export and reopen.
 The walk is synchronous and does not move physical blocks.
 
+**Taken — snajpagent deeb, preserve path defrag reports on stdout failure.**
+Check the text write and flush after a successful path-based defrag ioctl.
+Keep the reported counts on stderr without changing defrag or its admission.
+
 **Single-file defrag reports no-ops on local Linux FUSE.** An existing file
 without an extent map no longer fails as missing. `tidefsctl defrag <file>`
 reports zero changed inodes when there is nothing to merge. Missing paths
