@@ -28167,10 +28167,11 @@ releasing holds now refuse that ambiguity without changing either count.
 Explicit members still select their Pool. When one owner remains, name-only
 operations work again and do not change the exported Pool.
 
-**Taken — snajpagent 1c37, visible named filesystems in live snapshot inventory.**
-Omit named filesystem rows from Linux `snapshot list` and `snapshot holds`
-while a parent mount hides their attachments. Keep the primary catalog,
-volume inventory, and offline behavior unchanged.
+**Live Linux snapshot inventory omits named filesystems hidden by a parent mount.**
+`snapshot list` and `snapshot holds` no longer show rows from a hidden
+secondary filesystem. Linux tests verified that the rows return after the
+cover is removed. The primary snapshot catalog, visible siblings, volume
+snapshots, and offline inventory are unchanged.
 
 **Qualified live snapshot holds select the mounted filesystem.** Linux
 placed, inspected, and released a hold on `POOL/FILESYSTEM@SNAP` without
