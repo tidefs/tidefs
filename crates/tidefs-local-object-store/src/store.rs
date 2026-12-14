@@ -12732,29 +12732,35 @@ impl LocalObjectStore {
                 RawPositionedIo::SingleAttempt => Some(Err(io_error("read exact member frame", path, error))),
             };
         }
+        Some(Self::decode_small_raw_frame(bytes, path, location, data_end))
+    }
+
+    fn decode_small_raw_frame(
+        bytes: &[u8], path: &Path, location: ObjectLocation, data_end: u64,
+    ) -> Result<DecodedStoredRecord> {
         let mut header = [0_u8; RECORD_HEADER_LEN];
         header.copy_from_slice(&bytes[..RECORD_HEADER_LEN]);
-        Some((|| {
-            let record = decode_header(&header, location.segment_id, location.record_offset)?;
-            // Bound the decoder allocation by the indexed size, not the
-            // potentially damaged length in the just-read header.
-            if record.payload_len != location.payload_len {
-                return Err(StoreError::CorruptHeader {
-                    segment_id: location.segment_id,
-                    offset: location.record_offset,
-                    reason: "header no longer matches the in-memory location index",
-                });
-            }
-            decode_stored_record_after_header(
-                &mut &bytes[RECORD_HEADER_LEN..],
-                path,
-                location.segment_id,
-                location.record_offset,
-                data_end,
-                header,
-                Some(location),
-            )
-        })())
+
+        let record = decode_header(&header, location.segment_id, location.record_offset)?;
+        // Bound the decoder allocation by the indexed size, not the
+        // potentially damaged length in the just-read header.
+        if record.payload_len != location.payload_len {
+            return Err(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "header no longer matches the in-memory location index",
+            });
+        }
+        decode_stored_record_after_header(
+            &mut &bytes[RECORD_HEADER_LEN..],
+            path,
+            location.segment_id,
+            location.record_offset,
+            data_end,
+            header,
+            Some(location),
+        )
+
     }
 
     const SMALL_RAW_FRAME_BYTES: usize = 1024;
@@ -12763,6 +12769,38 @@ impl LocalObjectStore {
         let len = Self::checked_record_total_len_u64(location.payload_len);
         (len <= Self::SMALL_RAW_FRAME_BYTES as u64 && location.record_offset.checked_add(len)? <= data_end)
             .then_some(len as usize)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    pub(crate) fn adjacent_small_frames(&self, left: ObjectLocation, right: ObjectLocation) -> Option<(usize, usize)> {
+        let end = self.capacity_bytes();
+        let a = Self::small_raw_frame_len(left, end)?;
+        let b = Self::small_raw_frame_len(right, end)?;
+        (left.segment_id == right.segment_id
+            && left.sequence.checked_add(1) == Some(right.sequence)
+            && left.record_offset.checked_add(a as u64) == Some(right.record_offset))
+            .then_some((a, b))
+    }
+
+    /// Observe only the exact contiguous frames, never bytes in a gap.
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    pub(crate) fn read_adjacent_raw_frames(&self, left: ObjectLocation, right: ObjectLocation) -> Result<(Vec<u8>, Vec<u8>)> {
+        let (a, b) = self.adjacent_small_frames(left, right).ok_or(StoreError::InvalidOptions {
+            reason: "strict read requires adjacent small indexed frames",
+        })?;
+        Self::validate_indexed_payload_offset(left)?;
+        Self::validate_indexed_payload_offset(right)?;
+        let mut bytes = [0; 2 * Self::SMALL_RAW_FRAME_BYTES];
+        RawPositionedIo::SingleAttempt.read_at(&self.current_file, &mut bytes[..a+b], left.record_offset)
+            .map_err(|source| io_error("read adjacent raw frames", &self.root, source))?;
+        let decode = |location, frame| {
+            let record = Self::decode_small_raw_frame(frame, &self.root, location, self.capacity_bytes())?;
+            validate_location_header(location, record.header)?;
+            Self::decode_location_payload(location, record.payload, record.header.compression_algorithm)
+        };
+        let payload = decode(left, &bytes[..a])?;
+        let receipt = decode(right, &bytes[a..a+b])?;
+        Ok((payload, receipt))
     }
 
     /// Upper bound for the positioned requests and framed bytes of one

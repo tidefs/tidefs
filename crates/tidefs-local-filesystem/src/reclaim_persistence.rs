@@ -22,10 +22,19 @@ fn read_page(
     count: usize,
     digest: &[u8; 32],
 ) -> Result<Vec<u8>> {
-    let (page, receipt) = runtime
-        .pool()
-        .get_with_current_receipt(DeviceIoClass::Data, page_key(keyspace.dataset_id(), digest))?
-        .ok_or_else(|| corrupt("selected mounted reclaim page is missing"))?;
+    let key = page_key(keyspace.dataset_id(), digest);
+    let pool = runtime.pool();
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    let adjacent = if tidefs_local_object_store::pool::foreground_write_service_probe::profile::adjacent_reclaim_enabled() {
+        pool.try_read_adjacent_reclaim_page(key, (count * ENTRY_BYTES) as u64)?
+    } else { None };
+    #[cfg(not(all(target_os = "linux", feature = "native-checkpoint-probe")))]
+    let adjacent = None;
+    let (page, receipt) = match adjacent {
+        Some(pair) => pair,
+        None => pool.get_with_current_receipt(DeviceIoClass::Data, key)?
+            .ok_or_else(|| corrupt("selected mounted reclaim page is missing"))?,
+    };
     if page.len() != count * ENTRY_BYTES || receipt.payload_digest != *digest {
         return Err(corrupt(
             "selected mounted reclaim page differs from its index",

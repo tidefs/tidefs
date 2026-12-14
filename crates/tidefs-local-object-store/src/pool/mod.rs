@@ -18685,6 +18685,48 @@ impl Pool {
         })
     }
 
+    /// One fresh receipt, then one bounded read containing payload and a
+    /// second observation of that receipt. Decline before issuing any I/O
+    /// unless the exact indexed pair can use this singleton probe.
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    pub fn try_read_adjacent_reclaim_page(
+        &self, key: ObjectKey, size: u64,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        if self.device_label_indices.as_slice() != [0]
+            || self.device_guids != self.durable_device_guids
+            || self.missing_member_rebuild_active || self.missing_member_rebuild_only
+        {
+            return Ok(None);
+        }
+        let Some(quote) = self.quote_raw_dependency_read(key, size) else { return Ok(None); };
+        let birth = quote.birth;
+        let store = self.raw_primary_store();
+        if birth.payload.payload_len != size || store.adjacent_small_frames(birth.payload, birth.receipt).is_none() {
+            return Ok(None);
+        }
+        let malformed = |reason| StoreError::InvalidOptions { reason };
+        dependency_phase!(ReclaimAdjacent, || {
+            let first = map_strict_read_object_io(store.read_raw_plain_frame_once(birth.receipt),
+                "strict read could not inspect adjacent reclaim receipt")?
+                .ok_or_else(|| malformed("strict read requires an ordinary reclaim receipt"))?;
+            let receipt = decode_strict_receipt(&first, key)?;
+            if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+                || receipt.epoch > birth.topology || receipt.generation > self.reserved_placement_receipt_generation_through
+                || receipt.payload_len != size || self.resolve_receipt_target(&receipt.targets[0]) != Some(0)
+            {
+                return Err(malformed("strict read found an unbound adjacent reclaim receipt"));
+            }
+            let (page, again) = store.read_adjacent_raw_frames(birth.payload, birth.receipt)
+                .map_err(|_| malformed("strict read could not verify adjacent reclaim frames"))?;
+            verify_detached_payload(&page, &receipt)
+                .map_err(|_| malformed("strict read found a corrupt adjacent reclaim page"))?;
+            if again != first {
+                return Err(malformed("placement receipt changed during strict read"));
+            }
+            Ok(Some((page, receipt)))
+        })
+    }
+
     /// Compare indexed identities after detached work. This does not read media.
     pub fn raw_dependency_quote_is_current(&self, quote: &RawDependencyReadQuote) -> bool {
         self.raw_replacement_pair(quote.key) == Some(quote.birth)

@@ -29,6 +29,7 @@ pub(in crate::fuse_vfs_adapter) struct TimingSync {
     calls: Arc<AtomicUsize>,
     groups: Option<Arc<Mutex<Vec<Sample>>>>,
     reclaim_layout: bool,
+    pub(in crate::fuse_vfs_adapter) adjacent_reclaim: bool,
 }
 
 impl TimingSync {
@@ -173,6 +174,7 @@ fn timed_group_mount() {
         calls: Arc::clone(&syncs),
         groups: stages.clone(),
         reclaim_layout: std::env::var_os("TIDEFS_TEST_RECLAIM_LAYOUT").is_some(),
+        adjacent_reclaim: std::env::var_os("TIDEFS_TEST_RECLAIM_ADJACENT").is_some(),
     });
     let (events, _observer) = mpsc::sync_channel(0);
     if arm != "ordinary" {

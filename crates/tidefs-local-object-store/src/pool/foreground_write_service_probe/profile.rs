@@ -61,9 +61,10 @@ pub enum Stage {
     ReclaimPageSweep,
     ReclaimPageRead,
     ReclaimPageBuild,
+    ReclaimAdjacent,
 }
 
-const STAGES: usize = Stage::ReclaimPageBuild as usize + 1;
+const STAGES: usize = Stage::ReclaimAdjacent as usize + 1;
 
 /// Location-only evidence. Neither a read grant nor a verification result.
 #[derive(Debug)]
@@ -126,6 +127,25 @@ pub fn record_reclaim_pair(pair: Option<ReclaimPair>) {
             }
         }
     });
+}
+
+thread_local! {
+    static ADJACENT_RECLAIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn with_adjacent_reclaim<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ADJACENT_RECLAIM.set(self.0);
+        }
+    }
+    let _reset = Reset(ADJACENT_RECLAIM.replace(enabled));
+    run()
+}
+
+pub fn adjacent_reclaim_enabled() -> bool {
+    ADJACENT_RECLAIM.get()
 }
 
 pub fn take() -> Option<Sample> {
