@@ -334,6 +334,25 @@ Proof.
   intros [= <-]. destruct refused, trace; simpl in *; intuition lia.
 Qed.
 
+(* Outer None is a failed observation, not a negative dentry. Only the
+   final verified namespace, including absence, can resolve the name. *)
+Definition lookup_after_cut wanted links s exact_root retained_ok (refused : bool) trace frames :=
+  checked_name wanted links s (barrier_ok (if refused then 3 else 0) trace)
+    exact_root retained_ok frames.
+
+Theorem lookup_after_cut_needs_verified_view wanted links s root retained refused trace frames result :
+  lookup_after_cut wanted links s root retained refused trace frames = Some result ->
+  s = Idle /\ root = true /\ retained = true /\ final_answer trace = true /\
+  sweeps trace <= 4 /\ (refused = false -> sweeps trace = 1) /\
+  capture_name wanted links frames = Some result.
+Proof.
+  unfold lookup_after_cut, checked_name.
+  destruct (barrier_ok (if refused then 3 else 0) trace) eqn:B;
+    destruct s, root, retained; cbn [may_observe andb]; try discriminate.
+  intro H. apply sync_recheck_bounded in B as [F L].
+  destruct refused, trace; simpl in *; intuition lia.
+Qed.
+
 (* The overwrite uses a zero-length inode observation before submission.
    A failed sweep consumes no edit. Only the final checked inode can
    supply the size used by the kernel-size fence. *)

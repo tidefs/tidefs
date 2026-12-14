@@ -357,7 +357,7 @@ including after a partial reply and three failed TLS handshakes.
 Repeat only the same inode, offset and count on the pinned root. Discard
 incomplete replies. Each attempt still needs an open writer, a fresh
 majority and a matching verified reply. Do not retry pending edits or
-serve cached bytes. Metadata, guest requests and edits keep their waits.
+serve cached bytes. Guest requests and edits keep their waits.
 
 A healthy read still takes one observation. Up to nine extra route calls
 can delay other calls on this serial mount. A slow route or long election
@@ -365,6 +365,23 @@ can still exhaust the wait. Reject a short or stale range, success before
 the new term commits, a read from a minority or a new journal command.
 Compare the first read through the same cut, normal reads and recovery
 on the original descriptor. Check cold readback and grant return.
+
+### Look up a name after leader loss
+
+For mounted FUSE lookups and the root attribute check Linux can request
+before pathname traversal, use the same bounded wait as a range read when
+the previously serving voter refuses a connection and both other routes
+close. Send the same name and pinned root on each sweep. Only a complete
+reply from a verified majority can resolve a name or confirm its absence.
+Exhaustion returns `EIO`, not `ENOENT`. The pending-edit gate still prevents
+any lookup that would ignore an unresolved mutation. The fixed root
+attributes remain available for recovery sync when an edit is pending.
+Do not retry an edit.
+
+A healthy lookup uses one observation as before, and a broken stream
+alone does not qualify for the wait. Directory captures, zero-length inode
+observations and guest lookups are unchanged. Check both name results
+against the new term and require `EIO` for both on a lone voter.
 
 ### Read an inode from the verified filesystem
 

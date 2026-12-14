@@ -67,7 +67,11 @@ impl Adapter<'_, '_> {
         if name.len() > MAX_NAME_BYTES {
             return Err(libc::ENAMETOOLONG);
         }
-        match self.confirmed(Observe::Lookup(name.as_bytes()))? {
+        match self
+            .runtime
+            .block_on(self.queue.lookup(name.as_bytes()))
+            .map_err(|_| libc::EIO)?
+        {
             FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
             FilesystemResult::Directory(_) => Err(libc::EIO),
@@ -185,8 +189,12 @@ impl Filesystem for Adapter<'_, '_> {
             // Linux checks root permissions before OPENDIR. Only the fixed
             // mount attributes are available on the way to a recovery sync.
             if !self.queue.pending() {
-                if let Err(e) = self.barrier() {
-                    return reply.error(e);
+                if self
+                    .runtime
+                    .block_on(self.queue.check_mount_root())
+                    .is_err()
+                {
+                    return reply.error(libc::EIO);
                 }
             }
             Ok(super::canonical_mount::file_attr(

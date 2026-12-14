@@ -178,12 +178,15 @@ impl FilesystemQueue<'_> {
         publish: impl FnOnce(FilesystemResult) -> T,
     ) -> io::Result<T> {
         self.first_failed_route = None;
-        self.observe_once(req, publish).await.map_err(|e| e.error)
+        self.observe_once(req, false, publish)
+            .await
+            .map_err(|e| e.error)
     }
 
     async fn observe_once<T>(
         &mut self,
         req: FilesystemObservation<'_>,
+        require_refused: bool,
         publish: impl FnOnce(FilesystemResult) -> T,
     ) -> Result<T, SweepFailure> {
         self.open()?;
@@ -214,9 +217,9 @@ impl FilesystemQueue<'_> {
                 }
             }
         }
-        // A data read needs a refusal at the last serving voter as well
-        // as two closed routes. Three broken streams alone don't qualify.
-        if matches!(req, FilesystemObservation::Inode { size: 1.., .. }) && !preferred_refused {
+        // A mounted path check or read also needs a refusal at the last
+        // serving voter. Broken streams alone don't qualify.
+        if require_refused && !preferred_refused {
             return Err(failure.error.into());
         }
         Err(failure)
@@ -275,7 +278,7 @@ impl FilesystemQueue<'_> {
                 on_refused();
             }
         }
-        self.observe_through_election(start, FilesystemObservation::Barrier)
+        self.observe_through_election(start, FilesystemObservation::Barrier, false)
             .await
             .map(|_| ())
     }
@@ -296,7 +299,21 @@ impl FilesystemQueue<'_> {
         if size == 0 {
             return self.observe(request, |result| result).await;
         }
-        self.observe_through_election(Instant::now(), request).await
+        self.observe_through_election(Instant::now(), request, true)
+            .await
+    }
+
+    /// Resolve a mounted name, including absence, through a bounded election wait.
+    pub async fn lookup(&mut self, name: &[u8]) -> io::Result<FilesystemResult> {
+        self.observe_through_election(Instant::now(), FilesystemObservation::Lookup(name), true)
+            .await
+    }
+
+    /// Check the mounted root on the way to a pathname lookup.
+    pub async fn check_mount_root(&mut self) -> io::Result<()> {
+        self.observe_through_election(Instant::now(), FilesystemObservation::Barrier, true)
+            .await
+            .map(|_| ())
     }
 
     /// Check the inode before an overwrite or resize. No operation ID or
@@ -308,7 +325,7 @@ impl FilesystemQueue<'_> {
             size: 0,
         };
         match self
-            .observe_through_election(Instant::now(), request)
+            .observe_through_election(Instant::now(), request, false)
             .await?
         {
             FilesystemResult::File(file, _) => Ok(Some(file)),
@@ -321,9 +338,11 @@ impl FilesystemQueue<'_> {
         &mut self,
         start: Instant,
         request: FilesystemObservation<'_>,
+        require_refused: bool,
     ) -> io::Result<FilesystemResult> {
         self.through_election(start, async |q| {
-            q.observe_once(request, |result| result).await
+            q.observe_once(request, require_refused, |result| result)
+                .await
         })
         .await
     }
