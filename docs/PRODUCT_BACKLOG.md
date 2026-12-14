@@ -3674,10 +3674,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve local device command refusals when stdout fails.**
-If the CLI cannot write a JSON refusal before sending a device request to
-an owner, report the original reason on stderr. Leave owner replies and
-device state unchanged.
+**Local device refusals preserve their reason when JSON stdout fails.**
+The CLI keeps the refusal exit status and reports the original reason on
+stderr. Linux tests verified removal without an owner and replacement and
+rebuild with unrepresentable paths. Device state and normal JSON are unchanged.
 
 **Local offline prune preserves the complete report when stdout fails.**
 The CLI keeps the deletion or no-op diagnostic and writes the names of
