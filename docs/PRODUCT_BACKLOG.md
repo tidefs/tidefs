@@ -29643,6 +29643,11 @@ fenced further mutations. Opening a directory by its existing inode ID
 previously used the stale path and returned `ENOENT`. The open now resolves
 the restored path; the rollback still reports the error and requires reopen.
 
+**Taken — session e384, refuse file synchronization through a descriptor discarded by live rollback.**
+Check that an open file created after the snapshot cannot receive a successful
+sync after rollback removes it. Preserve synchronization for a surviving
+descriptor and an open, unlinked file that still has its inode.
+
 **Linux FUSE sees the restored bytes and names after live rollback.**
 A descriptor held open across rollback saw the captured bytes and shorter
 EOF. The restored name resolved to the same inode, and the post-snapshot
