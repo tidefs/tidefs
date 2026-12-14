@@ -5953,6 +5953,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact live filesystem and volume get JSON.**
+Identify the serving Pool and check the requested object, type, and
+property before printing live JSON. Leave text and offline reads unchanged.
+
 **Live dataset inventory JSON identifies each row's Pool by UUID.**
 The CLI checks the batch identity and row scope before printing or merging.
 An aggregate list reports an inconsistent batch without discarding the
