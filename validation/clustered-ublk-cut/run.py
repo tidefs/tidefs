@@ -2302,18 +2302,25 @@ def off_node_disk_credit(lab, votes):
         second_credit = lab.opts.live_disk_surrender == 'reuse'
         require(len(reports) == 1 and (reports[0].isdigit() if second_credit else reports[0] == 'none'),
                 f'wrong live surrender receipt: {reports}')
-    lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='disk-contender')
+    source = SECOND_SOURCE
+    if lab.opts.live_disk_surrender:
+        # A returned holder cannot reuse its on-disk grant checkpoint or
+        # acquisition sequence. Use the already enrolled successor identity.
+        source = SUCCESSOR_SOURCE
+        lab.spawn(source, 'source', log_label='source-after-cut')
+        lab.wait('new source reached quorum', lambda: lab.has(source, 'cluster frame source: grant '), 90)
+    lab.spawn(contender, 'read-off-node-disk', source, log_label='disk-contender')
     ready(contender, second_credit)
-    read(contender, SECOND_SOURCE, False)
+    read(contender, source, False)
     read(owner, SOURCE_SLOT, not loss, removed=loss)
-    read(contender, SECOND_SOURCE, second_credit)
+    read(contender, source, second_credit)
     require({owner, contender}.issubset(lab.vm), 'both reader kernels must be alive during the probes')
 
     # The independent voter is not a frame source yet. Stop its kernel while
     # both readers are live; neither reader may change its decided admission.
     if not lab.opts.live_disk_surrender:
         lab.take_down(SUCCESSOR_SOURCE, cut=True)
-    read(contender, SECOND_SOURCE, second_credit)
+    read(contender, source, second_credit)
     read(owner, SOURCE_SLOT, not loss, removed=loss)
     stop(owner, 'READER')
     if loss:
@@ -2322,15 +2329,16 @@ def off_node_disk_credit(lab, votes):
         require(len(stats) == 1 and f'hits=2 rejected={rejects} fills=2' in stats[0],
                 f'wrong live disk rejection counts {stats}')
         print(stats[0], flush=True)
-    read(contender, SECOND_SOURCE, second_credit)
+    read(contender, source, second_credit)
     stop(contender, 'READER')
-    lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-cut')
-    lab.wait('new source reached quorum', lambda: lab.has(SUCCESSOR_SOURCE, 'cluster frame source: grant '), 90)
-    lab.spawn(contender, 'read-off-node-disk', SUCCESSOR_SOURCE, log_label='disk-successor')
-    ready(contender, True)
-    read(contender, SUCCESSOR_SOURCE, False)
-    read(contender, SUCCESSOR_SOURCE, True)
-    stop(contender, 'READER')
+    if not lab.opts.live_disk_surrender:
+        lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-cut')
+        lab.wait('new source reached quorum', lambda: lab.has(SUCCESSOR_SOURCE, 'cluster frame source: grant '), 90)
+        lab.spawn(contender, 'read-off-node-disk', SUCCESSOR_SOURCE, log_label='disk-successor')
+        ready(contender, True)
+        read(contender, SUCCESSOR_SOURCE, False)
+        read(contender, SUCCESSOR_SOURCE, True)
+        stop(contender, 'READER')
     for src in (SOURCE_SLOT, SECOND_SOURCE):
         stop(src, 'SOURCE')
         lab.spawn(src, 'reopen', log_label='voter-after-source-drain')
