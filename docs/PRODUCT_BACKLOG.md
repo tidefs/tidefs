@@ -2484,6 +2484,12 @@ The [live and cold tests](../validation/pack-power/README.md#count-distinct-byte
 reused freed backing space and also verified that 320 KiB of distinct
 bytes still cannot be coalesced in one turn.
 
+**Taken — session 926a, coalescing fallback on backing-space refusal.**
+Try releasing space on the held standalone ublk writer when a combined
+pack does not fit but a compacted source can. Retry only after a definite
+pre-publication refusal that leaves no destination name. Keep the
+source limit, the existing owner and cold live/snapshot checks.
+
 **Coalescing counts overlapping local pack pages once.** Nine different
 logical tails needed only 12 physical pages. The [Linux ublk check](../validation/pack-power/README.md#coalesce-overlapping-ranges-in-one-local-pack)
 retired the old pack and retried a failed allocation on the held block
