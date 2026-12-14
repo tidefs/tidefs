@@ -99,7 +99,7 @@ impl WriteInFlight {
 pub fn serve_writes(
     path: &Path,
     clients: usize,
-    hold: impl Fn() -> io::Result<()> + Sync,
+    hold: impl Fn(&[u8]) -> io::Result<()> + Sync,
     prepare: impl Fn(Codec, &[u8]) -> io::Result<Vec<u8>> + Sync,
 ) -> io::Result<()> {
     serve_bounded(path, clients, |peer, slot| {
@@ -111,12 +111,12 @@ pub fn serve_writes(
         if request[0] == WriteProbe::HoldAfterReplyLoss as u8 {
             rustix::net::shutdown(&peer, rustix::net::Shutdown::Write)?;
             // EOF at the client cannot reclaim a slot held by this worker.
-            hold()?;
+            hold(&bytes)?;
             drop(bytes);
             return Ok(());
         }
         if request[0] == WriteProbe::Hold as u8 {
-            hold()?;
+            hold(&bytes)?;
         }
         let codec = Codec {
             algorithm: u16::from_le_bytes(request[17..19].try_into().unwrap()),

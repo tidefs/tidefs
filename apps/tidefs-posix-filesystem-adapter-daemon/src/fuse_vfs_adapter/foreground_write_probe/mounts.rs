@@ -39,16 +39,42 @@ fn sandbox() -> PathBuf {
     root
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PreAdmission {
+    Normal,
+    LostReply,
+    Interrupted,
+}
+
+fn preadmission() -> PreAdmission {
+    match std::env::var("TIDEFS_TEST_SHARED_WRITE_PRE_ADMISSION").as_deref() {
+        Ok("loss") => PreAdmission::LostReply,
+        Ok("interrupt") => PreAdmission::Interrupted,
+        Err(std::env::VarError::NotPresent) => PreAdmission::Normal,
+        _ => panic!("unknown pre-admission write case"),
+    }
+}
+
 #[test]
 #[ignore = "exec entry point for the private shared codec service"]
 fn shared_write_provider() {
     let root = sandbox();
+    let clients = match preadmission() {
+        PreAdmission::Normal => 4,
+        PreAdmission::Interrupted => 5,
+        PreAdmission::LostReply => 6,
+    };
     serve_writes(
         &root.join("writer"),
-        4,
-        || {
-            File::create_new(root.join("held"))?;
-            await_marker(&root.join("release"))
+        clients,
+        |bytes| {
+            let (held, release) = match bytes[0] {
+                0x31 => ("held", "release"),
+                0x65 => ("right-held", "right-release"),
+                _ => panic!("unexpected held request"),
+            };
+            File::create_new(root.join(held))?;
+            await_marker(&root.join(release))
         },
         |codec, bytes| {
             // A two-frame body makes local re-encoding observable in recovery.
@@ -107,7 +133,14 @@ fn shared_write_mount() {
         }
     };
     let fenced = !matches!(cut, MaterializationCut::None);
-    let mode = if left {
+    let fault = if left {
+        PreAdmission::Normal
+    } else {
+        preadmission()
+    };
+    let mode = if fault == PreAdmission::LostReply {
+        WriteProbe::HoldAfterReplyLoss
+    } else if left || fault == PreAdmission::Interrupted {
         WriteProbe::Hold
     } else if damage {
         WriteProbe::Damage
@@ -146,11 +179,13 @@ fn shared_write_mount() {
         .with_writeback_range_tracker(tracker)
         .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
         .with_timestamp_policy(TimestampPolicy::NoAtime);
+    let (submitted, submitted_to_worker) = mpsc::sync_channel(1);
     adapter.foreground_write_probe = Some(Probe {
         owner,
         inode,
         endpoint: root.join("writer"),
-        mode,
+        next_mode: mode,
+        submitted: (fault == PreAdmission::Interrupted).then_some(submitted),
         cut,
         quarantined: false,
         pending: None,
@@ -235,15 +270,72 @@ fn shared_write_mount() {
         assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
         File::create_new(root.join("left-progress")).unwrap();
     }
+    if fault != PreAdmission::Normal {
+        await_marker(&root.join("right-held")).unwrap();
+    }
+    if fault == PreAdmission::Interrupted {
+        use std::os::unix::thread::JoinHandleExt;
+        assert_eq!(
+            std::env::var("TIDEFS_TEST_INTERRUPT_HANDLER").as_deref(),
+            Ok("armed")
+        );
+        let abort = submitted_to_worker.recv_timeout(WAIT).unwrap();
+        assert!(!abort.is_aborted());
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        // SAFETY: the live client is parked in pwrite and the fixture loaded
+        // a non-restarting SIGUSR1 handler before this process started.
+        assert_eq!(
+            unsafe { libc::pthread_kill(worker.as_pthread_t(), libc::SIGUSR1) },
+            0
+        );
+        let deadline = Instant::now() + WAIT;
+        while !abort.is_aborted() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(abort.is_aborted(), "kernel must interrupt this exact WRITE");
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        File::create_new(root.join("right-interrupted")).unwrap();
+        await_marker(&root.join("right-release")).unwrap();
+    }
     let result = reply.recv_timeout(WAIT).unwrap();
-    if damage || fenced {
+    if fault == PreAdmission::Interrupted {
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EINTR));
+        assert!(
+            root.join("worker-body-65").exists(),
+            "worker did return the cancelled encoding"
+        );
+    } else if damage || fenced || fault == PreAdmission::LostReply {
         assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
     } else {
         assert_eq!(result.unwrap(), WRITE_BYTES);
     }
     check_reopened(0xdb, RecoveryPolicy::ReadOnly);
-    let expected = if damage || fenced { 0xdb } else { byte };
+    let mut expected = if damage || fenced { 0xdb } else { byte };
     let returned_fd = worker.join().unwrap();
+    if fault != PreAdmission::Normal {
+        // Reject the abandoned bytes on the live mount as well as on disk.
+        let mut read = vec![0; WRITE_BYTES];
+        writer.read_exact_at(&mut read, 0).unwrap();
+        assert_eq!(read, original[..WRITE_BYTES]);
+        writer.sync_all().unwrap();
+        check_reopened(0xdb, RecoveryPolicy::ReadOnly);
+        let retry = vec![0xa7; WRITE_BYTES];
+        if fault == PreAdmission::LostReply {
+            // Neither the lost reply nor a clean barrier may mint another
+            // slot while both workers are still holding a job.
+            assert_eq!(
+                writer.write_at(&retry, 0).unwrap_err().raw_os_error(),
+                Some(libc::EAGAIN)
+            );
+            assert!(!root.join("right-release").exists());
+            File::create_new(root.join("right-loss-seen")).unwrap();
+            await_marker(&root.join("retry-after-loss")).unwrap();
+        }
+        assert_eq!(writer.write_at(&retry, 0).unwrap(), WRITE_BYTES);
+        check_reopened(0xdb, RecoveryPolicy::ReadOnly);
+        expected = 0xa7;
+        eprintln!("pre-admission {fault:?}: old bytes survived; same-handle retry accepted");
+    }
     if fenced {
         let errno = |err: io::Error| assert_eq!(err.raw_os_error(), Some(libc::EIO));
         assert!(root.join(format!("worker-body-{byte:02x}")).exists());
@@ -287,6 +379,9 @@ fn shared_write_mount() {
         check_reopened(expected, RecoveryPolicy::ReadOnly);
         drop((writer, peer, returned_fd));
         session.join().unwrap();
+        if fault != PreAdmission::Normal {
+            check_reopened(expected, RecoveryPolicy::RepairWriteback);
+        }
     }
     if !left {
         assert!(!root.join("release").exists());
