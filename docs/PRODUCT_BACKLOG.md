@@ -21970,6 +21970,11 @@ unrelated inventory without changing the member. Linked, mixed and
 changed selections still refuse. The assigned successor geometry and
 prepared frames must be verified before recovery can proceed.
 
+**Taken — snajpagent: verify the exact installed pair at the closed Pool boundary.**
+Check assigned successor geometry and both framed records against an
+independent expected pair under the exact selected predecessor. Keep
+Runtime's frozen-assignment producer and write custody out of this slice.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
