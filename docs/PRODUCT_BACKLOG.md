@@ -3904,6 +3904,11 @@ Linux invocations each preserved their own Pool evidence at the path reported
 on stderr. `diag --json` still writes to stdout. Directory-entry persistence
 across power loss is not claimed.
 
+**Taken — snajpagent 065d, report diagnostic JSON stdout failures.**
+Make `diag --json` return a normal CLI error if stdout fails. Verify
+Linux output failure and complete redacted JSON without changing the
+separate file-output mode.
+
 **Segment-format diagnostics withhold a conflicting highest root TXG.**
 When checked system-area or footer records name different root objects at
 the highest TXG, `diag --devices` reports label-only evidence rather than
