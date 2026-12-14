@@ -717,7 +717,7 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "property", Some(message));
         } else if is_scoped_inventory_route(&route) {
             write_live_report_json_or_exit(&route, &out, "inventory", Some(message));
-        } else if matches!((command, operation), ("pool", "import" | "export")) {
+        } else if matches!((command, operation), ("pool", "import" | "export" | "destroy")) {
             write_live_pool_lifecycle_json_or_exit(&route, &out, message);
         } else if is_filesystem_carrier_route(&route) {
             let target = filesystem_carrier_target(&route);

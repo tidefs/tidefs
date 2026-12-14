@@ -1562,6 +1562,16 @@ Proof. unfold live_pool_destroy_refusal. intros H. now inversion H. Qed.
 
 Print Assumptions live_pool_destroy_preserves_mount_observation_without_effects.
 
+(* A failed refusal report retains the refusal without requesting shutdown
+   or changing the Pool labels. *)
+Theorem live_pool_destroy_output_failure_preserves_refusal mounted written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery (live_pool_destroy_refusal mounted) 1 written flushed =
+    (1, Some (mounted, false, false)).
+Proof. unfold live_pool_destroy_refusal. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_pool_destroy_output_failure_preserves_refusal.
+
 Definition live_pool_destroy_guidance refused exact_pool exact_flags no_teardown :=
   refused && exact_pool && exact_flags && no_teardown.
 
