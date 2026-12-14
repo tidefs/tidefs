@@ -173,6 +173,42 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_list_text_preserves_owner_diagnostics_on_stdout_failure() {
+    let delivery = [(false, false), (true, false), (true, true), (false, true)]
+        .map(|(populated, refused)| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = populated.then(|| serve_reply(root.path(), "exact", EXACT,
+                LivePoolAdminCommand::PoolStatus, LivePoolAdminOutput::MachineJson, status("exact", EXACT)));
+            if refused {
+                // This entry sorts after the healthy owner. Discovery must
+                // still inspect it after writing the first row fails.
+                let directory = root.path().join(WRONG_NAME);
+                fs::create_dir(&directory).unwrap();
+                fs::write(directory.join("owner.json"), json!({
+                    "pool_name": "unconfirmed", "pool_uuid": WRONG_UUID, "owner_kind": "fuse",
+                }).to_string()).unwrap();
+            }
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &["pool", "list"], false)
+                .stdout(Stdio::from(full)).output().unwrap();
+            if let Some(owner) = owner {
+                owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            }
+            (populated, refused, output)
+        });
+    for (populated, refused, output) in &delivery {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{delivery:?}");
+        assert_eq!(stderr.contains("pool list: failed to write live inventory text to stdout:"),
+            *populated || !refused, "{stderr}");
+        assert_eq!(stderr.contains(&format!("invalid live-owner manifest identity for {WRONG_NAME}")),
+            *refused, "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn aggregate_live_inventory_json_reports_stdout_failure_without_panicking() {
     for (surface, operation, request) in [
         ("pool", "list", LivePoolAdminCommand::PoolStatus),
