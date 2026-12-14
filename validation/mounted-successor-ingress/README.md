@@ -1317,3 +1317,57 @@ production progress for a lone writer or a canceling or lost peer.
 | 36-run matrix with timing disabled | `bfa8caebdfc88104378216674b2610d19960531346ad15e83f1cb719f1d196a0` |
 | Three mounted failure cuts and exact imports | `95439eea0129424462b5d254f9fc448387b246513fca256bf9b0a02e01a9d88e` |
 | Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `ec76f457d68625a248564fd78769c7caebac7a33491eb7561387ee04d2f8d666` |
+
+## Measure reclaim verification during root publication
+
+During root publication, reading and verifying the previously selected
+reclaim pages took more time than both root sync calls combined. Building
+new reclaim pages took less than 0.1 ms per write pair at the median.
+The large cost was the serial readback of predecessor pages and their
+placement receipts, not encoding the successor queue.
+
+The Linux singleton benchmark repeated the three-arm, two-overwrite test
+above in two 36-run batches. The first resolved the root path; the second
+split reclaim preparation into selected-index read, page verification,
+and candidate construction. Each run measured 64 pairs after warmup.
+The fixture checked exact bytes and selected roots across the same
+counted mount-wide barrier. All measured groups took the prepared
+witness route. The parser counted one witness sync and one selector sync
+per group, in addition to the file-data seal or seals measured earlier.
+
+| Stage, p50 per pair (ms) | Ordinary compressible | Batched compressible | Ordinary dense | Batched dense |
+| --- | ---: | ---: | ---: | ---: |
+| Publication inclusive | 9.186 | 9.642 | 9.128 | 9.723 |
+| Reclaim preparation inclusive | 5.146 | 5.365 | 5.183 | 5.402 |
+| Strict predecessor page reads | 4.736 | 4.940 | 4.754 | 4.961 |
+| Reclaim candidate construction | 0.074 | 0.081 | 0.078 | 0.084 |
+| Witness and selector syncs combined | 2.412 | 2.486 | 2.461 | 2.659 |
+
+Values are medians of the six run p50s from the second batch. The page
+reads are part of reclaim preparation, and root syncs are part of
+publication. The directly measured page reads span payload, receipt and
+verification work; they do not measure raw device latency. Across all
+three arms the fixture checked 80–251 predecessor pages per measured
+pair. The shared two-seal control spent 4.843 ms and 4.826 ms in page
+reads for compressible and dense input, respectively.
+
+For the next trial, map exact page and receipt frame offsets to bounded
+read windows. Check every selected page against the same predecessor and
+receipt identities, and compare the number of reads, bytes fetched, and
+elapsed time against the serial path. Sparse placement may make a merged
+window cost more than separate reads; account for the gaps. Keep the
+[existing damage refusal](../../docs/design/foreground-storage-redesign.md#preserve-file-sync-damage-refusal)
+for old selected pages, including pages that the successor drops. Keep
+both root barriers and exact cold recovery. This measurement is not a
+throughput improvement or an OpenZFS comparison.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Root stage experiment | `6a031c2d4409933df2c4f9ed180b9a4e6239d6c7` |
+| Root stage executable | `ab0dd43241ce97c1d58612d2b7dc8c5402ac86c86c092ae52c85df0d0bb551a3` |
+| Root stage matrix | `3159408d26b622c645c9da74e4a0f84a519ed07ab0729dfc1d243519b25976ce` |
+| Reclaim stage experiment | `64f71ed380fd8ff3861e35a317c6d66795fe1d1f` |
+| Reclaim stage executable | `b43e2a5bf8c7d01af63225d169cd3e4120c886230390a18830f4860fb1181cc1` |
+| Reclaim stage matrix | `ce53566df6e9969253386a70f6e0d277ceae797d8a2b1790c9de9a3f69a963fb` |
+| Mounted regressions and three exact recovery cuts | `efee7650660d398ce649d315721a264b06e667412483c6789713533c0a37c53e` |
+| Linux filesystem release check without the probe | `67543ac77374a06ee5e98c4ea37d0d65015bb281e99dd76c3893edabf9115492` |

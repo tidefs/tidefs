@@ -19510,8 +19510,9 @@ work or the measured transport operations. Keep the fixture off `master`.
 The [staging breakdown](../validation/mounted-successor-ingress/README.md#count-member-barriers-within-staging)
 found two strict member seals. The [single-seal experiment](../validation/mounted-successor-ingress/README.md#seal-two-overwrites-together)
 retained exact recovery and improved compressible throughput, but did not
-beat ordinary writes consistently. Keep it experimental and target the
-remaining root publication cost before widening the route.
+beat ordinary writes consistently. Keep it experimental. The [root timings](../validation/mounted-successor-ingress/README.md#measure-reclaim-verification-during-root-publication)
+put more time in serial reclaim-page verification than in both root sync
+calls combined. Reduce that I/O without dropping the foreground damage check.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An

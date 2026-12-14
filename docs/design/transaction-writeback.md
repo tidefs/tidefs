@@ -353,8 +353,10 @@ found two strict member seals for the two files, even though the group
 selected one filesystem root. A [multi-parent trial](../../validation/mounted-successor-ingress/README.md#seal-two-overwrites-together)
 reduced that to one strict seal and retained exact readback. The trial
 improved compressible throughput, but dense throughput and tail latency
-varied against ordinary writes. Keep it experimental. Next measure and
-reduce root publication cost without adding a separate publication path.
+varied against ordinary writes. Keep it experimental. The [root timings](../../validation/mounted-successor-ingress/README.md#measure-reclaim-verification-during-root-publication)
+showed that the largest step was rereading the previously selected reclaim
+pages. Verify the same exact pages and receipts with fewer reads before
+changing selector barriers or adding another publication path.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
