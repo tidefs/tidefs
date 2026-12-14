@@ -10851,6 +10851,59 @@ fn automatic_child_mount_refuses_a_covered_parent_before_create() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_pool_export_reports_mounts_drained_before_a_busy_sibling() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "partial-export-drain");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    for name in ["busy", "first-to-close"] {
+        let target = format!("{}/{name}", pool.name);
+        json(ctl().args(["filesystem", "create", &target]));
+        let file = pool.mount.join(name).join("file");
+        fs::write(&file, name).unwrap();
+        File::open(file).unwrap().sync_all().unwrap();
+        File::open(pool.mount.join(name)).unwrap().sync_all().unwrap();
+    }
+    let owner = ready_pool_status(&pool.name);
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let before = fs::read(&claim).unwrap();
+    let busy_mount = pool.mount.join("busy");
+    let busy_file = busy_mount.join("file");
+    let closed_file = pool.mount.join("first-to-close/file");
+    let held = File::open(&busy_file).unwrap();
+
+    let output = ctl().args(["pool", "export", &pool.name, "--json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["operation"], "export", "{report}");
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("shutdown_completed").is_none(), "{report}");
+    let message = report["error"].as_str().unwrap();
+    assert!(message.contains(busy_mount.to_str().unwrap()) && message.to_ascii_lowercase().contains("busy"), "{report}");
+    assert!(!closed_file.exists(), "export had not already drained the other mount: {report}");
+    assert_eq!(fs::read(&busy_file).unwrap(), b"busy");
+    assert_eq!(fs::read(&claim).unwrap(), before);
+    assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+    assert!(message.contains("removed 1 filesystem mount from the owner's registry") && message.contains("shutdown was not requested"),
+        "export hid partial filesystem drain: {report}");
+
+    let retry = ctl().args(["pool", "export", &pool.name, "--json"]).output().unwrap();
+    assert_eq!(retry.status.code(), Some(1), "{retry:?}");
+    let report: Value = serde_json::from_slice(&retry.stdout).unwrap();
+    let message = report["error"].as_str().unwrap();
+    assert!(message.contains(busy_mount.to_str().unwrap()) && !message.contains("owner's registry"), "{report}");
+
+    drop(held);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(busy_file).unwrap(), b"busy");
+    assert_eq!(fs::read(closed_file).unwrap(), b"first-to-close");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "export-submount");
