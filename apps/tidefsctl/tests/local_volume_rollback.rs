@@ -1051,7 +1051,10 @@ fn offline_snapshot_prune_reports_commit_when_claim_removal_fails() {
     assert_eq!(reopened.list_snapshots_checked().unwrap(), vec![kept]);
     assert_eq!(reopened.extract_snapshot_file_from_open_pool("keep", "/payload").unwrap(), b"keep");
     assert_eq!(reopened.read_file("/payload").unwrap(), b"live");
-    assert!(error.contains("snapshot change committed"), "{error}");
+    assert!(error.contains("snapshot change committed: snapshot retention prune evaluated gen "), "{error}");
+    assert!(error.contains(" -> published gen ") && error.contains("pruned=1, retained=1"), "{error}");
+    assert!(error.lines().any(|line| line == "pruned snapshots: old"), "{error}");
+    assert!(error.lines().any(|line| line == "retained snapshots: keep"), "{error}");
     assert!(error.contains("labels verified as Exported"), "{error}");
     assert!(error.contains("release import claim"), "{error}");
     assert!(!error.contains("reopen to establish the durable outcome"), "{error}");
