@@ -2139,6 +2139,14 @@ struct PendingSharedCheckpoint {
     dependencies: BTreeMap<ObjectKey, (Vec<u8>, PlacementReceipt, bool)>,
 }
 
+impl std::fmt::Debug for PendingSharedCheckpoint {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("PendingSharedCheckpoint")
+            .field("dependency_count", &self.dependencies.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// One admitted singleton member barrier. It grants no selection authority.
 #[must_use]
 pub struct SharedCheckpointSync {
