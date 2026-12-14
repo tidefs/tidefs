@@ -1854,7 +1854,8 @@ fn print_live_owner_response(
                 );
             } else if matches!(
                 (route.command, route.operation),
-                ("dataset", "defrag" | "rename" | "set-strategy" | "upgrade")
+                ("pool", "set")
+                    | ("dataset", "defrag" | "rename" | "set-strategy" | "upgrade")
                     | ("snapshot", "create" | "destroy" | "prune" | "rollback")
                     | ("snapshot", "bookmark create" | "bookmark delete")
                     | ("snapshot", "clone-create" | "clone-promote" | "clone-delete")

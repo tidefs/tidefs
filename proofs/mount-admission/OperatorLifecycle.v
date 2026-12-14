@@ -168,9 +168,9 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_import_reuse_json_output_failure_preserves_outcome.
 
-(* Live dataset and snapshot text reports describe the owner's observed
-   outcome, including extent counts for defrag without a durability claim.
-   A failed write or flush retains the whole response for stderr. *)
+(* Live Pool property updates and dataset and snapshot text reports describe
+   the owner's observed outcome, including defrag counts without a durability
+   claim. A failed write or flush retains the whole response for stderr. *)
 Theorem live_mutation_text_delivery_failure_preserves_receipt {Receipt : Type}
     (receipt : Receipt) owner_exit written flushed :
   written = false \/ flushed = false ->
