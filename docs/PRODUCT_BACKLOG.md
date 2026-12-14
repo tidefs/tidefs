@@ -54385,9 +54385,11 @@ separate run recovered write 37 and reached the capacity limit with no
 sync failure. Two loopback controls without the cut each completed 104
 write-and-sync pairs without `EIO`. The earlier failures remain unexplained.
 
-**Taken — session 6952, verify clustered FUSE refuses flagged rename without fallback.**
-Check `NOREPLACE` and `EXCHANGE` in the mounted rename fixture, including
-valid operands that would permit a plain rename.
+**Clustered FUSE flagged rename refusal.** The
+[mounted rename fixture](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open)
+checks that `RENAME_NOREPLACE` to a vacant name and `RENAME_EXCHANGE`
+between existing names return `EOPNOTSUPP`, without changing member bytes
+or recording an edit. Plain rename, cold readback, and grant return passed.
 
 **Clustered FUSE writes after name reuse.** In the [mounted rename test](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open),
 a second file took the first file’s old name. A write through the first

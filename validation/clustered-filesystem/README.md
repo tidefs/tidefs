@@ -362,7 +362,10 @@ on lookup and as either operand of a rename.
 
 The fixture checks that renaming `source` to its hard link `alias` does
 nothing and that replacing a different open file, `occupied`, fails.
-It then moves `source` to `destination` and `occupied` to `source`.
+It also requires `EOPNOTSUPP` for `RENAME_NOREPLACE` to a vacant name
+and `RENAME_EXCHANGE` between existing names. Neither request changes
+a name, writes a member, or records an edit. The fixture then uses plain
+rename to move `source` to `destination` and `occupied` to `source`.
 
 With [the compact preflight](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#check-two-rename-names-without-sending-a-directory),
 the first move sends no directory rows. On one Linux VM, count both

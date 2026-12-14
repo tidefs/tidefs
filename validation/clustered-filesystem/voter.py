@@ -70,6 +70,15 @@ def syncfs(fd):
         raise OSError(err, os.strerror(err))
 
 
+def flagged_rename(fd, source, target, flags):
+    renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
+    renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    renameat2.restype = ctypes.c_int
+    if renameat2(fd, source, fd, target, flags) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
 def retained_names(fd):
     # fdopendir can stat the root first. Issue GETDENTS directly to test
     # READDIR without the root attribute recheck.
@@ -2337,6 +2346,14 @@ def main():
             directory.callback(os.close, guard)
             independent = os.fstat(guard).st_ino
             before = {i: (boundary(i), fingerprint(seeded[i][1][0])) for i in SLOTS}
+            rename_noreplace, rename_exchange = 1, 2  # Linux renameat2 flags.
+            fail_with(errno.EOPNOTSUPP,
+                      lambda: flagged_rename(captured, b'source', b'destination', rename_noreplace),
+                      'flagged no-replace fell back to plain rename')
+            fail_with(errno.EOPNOTSUPP,
+                      lambda: flagged_rename(captured, b'source', b'occupied', rename_exchange),
+                      'flagged exchange swapped existing names')
+            fail_with(errno.ENOENT, (mount / 'destination').stat, 'flagged rename installed the vacant name')
             # A component limit counts bytes, not Unicode characters.
             limit = b'x' * 253 + b'\xc3\xa9'
             missing = mount / os.fsdecode(limit)
@@ -2358,7 +2375,10 @@ def main():
             for i in SLOTS:
                 current = (boundary(i), fingerprint(seeded[i][1][0]))
                 require(current[0]['committed']['index'] == before[i][0]['committed']['index']
-                        and current[1] == before[i][1], 'no-op/refused rename changed selected member')
+                        and current[1] == before[i][1]
+                        and not filesystem_decisions(journal(i), committed_only=False),
+                        'no-op/refused rename changed a member or submitted an edit')
+            print('cluster FUSE flagged renames refused without changing names or submitting edits', flush=True)
             print('cluster FUSE rename preflight preserved aliases and refused replacement and absent source', flush=True)
 
             def check_reuse(root, data):
