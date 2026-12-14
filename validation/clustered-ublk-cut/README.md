@@ -2257,9 +2257,15 @@ RXE. Each check used fresh media. The uncut restart used the default
 | `--source-witness-leader-cut` | The cut stopped voter 1 during the source's witness lookup for block 2,049, before RXE SEND. The source reported an unconfirmed witness with TLS EOF, and the successor returned `EIO` on that read. |
 | `--minority-read --warm-witness-route-cut` | The same descriptor refused warm and cold reads in minority, then recovered both exact blocks, drained, and handed back the grant. The next writer synced a third block and read all three exactly. |
 
-The uncut restart did not verify the full readback or confirm either grant return. Its
-reset does not identify a failed authority check; the deliberate witness
-cut is a separate case. Neither failure proves the stored bytes changed.
+The uncut restart did not verify the full readback or confirm either grant
+return. The saved TCP switch trace shows 154 forwarded connections from the
+reader to the frame source. The source sent TCP payload on the first 153.
+On the last connection it acknowledged the 233-byte client payload after
+the handshake, then sent a reset about 2.75 seconds later without sending
+TCP payload. The trace locates the interruption before a source TLS
+reply on that connection; it does not identify the failed check or count
+RoCEv2 packets. The deliberate witness cut happened after TLS and is a
+separate case. Neither failure proves the stored bytes changed.
 
 | Artifact | SHA-256 |
 | --- | --- |

@@ -8329,7 +8329,11 @@ The [independent signed repeat](../validation/clustered-ublk-cut/README.md#signe
 failed at block 2,125 after all three voters restarted with no link cut.
 The deliberate source-witness cut failed separately; the same-descriptor
 minority control recovered and handed back its grant. Keep both restart
-failures open. The uncut reset did not locate the check that failed.
+failures open. The uncut switch trace narrows the failing connection to
+source setup before any TLS payload from the source; it does not locate a
+failed authority check. Session four is running full TCP and matched shorter
+TCP/RXE controls on the signed mirror-fix package. Session nine retains
+production ownership of the source and quorum recovery.
 
 **Fixed — the block frame source reports pair refusals before TLS.**
 A checked absence and a failed lookup now produce different diagnostics. In
