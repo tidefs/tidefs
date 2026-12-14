@@ -14256,6 +14256,12 @@ bytes, and regrowth returned zeros beyond the cut. Only the admission
 manifest read moved outside the Pool owner; live repricing and publication
 remain guarded. A flush-only change did not reach this mounted path.
 
+**Taken — verify clean whole-chunk mirrored FUSE range edits outside the owner (snajpagent).**
+Reuse the bounded peer manifest verifier for keep-size hole punch and zero
+range when no boundary payload is needed. A mounted unrelated writer must
+sync during the held peer read; a partial chunk must still wait. Reopen
+must preserve exact bytes and the distinct hole and reservation semantics.
+
 **A clean mirrored FUSE write crossing EOF verifies its manifest off-lock.**
 On Linux, the baseline root writer waited for the attached writer's held
 peer manifest read. With detached verification, the root writer synced
