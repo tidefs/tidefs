@@ -1351,3 +1351,48 @@ performance qualification or a cluster-wide budget.
 | Pool-wide console | `1fee5560b6d582fe19ce9f19c12cdc07b524b3edaa1c71116e343dd6518d02b2` |
 | Per-dataset console | `53739d0bc781b902660cbc70bda6e475ec4ce227c84b200b0ac328ca1a9d30ca` |
 | Full-node bypass console | `3af7bd5a3e6e9d9dbf88ab617ff261c7439c9ef1436dfbe95b54237cb8e00869` |
+
+### Require ext4 write barriers for local pack custody
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL ext4-barrier-backing`
+for direct ext4 backing, or `ext4-barrier-loop-backing` to put the
+pack filesystem in a loop image hosted by ext4. The loop case disables
+barriers on the outer ext4 filesystem only.
+
+Stock `tidefs/tidefs@d2a2b04b1` acknowledged a move into either
+configuration and read the selected bytes on the original ublk descriptor.
+On Linux `7.0.0-44-generic`, the block trace on the write-back pack disk
+recorded 11 requests in the direct case and 26 in the loop case. None
+carried a flush or FUA flag. This observed a missing barrier, not
+physical power loss.
+
+The fixed Pool refuses to configure or open those mounts with barriers
+disabled. Disabling barriers after configuration also refuses the move
+without creating a staging entry. Re-enabling barriers lets the original
+ublk descriptor read the moved extent and complete another synced write.
+The successful moves issued flushes to the pack disk. After a QEMU kill,
+the fixture disables barriers again with the same sealed inode present.
+Cold attach refuses before exposing a device, and a whole-member hash
+shows the refusal did not change the member. Restoring barriers recovers
+all 64 MiB of live data and 64 MiB of snapshot data. The old attachment
+instance cannot issue a move.
+
+`VolumeHandleRetirement.admitted_pack_ext4_mount_reports_barrier` checks
+the option required for each observed ext4 filesystem. The running Pool
+checks the kernel's effective options for the held graph, including ext4
+loop image hosts. Keep that graph and its policy stable during each
+custody operation. This does not certify the underlying devices or
+qualify the durable-write performance gate.
+
+The optimized CLI from `tidefs/tidefs@b6b26365d` passed both refusal
+and recovery cases. The accepted direct move had 8 requests carrying
+flush or FUA flags; the loop move had 16. The same build passed three
+live coalescing and reuse cycles and the ext4 external-journal control.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock direct write console | `c8dd091b91dfac08139fe6469e54c67df836f4f1d3632ef55352bbb429552bb3` |
+| Stock loop write console | `261505c87c554dccbb01da2ef74ca627d1f3d7ff5330d3b71976a20d19128938` |
+| Fixed CLI | `b4816d1659d3129531b39dacca75380357fe5c3788ff4ea26eee68bef30cc6a1` |
+| Fixed direct cold console | `b4b8b35dd8627c680c3064d30b0cb10da94f4f5cd633da95436a8edfef9a5901` |
+| Fixed loop cold console | `d2461d4c7875ec2e8006ac89aaaec01ad6bb11c3ebfc51a868484ce408382431` |

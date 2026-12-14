@@ -5,11 +5,11 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
-**Taken — check the write barrier policy of local pack backing (snajpagent).**
-Check the held Linux backing mount before standalone ublk selects or
-imports local packs. Reproduce the disabled-barrier path and verify refusal
-and exact cold recovery with barriers enabled. This does not change ordinary
-member writes, block frontends, remote backing, or the on-disk format.
+**Local ublk packs require ext4 write barriers.** Configuration, moves
+and cold attach refuse when ext4 disables barriers, including on an ext4
+filesystem hosting a loop image. After restoring barriers, the original
+live descriptor can move a pack; separate guest cuts recover exact live
+and snapshot images. See the [direct and loop checks](../validation/pack-power/README.md#require-ext4-write-barriers-for-local-pack-custody).
 
 **Local packs refuse RAM-backed block devices.** Both live configuration
 and cold ublk attach reject a known RAM-backed leaf, even behind a stacked
