@@ -6993,10 +6993,12 @@ that the property committed but label export failed. Both labels remained
 local override and the unchanged sibling root. This does not certify a clean
 export. Live routing and offline volume property updates are unchanged.
 
-**Taken — snajpagent ba0690, distinguish offline filesystem edit outcomes from failed claim release.**
-Separate verified label export from cleanup for the shared `filesystem set`,
-`set-strategy`, and `upgrade` path. Preserve the read-only no-change outcome
-on cleanup failure without reporting command success.
+**Offline filesystem edits distinguish verified export from failed claim release.**
+Linux verified that `filesystem set`, `set-strategy`, and `upgrade` reported
+the committed change and the failed release separately. A cold read found
+each change in the selected filesystem. Read-only no-ops reported no change
+and left member bytes and mtime intact. Both paths exited 1 when release
+failed, and an actual label-export failure remained distinct.
 
 **Offline filesystem property updates hold the exact Pool claim.** The
 `filesystem set --devices` command checks the authenticated target before

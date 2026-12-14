@@ -1344,6 +1344,53 @@ fn offline_strategy_inspection_reports_read_and_claim_release_failures() {
     let clean = inspect(true, false, false);
     assert!(clean.status.success(), "{clean:?}");
     assert_eq!(clean.stdout, b"filesystem 'selected' has no feature flags enabled\n");
+
+    let edit = |args: &[&str]| {
+        assert!(!claim.exists());
+        let output = ctl().arg("filesystem").arg(args[0]).arg(&target).args(&args[1..])
+            .arg("--devices").arg(&member)
+            .env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim)
+            .output().unwrap();
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file(), "{output:?}");
+        fs::remove_file(&claim).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let scan = ctl().args(["pool", "scan", "--json", "--devices"]).arg(&member).output().unwrap();
+        assert!(scan.status.success(), "{scan:?}");
+        let scan: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+        assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+        output
+    };
+    let stamp = || (digest(&member), fs::metadata(&member).unwrap().modified().unwrap());
+    for (args, noop, probe, feature) in [
+        (&["set", "access.atime=off"][..], &["set", "access.atime=off"][..], &["get", "access.atime", "--json"][..], None),
+        (
+            &["set-strategy", "--enable", "org.tidefs:posix_acl"][..],
+            &["set-strategy", "--enable", "org.tidefs:xattr_support", "--disable", "org.tidefs:xattr_support"][..],
+            &["set-strategy", "--list"][..],
+            Some("org.tidefs:posix_acl"),
+        ),
+        (&["upgrade"][..], &["upgrade"][..], &["set-strategy", "--list"][..], Some("org.tidefs:xattr_support")),
+    ] {
+        let committed = refusal(edit(args));
+        assert!(committed.contains(&format!("filesystem {} committed", args[0])), "{committed}");
+        assert!(committed.contains("Pool labels verified as Exported") && committed.contains("release import claim"), "{committed}");
+        assert!(!committed.contains("Pool export failed"), "{committed}");
+        let probe = ctl().arg("filesystem").arg(probe[0]).arg(&target).args(&probe[1..])
+            .arg("--devices").arg(&member).output().unwrap();
+        assert!(probe.status.success(), "{probe:?}");
+        if let Some(feature) = feature {
+            assert!(String::from_utf8_lossy(&probe.stdout).contains(feature), "{probe:?}");
+        } else {
+            let report: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+            assert_eq!(report["value"], false, "{report}");
+        }
+
+        let before = stamp();
+        let unchanged = refusal(edit(noop));
+        assert!(unchanged.contains("no filesystem change needed") && unchanged.contains("release read-only import claim"), "{unchanged}");
+        assert!(!unchanged.contains("committed") && !unchanged.contains("labels verified"), "{unchanged}");
+        assert_eq!(stamp(), before);
+    }
 }
 
 #[test]
