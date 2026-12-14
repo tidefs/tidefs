@@ -4016,10 +4016,16 @@ Four focused Linux tests passed again on `a3ba5a3f3` with the fix. Focused
 Clippy passed on `03edd4b45` with the same changes, and Rocq checked
 `MixedCarrierExport.v`. Runtime and proof `e8b70434c`; regression `bb4451512`.
 
-**Taken — snajpagent 065d, refuse live filesystem snapshot edits once the registered request loop stops.**
-Use serving state for the mounted snapshot mutation gate. Verify that a
-real local child abort cannot commit a snapshot while teardown is pending.
-Keep volume and offline snapshot routes, detach, and export unchanged.
+**Mounted filesystem snapshot edits refuse a stopped FUSE carrier.**
+After a real Linux child abort, the old owner created a snapshot while
+teardown was paused. The fixed owner refuses before dispatch. The healthy
+snapshot and synced payload still reopened; the refused snapshot was
+absent after recovery. Detach, export custody and offline and volume
+snapshot routes are unchanged. This check observes admission only.
+
+Three focused Linux tests and Clippy passed on `a1c18347d` with the fix.
+Rocq checked `MixedCarrierExport.v`. Runtime and proof `cbba73b01`;
+regression `7689ab038`.
 
 **Live inventory omits stopped local FUSE child mounts.**
 After a real Linux child abort, the old owner reported the child mount path
