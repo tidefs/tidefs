@@ -16004,9 +16004,17 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
-**Taken — snajpagent a013, local FUSE `chown(-1, -1)` timestamp.**
-Compare the ordinary Linux mount with ext4 and inspect the SETATTR request
-before changing any behavior. Preserve empty internal setattr and permissions.
+**Open — Linux FUSE can omit the ctime update for `chown(-1, -1)`.**
+On Linux `6.8.0-147-generic`, ext4 advanced ctime for path and descriptor
+calls on files and directories. Local FUSE advanced it for regular files
+with writeback, where SETATTR supplied ctime. Without writeback, and on
+directories with either setting, the adapter saw SETATTR with no decoded
+fields and left ctime unchanged. Linux 6.8 only forwards the explicit
+ctime when the kernel owns it for that request (`fs/fuse/dir.c`,
+`iattr_to_fattr`). The decoded request does not identify the originating
+syscall. Matching the missing cases needs a reliable kernel-to-daemon
+indication rather than turning all empty SETATTR requests into writes.
+No behavior was changed here.
 
 **Mounted `chown` advances ctime when an explicit UID or GID stays the same.**
 On Linux `6.8.0-147-generic`, the [FUSE regression](../validation/fuse-zero-range-growth/)
