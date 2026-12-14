@@ -6733,6 +6733,13 @@ the transition. The original source failure after TLS still lacks a
 voter-stage diagnosis. Standby and signed qualification are outside this
 slice. Repeat with the [source Raft split](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff).
 
+**Taken — session nine, OpenRaft 0.9 quorum fixes.** Move the sole
+`tidefs-pool-log` OpenRaft pin from 0.9.24 to 0.9.26, which includes the
+0.9.25 commit-quorum and membership-state fixes. Keep the existing TideFS
+journal, wire codec and read barriers. Check committed block recovery,
+minority refusal and the installed replacement workflow before landing.
+This does not add pre-vote or close the source rejoin failure.
+
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
 previously returned `EIO` on the first cold read. The source now routes
