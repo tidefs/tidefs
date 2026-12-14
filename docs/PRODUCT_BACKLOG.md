@@ -5689,10 +5689,11 @@ timed-out Pools as errors, and keeps verified rows from other owners. A real
 headless owner still passed Pool list, aggregate Pool status, and dataset
 list. Direct operator commands are unchanged.
 
-**Taken — snajpagent deeb, exact live owner queue saturation on Linux.**
-Refuse a full matching socket queue during exact owner preflight or dispatch.
-Keep busy distinct from an absent owner so explicit member commands do not
-fall back to offline access or launch a replacement. Leave connected I/O unchanged.
+**Exact Pool routes refuse a full owner socket queue on Linux.**
+A busy matching owner now produces a retryable command error before offline
+inspection or replacement import. If the queue fills after preflight, the
+request connection refuses it too. Normal headless import and export and
+admitted offline status still work. Connected exchanges are unchanged.
 
 **Name-only Pool lookup refuses a matching full owner queue on Linux.**
 A name-only import previously waited on a full socket queue. It now reports
