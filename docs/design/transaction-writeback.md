@@ -348,10 +348,11 @@ pair benchmark](../../validation/mounted-successor-ingress/README.md#measure-gro
 worker preparation moved work out of sync but did not make the durable
 cycle faster. Keep the fixture off the default path. The [stage timings](../../validation/mounted-successor-ingress/README.md#measure-staging-and-publication)
 showed that materialization dominated the measured owner-side write work.
-Publication remained a large cost in both arms. Before widening admission,
-separate predecessor and allocation work, member writes, and side-state
-updates inside materialization. Test a reduced staging path against the
-same selected-root and recovery checks.
+Publication remained a large cost in both arms. The [staging breakdown](../../validation/mounted-successor-ingress/README.md#count-member-barriers-within-staging)
+found two strict member seals for the two files, even though the group
+selected one filesystem root. Test one multi-parent seal for both files.
+Keep exact readback and the selected-root and recovery checks; do not
+replace the two strict seals with early durability acknowledgements.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before

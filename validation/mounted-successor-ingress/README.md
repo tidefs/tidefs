@@ -1210,3 +1210,56 @@ These measurements do not compare against OpenZFS.
 | 24-run profiled batch with owner and worker spans | `e6ce5ca23edb812a10eb9d6cbea61b935cc9aaa99b037a56559348a62d9b1112` |
 | 24-run batch with timing disabled | `5be2fb62bc86003e5c1bf498d17421569273b10f9dbad95c17f4e4cde9c791d4` |
 | Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `52e7fd145d54635727fed454d2a048433d318fe15306f4ef14fbbf5eae475922` |
+
+## Count member barriers within staging
+
+Grouping two writes under one filesystem root did not group their
+member barriers. Both paths sealed each file's new content and manifest
+in a separate batch. These seals precede the final filesystem root
+selection; they are not additional `fsync` calls from the application.
+
+The fixture used the same six paired runs per input, with 64 groups per
+run after warmup. Each measured group had two calls to the strict member
+barrier, two strict readbacks and one mount-wide barrier. For the ordinary
+path the staging spans ran inside commit preparation. For the shared path
+those spans ran before the write replies. The test checked exact selected
+and recovered bytes and kept the same durability cadence in both arms.
+
+| Stage, per pair | Ordinary compressible (ms) | Shared compressible (ms) | Ordinary dense (ms) | Shared dense (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Predecessor layout | 0.068 | 0.068 | 0.072 | 0.070 |
+| Filesystem allocation checks | 0.024 | 0.027 | 0.030 | 0.029 |
+| Immutable content and manifest batch | 2.592 | 2.606 | 6.521 | 6.358 |
+| Member append | 0.172 | 0.176 | 0.988 | 0.996 |
+| Member tail | 0.039 | 0.041 | 0.126 | 0.121 |
+| Strict member barrier | 2.175 | 2.179 | 4.343 | 4.194 |
+| Strict member readback | 0.071 | 0.071 | 0.751 | 0.718 |
+| Side-state plan | 0.014 | 0.014 | 0.018 | 0.017 |
+| Owner installation | 0.017 | 0.019 | 0.020 | 0.020 |
+| Write buffer finalization | 0.184 | 0.190 | 0.200 | 0.197 |
+
+Values are medians of the six run p50s. The member spans are parts of the
+immutable batch. The timer for that batch includes Pool placement and the
+manifest encoder; the filesystem allocation span does not. The strict
+barrier spans measure elapsed time in the member sync call, not raw device
+service time. Durability latency and throughput are not improved by the
+instrumentation. This run does not compare the paths with OpenZFS.
+
+The Pool already supports a [multi-parent immutable batch](../../crates/tidefs-local-object-store/src/pool/mod.rs),
+and the filesystem uses it for [grouped new small files](../../crates/tidefs-local-filesystem/src/content.rs).
+Test the same primitive for two qualified overwrites. Each manifest must
+receive only its own leaves and assigned receipt generations. Keep
+pre-admission rejection of a corrupt successor independent of the head.
+After a failed append, barrier, readback or owner installation, neither
+new manifest may become selected from an uncertain batch. Verify both
+imports before and after the single root switch. Count one strict member
+barrier instead of two, require exact per-file bytes and receipts, and
+rerun the same paired durable cycles before widening scope.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `431b28f8e4aad7237b1b83cb1ede8f97afe95e46` |
+| Linux adapter executable with `data-policy` | `fd5e0c972e6e3902045145538f1ebec299ff02b487302e8fcc81b45b2c658e29` |
+| 24-run stage timing and exact recovery batch | `88752d8a1531f6e9c251a5e4c3dfdac78d1227efd787dceef6d63eb7a2a2f3d0` |
+| Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `707e28e81ec061ed1117821aaa56098bbb0ef2b890da1512b6a3e6c2652f1421` |
+| Filesystem release check without the probe feature | `d75d103f8e4ad0c5136d9c0413fc4cc575460fce51d53bb0e6b0c4831876f101` |

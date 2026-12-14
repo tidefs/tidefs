@@ -19316,7 +19316,9 @@ writes serially on the owner. At the [same commit cadence](../validation/mounted
 it delivered no throughput gain. The [stage timings](../validation/mounted-successor-ingress/README.md#measure-staging-and-publication)
 put more time in serial materialization and publication than in codec
 work or the measured transport operations. Keep the fixture off `master`.
-Split those owner costs and test a smaller staging path before widening it.
+The [staging breakdown](../validation/mounted-successor-ingress/README.md#count-member-barriers-within-staging)
+found two strict member seals. Test one data batch for both manifests
+before widening the route.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An
