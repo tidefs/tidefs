@@ -23554,6 +23554,10 @@ The [projection design](design/recovered-ingest-drain.md#check-the-retained-inve
 masks just the two checksums that depend on the completing root. Both
 actual frames still need verification. No reader or repair changes.
 
+**Taken — snajpagent: verify the ingest reclaim projection on the raw Store carrier.**
+Use the checked inventory traversal on sealed bytes, before append replay.
+Keep the result observational: no selector repair, Pool admission, or space credit.
+
 **Model checked — fence startup at the selected ingest reclaim descriptor.**
 The [startup design](design/recovered-ingest-drain.md#fence-ordinary-startup-at-the-reclaim-descriptor)
 keeps ordinary userspace and native open out of reclaim and orders guarded
