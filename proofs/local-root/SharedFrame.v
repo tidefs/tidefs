@@ -166,3 +166,14 @@ Theorem digest_insert_preserves_valid fresh :
   valid_entry (Some (fresh, digest fresh)).
 Proof. unfold valid_entry; intros ? ? H; now inversion H. Qed.
 End ByteMemo.
+
+(* The pinned root fixes the whole catalog reference. Without image credit,
+   check the selected live row only after authenticating the entire frame. *)
+Definition catalog_check credit fresh whole selected :=
+  fresh && (if credit then whole else selected).
+Theorem catalog_bypass_requires_fresh_and_selected fresh whole selected :
+  catalog_check false fresh whole selected = true <-> fresh = true /\ selected = true.
+Proof. unfold catalog_check. apply andb_true_iff. Qed.
+Theorem catalog_image_requires_fresh fresh whole selected :
+  catalog_check true fresh whole selected = true -> fresh = true.
+Proof. unfold catalog_check. now rewrite andb_true_iff; intros []. Qed.

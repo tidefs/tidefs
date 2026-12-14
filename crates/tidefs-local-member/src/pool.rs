@@ -2047,12 +2047,40 @@ impl VolumeChanges {
     }
 }
 
+struct CatalogImage {
+    bytes: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    _reservation: tidefs_cache_core::PeerReadReservation,
+}
+
+impl CatalogImage {
+    fn admit(bytes: Vec<u8>, _pool: [u8; 16], _id: DatasetId) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        let _reservation = {
+            use tidefs_cache_core::PeerReadReservation;
+            let admission = PeerReadReservation::on_host(_pool, _id.0);
+            if !admission.permits_retention() {
+                return None;
+            }
+            // One canonical catalog payload fits in its reserved cell.
+            debug_assert!(bytes.capacity() <= FRAME_BYTES && FRAME_BYTES <= PeerReadReservation::RESIDENT_BYTES);
+            admission
+        };
+        Some(Self {
+            bytes,
+            #[cfg(target_os = "linux")]
+            _reservation,
+        })
+    }
+}
+
 /// A fixed volume in one verified root, pinned by a shared member lock.
 /// No takeover, repair or publication on this path.
 pub struct ReadOnlyVolume {
     reader: MemberReader,
     root: RecoveredRoot,
-    catalog_bytes: Vec<u8>,
+    catalog_image: Option<CatalogImage>,
+    id: DatasetId,
     volume: Volume,
 }
 impl ReadOnlyVolume {
@@ -2074,13 +2102,10 @@ impl ReadOnlyVolume {
         let root = view.root;
         // Keep the exact verified bytes that supplied the decoded catalog.
         // Later requests still authenticate fresh bytes against this binding.
-        let catalog_bytes = view.read_only_catalog.ok_or(Error::InvalidVolume)?;
-        Ok(Self {
-            reader,
-            root,
-            volume,
-            catalog_bytes,
-        })
+        let catalog_image = CatalogImage::admit(
+            view.read_only_catalog.ok_or(Error::InvalidVolume)?, reader.identity.pool, id,
+        );
+        Ok(Self { reader, root, catalog_image, id, volume })
     }
     pub fn capacity(&self) -> u64 {
         self.volume.capacity
@@ -2099,7 +2124,20 @@ impl ReadOnlyVolume {
         read_bound_range(
             &self.reader,
             self.root,
-            |bytes| Ok(bytes == self.catalog_bytes),
+            |bytes| {
+                if let Some(image) = &self.catalog_image {
+                    return Ok(bytes == image.bytes);
+                }
+                // The exact catalog frame has just authenticated in full.
+                // Recheck the selected live row without retaining a second
+                // copy of the complete catalog or dropping sibling checks.
+                Ok(Tree::Catalog.rows(bytes)?.any(|row| {
+                    row[8..24] == self.id.0
+                        && u64_at(row, 0) == 2
+                        && u64_at(row, 24) == self.volume.capacity
+                        && row[32..] == encode_ref(&self.volume.manifest)
+                }))
+            },
             &self.volume,
             offset,
             len,
