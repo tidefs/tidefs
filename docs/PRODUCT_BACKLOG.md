@@ -20105,6 +20105,10 @@ Reserve the enclosing record births before encoding and recover its
 receipt digest from selection. Dependency identity survives verified
 relocation; the assigned retry range does not move. No format installed.
 
+**Taken — snajpagent: verify closed ingest dependency birth after relocation.**
+Exercise exact receipted dependency observation on the retained Linux
+singleton. Distinguish frame relocation from same-content replacement.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
