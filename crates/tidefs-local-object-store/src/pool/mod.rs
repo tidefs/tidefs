@@ -26739,31 +26739,63 @@ mod tests {
         let marked = encode_pool_label_with_lifecycle(
             label, Some(&layout), old.topology_roster.as_ref().unwrap(), old.lifecycle.as_ref(),
         ).unwrap();
-        let torn = vec![0; pool_label::POOL_LABEL_SIZE];
-        let read_slots = || {
-            [0, size - pool_label::POOL_LABEL_SIZE as u64].map(|offset| {
-                let mut bytes = vec![0; pool_label::POOL_LABEL_SIZE];
+        let backup_at = size - pool_label::POOL_LABEL_SIZE as u64;
+        // Label publication must not write through to the adjacent commit area.
+        let sentinel = b"independent commit-region bytes";
+        file.write_all_at(sentinel, 8192).unwrap();
+        file.sync_all().unwrap();
+        let read_prefixes = || {
+            [0, backup_at].map(|offset| {
+                let mut bytes = vec![0; marked.len()];
                 file.read_exact_at(&mut bytes, offset).unwrap();
-                blake3::hash(&bytes)
+                bytes
             })
         };
-        for (primary, backup, reason) in [
-            (old.bytes.as_slice(), marked.as_slice(), "conflicting complete pool topology"),
-            (marked.as_slice(), marked.as_slice(), "unknown incompat pool feature bits"),
-            (torn.as_slice(), marked.as_slice(), "unknown incompat pool feature bits"),
-            (marked.as_slice(), torn.as_slice(), "unknown incompat pool feature bits"),
-        ] {
-            write(PoolLabelCopyTarget::Primary, primary);
-            write(PoolLabelCopyTarget::Backup, backup);
-            let slots = read_slots();
+        let assert_refuses = |reason| {
+            let image = blake3::hash(&fs::read(&member.path).unwrap());
             assert_invalid_options_reason_contains(open(), reason);
-            assert_eq!(read_slots(), slots);
-        }
+            assert_eq!(blake3::hash(&fs::read(&member.path).unwrap()), image);
+        };
+        let old_prefix = &old.bytes[..marked.len()];
+        assert_eq!(read_prefixes(), [old_prefix, old_prefix]);
+
+        // Stop after a short first copy, then again after the full backup
+        // has settled. These are byte cuts, not an installed recovery API.
+        let cut = marked.iter().zip(old_prefix).position(|(a, b)| a != b).unwrap() + 1;
+        write(PoolLabelCopyTarget::Backup, &marked[..cut]);
+        let [primary, backup] = read_prefixes();
+        assert_eq!(primary, old_prefix);
+        assert!(pool_label::decode_label(&backup).is_err());
+        // No debt is selected here. Only the legacy copy survives.
+        let inspected = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+        assert_eq!(inspected.raw_member_next_records(), before);
+        assert_eq!(inspected.pending_deletions.len(), 1);
+        drop(inspected);
+        // Reset the disposable fixture, not a recovery of the torn copy.
+        write(PoolLabelCopyTarget::Backup, old_prefix);
+        assert_eq!(read_prefixes(), [old_prefix, old_prefix]);
+        write(PoolLabelCopyTarget::Backup, &marked);
+        assert_eq!(read_prefixes(), [old_prefix, marked.as_slice()]);
+        assert_refuses("conflicting complete pool topology");
+
+        // Retrying the exact mixed pair writes only the old primary. Check
+        // the pair after the second barrier, then lose each copy in turn.
+        write(PoolLabelCopyTarget::Primary, &marked);
+        assert_eq!(read_prefixes(), [marked.as_slice(), marked.as_slice()]);
+        assert_refuses("unknown incompat pool feature bits");
+        let torn = vec![0; marked.len()];
+        write(PoolLabelCopyTarget::Primary, &torn);
+        assert_refuses("unknown incompat pool feature bits");
+        write(PoolLabelCopyTarget::Primary, &marked);
+        write(PoolLabelCopyTarget::Backup, &torn);
+        assert_refuses("unknown incompat pool feature bits");
+        let mut observed = [0; b"independent commit-region bytes".len()];
+        file.read_exact_at(&mut observed, 8192).unwrap();
+        assert_eq!(&observed, sentinel);
 
         // A completed feature transition must not leave this fallback.
         // With only the old label surviving, the old reader opens and spends.
-        write(PoolLabelCopyTarget::Primary, &old.bytes);
-        write(PoolLabelCopyTarget::Backup, &torn);
+        write(PoolLabelCopyTarget::Primary, old_prefix);
         let inspect = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
         assert_eq!(inspect.raw_member_next_records(), before);
         assert_eq!(inspect.pending_deletions.len(), 1);
