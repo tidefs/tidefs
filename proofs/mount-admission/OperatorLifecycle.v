@@ -1083,6 +1083,34 @@ Qed.
 
 Print Assumptions live_pool_property_report_requires_selected_pool_and_property.
 
+Definition live_dataset_property_report expected reply legacy_name name reported_name kind reported_kind
+    (requested reported : option nat) success_shape :=
+  live_pool_scrub_report expected reply legacy_name && Nat.eqb name reported_name &&
+  Nat.eqb kind reported_kind &&
+  match requested, reported with
+  | None, None => success_shape
+  | Some property, Some returned => Nat.eqb property returned && success_shape
+  | _, _ => false
+  end.
+
+Theorem live_dataset_property_report_requires_exact_pool_dataset_type_and_selection
+    expected reply legacy_name name reported_name kind reported_kind requested reported success_shape :
+  live_dataset_property_report expected reply legacy_name name reported_name kind reported_kind
+    requested reported success_shape = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ name = reported_name /\ kind = reported_kind /\
+  requested = reported /\ success_shape = true.
+Proof.
+  unfold live_dataset_property_report. rewrite !andb_true_iff, !Nat.eqb_eq.
+  intros [[[Pool Name] Kind] Report].
+  apply live_scrub_findings_require_matching_identity in Pool.
+  destruct requested, reported; try discriminate.
+  - apply andb_true_iff in Report as [Property Shape]. apply Nat.eqb_eq in Property.
+    subst. intuition congruence.
+  - intuition congruence.
+Qed.
+
+Print Assumptions live_dataset_property_report_requires_exact_pool_dataset_type_and_selection.
+
 (* The owner resolves the member selector as a GUID or a runtime path. The
    CLI publishes a report only with the selected Pool and a valid member ID. *)
 Definition live_device_property_report expected reply legacy_name member_guid_valid :=

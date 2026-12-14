@@ -129,6 +129,19 @@ impl PropertyRows {
         }
     }
 
+    /// Render a live dataset report with identity from the open Pool.
+    pub fn render_live_dataset(
+        self, pool: &tidefs_local_object_store::pool::Pool, object: &str,
+        kind: &str, selector: &str, json: bool, units: ByteUnits,
+    ) -> LivePoolAdminResponse {
+        let name = &pool.config().name;
+        if json {
+            self.render_json(name, object, kind, selector, Some(pool.pool_guid()))
+        } else {
+            self.render(name, object, kind, selector, false, units)
+        }
+    }
+
     pub fn render_pool(
         self, pool: &str, pool_uuid: [u8; 16], selector: &str, json: bool, units: ByteUnits,
     ) -> LivePoolAdminResponse {

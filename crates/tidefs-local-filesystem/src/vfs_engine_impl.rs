@@ -1440,7 +1440,7 @@ impl VfsLocalFileSystem {
                     LivePoolAdminCommand::DatasetSealKey => self.live_dataset_seal_key(&args),
                     LivePoolAdminCommand::DatasetRotateKey => self.live_dataset_rotate_key(&args),
                     LivePoolAdminCommand::DatasetGet => {
-                        self.live_dataset_get(pool, &args, wants_json, units)
+                        self.live_dataset_get(&args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetSet => {
                         self.live_dataset_set(pool, &args, wants_json, units)
@@ -2585,7 +2585,6 @@ impl VfsLocalFileSystem {
 
     fn live_dataset_get(
         &self,
-        pool: &str,
         args: &Value,
         wants_json: bool,
         units: ByteUnits,
@@ -2603,7 +2602,7 @@ impl VfsLocalFileSystem {
         };
         let mut fs = self.fs.borrow_mut();
         match fs.operator_dataset_properties(name, property, true) {
-            Ok(rows) => rows.render(pool, name, &object_label, property, wants_json, units),
+            Ok(rows) => rows.render_live_dataset(fs.store.pool(), name, &object_label, property, wants_json, units),
             Err(error) => live_admin_error(1, format!("{object_label} get: cannot read properties for '{name}': {error}")),
         }
     }

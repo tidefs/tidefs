@@ -1396,6 +1396,19 @@ fn print_live_owner_response(
             )));
         }
     }
+    let dataset_get_json = route.json && (route.command, route.operation) == ("dataset", "get");
+    if dataset_get_json {
+        if exit_code == 0 {
+            let value = parse_live_dataset_property_report(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live dataset get must carry an error, not property values",
+            )));
+        }
+    }
     if exit_code == 0 {
         match (route.command, route.operation) {
             ("snapshot", "get") if route.json => {
@@ -1556,6 +1569,13 @@ fn print_live_owner_response(
             if dataset_list_json && detail.as_ref().is_some_and(|value| value.get("items").is_some()) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live dataset list must carry an error, not inventory rows",
+                )));
+            }
+            if dataset_get_json && detail.as_ref().is_some_and(|value| {
+                value.get("items").is_some() || value.get("value").is_some() || value["ok"].as_bool() == Some(true)
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live dataset get must carry an error, not property values",
                 )));
             }
             if device_remove_json {
@@ -1955,6 +1975,43 @@ fn parse_live_pool_property_report(
         || !matches_selector
     {
         return Err(malformed("live Pool property report did not confirm the requested property selection"));
+    }
+    Ok(value)
+}
+
+fn parse_live_dataset_property_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON dataset property report"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live dataset property report did not confirm the requested Pool name and UUID"));
+    }
+    let arg = |field| match route.args.0.get(field) {
+        Some(LivePoolAdminArg::String(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let (Some(name), Some(kind @ ("filesystem" | "volume")), Some(property)) =
+        (arg("name"), arg("type"), arg("property"))
+    else {
+        return Err(malformed("missing requested dataset name, type, or property"));
+    };
+    if value["name"].as_str() != Some(name) || value["type"].as_str() != Some(kind) {
+        return Err(malformed("live dataset property report did not confirm the requested dataset name and type"));
+    }
+    let matches_selector = if property == "all" {
+        value["items"].as_array().is_some_and(|rows| rows.iter().all(|row| {
+            row["property"].as_str().is_some_and(|name| !name.is_empty()) && row.get("value").is_some()
+        })) && value.get("property").is_none() && value.get("value").is_none()
+    } else {
+        value["property"].as_str() == Some(property) && value.get("value").is_some() && value.get("items").is_none()
+    };
+    if value["ok"].as_bool() != Some(true) || value["operation"].as_str() != Some("get") || !matches_selector {
+        return Err(malformed("live dataset property report did not confirm the requested property selection"));
     }
     Ok(value)
 }

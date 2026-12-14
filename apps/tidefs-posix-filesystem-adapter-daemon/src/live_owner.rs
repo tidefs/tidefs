@@ -3463,7 +3463,7 @@ fn standalone_block_admin_request(
                 };
                 rows.list("volume list-props", family, units)
             } else {
-                rows.render(&request.pool, path, kind, selector, wants_json, units)
+                rows.render_live_dataset(runtime.pool(), path, kind, selector, wants_json, units)
             }
         }
 
