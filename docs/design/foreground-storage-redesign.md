@@ -3138,6 +3138,24 @@ substitute it for the same-size comparison. Keep this runtime on the
 experiment branch. These process cuts and injected faults do not qualify
 power-loss durability.
 
+**One fold validation did not show a repeatable saving.** The combined
+edit and encoder produced byte-identical checkpoints. It still checks
+the predecessor and the edited state. Skipping the predecessor check
+made the oracle accept an invalid future death that the edit then
+covered. The mounted fault tests still refused damaged prepared pages
+and bodies before selection.
+
+| Fold build and dispatch median | 64 grains | 256 grains |
+| --- | ---: | ---: |
+| Recheck edited state before encoding | 119.7 µs | 115.2 µs |
+| Encode the checked edit result | 115.9 µs | 117.2 µs |
+
+Each arm ran three times in the mixed workload with 48 folds, 384
+publications and 768 counted flushes per timed arm. Non-fold intervals
+also varied. The fold result does not justify a throughput claim or
+another matched OpenZFS run. Keep both-barrier exact readback as the
+control, and measure worker-to-owner body turnaround next.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3196,6 +3214,8 @@ power-loss durability.
 | Inline cost inputs, binary pin and ext4 evidence manifest | `376578cbe2f904b29973474f1083b4094a53a32a232385a2c6dbf16b2e3486bd` |
 | Compact closure readback and mounted fault harness | `c01f8587e2cababb946cde277d817f49a9d3cece` |
 | Closure proof, fault tests, and matched throughput manifest | `0385dad54e46b150d88554e81f9eb41c26e80707d9186ee1ca06e7f4debe964e` |
+| Combined checked fold and mounted comparison | `355ed0bb2b582ac7389f0f319458953f7c9dd592` |
+| Fold comparison, corruption control, regressions, and proof manifest | `bade5b0da7c6eeaa4e3853fd6534d16c305b3e04ff1c3a265a1702a0b6189ea5` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
