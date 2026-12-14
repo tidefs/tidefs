@@ -261,6 +261,56 @@ checks contention, inline fallback, normal return and return after owner
 loss. Clustered coverage requires its own CLI owner test after the
 [storage fencing prerequisite](locking-audit-checkpoint-and-recovery.md#mounted-posix-lease-expiry-is-not-a-storage-fence).
 
+## Return from a shared transform without new ingress credit
+
+Give each admitted foreground request a continuation entry in its original
+READ or WRITE lane. Keep the entry charged at Pool and node scope while a
+shared primitive runs. Reserve room for its input, bounded output and
+completion before handoff. The source worker yields its execution slot;
+it does not hold a Pool lock or wait for the primitive. If the primitive
+cannot admit the work, keep it under the original ingress charge and
+backpressure there. Do not start a private worker on that path.
+
+The primitive publishes a result into the reserved entry after it has
+finished using the buffers. The completion names the source lane, Pool,
+owner, slot, slot-use generation and executor incarnation. A stale or
+undrained result cannot become ready. A ready entry waits for a worker in
+its original lane; it does not take another ingress slot. Pick ready
+continuations before accepting more work once ingress is full. This
+requires a runnable source worker and an independent completion wakeup.
+It does not give the primitive credit to mutate a mapping, write a member
+or select a root. The Pool still validates the read view or the write
+predecessor before using the result.
+
+[ForegroundComputeReturn.v](../../proofs/local-root/ForegroundComputeReturn.v)
+checks the transitions for one admitted entry and one transform use. It
+checks that the handoff releases the worker while retaining storage,
+that only an exact terminal result can resume in the source lane, and
+that owner loss cannot release undrained storage or resume a dead owner.
+The model assumes a live source worker can be scheduled. It does not
+establish fairness, buffer custody in the kernel, or an end-to-end memory
+bound for multiple entries.
+
+For the first mounted trial, reuse immutable chunk inputs from the
+existing encode and verified decode paths in
+[`content.rs`](../../crates/tidefs-local-filesystem/src/content.rs).
+`WriteChunkWorkers` joins complete-file batch preparation in the caller.
+The read path checks stored chunk bytes and may need a second Pool lookup
+for a dedup redirect. Leave redirects and media authority with the Pool;
+submit only the bounded transform to the shared executor. These existing
+paths are candidates for the seam, not proof that both directions are
+already routed through a shared executor.
+
+Hold a transform from one Pool on disposable Linux. Show that an
+already-admitted request on the same lane that needs no transform can
+run on the yielded worker. Keep all ingress entries charged when you
+release the transform, then require an exact result through its own lane.
+Stop the owner before completion
+in a separate arm and require drain before any reuse. Then reverse the
+codec direction and the Pool roles. Reject a design that needs a fresh
+ingress entry on completion, grows retained bytes beyond the configured
+bounds, or occupies a foreground worker while waiting on compute.
+
 ## Host executor completion custody
 
 Start with positioned reads of exact immutable member ranges. The Pool

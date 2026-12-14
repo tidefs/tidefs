@@ -7796,8 +7796,9 @@ minimum progress budget. They verify or prepare against pinned state and
 return ownership changes to the same Pool publisher. Shared compute pools
 serve actual batches in both codec and crypto directions, checksums and
 parity, with demand-driven activation under configured Pool and per-node
-limits. A worker yields its pipeline slot rather than waiting synchronously
-for a second executor. No default CPU affinity. Preserve the `tidefsd
+limits. Release the pipeline execution slot while compute runs, but
+[keep the continuation charged to its source lane](local-fuse-concurrency.md#return-from-a-shared-transform-without-new-ingress-credit).
+No default CPU affinity. Preserve the `tidefsd
 <poolname>` lifecycle and control semantics; the shared service is never
 an import owner. This first design does not select a clustered transport,
 quorum rule or physical power-loss model beyond the existing product
