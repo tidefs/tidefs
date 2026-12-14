@@ -1189,3 +1189,26 @@ official release signer.
 | Receiver runtime manifest | `5fc6872e6a2f63db8c18f3d14cfd3b7ec23b7b978e68a73485e8db6c441e0209` |
 | Offline install and local recovery | `96e086e1e66777aebc4d9d14a2745a0074afb7f17ca9aa2cd90ee39f9edc6ba0` |
 | Discovery and export | `a90b86bd82686420a85d3f808188fd2c043551079dbdc0d741dfe29c4ab58010` |
+
+<a id="offline-verified-b484b22e4"></a>
+
+### Signed receiver with clustered FUSE and TCP block recovery
+
+The disconnected install from `tidefs/tidefs@b484b22e4a5359b69b587bb4527ca8d8bbf0ce62` on December 14,
+2026 UTC verified 28 closure paths and rejected all eight invalid
+transfers. The local VM passed cut, corruption refusal, native hardlink
+recovery and acknowledged 2,048-block replay with packaged Linux 7.3.8.
+The same signed CLI passed [clustered FUSE first read after leader
+loss](../clustered-filesystem/README.md#independent-signed-first-read-repeat)
+and [clustered TCP block recovery](../clustered-ublk-cut/README.md#independent-signed-tcp-writer-and-recovery-checks).
+
+The signer was the QA signer, not an official release signer. This run
+does not qualify RXE after source rejoin or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `99840e1572bf8d32e1c475c52776cef5ddecbd0b7452b4b01fe11ff20f33e90b` |
+| Signed transfer manifest | `1aad806cc5cd9a0be52e0ec1499b4892618ea64145acf66c9d5835a60a69e110` |
+| Receiver runtime manifest | `637ff7bba7c5065cceb2333b17bd35646c024c6ac759e80cbf49951bd6e03dfe` |
+| Offline install and local recovery | `f188d76f932737b71d73a1098398d458d3c199107f7526bb86b4449d75eb59e6` |
+| Combined Rocq check | `434afd43bf28b23abb09b309c31cde65a6bd317ae62dbcd4f52d2b3b2a41424d` |

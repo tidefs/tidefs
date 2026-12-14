@@ -1378,6 +1378,31 @@ does not establish a speedup or a failover time bound. The
 [partial reply](#partial-observation-replies) and lost overwrite reply
 (`--reply-cut retry`) controls also passed.
 
+#### Independent signed first-read repeat
+
+On the [disconnected install of `tidefs/tidefs@b484b22e4`](../offline-transfer/README.md#offline-verified-b484b22e4),
+the first `pread` on the original descriptor returned the exact 321 bytes
+in all three leader-loss trials: 2.505, 2.504, and 1.756 seconds. In the first
+two trials, the surviving pair reached term 4 after a split vote. All three
+trials checked minority refusal, exact cold journals and file bytes, and
+committed grant return. The partial-observation control recovered the
+range and lookup replies, refused the exhausted sweep, and then read
+and wrote exactly.
+
+The FUSE tests used three voter processes on one stock Linux
+`6.8.0-147-generic` host. Rocq and `rocqchk` checked `FilesystemMount` and
+`FilesystemRead` from this revision: the bounded recheck preserves the
+exact requested read and still requires fresh authority. The model does
+not guarantee election or I/O timing. This is a read after leader loss,
+not the first overwrite during repeated split votes.
+
+| Test | Log SHA-256 |
+| --- | --- |
+| First read, trial 1 | `7e3d3c3502be3556c69484d6770365449a37b4e749cb3f32558de0052c3551cf` |
+| First read, trial 2 | `da66ec7c47cd91712311481ebeb0e58c3a8a30ee414db5def12ba2af9df77024` |
+| First read, trial 3 | `32ff656fb463c33194b0351eee1dd30f16ef4c31cf454f0224707745fb10b9db` |
+| Partial replies and exhausted sweep | `34c80cf9ec4445346fa5d6dd9626bf789028b2cab89cfc0913c27f7c260e016b` |
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one

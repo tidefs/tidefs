@@ -867,6 +867,29 @@ This covers failure before Linux attempts device allocation. To check a
 live writer is not released while Linux still has an opener, use
 `--writer-handoff --blocks 2 --member-mib 192` separately.
 
+### Independent signed TCP writer and recovery checks
+
+The [disconnected install of `tidefs/tidefs@b484b22e4`](../offline-transfer/README.md#offline-verified-b484b22e4)
+used packaged Linux 7.3.8 with separate voter and holder kernels on one
+physical host. With an incompatible `/dev/ublk-control`, immediate and
+queued attachment refused before activation. Quorum reported no grant
+or ticket. A distinct writer read both original blocks, synced a third,
+read all three exactly, and returned its grant.
+
+In the separate writer election test, the original ublk descriptor
+read and flushed after the surviving pair elected a leader. After all
+three voter kernels were cut and restarted, a distinct reader verified
+both blocks and returned. A second cold TCP control also recovered both
+blocks after restarting all three voters. Rocq and `rocqchk` checked the
+pre-acquisition refusal rule in `DeviceDrain`. These runs do not test
+late refusal after acquisition, routing over RXE, or physical site loss.
+
+| Test | Log SHA-256 |
+| --- | --- |
+| Invalid writer host | `712ee5c5526e50038992d589a79d907fc703f824d63ce8a37e7f600fbf851123` |
+| Writer across leader loss | `0e5f42cc1cab810ca8cb7c0e6a60aba545f568561fbe346c9e6feaf5dca0721e` |
+| Three-voter cold TCP control | `535253695e4b4a400c59f0b412fe12ded1ab11369dd0342b72dd07b1a34625a3` |
+
 ## Read the recovered volume through RXE
 
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
