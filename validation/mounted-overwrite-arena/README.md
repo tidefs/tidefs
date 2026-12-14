@@ -243,6 +243,18 @@ for outstanding kernel pages and descriptors
 separately, and compare copies and wakeups with the sealed-file control.
 Neither probe mounts a Pool or measures foreground performance.
 
+`python3 prepaid-queued-custody.py --disposable-host <exact-hostname>`
+queues one sealed anonymous body and two other file references on a
+private sequence-packet socket. It kills the sender before the first
+receive. A conflicting lock must still fail while that offer waits in
+the queue. The receive arm checks the exact body and record and then
+closes them. The discard arm closes the queue without receiving. Both
+must then allow the conflicting lock. The Busy arms compare sending the
+reply while the broker holds the files and sending it after release.
+`python3 test-prepaid-queued-custody.py` exercises the same ordering on
+local stream sockets and temporary files. Neither checks the TideFS
+broker itself or proves a bound on arbitrary queued file references.
+
 Use `--compare-compact mixed` to compare this workload against
 immediate-tree TideFS and both OpenZFS controls. Use `--compare-compact
 idle` with each `--compact-width` to compare one writer on the same
