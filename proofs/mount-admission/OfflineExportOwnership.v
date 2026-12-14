@@ -302,6 +302,20 @@ Theorem failed_label_export_can_release_but_never_certifies_export :
   finish_offline_export OfflineAdmin true true true false true = Some (Free, false).
 Proof. reflexivity. Qed.
 
+(* A refusal may name the original selection, even if the opened roster
+   is incomplete or changes. It never certifies the exported state. *)
+Definition offline_export_json_identity {UUID : Type} (selected : option UUID)
+    (completed : bool) :=
+  if completed then (None, selected) else (selected, None).
+
+Theorem offline_export_refusal_reports_attempt_not_completion {UUID : Type}
+    (selected : option UUID) attempted verified :
+  offline_export_json_identity selected false = (attempted, verified) ->
+  attempted = selected /\ verified = None.
+Proof. cbn. intro Report. inversion Report. auto. Qed.
+
+Print Assumptions offline_export_refusal_reports_attempt_not_completion.
+
 Theorem clean_offline_export_requires_verified_labels_and_claim_release
     claim stopped exact ordinary labels_verified claim_removed :
   finish_offline_export claim stopped exact ordinary labels_verified claim_removed = Some (Free, true) ->

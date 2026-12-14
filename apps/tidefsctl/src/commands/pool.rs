@@ -2134,7 +2134,7 @@ fn handle_pool_export(
             super::kernel_pool::export(&pool_name)
         };
         if let Err(error) = result {
-            exit_pool_export_error(&pool_name, json, error);
+            exit_pool_export_error(&pool_name, json, None, error);
         }
         if json {
             println!("{}", serde_json::json!({
@@ -2163,10 +2163,10 @@ fn handle_pool_export(
     };
 
     let (config, selected) = named_device_pool_config(&device_paths, &pool_name)
-        .unwrap_or_else(|error| exit_pool_export_error(&pool_name, json, error));
+        .unwrap_or_else(|error| exit_pool_export_error(&pool_name, json, None, error));
     // The live owner receives only the export options, not the supplied paths.
     if config.device_tree.leaf_count() != device_paths.len() {
-        exit_pool_export_error(&pool_name, json, "every supplied device must be a selected Pool member");
+        exit_pool_export_error(&pool_name, json, None, "every supplied device must be a selected Pool member");
     }
     super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "pool",
@@ -2177,7 +2177,7 @@ fn handle_pool_export(
         json,
         || {
             verify_live_pool_member_inputs(&config, &selected)
-                .unwrap_or_else(|error| exit_pool_export_error(&pool_name, json, error));
+                .unwrap_or_else(|error| exit_pool_export_error(&pool_name, json, None, error));
             pool_export_live_args(force)
         },
     );
@@ -2214,7 +2214,7 @@ fn handle_pool_export(
             println!("{report}");
             process::exit(1);
         }
-        Err(err) if json => exit_pool_export_error(&pool_name, true, err),
+        Err(err) if json => exit_pool_export_error(&pool_name, true, Some(config.pool_uuid), err),
         Err(err) => {
             eprintln!("tidefsctl: pool export failed: {err}");
             process::exit(1);
@@ -2222,11 +2222,17 @@ fn handle_pool_export(
     }
 }
 
-fn exit_pool_export_error(pool: &str, json: bool, error: impl std::fmt::Display) -> ! {
+fn exit_pool_export_error(
+    pool: &str, json: bool, attempted_pool: Option<[u8; 16]>, error: impl std::fmt::Display,
+) -> ! {
     if json {
-        println!("{}", serde_json::json!({
+        let mut report = serde_json::json!({
             "ok": false, "command": "pool", "operation": "export", "pool_name": pool, "error": error.to_string(),
-        }));
+        });
+        if let Some(uuid) = attempted_pool {
+            report["attempted_pool_uuid"] = hex_guid(&uuid).replace('-', "").into();
+        }
+        println!("{report}");
     } else {
         eprintln!("tidefsctl pool export: {error}");
     }
