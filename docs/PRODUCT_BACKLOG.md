@@ -3600,10 +3600,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve offline volume clone confirmations on stdout failure.**
-After the Pool exports, report the confirmed create, promotion, or deletion
-on stderr if stdout fails, including any reclaim report. Leave live clone
-commands and the underlying clone operations unchanged.
+**Offline volume clone commands report committed changes when stdout fails.**
+If stdout fails after export, create, promote, and delete exit with an error
+and report the confirmed result on stderr, including the reclaim report for
+deletion. Linux QA verified the on-disk results, import claim release, and
+refusal without writes for damaged and voter-bound clones.
 
 **Ordinary offline snapshot destroy reports the confirmed deletion when stdout fails.**
 If stdout fails after deletion and export, the CLI exits with an error and
