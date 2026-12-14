@@ -5744,11 +5744,16 @@ same mount and after reimport.
 | Stock copy and rename trace analysis | `503d74a004d09f2e1f04a62b9f432d627e62802c793c8f1165a8f5fcca7cd195` |
 | Copy-chain rename shape analysis | `8d819a3fca2f9ccf9e7684545dd45120890441f4b9e7d23ca13d717362c4200a` |
 
-**Taken — session nine, clustered Linux ublk writer host preflight.**
-Check the fixed ublk profile before `block attach-writer` or `block handoff`
-starts a holder or asks quorum for a grant or ticket. Test a known-incompatible
-host against live voters and check that another writer can still attach. This
-does not change guest block attachment, late allocation, or drain requirements.
+**Fixed — clustered Linux ublk writer host refusal before quorum.**
+`block attach-writer`, with or without `--handoff-timeout`, checks the
+attached ublk profile before starting the holder. On Linux `7.0.0-44-generic`,
+the installed control committed a write grant even though the masked
+control path prevented it from creating a device. The installed fix
+refused both commands, left no activation marker or endpoint, and kept
+the same confirmed journal position with no grants or writer ticket.
+A distinct writer then verified the original two blocks, synced a third,
+read all three back, and returned its grant. The [test](../validation/clustered-ublk-cut/README.md#refuse-an-incompatible-writer-before-acquisition)
+does not cover failures after preflight or change the drain requirement.
 
 **Landed — return the unused grant after a late Linux ublk refusal.**
 If the managed peer reader fails before attempting device allocation, it

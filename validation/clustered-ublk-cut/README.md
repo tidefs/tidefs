@@ -841,6 +841,17 @@ send `SIGTERM` to the attach process. Confirm `writer grant returned at
 committed index` in the CLI log; process exit alone does not establish a
 return. Use the handoff command below to ask quorum to recall a live holder.
 
+### Refuse an incompatible writer before acquisition
+
+Run the installed Linux runner with `--blocks 2 --writer-host-refusal`
+without `--rxe-root`. It writes two blocks and returns the first writer's
+grant, then masks `/dev/ublk-control` with a regular file in a separate
+writer guest. Immediate attachment and `--handoff-timeout` must both
+refuse without leaving a socket, device, activation marker, grant, or
+writer ticket. A third writer verifies the first two blocks, syncs and
+reads back one new block, then returns its grant. This covers host refusal
+before attachment, not failures after device allocation.
+
 ## Read the recovered volume through RXE
 
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
