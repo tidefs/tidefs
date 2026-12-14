@@ -2,7 +2,7 @@
 use super::*;
 use std::{
     fs::{File, OpenOptions},
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, OpenOptionsExt},
     path::Path,
     sync::mpsc,
     time::{Duration, Instant},
@@ -96,6 +96,17 @@ fn shared_write_mount() {
         _ => panic!("unknown write mount role"),
     };
     let damage = !left && std::env::var_os("TIDEFS_TEST_SHARED_WRITE_DAMAGE").is_some();
+    let cut = if left {
+        MaterializationCut::None
+    } else {
+        match std::env::var("TIDEFS_TEST_SHARED_WRITE_CUT").as_deref() {
+            Ok("before") => MaterializationCut::Before,
+            Ok("after") => MaterializationCut::After,
+            Err(std::env::VarError::NotPresent) => MaterializationCut::None,
+            _ => panic!("unknown materialization cut"),
+        }
+    };
+    let fenced = !matches!(cut, MaterializationCut::None);
     let mode = if left {
         WriteProbe::Hold
     } else if damage {
@@ -140,6 +151,8 @@ fn shared_write_mount() {
         inode,
         endpoint: root.join("writer"),
         mode,
+        cut,
+        quarantined: false,
         pending: None,
     });
     let mount = own.join("mount");
@@ -161,7 +174,7 @@ fn shared_write_mount() {
         .open(mount.join("selected"))
         .unwrap();
     let peer = File::open(mount.join("peer")).unwrap();
-    let check_reopened = |expected| {
+    let check_reopened = |expected, policy| {
         let reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
             &own,
             devices,
@@ -169,10 +182,11 @@ fn shared_write_mount() {
             PoolRedundancyPolicy::default(),
             options.clone(),
             auth,
-            RecoveryPolicy::ReadOnly,
+            policy,
         )
         .unwrap();
         let bytes = reopened.read_file("/selected").unwrap();
+        assert_eq!(reopened.read_file("/peer").unwrap(), vec![0x59; 4096]);
         assert_eq!(&bytes[..WRITE_BYTES], &vec![expected; WRITE_BYTES]);
         assert_eq!(&bytes[WRITE_BYTES..], &original[WRITE_BYTES..]);
         if expected != 0xdb {
@@ -198,7 +212,7 @@ fn shared_write_mount() {
                 .raw_os_error(),
             Some(libc::EAGAIN)
         );
-        check_reopened(0xdb);
+        check_reopened(0xdb, RecoveryPolicy::ReadOnly);
         File::create_new(root.join("right-refused")).unwrap();
         await_marker(&root.join("retry")).unwrap();
     }
@@ -217,31 +231,59 @@ fn shared_write_mount() {
         let mut still_old = vec![0; WRITE_BYTES];
         writer.read_exact_at(&mut still_old, 0).unwrap();
         assert_eq!(still_old, original[..WRITE_BYTES]);
-        check_reopened(0xdb);
+        check_reopened(0xdb, RecoveryPolicy::ReadOnly);
         assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
         File::create_new(root.join("left-progress")).unwrap();
     }
     let result = reply.recv_timeout(WAIT).unwrap();
-    if damage {
+    if damage || fenced {
         assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
-        let mut read = vec![0; WRITE_BYTES];
-        writer.read_exact_at(&mut read, 0).unwrap();
-        assert_eq!(read, original[..WRITE_BYTES]);
     } else {
         assert_eq!(result.unwrap(), WRITE_BYTES);
     }
-    check_reopened(0xdb);
-    writer.sync_all().unwrap();
-    let expected = if damage { 0xdb } else { byte };
-    check_reopened(expected);
-    drop((writer, peer, worker.join().unwrap()));
-    session.join().unwrap();
+    check_reopened(0xdb, RecoveryPolicy::ReadOnly);
+    let expected = if damage || fenced { 0xdb } else { byte };
+    let returned_fd = worker.join().unwrap();
+    if fenced {
+        let errno = |err: io::Error| assert_eq!(err.raw_os_error(), Some(libc::EIO));
+        assert!(root.join(format!("worker-body-{byte:02x}")).exists());
+        // Force a real uncached read. A regular descriptor may still be
+        // satisfied by Linux cache pages that predate the fenced request.
+        let mut direct_peer = OpenOptions::new();
+        direct_peer.read(true).custom_flags(libc::O_DIRECT);
+        errno(direct_peer.open(mount.join("peer")).unwrap_err());
+        errno(writer.sync_all().unwrap_err());
+        errno(writer.write_at(&vec![0xa7; WRITE_BYTES], 0).unwrap_err());
+        use std::os::fd::IntoRawFd;
+        let fd = returned_fd.into_raw_fd();
+        // SAFETY: this is the unique ownership of the duplicate descriptor.
+        assert_eq!(unsafe { libc::close(fd) }, -1);
+        errno(io::Error::last_os_error());
+        check_reopened(expected, RecoveryPolicy::ReadOnly);
+        drop((writer, peer));
+        errno(session.join().unwrap_err());
+        check_reopened(expected, RecoveryPolicy::ReadOnly);
+        check_reopened(expected, RecoveryPolicy::RepairWriteback);
+        eprintln!(
+            "post-admission fault fenced fsync/close/teardown; exact read-only and repair reopen"
+        );
+    } else {
+        if damage {
+            let mut read = vec![0; WRITE_BYTES];
+            writer.read_exact_at(&mut read, 0).unwrap();
+            assert_eq!(read, original[..WRITE_BYTES]);
+        }
+        writer.sync_all().unwrap();
+        check_reopened(expected, RecoveryPolicy::ReadOnly);
+        drop((writer, peer, returned_fd));
+        session.join().unwrap();
+    }
     if !left {
         assert!(!root.join("release").exists());
         File::create_new(root.join("right-done")).unwrap();
     }
     eprintln!(
-        "Pool PID {} {role} exact write recovery; damage={damage}",
+        "Pool PID {} {role} exact write recovery; damage={damage} fenced={fenced}",
         std::process::id()
     );
 }

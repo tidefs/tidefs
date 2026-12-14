@@ -107,6 +107,14 @@ impl SharedPoolDatasetOwner {
     pub fn capture_shared_write(&self, inode: InodeId) -> Result<WriteContract> {
         let owner = self.borrow();
         owner.ensure_mutation_allowed("capture shared write")?;
+        if owner.filesystem.auto_commit
+            || owner.filesystem.write_buffer_config.flush_threshold_bytes <= WRITE_BYTES
+        {
+            return Err(refused("shared write requires a deferred buffered owner"));
+        }
+        if let Some(reason) = owner.mounted_mutation_quiescence_failure() {
+            return Err(refused(reason));
+        }
         let base = owner.committed_inode_record(inode)?;
         if content_chunk_size() as usize != WRITE_BYTES
             || base.kind() != NodeKind::File
@@ -134,49 +142,46 @@ impl SharedPoolDatasetOwner {
         })
     }
 
+    /// Recheck the clean boundary before entering normal VFS write admission.
+    pub fn recheck_shared_write(&self, verified: &VerifiedPreparation) -> Result<()> {
+        let current = self.capture_shared_write(verified.contract.base.inode_id)?;
+        if current.base != verified.contract.base || current.policy != verified.contract.policy {
+            return Err(refused("shared write contract changed during preparation"));
+        }
+        Ok(())
+    }
+
+    /// If VFS admission reports an error after changing mounted state, do not
+    /// mistake that error for a clean refusal. No other mutator is admitted
+    /// in this probe between rechecking the clean boundary and returning.
+    pub fn fence_shared_write_dispatch_error(&self) -> bool {
+        let mut owner = self.lock_selected();
+        let fenced = owner.mutation_requires_reopen()
+            || owner.mounted_mutation_quiescence_failure().is_some();
+        if fenced {
+            owner.arm_mutation_reopen_fence();
+            self.open_file_reads.lock().unwrap().fill(None);
+        }
+        fenced
+    }
+
     /// Use the verified codec body only for the exact accepted dirty extent.
     /// No worker can choose a version, key, storage address, or root.
     pub fn materialize_shared_write(
         &self,
         verified: VerifiedPreparation,
         original: &[u8],
+        cut: MaterializationCut,
     ) -> Result<()> {
         let inode = verified.contract.base.inode_id;
         self.scoped_file_change_locked(self.lock_selected(), Some(inode), false, false, |owner| {
-            owner.ensure_mutation_allowed("materialize shared write")?;
-            if owner.filesystem.content_compression_policy != verified.contract.policy
-                || owner.filesystem.buffered_write_base_records.get(&inode)
-                    != Some(&verified.contract.base)
-            {
-                return Err(refused("shared write predecessor or codec policy changed"));
+            let result = install(owner, verified, original, cut);
+            if result.is_err() {
+                // The original write now owns VFS dirty ranges, quota and a
+                // Pool claim. Do not retry it through FLUSH, sync or Drop.
+                owner.arm_mutation_reopen_fence();
             }
-            let live = owner.inode(inode)?;
-            if live.size != verified.contract.base.size
-                || live.data_version == verified.contract.base.data_version
-            {
-                return Err(refused(
-                    "shared write does not bind to accepted inode version",
-                ));
-            }
-            let buffer = owner
-                .filesystem
-                .write_buffers
-                .get(&inode)
-                .ok_or_else(|| refused("shared write is not buffered"))?;
-            if !buffer.segments().eq(std::iter::once((0, original))) {
-                return Err(refused("shared write no longer matches buffered bytes"));
-            }
-            let encoded = encoding::PreparedChunkPayload {
-                algorithm: verified.algorithm,
-                stored: Cow::Owned(verified.payload),
-            }
-            .bind(inode, live.data_version, 0);
-            let prepared = PreparedFileChunks::full_first_chunk(&live, encoded, WRITE_BYTES as u32);
-            let materialized = owner.flush_write_buffer_with_prepared(inode, Some(prepared))?;
-            if !materialized {
-                return Err(refused("shared write was not materialized"));
-            }
-            Ok(())
+            result
         })
     }
 
@@ -191,4 +196,62 @@ impl SharedPoolDatasetOwner {
             Ok(())
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum MaterializationCut {
+    None,
+    Before,
+    After,
+}
+
+fn install(
+    owner: &mut PoolDatasetOwner,
+    verified: VerifiedPreparation,
+    original: &[u8],
+    cut: MaterializationCut,
+) -> Result<()> {
+    let inode = verified.contract.base.inode_id;
+    owner.ensure_mutation_allowed("materialize shared write")?;
+    if owner.filesystem.content_compression_policy != verified.contract.policy
+        || owner.filesystem.buffered_write_base_records.get(&inode) != Some(&verified.contract.base)
+    {
+        return Err(refused("shared write predecessor or codec policy changed"));
+    }
+    let live = owner.inode(inode)?;
+    if live.size != verified.contract.base.size
+        || live.data_version == verified.contract.base.data_version
+    {
+        return Err(refused(
+            "shared write does not bind to accepted inode version",
+        ));
+    }
+    let buffer = owner
+        .filesystem
+        .write_buffers
+        .get(&inode)
+        .ok_or_else(|| refused("shared write is not buffered"))?;
+    if !buffer.segments().eq(std::iter::once((0, original))) {
+        return Err(refused("shared write no longer matches buffered bytes"));
+    }
+    if matches!(cut, MaterializationCut::Before) {
+        eprintln!("shared write fault: accepted buffered bytes before materialization");
+        return Err(std::io::Error::other("injected before write materialization").into());
+    }
+    let encoded = encoding::PreparedChunkPayload {
+        algorithm: verified.algorithm,
+        stored: Cow::Owned(verified.payload),
+    }
+    .bind(inode, live.data_version, 0);
+    let prepared = PreparedFileChunks::full_first_chunk(&live, encoded, WRITE_BYTES as u32);
+    // Do not call flush_write_buffer_with_prepared: its commit policy can
+    // select a root. This request stages bytes; a later barrier selects.
+    if !owner.materialize_write_buffer(inode, Some(prepared))? {
+        return Err(refused("shared write was not materialized"));
+    }
+    if matches!(cut, MaterializationCut::After) {
+        eprintln!("shared write fault: materialized bytes before selection");
+        return Err(std::io::Error::other("injected after write materialization").into());
+    }
+    Ok(())
 }

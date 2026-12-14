@@ -2,7 +2,8 @@
 use super::*;
 use std::{io, os::fd::BorrowedFd, path::PathBuf};
 use tidefs_local_filesystem::{
-    native_checkpoint_probe::shared_write::WriteContract, SharedPoolDatasetOwner,
+    native_checkpoint_probe::shared_write::{MaterializationCut, WriteContract},
+    SharedPoolDatasetOwner,
 };
 use tidefs_local_object_store::pool::{
     checkpoint_service_probe::PendingReservation,
@@ -29,6 +30,8 @@ pub(super) struct Probe {
     inode: InodeId,
     endpoint: PathBuf,
     mode: WriteProbe,
+    cut: MaterializationCut,
+    quarantined: bool,
     pending: Option<Pending>,
 }
 
@@ -38,6 +41,19 @@ impl Probe {
     }
 
     pub(super) fn admit(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
+        if self.quarantined {
+            return if matches!(
+                op,
+                FuseAdmissionOp::Release
+                    | FuseAdmissionOp::Releasedir
+                    | FuseAdmissionOp::Forget
+                    | FuseAdmissionOp::BatchForget
+            ) {
+                Ok(())
+            } else {
+                Err(Errno::EIO)
+            };
+        }
         if self.pending.is_some()
             && (op.requires_writable_mount()
                 || matches!(
@@ -187,7 +203,7 @@ impl Probe {
                 }
             }
             Pending::Codec(mut job, contract, write) => {
-                let finish = || {
+                let mut finish = || {
                     let prepared = job.collect().map_err(|error| {
                         eprintln!("write result: {error}");
                         Errno::EIO
@@ -197,22 +213,36 @@ impl Probe {
                         Errno::EIO
                     })?;
                     Self::recheck(adapter, &write)?;
+                    self.owner
+                        .recheck_shared_write(&verified)
+                        .map_err(|error| {
+                            eprintln!("write contract recheck: {error}");
+                            Errno::EIO
+                        })?;
                     // The native WRITE still uses ordinary VFS admission,
                     // quota, dirty tracking and the original payload.
-                    let written = adapter.dispatch_write_with_request_flags(
+                    let written = match adapter.dispatch_write_with_request_flags(
                         &write.ctx,
                         write.handle.inode_id.get(),
                         write.fh,
                         0,
                         &write.data,
                         write.flags,
-                    )?;
-                    self.owner
-                        .materialize_shared_write(verified, &write.data)
-                        .map_err(|error| {
-                            eprintln!("write materialization: {error}");
-                            Errno::EIO
-                        })?;
+                    ) {
+                        Ok(n) if n as usize == WRITE_BYTES => n,
+                        result => {
+                            self.quarantined = self.owner.fence_shared_write_dispatch_error();
+                            return Err(result.err().unwrap_or(Errno::EIO));
+                        }
+                    };
+                    if let Err(error) =
+                        self.owner
+                            .materialize_shared_write(verified, &write.data, self.cut)
+                    {
+                        self.quarantined = true;
+                        eprintln!("write materialization: {error}");
+                        return Err(Errno::EIO);
+                    }
                     Ok(written)
                 };
                 match finish() {
