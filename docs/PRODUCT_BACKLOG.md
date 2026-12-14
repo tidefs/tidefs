@@ -4425,10 +4425,11 @@ and reported both the refusal and the write error on stderr. Checks before and
 after Pool selection left the members unchanged and started no owner. Successful
 receipts and live owner responses are unchanged.
 
-**Taken — snajpagent bb61, report fresh userspace Pool import receipt failures.**
-When a newly launched owner is ready but `pool import --json` cannot deliver
-its receipt, report the confirmed Pool and owner on stderr and leave the owner
-running. Live reuse, kernel import, and refusal paths are unchanged.
+**Fresh userspace Pool import reports the ready owner when JSON delivery fails.**
+On Linux, `pool import --json` redirected to `/dev/full` exited with status 1
+and reported the Pool UUID, owner PID, and effective access on stderr. The
+headless read-only owner and the writable FUSE mount stayed available. Both
+exported normally. Live reuse, kernel import, and refusals are unchanged.
 
 **Pool import checks the exact mountpoint before reusing a live owner.**
 On Linux, a path containing invalid UTF-8 bytes used to match a different
