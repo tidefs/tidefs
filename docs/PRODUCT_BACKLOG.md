@@ -7924,10 +7924,12 @@ RAM-backed ext4 fixture recovered the exact snapshot bytes after clean detach
 for both text and JSON output failures. A duplicate request still refused
 without advancing the generation. This does not test power-loss durability.
 
-**Taken — snajpagent 326b, refuse a full canonical block job socket queue.**
-Keep reclaim, capture, and snapshot-status connect admission nonblocking.
-A full queue must refuse before sending a request. Keep reply budgets and
-socket identity checks unchanged.
+**Canonical block commands refuse a full job socket queue before sending.**
+On Linux, reclaim, capture, and snapshot-status now exit 1 if the connection
+queue is full. All three old clients blocked in `connect` until an external
+timeout. The fixed clients send no request on that refusal and retain the
+same peer check and reply deadlines. Disk-backed ublk snapshot capture and
+inspection still work once the socket admits a connection.
 
 **Inspect a timed-out live block snapshot on its original attachment.**
 `block snapshot-status` checks the verified lifecycle frame at the live
