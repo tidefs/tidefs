@@ -58226,6 +58226,11 @@ Extend the existing guest resize test to grow a sparse volume past 2 TiB.
 Check that a synced write above that boundary survives a cold reopen
 without overwriting its low-sector alias or disrupting virtio-fs.
 
+**Taken — FPGA gateware maintainer: attach virtio-fs to a quorum filesystem.**
+Use the existing canonical filesystem writer, not a local import or a
+software virtqueue. Linux must sync through the card, and the launcher
+must require both card drain and exact committed return before handback.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot

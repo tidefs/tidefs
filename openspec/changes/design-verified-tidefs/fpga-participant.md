@@ -56,6 +56,44 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Attach a quorum-owned filesystem
+
+This is the next clustered carrier, not supported board behavior. The
+current card owner opens local members. Implement the file port first,
+leaving the independent block port on its existing local owner. Use the
+canonical `FilesystemQueue` from `cluster filesystem-mount`, with its
+authenticated holder, voter roster, and retained edits. Feed the same
+filesystem adapter into `GuestSession` and the existing file frame service.
+Do not open a local member, mount a host filesystem, or run the software
+guest-ring worker for the card.
+
+Validate the requested Pool and dataset against the acquired grant, and
+check the mounted view before admitting card traffic. The grant's applied
+index and root digest identify the committed view; the card's attachment
+session identifies its own lifetime. Do not compare a local Pool generation
+with a quorum index, or turn a writer lease into a root approval. Bind each
+card history to one authority so a failed quorum admission cannot fall
+back to a local import with the same names.
+
+A recall stops new data operations, not the hardware. The platform must
+still exclude old PCIe DMA and MAC traffic. Require the authenticated
+filesystem shutdown, both file lanes drained, and positive platform
+retirement before releasing the queue pin. An unresolved edit retains
+that pin. After drain, complete the existing quorum return of this exact
+holder and grant; report a clean card handback only after its committed
+receipt. A lost return reply is resolved through the existing authenticated
+return recovery, not by opening a second writer or clearing card history.
+
+Reuse the real enrolled voter fixture with Linux on the LiteX card. Start
+with a seeded file: modify and sync it, stop a voter, confirm exact bytes
+after a clean successor attachment, then cut majority or lose an edit
+reply and require the old attachment to stay busy. The block function must
+remain independently usable. Reuse the clustered mount's supported
+operations and refusals rather than adding a second implementation. The
+block quorum carrier is separate: its existing queue commits one 4 KiB
+operation at a time; it cannot be substituted for an arbitrary card byte
+range without defining the advertised geometry and partial-failure rules.
+
 ### Replay the mapped 7-series card
 
 At `tidefs/tidefs@cf5db2a03` the file-backed card tests run before
