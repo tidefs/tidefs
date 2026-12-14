@@ -3374,7 +3374,7 @@ impl SharedPoolDatasetOwner {
             Overwrite,
             BufferedOverwrite,
             Append,
-            EofGap,
+            TailExtension,
         }
         enum AdmissionManifest {
             Singleton(InitialPatchManifestRead),
@@ -3458,7 +3458,7 @@ impl SharedPoolDatasetOwner {
                 if end <= base.size {
                     MirrorAdmission::Overwrite
                 } else {
-                    write_fits_bounded_eof_gap(base.size, *offset, end, grain).then_some(MirrorAdmission::EofGap)?
+                    write_fits_bounded_tail_extension(base.size, *offset, end, grain).then_some(MirrorAdmission::TailExtension)?
                 }
             };
             reader.prepare_mirror_write_manifest(base).ok().flatten()
@@ -3477,7 +3477,7 @@ impl SharedPoolDatasetOwner {
                 open_reads: &self.open_file_reads,
             };
             result.ok().flatten().filter(|manifest| {
-                if let Some(kind @ (MirrorAdmission::BufferedOverwrite | MirrorAdmission::Append | MirrorAdmission::EofGap)) = mirror {
+                if let Some(kind @ (MirrorAdmission::BufferedOverwrite | MirrorAdmission::Append | MirrorAdmission::TailExtension)) = mirror {
                     let Ok(record) = owner.inode(inode) else { return false; };
                     if !Self::plain_member_file(&owner, &record) {
                         return false;
@@ -3498,8 +3498,8 @@ impl SharedPoolDatasetOwner {
                             owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), layout.chunk_size)
                         }
                         MirrorAdmission::Append => bounded_append(record.size, layout.chunk_size),
-                        MirrorAdmission::EofGap => !buffered && offset.checked_add(bytes.len() as u64).is_some_and(|end| {
-                            write_fits_bounded_eof_gap(record.size, *offset, end, u64::from(layout.chunk_size))
+                        MirrorAdmission::TailExtension => !buffered && offset.checked_add(bytes.len() as u64).is_some_and(|end| {
+                            write_fits_bounded_tail_extension(record.size, *offset, end, u64::from(layout.chunk_size))
                         }),
                         MirrorAdmission::Overwrite => unreachable!(),
                     };
@@ -4800,7 +4800,11 @@ fn accounted_extent_bytes(
 // A positioned extension must start in the existing short EOF chunk and
 // may fill at most its immediate successor.
 fn write_fits_bounded_eof_gap(eof: u64, offset: u64, end: u64, grain: u64) -> bool {
-    eof % grain != 0 && eof < offset && offset < end
+    eof < offset && write_fits_bounded_tail_extension(eof, offset, end, grain)
+}
+
+fn write_fits_bounded_tail_extension(eof: u64, offset: u64, end: u64, grain: u64) -> bool {
+    eof % grain != 0 && eof < end && offset < end
         && offset / grain == eof / grain && (end - 1) / grain - eof / grain <= 1
 }
 

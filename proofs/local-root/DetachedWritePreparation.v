@@ -1301,6 +1301,28 @@ Proof.
   now rewrite Diff, !andb_false_r.
 Qed.
 
+(* The same live short-tail bound also admits a positioned write
+   crossing EOF from below. It does not admit a start in an older chunk. *)
+Definition mirrored_tail_extension eof start stop grain :=
+  negb (eof mod grain =? 0) && (eof <? stop) && (start <? stop) &&
+  (start / grain =? eof / grain) && ((stop - 1) / grain - eof / grain <=? 1).
+
+Theorem mirrored_tail_extension_keeps_unwritten_prefix eof start len grain old patch i :
+  mirrored_tail_extension eof start (start + len) grain = true -> i < start -> i < eof ->
+  partial_chunk_byte (mixed_growth_base eof old) patch start len i = old i.
+Proof.
+  intros _ Before Old.
+  rewrite one_sided_chunk_overwrite_preserves_unwritten_bytes by (left; lia).
+  unfold mixed_growth_base. now rewrite (proj2 (Nat.ltb_lt i eof)).
+Qed.
+
+Theorem mirrored_tail_extension_requires_start_in_tail eof start stop grain :
+  mirrored_tail_extension eof start stop grain = true -> start / grain = eof / grain.
+Proof.
+  unfold mirrored_tail_extension. repeat rewrite andb_true_iff.
+  intros [[[_ _] Same] _]. now apply Nat.eqb_eq in Same.
+Qed.
+
 (* Same-size writeback may still allocate a hole. The ready bytes carry no
    ledger quote; the owner authenticates old usage and checks live claims
    and reserves before passing the seal its current authority. *)
