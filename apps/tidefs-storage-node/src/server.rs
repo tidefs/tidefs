@@ -53,7 +53,7 @@ use tidefs_node_join::{JoinPipeline, JoinPipelinePhase};
 use tidefs_partition_runtime::split_brain_guard::SplitBrainGuard;
 use tidefs_partition_runtime::types::PartitionFence;
 use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
-use tidefs_pool_import::{pool_import, ImportedPool};
+use tidefs_pool_import::{pool_import, pool_import_for_uuid, ImportedPool};
 use tidefs_pool_scan::PoolDeviceBacking;
 use tidefs_rebuild_planner::plan::{ReconstructionTask, ReconstructionTaskReceiptError};
 use tidefs_rebuild_planner::planner::{
@@ -5064,7 +5064,7 @@ fn handle_cluster_pool_message(
                 .clone()
                 .unwrap_or_else(|| std::path::PathBuf::from("/tmp/tidefs-import-locks"));
             let (success, committed_root_epoch, intent_log_replayed, error) =
-                match pool_import(&device_paths, &lock_dir, req.read_only, None, None) {
+                match pool_import_for_uuid(&device_paths, &lock_dir, req.read_only, req.pool_guid) {
                     Ok(imported) => (true, imported.stats.committed_root_epoch, Some(0), None),
                     Err(e) => (false, None, None, Some(format!("{e:?}"))),
                 };

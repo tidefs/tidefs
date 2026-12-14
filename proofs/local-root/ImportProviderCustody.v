@@ -32,6 +32,18 @@ Qed.
 
 Print Assumptions refused_import_release_requires_preflight_and_custody.
 
+(* An import request names the Pool, not just paths. The selected label
+   and the label held for recovery must both identify that Pool. *)
+Definition admits_requested_import (requested selected held : nat) :=
+  (requested =? selected) && (selected =? held).
+
+Theorem requested_import_requires_selected_and_held_identity requested selected held :
+  admits_requested_import requested selected held = true <->
+  requested = selected /\ selected = held.
+Proof. unfold admits_requested_import. now rewrite andb_true_iff, !Nat.eqb_eq. Qed.
+
+Print Assumptions requested_import_requires_selected_and_held_identity.
+
 Theorem releasing_one_provider_cannot_rearm_takeover eligible remaining :
   remaining <> 0 -> may_replace eligible remaining = false.
 Proof. destruct remaining; [contradiction | intros _; apply no_takeover_with_live_provider]. Qed.

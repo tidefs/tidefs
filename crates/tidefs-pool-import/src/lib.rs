@@ -856,7 +856,7 @@ struct CommittedRootAgreementMember {
 /// consistency, replays the intent log, mounts the namespace, and
 /// activates the pool.
 ///
-/// When  is true, devices are opened read-only, the intent log
+/// When `read_only` is true, devices are opened read-only, the intent log
 /// is not replayed, and the pool is not activated.
 pub fn pool_import(
     device_paths: &[PathBuf],
@@ -864,6 +864,28 @@ pub fn pool_import(
     read_only: bool,
     encryption_key: Option<tidefs_encryption::StoreKey>,
     min_epoch: Option<u64>,
+) -> Result<ImportedPool, ImportError> {
+    import_pool(device_paths, lock_dir, read_only, encryption_key, min_epoch, None)
+}
+
+/// Import the requested Pool rather than another Pool discovered at those
+/// paths. Recheck the UUID on the opened handles before recovery or activation.
+pub fn pool_import_for_uuid(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    read_only: bool,
+    expected_pool: [u8; 16],
+) -> Result<ImportedPool, ImportError> {
+    import_pool(device_paths, lock_dir, read_only, None, None, Some(expected_pool))
+}
+
+fn import_pool(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    read_only: bool,
+    encryption_key: Option<tidefs_encryption::StoreKey>,
+    min_epoch: Option<u64>,
+    expected_pool: Option<[u8; 16]>,
 ) -> Result<ImportedPool, ImportError> {
     let tidefs_pool_scan::SelectedLabels {
         entries,
@@ -873,12 +895,18 @@ pub fn pool_import(
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
     let label_agreement = build_label_agreement_report_for_paths(device_paths, &label_offsets)?;
     verify_label_agreement(&label_agreement)?;
+    if let Some(expected) = expected_pool {
+        require_label_pool_identity(&label_agreement, expected)?;
+    }
     let committed_root_agreement =
         build_committed_root_agreement_report_for_paths(device_paths, &label_offsets, min_epoch)?;
     verify_committed_root_agreement(&committed_root_agreement)?;
 
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
+    if let Some(expected) = expected_pool {
+        require_pool_identity(&config, expected)?;
+    }
     let mut import = PoolImport::new(config, lock_dir, encryption_key, min_epoch)
         .with_label_offsets(label_offsets);
     let stats = if read_only {
@@ -1598,6 +1626,25 @@ fn require_pool_identity(config: &PoolConfig, expected: [u8; 16]) -> Result<(), 
     if config.pool_uuid != expected {
         return Err(ImportError::Assembly {
             msg: format!("devices no longer identify Pool {}", hex_uuid(&expected)),
+        });
+    }
+    Ok(())
+}
+
+fn require_label_pool_identity(
+    report: &LabelAgreementReport,
+    expected: [u8; 16],
+) -> Result<(), ImportError> {
+    // All callers have already established agreement across the report.
+    let member = &report.members[0];
+    if member.pool_uuid != expected {
+        return Err(ImportError::Assembly {
+            msg: format!(
+                "member {} identifies Pool {}, not requested Pool {}",
+                member.device_path.display(),
+                hex_uuid(&member.pool_uuid),
+                hex_uuid(&expected),
+            ),
         });
     }
     Ok(())
@@ -3635,7 +3682,9 @@ impl PoolImport {
 
         let report = build_label_agreement_report_for_devices(&mut self.devices, deferred)?;
         verify_label_agreement(&report)?;
-        if admission != SuperblockAdmission::Inspect {
+        if admission == SuperblockAdmission::Inspect {
+            require_label_pool_identity(&report, self.pool_config.pool_uuid)?;
+        } else {
             verify_opened_roster(&self.pool_config, &report)?;
         }
         if require_pool_name {
