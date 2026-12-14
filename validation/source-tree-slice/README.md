@@ -52,6 +52,49 @@ python3 "$stat_check" verify "$stat_oracle" "$mountpoint" --phase reopen-1
 python3 "$stat_check" verify "$stat_oracle" "$mountpoint" --phase reopen-2
 ```
 
+## Repeat the full archive owner and guest cut
+
+Use a disposable x86-64 Ubuntu guest with nested KVM, Linux
+`6.8.0-147-generic` and its matching OpenZFS modules and tools. Install
+GNU tar 1.35 from the measured Ubuntu package, Python 3.12, BusyBox,
+QEMU, cpio, gzip, zstd, binutils, and sfdisk. The runner stages only the
+runtime into a networkless guest. It uses two vCPUs and 2 GiB of RAM in
+both arms. Each write arm gets a fresh 12 GiB raw carrier with
+`cache=none,aio=threads`. Use the same host and carrier storage for both
+arms. Set aside more than 43 GiB of free scratch space for the full input.
+
+1. Build the default `tidefsCtlRuntime` at the exact revision under test.
+   Record the Git revision and the installed executable SHA-256.
+2. Obtain the trusted uncompressed Linux 7.0 release tar. Use a private
+   scratch directory outside the checkout. Pass the installed CLI and its
+   digest explicitly:
+
+   ```sh
+   mkdir -m 700 "$scratch"
+   python3 -IB validation/source-tree-slice/compare-archive-cut.py \
+       "$archive" "$tidefsctl" "$scratch" --cli-sha256 "$cli_sha256"
+   ```
+
+3. Record the per-arm results and console logs. The runner derives both
+   oracles, validates the CLI and input hashes, and measures extraction
+   plus explicit file and directory syncs. Immediately after the last
+   directory sync, it kills the verified TideFS owner via PIDFD. Both arms
+   stop the guest at the serial marker and then boot a fresh guest on the
+   same carrier. Each fresh writable mount runs two names/stat/byte
+   passes including the untimed inode checks above. A successful arm
+   removes its carrier. A failed write or verify retains its carrier
+   and console for diagnosis.
+
+The default extraction cutoff is 600 seconds. `--correctness-only`
+allows 1500 seconds so a slow run can still expose integrity failures;
+that option cannot establish the performance gate. `--probe-only`
+checks both guest runtimes and oracles without mounting or timing an
+archive. A successful runner exit establishes correctness for the
+selected input, not parity with OpenZFS: compare the reported phase times
+separately. The cut is not physical power loss and OpenZFS `sync=standard`
+does not promise TideFS's ordinary-close failure behavior. The comparison
+applies at the explicit file and directory sync boundary.
+
 ## Signed default mirror versus OpenZFS
 
 On `tidefs/tidefs@9ea3b74184eefdb4915da382fa1f2bac448eba44`, TideFS took

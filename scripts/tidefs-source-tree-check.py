@@ -175,16 +175,16 @@ def sync_tree(root, objects, owner_fd=None):
 UNPACK_BUDGET_SECONDS = 600
 
 
-def extract_tree(archive, root):
+def extract_tree(archive, root, *, budget_seconds=UNPACK_BUDGET_SECONDS):
     if next(root.iterdir(), None) is not None:
         raise ValueError(f"extraction needs a fresh, empty mount: {root}")
     started = time.monotonic()
     try:
         subprocess.run(["tar", "--no-same-owner", "-xpf", str(archive), "-C", str(root)],
-                       check=True, timeout=UNPACK_BUDGET_SECONDS)
+                       check=True, timeout=budget_seconds)
     except subprocess.TimeoutExpired:
         print(json.dumps({"phase": "extract", "status": "timeout",
-                          "budget_seconds": UNPACK_BUDGET_SECONDS,
+                          "budget_seconds": budget_seconds,
                           "seconds": round(time.monotonic() - started, 6)}), flush=True)
         return 124
     print(json.dumps({"phase": "extract", "seconds": round(time.monotonic() - started, 6),
