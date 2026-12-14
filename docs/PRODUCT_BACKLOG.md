@@ -19622,9 +19622,10 @@ dependency without another append; the old inventory refused that receipt.
 The [trial](design/recovered-ingest-drain.md#publish-reachability-before-choosing-the-completed-root)
 does not validate Runtime reclaim, holds or retirement.
 
-**Taken — snajpagent: check typed Runtime reopen behind an unselected root.**
-Exercise the selected filesystem grant and pending volume cursor when an
-unselected raw root carries a smaller obligation.
+**Runtime regression — an unselected root does not release a file grant.**
+Cold Linux open used the receipted root and left volume reclaim pending
+at the grant floor even with a newer root indexed by the Store. A selected
+release let reclaim finish. No change to Pool startup or ingest admission.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

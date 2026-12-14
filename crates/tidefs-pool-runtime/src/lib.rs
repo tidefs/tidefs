@@ -11232,6 +11232,16 @@ mod tests {
         assert!(!candidates.is_empty());
         let floor = owner.held_administrative_payload_bytes().unwrap();
 
+        // A complete, newer root frame without its selecting receipt is not
+        // a grant release. Put it at the Store layer to construct that cut.
+        let key = canonical_pool_root_key();
+        let selected = owner.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+        let mut prepared = owner.root.clone();
+        prepared.generation = next_generation(prepared.generation).unwrap();
+        prepared.file_reservations.set(ROOT_DATASET_ID, 0).unwrap();
+        let prepared = encode_pool_root(&prepared);
+        owner.pool.raw_primary_store_mut().put(key, &prepared).unwrap();
+
         // Manufacture append pressure without changing the selected grant or
         // cursor. Raw filler is fixture setup, not an admitted competing write.
         let filler = vec![0x5a; 1 << 20];
@@ -11256,6 +11266,8 @@ mod tests {
         let credit = pool.raw_data_append_credit().unwrap().unwrap();
         assert!(credit <= floor && credit > floor - 16 * 1024, "credit={credit} floor={floor}");
         assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.raw_primary_store().get(key).unwrap().as_deref(), Some(prepared.as_slice()));
+        assert_eq!(pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap(), Some(selected));
         let mut owner = PoolRuntime::open(pool).unwrap();
         assert_eq!(owner.generation(), generation);
         assert_eq!(owner.pool.raw_member_next_records(), frontier);

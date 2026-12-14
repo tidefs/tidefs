@@ -371,6 +371,16 @@ with both queues still pending. On a match, restore the durable hold
 before enabling writes. At exact fit, leave both queues pending until
 the hold retires, then verify both can finish and reopen cleanly.
 
+A Linux Runtime regression tested the existing filesystem grant under
+append pressure. The raw Store indexed a newer, complete Pool root that
+cleared the grant, but its receipt was never published. Cold Runtime open
+recovered the old receipted root and kept the 4 MiB grant charged. It left
+the volume reclaim cursor and raw record frontier unchanged; a normally
+published release then let reclaim finish. This checks which typed root
+controls the Runtime queue, not whether Pool deletion cleanup waits or a
+recovered ingest hold can be installed. Linux log SHA-256:
+`c8a2847311f03453f59025e6825deb55e07ee8680397a63b333bab359753bd8b`.
+
 | State in the selected root | What an unrelated edit may do |
 | --- | --- |
 | Reservation, no completion assigned | Carry the exact descriptor and coverage unchanged. It cannot convert or release the hold. |
