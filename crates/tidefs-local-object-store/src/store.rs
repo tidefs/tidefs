@@ -20429,6 +20429,10 @@ mod block_device_open_tests {
         let guarded = raw_span_wire::INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP;
         let ordinary: [u8; raw_span_wire::DESCRIPTOR_LEN] =
             reclaim_before[..raw_span_wire::DESCRIPTOR_LEN].try_into().unwrap();
+        let observe = || raw_span::observe_settled_reclaim(&observer, &member, id, limit);
+        assert!(matches!(observe(), Err(StoreError::InvalidOptions {
+            reason: "settled ingest reclaim requires a marked checkpoint",
+        })));
         for (slots, descriptor, expected, damage_inventory) in [
             ([i1[0], marked_slots[1]], marked, guarded, false),
             ([marked_slots[0], i1[1]], marked, guarded, false),
@@ -20450,6 +20454,32 @@ mod block_device_open_tests {
             disk.sync_all().unwrap();
             let prefix = read(0..raw_receipt_wire::DATA_START);
             let staged = read(scratch.clone());
+            match observe() {
+                Ok(checkpoint) => {
+                    assert_eq!((slots, descriptor, damage_inventory), (marked_slots, marked, false));
+                    assert_eq!(checkpoint.metadata, scratch);
+                    assert_eq!(checkpoint.window, returning);
+                    let (_, projection) = raw_inventory::ingest_reclaim_projection(
+                        &checkpoint, id, index[&root].sequence, index[&receipt].sequence,
+                    ).unwrap();
+                    assert_eq!(projection, planned_projection);
+                }
+                Err(StoreError::InvalidOptions { reason }) => {
+                    let observed_reason = if slots[0].1 != slots[1].1 {
+                        "guarded inspection requires settled raw span selectors"
+                    } else if descriptor == ordinary {
+                        "settled ingest reclaim requires a marked checkpoint"
+                    } else if descriptor == damaged {
+                        "invalid selected raw span descriptor"
+                    } else if damage_inventory {
+                        "selected raw checkpoint digest differs"
+                    } else {
+                        panic!("settled marked observation failed: {reason}");
+                    };
+                    assert_eq!(reason, observed_reason);
+                }
+                Err(other) => panic!("unexpected marked observation failure: {other}"),
+            }
             for opened in [
                 LocalObjectStore::open_block_device_read_only_existing(
                     &member, options.clone(), id.pool_guid, id.device_guid,
