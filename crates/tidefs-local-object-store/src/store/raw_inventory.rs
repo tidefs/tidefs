@@ -3,8 +3,8 @@
 //! Its retained ranges must be disjoint from the selected append window.
 
 use super::{
-    raw_span, IntegrityDigest64, ObjectLocation, RawMirrorOmissions, Result, StoreError,
-    StoreHistory, StoreIndex, RECORD_HEADER_LEN_U64,
+    raw_span, raw_span_wire, BlockStoreIdentity, IntegrityDigest64, ObjectLocation,
+    RawMirrorOmissions, Result, StoreError, StoreHistory, StoreIndex, RECORD_HEADER_LEN_U64,
 };
 use crate::ObjectKey;
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,20 +127,28 @@ pub(super) fn encode(
     Ok(Some(bytes))
 }
 
-pub(super) fn decode(
-    mut checkpoint: raw_span::Checkpoint,
-) -> Result<(
+type Decoded = (
     StoreIndex,
     StoreHistory,
     BTreeSet<u64>,
     u64,
     RawMirrorOmissions,
-)> {
+);
+
+pub(super) fn decode(mut checkpoint: raw_span::Checkpoint) -> Result<Decoded> {
     if checkpoint.hold.is_some() {
         checkpoint.payload.truncate(checkpoint.payload.len() - HOLD_BYTES);
         checkpoint.payload[HEADER - 1] &= !HOLD_FLAG;
     }
     let inventory = Inventory::decode(&checkpoint.payload).map_err(invalid)?;
+    decode_checked(&checkpoint, inventory, |_, _| {})
+}
+
+fn decode_checked(
+    checkpoint: &raw_span::Checkpoint,
+    inventory: Inventory<'_>,
+    mut observe_row: impl FnMut(Row, &[u8]),
+) -> Result<Decoded> {
     let mut omitted = RawMirrorOmissions::new();
     for entry in inventory.omissions.chunks_exact(OMISSION_ENTRY) {
         let key = ObjectKey::from_bytes32(entry[..32].try_into().unwrap());
@@ -161,20 +169,21 @@ pub(super) fn decode(
     let mut sequences = BTreeSet::new();
     let mut retired = BTreeSet::new();
     let canonical_receipt = crate::pool::canonical_root_receipt_key();
-    for row in inventory.rows(
+    for row in inventory.encoded_rows(
         checkpoint.device_end,
-        checkpoint.metadata,
-        checkpoint.window,
+        checkpoint.metadata.clone(),
+        checkpoint.window.clone(),
         *canonical_receipt.as_bytes(),
         crate::record_wire::record_overhead_for_format(crate::RECORD_FORMAT_VERSION),
     ) {
-        let row = row.map_err(invalid)?;
+        let (row, encoded) = row.map_err(invalid)?;
         if checkpoint.hold.as_ref().is_some_and(|hold| row.start < hold.end && hold.start < row.end) {
             return Err(invalid("raw checkpoint record overlaps its held workspace"));
         }
         if !sequences.insert(row.sequence) {
             return Err(invalid("invalid raw checkpoint record"));
         }
+        observe_row(row, encoded);
         ranges.push((row.start, row.end));
         let key = ObjectKey::from_bytes32(row.key);
         let record = ObjectLocation {
@@ -208,6 +217,61 @@ pub(super) fn decode(
         return Err(invalid("raw checkpoint omission still has a physical slot"));
     }
     Ok((index, history, retired, inventory.next, omitted))
+}
+
+/// Decode the planned or sealed inventory and compute its projection together.
+/// This does not verify its selection, image seal, or self frames.
+#[allow(dead_code)] // Not yet called by guarded startup.
+pub(super) fn ingest_reclaim_projection(
+    checkpoint: &raw_span::Checkpoint,
+    id: BlockStoreIdentity,
+    root_birth: u64,
+    receipt_birth: u64,
+) -> Result<(Decoded, [u8; 32])> {
+    let limit = checkpoint.device_end;
+    let metadata = &checkpoint.metadata;
+    let window = &checkpoint.window;
+    let payload = &checkpoint.payload;
+    if checkpoint.hold.is_some() || payload.len() > raw_span::MAX_CHECKPOINT_BYTES
+        || payload.get(HEADER - 1).copied() != Some(Layout::for_member(limit).address_bytes as u8)
+        || !raw_span_wire::valid_window(metadata.start, metadata.end, limit)
+        || !raw_span_wire::valid_window(window.start, window.end, limit)
+        || (metadata.start < window.end && window.start < metadata.end)
+        || raw_span_wire::inventory_end(metadata.start, payload.len() as u64) != Some(metadata.end)
+        || root_birth == 0 || root_birth.checked_add(1) != Some(receipt_birth)
+    {
+        return Err(invalid("invalid ingest reclaim projection geometry or births"));
+    }
+    let inventory = Inventory::decode(payload).map_err(invalid)?;
+    let mut digest = blake3::Hasher::new_derive_key("tidefs:raw-member:ingest-reclaim-projection");
+    digest.update(&id.pool_guid);
+    digest.update(&id.device_guid);
+    for number in [limit, metadata.start, metadata.end, window.start, window.end, inventory.len() as u64] {
+        digest.update(&number.to_le_bytes());
+    }
+    digest.update(&payload[..HEADER]);
+    digest.update(inventory.omissions);
+    let root = *crate::pool::Pool::canonical_root_key().as_bytes();
+    let receipt = *crate::pool::canonical_root_receipt_key().as_bytes();
+    let mut seen = [false; 2];
+    let decoded = decode_checked(checkpoint, inventory, |row, encoded| {
+        if (row.key, row.sequence) == (root, root_birth) && row.kind == Kind::Current {
+            seen[0] = true;
+        } else if (row.key, row.sequence) == (receipt, receipt_birth) && row.kind == Kind::Historical {
+            seen[1] = true;
+        } else {
+            digest.update(encoded);
+            return;
+        }
+        // The last nine bytes are the checksum and kind. Preserve kind.
+        digest.update(&encoded[..encoded.len() - 9]);
+        digest.update(&[0; 8]);
+        digest.update(&encoded[encoded.len() - 1..]);
+    })?;
+    if seen != [true; 2] {
+        return Err(invalid("ingest reclaim projection requires the assigned pair"));
+    }
+    Ok((decoded, *digest.finalize().as_bytes()))
 }
 
 fn invalid(reason: &'static str) -> StoreError {
