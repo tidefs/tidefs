@@ -51795,6 +51795,10 @@ reported an unconfirmed return. After a second voter rejoined, the pair
 refused a successor and identified the original grant. Neither a recall
 nor a release committed, and the member bytes were unchanged.
 
+**Taken — session 6952, verify the first clustered FUSE status after a cold recall.**
+Stop the holder with only a recall committed. Check the first successor
+refusal and repeat the same denied attempt without changing custody.
+
 **Clustered FUSE grant return with pre-vote.** The
 [mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)
 passed after leader loss. After holder death with the recall reply
