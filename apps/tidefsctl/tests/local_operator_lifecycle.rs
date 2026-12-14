@@ -7004,6 +7004,73 @@ fn mounted_writeback_directory_reads_honor_relatime() {
     pool.export();
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_directory_reads_honor_current_noatime_flag() {
+    use rustix::fs::{utimensat, AtFlags, RawDir, Timespec, Timestamps, CWD};
+    use std::io::{Seek, SeekFrom};
+    use std::mem::MaybeUninit;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "directory-noatime");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&["--options", "strictatime"]);
+    let dir = pool.mount.join("directory");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("entry"), b"content").unwrap();
+
+    let mut handle = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOATIME)
+        .open(&dir)
+        .unwrap();
+    let fd = handle.as_raw_fd();
+    let original_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert!(original_flags >= 0 && original_flags & libc::O_NOATIME != 0);
+    let times = Timestamps {
+        last_access: Timespec { tv_sec: 1_100_000_000, tv_nsec: 123 },
+        last_modification: Timespec { tv_sec: 1_100_000_002, tv_nsec: 456 },
+    };
+    let attrs = || {
+        let attr = fs::metadata(&dir).unwrap();
+        (
+            (attr.atime(), attr.atime_nsec()),
+            (attr.mtime(), attr.mtime_nsec()),
+            (attr.ctime(), attr.ctime_nsec()),
+        )
+    };
+    let mut expected = attrs();
+    for (index, suppress) in [true, false, true].into_iter().enumerate() {
+        let flags = if suppress { original_flags } else { original_flags & !libc::O_NOATIME };
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }, 0);
+        handle.seek(SeekFrom::Start(0)).unwrap();
+        utimensat(CWD, &dir, &times, AtFlags::empty()).unwrap();
+        let before = attrs();
+        assert_eq!(before.0, (1_100_000_000, 123));
+        let mut buf = [MaybeUninit::uninit(); 512];
+        let mut rows = RawDir::new(&handle, &mut buf);
+        assert_eq!(rows.next().unwrap().unwrap().file_name().to_bytes(), b".");
+        assert_eq!(rows.next().unwrap().unwrap().file_name().to_bytes(), b"..");
+        assert_eq!(rows.next().unwrap().unwrap().file_name().to_bytes(), b"entry");
+        assert!(rows.next().is_none());
+        let after = attrs();
+        if suppress {
+            assert_eq!(after, before, "O_NOATIME directory read advanced atime on pass {index}");
+        } else {
+            assert!(after.0 > before.0, "clearing O_NOATIME did not restore directory atime");
+            assert_eq!((after.1, after.2), (before.1, before.2));
+        }
+        expected = after;
+    }
+    drop(handle);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(attrs(), expected);
+    pool.export();
+}
+
 fn check_mounted_explicit_atime(options: &[&str], updates_on_read: bool) {
     use rustix::fs::{futimens, utimensat, AtFlags, Timespec, Timestamps, CWD, UTIME_OMIT};
     use std::os::unix::fs::MetadataExt as _;
