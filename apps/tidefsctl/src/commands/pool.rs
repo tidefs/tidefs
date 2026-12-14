@@ -1233,6 +1233,17 @@ fn handle_pool_import(
     let selected = tidefs_pool_scan::scan_labels_with_offsets(&devices).unwrap_or_else(|error| {
         exit_pool_import_error(&pool_name, json, &format!("label scan failed: {error}"))
     });
+    // Assembly ignores unlabeled inputs. Report the scan result for each
+    // unused path before routing to an owner or preparing a new mount.
+    if selected.offsets.len() != devices.len() {
+        let unused = selected.entries.iter()
+            .filter(|entry| !selected.offsets.contains_key(&entry.device_path))
+            .map(|entry| format!("{:?}: {}", entry.device_path, entry.label_status.escape_debug()))
+            .collect::<Vec<_>>().join("; ");
+        exit_pool_import_error(&pool_name, json, &format!(
+            "pool import requires every supplied device to be a selected Pool member: {unused}",
+        ));
+    }
     let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &format!("pool assembly failed: {error}")));
     check_device_pool_name(&pool_name, &config)

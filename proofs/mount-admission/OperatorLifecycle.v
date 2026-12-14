@@ -310,6 +310,25 @@ Qed.
 
 Print Assumptions repeat_explicit_import_refuses_unused_path.
 
+(* Report the rejected scan entries before deciding which owner path to use. *)
+Section BackgroundImportScan.
+  Context {Path Reason : Type}.
+  Variable selected : Path -> bool.
+
+  Definition background_import_rejected_entries (scanned : list (Path * Reason)) :=
+    filter (fun entry => negb (selected (fst entry))) scanned.
+
+  Theorem background_import_reports_unselected_scan_entry scanned path reason :
+    In (path, reason) (background_import_rejected_entries scanned) <->
+    In (path, reason) scanned /\ selected path = false.
+  Proof.
+    unfold background_import_rejected_entries. rewrite filter_In. simpl.
+    now rewrite negb_true_iff.
+  Qed.
+End BackgroundImportScan.
+
+Print Assumptions background_import_reports_unselected_scan_entry.
+
 (* A fresh launcher checks key syntax before creating a mountpoint. The
    child still authenticates the root; reuse does not enter this arm. *)
 Definition may_launch_background_import owner_reachable key_present key_well_formed :=
