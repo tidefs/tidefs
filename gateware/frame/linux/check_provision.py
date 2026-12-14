@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from manager import REPORT, binding, enroll, receive, resume
-from recovery import run_guest
+from recovery import approve, run_guest
 from storage import manager, provision, require
 
 
@@ -93,19 +93,20 @@ def check_unresolved(attachments, sessions):
                 require(resume(state.fileno(), binding(selection), last)[0] == last + 1,
                         'wrong unresolved session')
             else:
-                raise AssertionError('short retirement reply cleared busy history')
+                raise AssertionError('short serial reply cleared busy history')
 
 
 def run(kernel, initrd, card, peer, cli, mode=None):
     with tempfile.TemporaryDirectory() as work:
-        live = []
+        live, members = [], []
         for kind in ('block', 'file'):
             directory = Path(work) / kind
             directory.mkdir(mode=0o700)
-            selection, root, _ = provision(cli, directory, kind == 'file')
+            selection, root, member = provision(cli, directory, kind == 'file')
             history = directory / 'history'
             enroll(history, selection, 0)
             live.append((selection, root, history, None))
+            members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
         if mode == '--replace':
@@ -119,10 +120,18 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             run_guest(kernel, initrd, card, peer, live, 'serial-replace', 2,
                       b'PASSED Linux live serial replacement on both functions',
                       board_map=raw, replace=partial(live_steps, wrong=(selection, root, history)))
-            run_guest(kernel, initrd, card, peer, live, 'serial-replace', 4, None,
+            run_guest(kernel, initrd, card, peer, live, 'serial-loss', 4, None,
                       board_map=raw, replace=partial(live_steps, cut=True), cut_rebind_reply=True)
-            check_unresolved(live, (4, 3))
+            retired = (4, 3)
+            check_unresolved(live, retired)
             print('PASSED durable replacement, sibling I/O, wrong successor and lost admission reply')
+            successors = [approve(peer, selection, root, history, member, session)
+                          for (selection, root, history, _), member, session
+                          in zip(live, members, retired, strict=True)]
+            print('PASSED stale sessions and wrong roots refused without mutating either Pool', flush=True)
+            run_guest(kernel, initrd, card, peer, successors, 'serial-recovered', (5, 4),
+                      b'PASSED Linux recovered both devices after lost serial admission', board_map=raw)
+            print('PASSED exact serial recovery and durable handback on both devices')
             return
         run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
                   b'PASSED Linux wrote both snapshot sources', board_map=raw)

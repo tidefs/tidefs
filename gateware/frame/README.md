@@ -591,8 +591,21 @@ the physical link or DMA gate; the supervisor owns that check.
 `linux/check.sh --recovery` runs two Linux guests on the generated card.
 The first syncs data to both real TideFS owners, which the supervisor
 then kills before handback. The second reads the exact synced bytes on
-new sessions after the refusals and explicit root confirmation. The
-run does not emulate drive power loss or qualify a physical board.
+new sessions after the refusals and explicit root confirmation.
+
+After a lost SUME admission reply, the same procedure applies to every
+unresolved attachment. The last acknowledged session is not necessarily
+the one to fence: the successor's history can already be busy. After the
+old card and its DMA are fenced, confirm each exact busy session and its
+own Pool root on the private manager setup stream. The serial broker
+receives the resulting grants and boots the cold card. It does not
+approve recovery on the supervisor's behalf.
+
+`linux/check.sh --replace --wide-ddr` cuts the reply after block admission,
+stops the old card and guest, and recovers both unresolved attachments
+over the serial path. Linux verifies the writes made immediately before
+the cut and earlier untouched data. These tests do not emulate drive
+power loss or qualify a physical board.
 
 ### Execute a block request
 

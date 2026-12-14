@@ -26,7 +26,7 @@ finish_pair() {
 }
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
-*\ tidefs-serial-replace\ *)
+*\ tidefs-serial-replace\ *|*\ tidefs-serial-loss\ *)
     step() {
         echo "$1"
         IFS= read -r line </dev/ttyS0
@@ -38,7 +38,11 @@ case " $cmdline " in
         echo "$bdf" >"/sys/bus/pci/drivers/virtio-pci/$1"
     }
     $bb mount -t virtiofs "$tag" /mnt
-    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    case " $cmdline " in
+        *\ tidefs-serial-loss\ *) skip=1 ;;
+        *) skip=0 ;;
+    esac
+    $bb dd if=/bin/busybox of=/expected bs=4096 skip="$skip" count=1
     $bb dd if=/expected of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
     attach unbind 0
     step 'SERIAL: block unbound'
@@ -58,6 +62,19 @@ case " $cmdline " in
     $bb cmp /expected /mnt/sibling
     finish_pair
     echo 'PASSED Linux live serial replacement on both functions'
+    exit 0 ;;
+*\ tidefs-serial-recovered\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/expected bs=4096 skip=1 count=1
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+    $bb cmp /expected /observed
+    $bb cmp /expected /mnt/sibling
+    # Sector two was last written before either grant in the failed boot.
+    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=2 count=1
+    $bb cmp /expected /observed
+    finish_pair
+    echo 'PASSED Linux recovered both devices after lost serial admission'
     exit 0 ;;
 *\ tidefs-recovery-write\ *|*\ tidefs-snapshot-seed\ *|*\ tidefs-snapshot-change\ *)
     $bb mount -t virtiofs "$tag" /mnt

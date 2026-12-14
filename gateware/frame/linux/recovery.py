@@ -34,6 +34,7 @@ def kill_owner(child):
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False):
+    sessions = (session, session) if isinstance(session, int) else session
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
             return [stack.enter_context(sock) for sock in socket.socketpair(type=kind)]
@@ -124,6 +125,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 if replace is not None and steps(data):
                     require(cut_rebind_reply and model.wait(timeout=120) == 0 and
                             broker.wait(timeout=120) != 0, 'unconfirmed rebind unexpectedly succeeded')
+                    # The card process ended, so the DMA mappings it owned are
+                    # gone. Stop the old guest before authorizing a successor.
+                    stop(vm)
                     for child, setup, errors, _ in owners:
                         require(child.wait(timeout=120) != 0 and not setup.recv(1),
                                 'short rebind reply certified clean return')
@@ -157,11 +161,11 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         break
                     if broker:
                         require(broker.wait(timeout=120) == 0, 'serial management failed')
-                    for child, setup, _, token in owners:
+                    for (child, setup, _, token), successor in zip(owners, sessions, strict=True):
                         require(child.wait(timeout=120) == 0, 'recovered owner did not export')
                         expected = ROOT.unpack(token)[0] if token is not None else 1
                         granted, opened, closed, *_ = REPORT.unpack(receive(setup, REPORT.size))
-                        require(granted == session and closed >= opened >= expected and not setup.recv(1),
+                        require(granted == successor and closed >= opened >= expected and not setup.recv(1),
                                 'invalid recovered session return')
                     break
                 require(all(child is None or child.poll() is None for child, *_ in owners),
@@ -179,14 +183,14 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 sys.stderr.buffer.write(errors.read())
 
 
-def approve(peer, selection, root, history, member):
+def approve(peer, selection, root, history, member, retired):
     before = history.read_bytes(), member_state(member)
     wire, ethernet = socket.socketpair(type=socket.SOCK_SEQPACKET)
     with wire, ethernet:
         refused(peer, history, selection, root, b'unresolved attachment handback', ethernet)
-        refused(peer, history, dict(selection, retired_session=0), root,
+        refused(peer, history, dict(selection, retired_session=retired - 1), root,
                 b'exact retired session', ethernet)
-        selection = dict(selection, retired_session=1)
+        selection = dict(selection, retired_session=retired)
         # Same generation, different root is not permission. Neither an
         # old session nor a refused approval may advance the history.
         board, local = socket.socketpair()
@@ -219,7 +223,7 @@ def run(kernel, initrd, card, peer, cli):
             fresh.append((selection, root, history, None))
             members.append(member)
         run_guest(kernel, initrd, card, peer, fresh, 'recovery-write', 1, None, cut=True)
-        successors = [approve(peer, selection, root, history, member)
+        successors = [approve(peer, selection, root, history, member, 1)
                       for (selection, root, history, _), member in zip(fresh, members)]
         print('PASSED unresolved restart, stale session and wrong root refusal on both devices', flush=True)
         run_guest(kernel, initrd, card, peer, successors, 'recovery-read', 2,
