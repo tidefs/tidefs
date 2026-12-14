@@ -4550,6 +4550,54 @@ fn live_snapshot_send_refuses_existing_destinations() {
 }
 
 #[cfg(feature = "replication-io")]
+#[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_send_keeps_output_when_confirmation_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-send-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let witness = pool.mount.join("payload");
+    let payload = b"live snapshot send payload\0\xff";
+    fs::write(&witness, payload).unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let status = ready_pool_status(&pool.name);
+    for (format, magic) in [("vfssend1", b"VFSSEND1"), ("vfssend2", b"VFSSEND2")] {
+        let normal = work.path().join(format!("normal-{format}"));
+        let published = work.path().join(format!("published-{format}"));
+        let send = |path: &Path| {
+            let mut command = ctl();
+            command.args(["snapshot", "send", &pool.name, "--format", format, "--output"])
+                .arg(path);
+            command
+        };
+        let receipt = String::from_utf8(success(send(&normal).output().unwrap())).unwrap();
+        let bytes = fs::read(&normal).unwrap();
+        assert!(bytes.starts_with(magic) && bytes.windows(payload.len()).any(|part| part == payload));
+        assert!(receipt.contains(&format!("format={format}")), "{receipt}");
+
+        let full = || Stdio::from(File::options().write(true).open("/dev/full").unwrap());
+        let failed = send(&published).stdout(full()).output().unwrap();
+        assert_eq!(fs::read(&published).unwrap(), bytes);
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{error}");
+        let (diagnostic, retained) = error.split_once('\n').unwrap();
+        assert!(diagnostic.starts_with("tidefsctl snapshot send: failed to write live send text to stdout:"), "{error}");
+        assert_eq!(retained, receipt.replace(normal.to_str().unwrap(), published.to_str().unwrap()));
+
+        let retry = send(&published).stdout(full()).output().unwrap();
+        let error = String::from_utf8_lossy(&retry.stderr);
+        assert_eq!(retry.status.code(), Some(1), "{error}");
+        assert!(error.contains("requires a new output file") && !error.contains("wrote "), "{error}");
+        assert_eq!(fs::read(&published).unwrap(), bytes);
+    }
+    assert_eq!(ready_pool_status(&pool.name)["pool_uuid"], status["pool_uuid"]);
+    assert_eq!(fs::read(witness).unwrap(), payload);
+    pool.export();
+}
+
+#[cfg(feature = "replication-io")]
 fn assert_unknown_snapshot_send_format(command: &mut Command, destination: &Path) {
     let output = command.args(["--format", "vfssend3"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
