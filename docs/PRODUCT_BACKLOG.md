@@ -3776,6 +3776,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, configure storage-node snapshot transport trust through JSON.**
+Give `tidefs-storage-node server --config` the same provisioned peer admission
+as the flag-based launch and refuse an incomplete trust pair before startup.
+
 **Remote filesystem snapshot receive requires provisioned peer trust.**
 Both `tidefsctl snapshot send --target-addr` and the storage-node `receive`
 client use an authenticated, confidential session to the configured peer.
