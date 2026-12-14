@@ -223,8 +223,11 @@ fn encode_allocator(start: u64, layout: crate::Layout) -> Result<Vec<u8>, Error>
         .ok_or(if start > layout.backup() { Error::NoSpace } else { Error::InvalidAllocation })
 }
 fn free_start(reader: &MemberReader, root: RecoveredRoot) -> Result<u64, Error> {
-    let bytes = reader.read_frame(&root.roots.allocator)?;
-    let mut rows = Tree::Free.rows(&bytes)?;
+    decode_free_start(reader, root, &reader.read_frame(&root.roots.allocator)?)
+}
+
+fn decode_free_start(reader: &MemberReader, root: RecoveredRoot, bytes: &[u8]) -> Result<u64, Error> {
+    let mut rows = Tree::Free.rows(bytes)?;
     if let Some(row) = rows.next() {
         let start = u64_at(row, 0);
         let len = u64_at(row, 8);
@@ -571,11 +574,15 @@ impl Walk<'_> {
         &mut self,
         root: RecoveredRoot,
         usage: CatalogUse,
+        paired: Option<&[u8]>,
     ) -> Result<(Catalog, Retirements, Vec<u8>), Error> {
         for p in root.roots.refs() {
             self.live(p)?;
         }
-        let bytes = self.reader.read_frame(&root.roots.catalog)?;
+        let bytes = match paired {
+            Some(verified) => verified.to_vec(),
+            None => self.reader.read_frame(&root.roots.catalog)?,
+        };
         let mut datasets = Catalog::new();
         let mut records = Retirements::new();
         let mut last = None;
@@ -705,8 +712,24 @@ impl MemberReader {
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
         let mut view: Option<PoolView<'_>> = None;
+        let pair_roots = matches!(
+            &goal,
+            WalkGoal::Voter(_, filesystem_binding::VoterCheck::Observe(Some(_)))
+        );
+        let mut pair = [0; 2 * FRAME_BYTES];
         for &root in &scanned.roots {
-            let start = free_start(self, root)?;
+            // Both references came from this request's descriptor scan.
+            // The paired read checks the two full frames independently;
+            // any refusal keeps the ordinary path and its diagnostics.
+            let paired = if pair_roots {
+                self.read_adjacent_append_frames(&root.roots.allocator, &root.roots.catalog, &mut pair)
+            } else {
+                None
+            };
+            let start = match paired {
+                Some((allocator, _)) => decode_free_start(self, root, allocator)?,
+                None => free_start(self, root)?,
+            };
             if start < frontier {
                 return Err(Error::InvalidAllocation);
             }
@@ -720,7 +743,7 @@ impl MemberReader {
                 retained: &mut retained,
                 defer_data,
             };
-            let (catalog, mut records, bytes) = walk.catalog(root, usage)?;
+            let (catalog, mut records, bytes) = walk.catalog(root, usage, paired.map(|(_, catalog)| catalog))?;
             let read_only_catalog = (matches!(usage, CatalogUse::PinReadOnlyCatalog)
                 && scanned.roots.last() == Some(&root)).then_some(bytes);
             if let Some(prior) = &view {

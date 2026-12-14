@@ -518,6 +518,17 @@ namespace, including on slow storage. The same quorum and serial owner
 still limit concurrency. Extending beyond this bounded profile would
 require a different authentication and recovery contract.
 
+### Read adjacent root metadata together
+
+A clustered file observation can read the allocator and catalog in one
+8 KiB read when their exact placements touch on an append-only member.
+Verify both frames independently, then run the ordinary allocator and
+catalog checks on the verified slices. Retry the ordinary individual
+reads after a short read, an I/O error, a bad frame, or an incompatible
+placement. Keep the two retained roots separate. Lifecycle, namespace,
+payload, predecessor, and quorum checks are unchanged. The buffer belongs
+to the request and is not retained across observations.
+
 ### Verify listings and barriers in one pass per observation
 
 At `tidefs/tidefs@10292c34c`, a fresh listing of 14 files took 227
