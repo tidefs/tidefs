@@ -2367,6 +2367,9 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
         assert_eq!(created["mountpoint"], pool.mount.join(path).to_str().unwrap());
         make_snapshot(&dataset);
     }
+    success(ctl().args(["snapshot", "hold", &format!("{}@saved", target("first"))]).output().unwrap());
+    success(ctl().args(["snapshot", "bookmark", "create", &pool.name, "anchor", "saved"])
+        .output().unwrap());
     let volume = target("vol");
     json(ctl().args(["volume", "create", &volume, "--size", "1MiB"]));
     make_snapshot(&volume);
@@ -2378,24 +2381,32 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
             list.arg("--devices").arg(&pool.member);
         }
         let rows = String::from_utf8(success(list.output().unwrap())).unwrap();
-        for name in names {
-            assert_eq!(rows.lines().filter(|row| row.starts_with(&format!("snapshot '{name}' "))).count(), 1,
-                "expected exactly one row for {name}: {rows}");
+        for &name in names {
+            let prefix = format!("snapshot '{name}' (source tx=");
+            let matching: Vec<_> = rows.lines().filter(|row| row.starts_with(&prefix)).collect();
+            assert_eq!(matching.len(), 1, "expected exactly one row for {name}: {rows}");
+            let metadata = match name {
+                "anchor" => "kind=bookmark origin='saved' holds=0",
+                "first@saved" => "kind=snapshot origin=- holds=1",
+                _ => "kind=snapshot origin=- holds=0",
+            };
+            assert!(matching[0].ends_with(metadata), "{}", matching[0]);
         }
         assert_eq!(rows.lines().filter(|row| row.starts_with("volume snapshot 'vol@saved' ")).count(), 1, "{rows}");
         assert_eq!(rows.lines().count(), names.len() + 1, "{rows}");
     };
     for explicit in [false, true] {
-        check(explicit, &["saved", "first@saved", "second@saved"]);
+        check(explicit, &["saved", "anchor", "first@saved", "second@saved"]);
     }
     success(ctl().args(["filesystem", "unmount", &target("first")]).output().unwrap());
     for explicit in [false, true] {
-        check(explicit, &["saved", "second@saved"]);
+        check(explicit, &["saved", "anchor", "second@saved"]);
     }
     pool.export();
     let offline = String::from_utf8(success(ctl().args(["snapshot", "list", &pool.name, "--devices"])
         .arg(&pool.member).output().unwrap())).unwrap();
     assert!(offline.lines().any(|row| row.starts_with("snapshot entry 'first@saved' ")), "{offline}");
+    assert!(offline.lines().any(|row| row.starts_with("snapshot entry 'anchor' kind=bookmark origin='saved' holds=0 ")), "{offline}");
 }
 
 #[test]

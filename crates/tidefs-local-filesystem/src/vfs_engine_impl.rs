@@ -10374,6 +10374,30 @@ mod tests {
     }
 
     #[test]
+    fn live_snapshot_list_json_keeps_entry_kind_origin_and_holds() {
+        let (engine, _td) = temp_fs();
+        {
+            let mut fs = engine.fs.borrow_mut();
+            fs.create_snapshot("saved").unwrap();
+            fs.hold_snapshot("saved").unwrap();
+            fs.create_bookmark("anchor", "saved").unwrap();
+        }
+        let listed = live_snapshot_admin(&engine, "list", json!({}), true);
+        assert_eq!(listed["ok"], true, "{listed}");
+        let rows = listed["json"]["snapshots"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0]["name"], "saved");
+        assert_eq!(rows[0]["kind"], "snapshot");
+        assert_eq!(rows[0].get("origin"), Some(&Value::Null));
+        assert_eq!(rows[0]["hold_count"], 1);
+        assert_eq!(rows[1]["name"], "anchor");
+        assert_eq!(rows[1]["kind"], "bookmark");
+        assert_eq!(rows[1]["origin"], "saved");
+        assert_eq!(rows[1]["hold_count"], 0);
+        assert_eq!(rows[0]["source_transaction_id"], rows[1]["source_transaction_id"]);
+    }
+
+    #[test]
     fn live_noop_prune_checks_retained_snapshot_authority() {
         let (engine, _td) = temp_fs();
         let created = live_snapshot_admin(
