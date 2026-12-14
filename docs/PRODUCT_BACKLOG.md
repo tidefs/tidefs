@@ -5061,11 +5061,20 @@ The live owner refuses if the root or a child filesystem is mounted, without
 unmounting either. After the last unmount, both forms return the same owner
 with no filesystem mountpoint. Remounting still recovers the written data.
 
-**Taken — snajpagent 065d, recheck local FUSE carriers after child restore before publishing the owner.**
-Refuse startup if an earlier registered carrier stops while later children
-are still restoring. Keep the existing unwind and recovery custody rules.
-Use a Linux mounted control and abort an earlier child before the later
-child finishes restore. Do not change successful import or live detach.
+**Local startup rechecks registered FUSE carriers before publishing the owner.**
+On Linux the baseline published an owner after the first child stopped
+serving while a later child was still restoring. Startup now checks whether
+any registered request loop has already stopped. It does not wait for
+filesystem teardown to finish before refusing publication. The existing
+unwind uses the final close results to decide whether it can mark the Pool
+exported. This check is not a guarantee against a failure after the check.
+
+The Linux abort left the Pool `ACTIVE` with its import record and no owner
+manifest. Both children restored in the healthy control, and a fresh owner
+read both children’s data and exported after the failed startup. Four
+focused tests passed on `0ec2efff5` with the fix. Clippy passed on
+`36fe80e73` with the same changes, and Rocq checked `MixedCarrierExport.v`.
+Runtime and proof `1e361f4c9`; regression `43a2aef71`.
 
 **Local FUSE startup failures retain the carrier's close result.**
 If a child mount or managed root remount fails before registration, the
