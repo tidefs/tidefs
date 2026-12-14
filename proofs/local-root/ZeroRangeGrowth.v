@@ -129,3 +129,40 @@ Print Assumptions keep_size_zero_never_changes_eof.
 Print Assumptions keep_size_zero_refuses_the_whole_range.
 Print Assumptions keep_size_zero_charges_every_requested_byte.
 Print Assumptions keep_size_zero_preserves_in_file_bytes_outside_range.
+
+Section KeepSizePunch.
+Context {Byte : Type} (zero : Byte).
+Definition punch (staged : bool) (old : @Image Byte) first count :=
+  if staged then
+    image (eof old)
+      (fun pos => if (pos <? eof old) && covers first count pos then zero else bytes old pos)
+      (fun pos => charged old pos && negb (covers first count pos))
+  else old.
+
+Theorem punch_preserves_eof staged old first count :
+  eof (punch staged old first count) = eof old.
+Proof. now destruct staged. Qed.
+
+Theorem punch_releases_the_entire_requested_allocation old first count pos :
+  covers first count pos = true -> charged (punch true old first count) pos = false.
+Proof. intros H; cbn [punch charged]; now rewrite H, andb_false_r. Qed.
+
+Theorem punch_preserves_other_charges old first count pos :
+  covers first count pos = false ->
+  charged (punch true old first count) pos = charged old pos.
+Proof. intros H; cbn [punch charged]; now rewrite H, andb_true_r. Qed.
+
+Theorem punch_preserves_bytes_outside_the_visible_edit old first count pos :
+  (pos <? eof old) && covers first count pos = false ->
+  bytes (punch true old first count) pos = bytes old pos.
+Proof. intros H; cbn [punch bytes]; now rewrite H. Qed.
+
+Theorem failed_punch_stage_preserves_the_prior_image old first count :
+  punch false old first count = old.
+Proof. reflexivity. Qed.
+End KeepSizePunch.
+Print Assumptions punch_preserves_eof.
+Print Assumptions punch_releases_the_entire_requested_allocation.
+Print Assumptions punch_preserves_other_charges.
+Print Assumptions punch_preserves_bytes_outside_the_visible_edit.
+Print Assumptions failed_punch_stage_preserves_the_prior_image.

@@ -15426,8 +15426,8 @@ impl PoolDatasetOwner {
     /// the inode size is unchanged, but chunks in [offset, offset+length) are
     /// removed from the object store. Reads in the punched range return zeros.
     ///
-    /// If the hole extends beyond the current file size, the file is not enlarged;
-    /// only the overlapping portion is punched.
+    /// Only bytes before EOF are zeroed. Unwritten reservations in the full
+    /// requested range are released, including those past EOF.
     pub fn punch_hole(
         &mut self,
         path: impl AsRef<str>,
@@ -15481,16 +15481,13 @@ impl PoolDatasetOwner {
                 kind: record.kind(),
             });
         }
-        let length = if length == 0 {
-            return Ok(self.adjust_for_write_buffer(inode_id, record));
-        } else {
-            length
-        };
-        // Clamp to file size — punching past EOF is a no-op for the tail
-        if offset >= logical_size {
+        if length == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
-        let effective_length = logical_size.saturating_sub(offset).min(length);
+        offset.checked_add(length).ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+        if offset >= logical_size && self.accounted_extent_bytes(inode_id, offset, length).1 == 0 {
+            return Ok(self.adjust_for_write_buffer(inode_id, record));
+        }
         let retained = retained.filter(|_| {
             !self.has_buffered_file_state(inode_id) && !self.inode_has_pending_sync_work(inode_id)
                 && record.nlink != 0 && SharedPoolDatasetOwner::plain_member_file(self, &record)
@@ -15501,76 +15498,81 @@ impl PoolDatasetOwner {
         // identity for later writeback.
         self.flush_write_buffer(inode_id)?;
         let record = self.committed_inode_record(inode_id)?;
+        // Content and extent allocation have different boundaries. Keep the
+        // clipped geometry for verified content reads, not for deallocation.
+        let visible_length = record.size.saturating_sub(offset).min(length);
+        let (data_bytes, reserved_bytes) = self.accounted_extent_bytes(inode_id, offset, length);
 
-        // Accumulate space delta only for extents that actually existed in the
-        // punched range. Sparse holes must stay accounting-neutral.
-        if effective_length > 0 {
-            self.begin_mutation("punch file hole")?;
-            let (data_bytes, reserved_bytes) =
-                self.accounted_extent_bytes(inode_id, offset, effective_length);
-            let freed_bytes = data_bytes.saturating_add(reserved_bytes);
-            if data_bytes > 0 {
+        let opened_group = self.filesystem.mutation_delta.is_none();
+        let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
+        self.begin_mutation("punch file hole")?;
+        let updated = if visible_length != 0 {
+            let tick = next_generation_after(self.filesystem.state.generation);
+            let mut updated = record.clone();
+            updated.data_version = tick;
+            updated.metadata_version = tick;
+            Self::advance_subtree_revision(&mut updated);
+            let (verified_layout, verified_edges) = retained.map_or((None, [None, None]), |manifest| {
+                let reader = self.mounted_content_reader();
+                if let Some(edges) = edges {
+                    return reader.current_punch_edges(&record, manifest, edges, offset, visible_length)
+                        .map_or((None, [None, None]), |(layout, edges)| (Some(layout), edges));
+                }
+                (reader.current_whole_chunk_punch_layout(&record, manifest, offset, visible_length), [None, None])
+            });
+            let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+            let pool_store = self.store.pool_mut().pool_store_mut();
+            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+            let staged = punch_hole_content(PunchHoleContent {
+                store: &mut content_store,
+                inode_id,
+                old_record: &record,
+                verified_layout,
+                verified_edges,
+                new_record: &updated,
+                hole_offset: offset,
+                hole_length: visible_length,
+                #[cfg(feature = "quorum-write")]
+                quorum_store: self.filesystem.quorum_store.as_mut(),
+                compression_policy: &self.filesystem.content_compression_policy,
+            });
+            if let Err(error) = staged {
+                self.refuse_staged_range_mutation(0, opened_group, was_recorded);
+                return Err(error);
+            }
+            let actual = self.bump_generation();
+            debug_assert_eq!(actual, tick);
+            updated
+        } else {
+            record
+        };
+
+        // No visible bytes or charges change until content staging succeeds.
+        let freed_bytes = data_bytes.saturating_add(reserved_bytes);
+        if freed_bytes != 0 {
+            if data_bytes != 0 {
                 self.record_reclaim_delta(inode_id, data_bytes);
             }
             let _ = self
                 .extent_allocator
-                .free_extent(inode_id.0, offset, effective_length);
+                .free_extent(inode_id.0, offset, length);
             self.filesystem.state.dirty_extent_maps.insert(inode_id);
-            if freed_bytes > 0 {
-                self.filesystem
-                    .state
-                    .space_accounting
-                    .accumulate_delta(SpaceDelta::new_punch_hole(data_bytes, reserved_bytes));
-                self.filesystem
-                    .state
-                    .space_accounting
-                    .track_physical_free(data_bytes);
-                // Track freed bytes in the filesystem dataset projection.
-                self.filesystem.dataset_capacity.record_free(freed_bytes);
-            }
-            // Intent-log: record punch_hole for crash-recovery replay.
-            let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
-                let _frame = buf.append(
-                    tidefs_intent_log::IntentLogRecord::Fallocate {
-                        ino: inode_id.get(),
-                        offset,
-                        length: effective_length,
-                        mode: (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE) as i32,
-                    },
-                    0, // txg_id assigned by TxgCoordinator at drain time
-                );
-            });
+            self.filesystem.state.space_accounting
+                .accumulate_delta(SpaceDelta::new_punch_hole(data_bytes, reserved_bytes));
+            self.filesystem.state.space_accounting.track_physical_free(data_bytes);
+            self.filesystem.dataset_capacity.record_free(freed_bytes);
         }
-        let tick = self.bump_generation();
-        let mut updated = record.clone();
-        updated.data_version = tick;
-        updated.metadata_version = tick;
-        Self::advance_subtree_revision(&mut updated);
-        let (verified_layout, verified_edges) = retained.map_or((None, [None, None]), |manifest| {
-            let reader = self.mounted_content_reader();
-            if let Some(edges) = edges {
-                return reader.current_punch_edges(&record, manifest, edges, offset, effective_length)
-                    .map_or((None, [None, None]), |(layout, edges)| (Some(layout), edges));
-            }
-            (reader.current_whole_chunk_punch_layout(&record, manifest, offset, effective_length), [None, None])
-        });
-        let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-        let pool_store = self.store.pool_mut().pool_store_mut();
-        let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-        // Size is preserved (KEEP_SIZE semantics)
-        punch_hole_content(PunchHoleContent {
-            store: &mut content_store,
-            inode_id,
-            old_record: &record,
-            verified_layout,
-            verified_edges,
-            new_record: &updated,
-            hole_offset: offset,
-            hole_length: effective_length,
-            #[cfg(feature = "quorum-write")]
-            quorum_store: self.filesystem.quorum_store.as_mut(),
-            compression_policy: &self.filesystem.content_compression_policy,
-        })?;
+        if let Some(buf) = &self.filesystem.intent_log_buffer {
+            let _ = buf.append(
+                tidefs_intent_log::IntentLogRecord::Fallocate {
+                    ino: inode_id.get(),
+                    offset,
+                    length,
+                    mode: (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE) as i32,
+                },
+                0,
+            );
+        }
         // Capture old record in mutation delta BEFORE replacing it
         self.mark_inode_metadata_dirty(inode_id);
         Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, updated.clone());
@@ -15579,12 +15581,12 @@ impl PoolDatasetOwner {
             .borrow_mut()
             .invalidate(inode_id);
         self.mark_inode_content_dirty(inode_id);
-        self.discard_dirty_write_buffer_range(inode_id, offset, effective_length);
+        self.discard_dirty_write_buffer_range(inode_id, offset, length);
         self.filesystem
             .writeback_range_tracker
             .lock()
             .expect("locked")
-            .clear_range(inode_id, offset, effective_length);
+            .clear_range(inode_id, offset, length);
         self.commit_mutation(updated)
     }
 
