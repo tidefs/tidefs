@@ -1553,7 +1553,7 @@ On cold `I2/R1`, check the projection of the sealed checkpoint, not the
 Store history after append replay. Later ordinary appends can change
 that history and overwrite returned log bytes. Compare the committed
 frontier with the inventory header before replay, and check the exact
-window and scratch against the descriptor. Verify both selector pairs
+window and scratch against the descriptor. Verify both selector sets
 before exposing the return. Existing raw decode checks image integrity
 and row geometry, but does not check this Pool-specific projection.
 
@@ -1576,35 +1576,91 @@ custody, not an ordinary Pool open followed by a mode change. Keep the
 destroy and export checks before any mutation, and leave both startup
 cleanup queues untouched. On the same member, first authenticate the
 selected `I2` and verify its projection, the exact `R1` completion and
-both selector pairs. For a surviving `I2` with an older span mate, require
-the immediately preceding generation and the exact predecessor pointer in
-the descriptor. For a surviving `R1`, only a conclusively invalid mate
-can be repaired: `I2` was not staged until both receipt copies named `R1`,
+both selector sets. The span has two copies; the receipt has two normal
+slots and a third witness. For a surviving `I2` with an older span mate,
+require the immediately preceding generation and the exact predecessor
+pointer in the descriptor. For a surviving `R1`, repair only conclusively
+invalid slots: `I2` was not staged until all three receipt slots named `R1`,
 so a valid `R0` mate contradicts the publication order. An I/O error is
 not an invalid copy. Refuse a different valid choice or changed
 observation; do not reconstruct a selector from remembered state.
 
-If needed, repair only the missing `R1` mate first, rechecking its exact
-survivor and mate immediately under custody. Sync and reread both copies.
+If needed, repair only invalid `R1` slots first, rechecking the exact
+survivors and repair destinations immediately under custody. Keep the
+exact authority untouched. Sync and reread all three slots.
 Only then repair a missing or exact predecessor span mate, with the same
 survivor and mate recheck and readback. Do not call generic selector repair
 or rewrite the selected image or completion. A failed repair ends this
 attempt; on reopen start from observed bytes again. Grant the trial
-append window only after rereading both settled pairs against the exact
+append window only after rereading both selector sets against the exact
 verified choice. Keep the first carrier on `R1`: no new receipt choice,
-ordinary checkpoint or startup cleanup in the trial. A later durable
-handoff to ordinary admission remains open; a successful in-memory check
-is not that handoff. No marker or fence is implemented here.
+ordinary checkpoint or startup cleanup in the trial. A successful
+in-memory check is not a durable handoff. No marker or fence is
+implemented here.
 
 Do the check once per acquired member, not per file open or I/O request.
-A settled startup adds no writes. A recoverable split needs at most one
-write and barrier per selector pair, then readback; it must not copy live
-payloads to recover. On a slow member those barriers can still dominate
+A settled startup adds no writes. A recoverable split needs at most two
+receipt slot writes and one span slot write, with one barrier and readback
+per repaired selector set. It must not copy live payloads to recover.
+On a slow member those barriers can still dominate
 restart latency. Keep the singleton recovery turn local to its member;
 do not make other members wait on it unless they share the same authority.
 
+#### Publish an ordinary handoff without another root choice
+
+For a future selectable completion, make `R1` an ordinary typed Pool
+composition that carries an immutable, authenticated reference to the
+bounded retirement evidence. The current `TFSICMP1` inspection envelope
+does not qualify and must not become selectable by loosening its decoder.
+Verify the ordinary composition and its exact signed dependencies while
+still guarded. Do not select a second receipt just to change startup mode:
+that adds another commit and allows cuts where the receipt and span imply
+different ownership. The handoff changes only the span.
+
+Under retained custody and with trial writes stopped, stage a no-copy
+checkpoint `I3` in separately funded scratch. Preserve the exact replayed
+state, including any trial appends, the record frontier and `R1`. Include
+the trial rows in the inventory and exclude them from the new append
+window. A new epoch by itself would hide those appends. Preserve `I2`, its
+reachable rows, and its entire append window until `I3` settles. Do not
+fund `I3` from the space that settling it will release. If the full image
+and a usable append window do not fit without copying, decline this
+handoff before starting the trial that depends on it.
+
+Give `I3` distinct sealed descriptor magic. A normal descriptor is not
+enough: userspace can repair a split ordinary span on its first append.
+Legacy readers must refuse the new magic. Readers that support it allow
+ordinary open only with two exact `I3` span copies and valid ordinary
+receipt authority. Guarded recovery checks a mixed `I2`/`I3` pair against
+the exact predecessor pointer and settled `R1`, then repairs only the
+span mate. Do not resume the `I2` trial while a valid `I3` points to the
+frozen replay state.
+An `I2`-only cut stays guarded. A lone `I3` needs guarded repair, not an
+ordinary open; validate the sealed `I3` inventory and the current
+ordinary receipt and replay on the retained member before repairing its
+mate. A lone copy can follow loss of a slot after earlier settlement, so
+do not require the old `I2` image or retired log to still be readable.
+Refuse conflicting valid choices and unreadable repair destinations.
+
+After both `I3` copies verify, ordinary operation can advance its receipt
+and replace the checkpoint under its existing rules. The next ordinary
+checkpoint can use ordinary magic. It cannot discard any evidence still
+needed by a selected root, pin or recoverable predecessor. `I3` itself
+does not mint a receipt, advance the record frontier, or authorize an ACK.
+Charge the extra image and span barriers once in the background handoff,
+not per application write. Let `I3` serve as the next checkpoint rather
+than immediately doing another identical checkpoint. If the image and
+barriers cannot be amortized on a slow member, or many members would have
+to serialize their handoffs, this singleton mechanism does not qualify as
+a recurring ingest path. If guarded trial appends are unnecessary in the
+recurring path, prefer one projected checkpoint that both reclaims and
+hands off. That path must still verify the projection before exposing any
+bytes, and prove that every mixed choice stays guarded; it is not an
+optimization of this trial's recovery rules.
+
 In the first trial, return one exact aligned range through the settled
-ordinary append window. Do not also count it as protected workspace.
+append window during the guarded trial. Do not also count it as protected
+workspace.
 To reserve it for a later assignment instead would require keeping it
 outside every ordinary append window. Count only bytes available after
 accounting for the raw stop and existing floors. To admit another
@@ -1626,9 +1682,15 @@ the wire encoding, digest, or Store replay implementation.
 
 [RawReclaimInventory.ClosedIngestStartup](../../proofs/local-root/RawReclaimInventory.v)
 checks that the reclaim choice never falls back to ordinary open, that
-span mate repair needs settled receipt authority, and that only two
-settled pairs can expose the trial window. It assumes verified
+span mate repair needs settled receipt authority, and that both selector
+sets must settle before exposing the trial window. It assumes verified
 observations and custody, not atomic writes or a working carrier.
+
+[RawReclaimInventory.ClosedIngestHandoff](../../proofs/local-root/RawReclaimInventory.v)
+checks that either mixed span order stays guarded, a lone `I3` grants no
+ordinary admission, and staging requires the receipt witness as well as
+the normal slots. An exact fitting layout and the selectable completion
+format remain implementation work.
 
 Try this on the disposable raw singleton with a typed completion root,
 both cleanup queues pending, and an exact-fit scratch reservation. Refuse
@@ -1636,8 +1698,8 @@ one allocation unit short or the same free byte count split into unusable
 gaps before any replayable reply. Repeat short inventory writes, cut
 before and after each selector write, and reopen without growing the
 record frontier or receipt ceiling. Keep a guard and a reused live body
-exact; a retained pin must prevent the return. After settlement, let an
-ordinary allocation cross the returned interval while preserving the
+exact; a retained pin must prevent the return. After settlement, let a
+trial allocation cross the returned interval while preserving the
 selected descriptor. Then test a second funded cycle rather than assuming
 the occupied `I2` scratch is back in reserve. This Runtime test is open.
 For cold `I2/R1`, add controls that change an unrelated row or the frontier
@@ -1646,10 +1708,13 @@ projection. Refuse each without exposing the return. The positive control
 must reopen after reusing the range and verify the projection without
 reading the old log. Exercise ordinary userspace and native refusal on
 both orders of a mixed span pair and on a settled `I2`. Guarded negatives
-include `I2` with a valid `R0` mate and a changed survivor before repair;
-assert no writes. With an invalid `R1` mate, verify only that mate is
-repaired before the span mate; cut after each repair and verify that no
-append becomes available before both pairs settle.
+include `I2` with a valid `R0` mate or witness, and a changed survivor
+before repair; assert no writes. With invalid `R1` slots, verify only
+those slots are repaired before the span mate. For `I3`, cut at staging
+and both span writes, test both mixed orders on native and userspace,
+then lose one `I3` copy after an ordinary append. Reopen without reading
+`I2` or the dropped log. Check unchanged `R1` and frontier across the
+handoff itself, and refuse a one-block-short `I3` reservation.
 
 A private raw Store test on 64 MiB Linux file and loop block members
 checked the geometry for one encoded reclaim image: the aligned scratch

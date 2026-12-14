@@ -23374,9 +23374,10 @@ The [startup design](design/recovered-ingest-drain.md#fence-ordinary-startup-at-
 keeps ordinary userspace and native open out of reclaim and orders guarded
 mate repair before allowing any trial append. No runtime change.
 
-**Taken — snajpagent: specify the durable handoff from guarded ingest reclaim.**
-Choose how the ordinary root and span replace the guarded choice without
-opening either mixed selector state for writes. Design and model only.
+**Model checked — switch from guarded ingest reclaim without changing the receipt.**
+The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handoff-without-another-root-choice)
+keeps mixed span choices guarded and requires a separately funded no-copy
+checkpoint. The selectable completion format and carrier are open.
 
 **Private Store trial — append into a returned ingest log range.**
 On Linux file and loop block members, partial writes to fixed scratch

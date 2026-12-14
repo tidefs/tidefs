@@ -373,3 +373,48 @@ Print Assumptions span_repair_requires_settled_receipt.
 Print Assumptions receipt_repair_requires_a_verified_reclaim_survivor.
 Print Assumptions a_conflicting_copy_prevents_either_repair.
 End ClosedIngestStartup.
+
+Module ClosedIngestHandoff.
+
+(* Classify a matching I2/I3 link before dispatch; other valid choices
+   conflict. The publisher has already checked the ordinary R1 composition
+   before staging I3. A lone I3 still needs validation and mate repair. *)
+Inductive span_copy := I2 | I3 | Invalid.
+Inductive action := Refuse | RecoverI2 | VerifyI3BeforeRepair | Ordinary.
+
+Definition open_window a b (ordinary_receipt_valid : bool) :=
+  match a, b with
+  | I3, I3 => if ordinary_receipt_valid then Ordinary else Refuse
+  | I3, _ | _, I3 => VerifyI3BeforeRepair
+  | I2, _ | _, I2 => RecoverI2
+  | Invalid, Invalid => Refuse
+  end.
+
+Theorem either_mixed_order_stays_guarded valid :
+  open_window I2 I3 valid = VerifyI3BeforeRepair /\
+  open_window I3 I2 valid = VerifyI3BeforeRepair.
+Proof. split; reflexivity. Qed.
+
+Theorem an_i3_copy_prevents_resuming_the_i2_trial other valid :
+  open_window I3 other valid <> RecoverI2 /\
+  open_window other I3 valid <> RecoverI2.
+Proof. destruct other, valid; simpl; intuition discriminate. Qed.
+
+Theorem ordinary_admission_requires_both_handoff_copies a b valid :
+  open_window a b valid = Ordinary -> a = I3 /\ b = I3 /\ valid = true.
+Proof. destruct a, b, valid; simpl; intuition discriminate. Qed.
+
+(* Receipt authority has two normal copies and a third witness. Count
+   settlement only when all three match before publishing the handoff. *)
+Definition may_stage exact_reclaim normal_a normal_b witness :=
+  exact_reclaim && normal_a && normal_b && witness.
+
+Theorem handoff_staging_requires_the_receipt_witness verified a b witness :
+  may_stage verified a b witness = true -> witness = true.
+Proof. unfold may_stage. rewrite !andb_true_iff. tauto. Qed.
+
+Print Assumptions either_mixed_order_stays_guarded.
+Print Assumptions an_i3_copy_prevents_resuming_the_i2_trial.
+Print Assumptions ordinary_admission_requires_both_handoff_copies.
+Print Assumptions handoff_staging_requires_the_receipt_witness.
+End ClosedIngestHandoff.
