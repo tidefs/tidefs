@@ -995,6 +995,11 @@ slot bindings. It proves neither legal ordering nor device completion.
 
 ### Report what scrub actually checked
 
+**Start from the selected reference.** In the [mounted overwrite check](../validation/local-dataset-identity/README.md#which-payload-does-the-receipt-protect)
+the old and new pages of one file passed strict reads on different members.
+Neither page had a mirror. A current receipt answers where a key lives,
+not whether the selected file or volume still references that key.
+
 Keep the [volume walk](../crates/tidefs-pool-runtime/src/volume_scrub.rs)
 and [file walk](../crates/tidefs-local-filesystem/src/content.rs) responsible
 for their own logical structure. A volume payload referenced by two leaves

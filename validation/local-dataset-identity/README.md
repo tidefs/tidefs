@@ -274,6 +274,53 @@ width. The scan counts exact bytes on fresh images, not selected payload
 receipts or independent recovery routes. It cannot certify protection
 after a member loss or distinguish stale copies after an overwrite.
 
+### Which payload does the receipt protect?
+
+**A valid receipt can still describe the previous page.** On `17cfae158`
+the one-copy Pool placed the first `fsone` page on member 1 (receipt
+generation 4,137) and its replacement on member 0 (12,317). After export,
+both keys still had readable payloads and matching receipts. Only the new
+page came back through FUSE. Counting the union of targets would report
+two members for a file with one copy of each version.
+
+Repeat the [two-Pool comparison](#where-mounted-writes-landed-after-owner-creation)
+with two writes to offset zero. Use the same library setup, not the CLI,
+to supply the unsupported property. This run used Linux `7.0.0-44-generic`,
+libfuse 3.17.4 and a Rust 1.88 dev build of `tidefsctl` with `block-volume`
+and the [lockfile reorder](#edit-placement-after-an-ordinary-create).
+
+1. Name the filesystems `fsomit`, `fsone`, `fstwo` and the volumes
+   `volomit`, `volone`, `voltwo`. Use 4,096 bytes of SHAKE256 over `old:`
+   or `new:` followed by the dataset name. Check that neither version
+   occurs on either image before writing. Sync the volume and then the
+   file for each pair. Detach, unmount and export.
+2. With the owner stopped, find each version on each member at most once.
+   Step back 44 bytes for file chunks and zero for volume pages. Check
+   `VLOSREC1`, byte 15 zero and the exact payload length in the preceding
+   96-byte header. Take bytes `[56,88)` as the key. Require different
+   keys for all versions and identical key and payload across replicas.
+3. Reopen through the library. For each key compare the [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+   `placement_receipt_for_key` result for Data with the key, whole payload
+   length, BLAKE3 digest and member indices. Require the exact receipt and
+   payload again from `get_with_current_receipt` for one copy, or
+   `read_current_mirror_copies` for two. Compare dataset IDs, local values
+   and typed root widths with the create results. Close the owner.
+4. Import afresh, read the whole file and 8 MiB volume including its zero
+   tail, then export. Repeat for `new:` without truncating the file. Check
+   the old keys again at step 3. Record any retirement separately.
+
+| Pool | Keys after first write | Old keys still readable after overwrite | New keys readable | Targets per key, both versions |
+| --- | ---: | ---: | ---: | ---: |
+| `single` | 6 | 6 | 6 | 1 |
+| `replicated=2` | 6 | 6 | 6 | 2 |
+
+All 12 datasets returned the expected bytes after each import. Both
+conflicting settings still followed the Pool. The checks above start
+from distinct test bytes, not a walk from the selected root. They neither
+require old objects to survive nor establish why they remained readable.
+For acceptance, [start at the selected reference](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
+and test equal bytes under different keys too.
+
 ## Clone admission under a parent with placement text
 
 On Linux `7.0.0-44-generic`, build `tidefsctl` at `905054798` with
