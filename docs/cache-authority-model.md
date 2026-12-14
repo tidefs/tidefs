@@ -902,6 +902,21 @@ range assembler for sparse zeros and partial chunks. Redirects and
 compressed frames still use the ordinary path, and mutable replies
 still recheck their open view.
 
+### Reuse a short buffered tail with proof of EOF
+
+A repeated nonzero 4 KiB buffered request can retain a short tail when
+the size from that same engine read equals its offset plus returned
+length. A short reply alone, or a later size lookup, cannot prove EOF.
+Keep the tail in the ordinary Pool and dataset budget. It can shorten a
+read only when the read starts within the tail and can use local EOF
+knowledge. Whole-inode invalidation revokes pending fills and drops
+resident tails, even on a sparse extension beyond the old EOF.
+
+Use a single tail entry per inode. Do not mix it with packed windows or
+replace a resident full window with the tail. Direct and unsupported
+reads still bypass this admission. Existing window counters include tail
+hits, fills, and bytes.
+
 ### Report pinned manifest metadata by Pool
 
 Share the existing capped manifest slot with writable child workers.

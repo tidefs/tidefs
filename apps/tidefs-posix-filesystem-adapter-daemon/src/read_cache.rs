@@ -310,18 +310,47 @@ pub(super) struct FillTicket<'a> {
     slot: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+enum FillShape {
+    Complete,
+    Window(u32),
+    EofTail(u32),
+}
+
+impl FillShape {
+    fn page(self) -> Option<u32> {
+        match self {
+            Self::Complete => None,
+            Self::Window(page) | Self::EofTail(page) => Some(page),
+        }
+    }
+}
+
 impl<'a> FillTicket<'a> {
-    fn complete(&mut self, copy: Option<(Option<u32>, &[u8])>) {
+    fn complete(&mut self, copy: Option<(FillShape, &[u8])>) {
         let Some(slot) = self.slot.take() else { return };
         let Ok(mut cache) = self.cache.lock() else { return };
         let fill = cache.pending_fills[slot].take().filter(|pending| !pending.revoked);
         if let (Some(pending), Some((window, data))) = (fill, copy) {
-            cache.fill(pending.inode, window, data, LIVE_HISTORY_TAG);
+            cache.fill_shape(pending.inode, window, data, LIVE_HISTORY_TAG);
         }
     }
 
     pub(super) fn install(mut self, window: Option<u32>, data: &[u8]) {
-        self.complete(Some((window, data)));
+        let shape = window.map_or(FillShape::Complete, FillShape::Window);
+        self.complete(Some((shape, data)));
+    }
+
+    // Only the size observed with these bytes can prove a short EOF.
+    pub(super) fn install_eof_tail(
+        mut self, page: u32, requested: u32, visible_size: Option<u64>, data: &[u8],
+    ) {
+        let len = data.len() as u64;
+        if page != 0 && u64::from(requested) == WINDOW_UNIT && len != 0 && len < WINDOW_UNIT
+            && visible_size == Some(u64::from(page) * WINDOW_UNIT + len)
+        {
+            self.complete(Some((FillShape::EofTail(page), data)));
+        }
     }
 
     #[cfg(test)]
@@ -931,6 +960,7 @@ impl fmt::Debug for ReadCacheBudget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CopyLayout {
     Complete,
+    EofTail,
     Window,
     // Encode the preferred half in the layout byte, not a larger slot.
     PairPreferLower,
@@ -1552,7 +1582,7 @@ impl ReadCache {
                     residency.whole_file_bytes += bytes;
                     0
                 }
-                CopyLayout::Window => {
+                CopyLayout::Window | CopyLayout::EofTail => {
                     residency.one_window_entries += 1;
                     1
                 }
@@ -1754,7 +1784,7 @@ impl ReadCache {
                 } else {
                     (base, higher, 1)
                 }
-            } else if matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete) {
+            } else if matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete | CopyLayout::EofTail) {
                 (base, entry.bytes.as_ref(), 0)
             } else if entry.layout.clustered() {
                 entry.cluster_source(offset)?
@@ -1763,7 +1793,7 @@ impl ReadCache {
             };
             let start = usize::try_from(offset.checked_sub(base)?).ok()?;
             let end = start.checked_add(size as usize)?;
-            let end = if through_eof && entry.layout == CopyLayout::Complete {
+            let end = if through_eof && matches!(entry.layout, CopyLayout::Complete | CopyLayout::EofTail) {
                 end.min(source.len())
             } else {
                 end
@@ -1779,7 +1809,9 @@ impl ReadCache {
                     if slot < u128::BITS as usize && slot != usize::from(hot) {
                         entry.back_pages = u16::from_be_bytes([slot as u8, hot]);
                     }
-                } else if !matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete | CopyLayout::PageAndBody) {
+                } else if !matches!(entry.layout,
+                    CopyLayout::Window | CopyLayout::Complete | CopyLayout::EofTail | CopyLayout::PageAndBody)
+                {
                     entry.layout = entry.layout.promote(slot);
                 }
                 entry.record_hit();
@@ -1925,7 +1957,13 @@ impl ReadCache {
         data: &[u8],
         generation: u64,
     ) {
-        if let Some(funding) = self.try_insert(ino, window, data, generation) {
+        let shape = window.map_or(FillShape::Complete, FillShape::Window);
+        self.fill_shape(ino, shape, data, generation);
+    }
+
+    fn fill_shape(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) {
+        let window = shape.page();
+        if let Some(funding) = self.try_insert(ino, shape, data, generation) {
             self.denied.after_fill(ino, funding);
             self.stats.fills = self.stats.fills.saturating_add(1);
             self.stats.fill_bytes = self.stats.fill_bytes.saturating_add(data.len() as u64);
@@ -2159,7 +2197,7 @@ impl ReadCache {
     fn try_insert(
         &mut self,
         ino: u64,
-        window: Option<u32>,
+        shape: FillShape,
         data: &[u8],
         generation: u64,
     ) -> Option<FillFunding> {
@@ -2167,16 +2205,23 @@ impl ReadCache {
         if self.bound == 0 || !self.can_admit_len(entry_len) {
             return None;
         }
-        if let Some(page) = window {
-            if let Some(funded) = self.try_extend_windows(ino, page, data, generation) {
-                return funded.then_some(FillFunding::Local);
+        match shape {
+            FillShape::EofTail(_) if self.data.contains_key(&ino) => return None,
+            // Short tails do not participate in equal-width packing. Let a
+            // full window replace the tail, but not the other way around.
+            FillShape::Window(page) if self.data.get(&ino).is_none_or(|entry| entry.layout != CopyLayout::EofTail) => {
+                if let Some(funded) = self.try_extend_windows(ino, page, data, generation) {
+                    return funded.then_some(FillFunding::Local);
+                }
             }
+            _ => {}
         }
+        let window = shape.page();
         let limit = self.entry_limit();
         if window.is_none() && self.can_expand_for(ino) {
             if let Some(tables) = self.fund_return(ino, entry_len) {
                 self.recent_fills = 0;
-                self.install_copy(ino, window, data, generation, Some(tables));
+                self.install_copy(ino, shape, data, generation, Some(tables));
                 self.stats.slot_expansions = self.stats.slot_expansions.saturating_add(1);
                 return Some(FillFunding::Local);
             }
@@ -2285,7 +2330,7 @@ impl ReadCache {
             }
             _ => 0,
         };
-        self.install_copy(ino, window, data, generation, tables);
+        self.install_copy(ino, shape, data, generation, tables);
         self.release(before.saturating_sub(after));
         Some(funding)
     }
@@ -2293,7 +2338,7 @@ impl ReadCache {
     fn install_copy(
         &mut self,
         ino: u64,
-        window: Option<u32>,
+        shape: FillShape,
         data: &[u8],
         generation: u64,
         tables: Option<TableRefill>,
@@ -2314,9 +2359,13 @@ impl ReadCache {
             ino,
             ReadCacheEntry {
                 bytes: data.into(),
-                page: window.unwrap_or(0),
+                page: shape.page().unwrap_or(0),
                 back_pages: 0,
-                layout: if window.is_none() { CopyLayout::Complete } else { CopyLayout::Window },
+                layout: match shape {
+                    FillShape::Complete => CopyLayout::Complete,
+                    FillShape::Window(_) => CopyLayout::Window,
+                    FillShape::EofTail(_) => CopyLayout::EofTail,
+                },
                 generation,
                 chances: 0,
             },
@@ -2604,6 +2653,50 @@ mod tests {
         assert_eq!(row.history.pending_fills, 1);
         drop(pending);
         assert_eq!(cache.lock().unwrap().sample().history.pending_fills, 0);
+    }
+
+    #[test]
+    fn eof_tail_needs_exact_size_and_a_live_ticket() {
+        let cache = Mutex::new(ReadCache::new(4));
+        let tail = b"tail";
+        let base = WINDOW_UNIT;
+        for (page, requested, size) in [
+            (1, 4096, None), (1, 4096, Some(base + 3)), (1, 4096, Some(base + 5)),
+            (0, 4096, Some(4)), (1, 8192, Some(base + 4)),
+        ] {
+            FillTicket::reserve(&cache, 1).unwrap().install_eof_tail(page, requested, size, tail);
+        }
+        let ticket = FillTicket::reserve(&cache, 1).unwrap();
+        cache.lock().unwrap().invalidate(1);
+        ticket.install_eof_tail(1, 4096, Some(base + 4), tail);
+        assert_eq!(cache.lock().unwrap().used_bytes(), 0);
+        FillTicket::reserve(&cache, 1).unwrap().install_eof_tail(1, 4096, Some(base + 4), tail);
+        let mut state = cache.lock().unwrap();
+        assert_eq!(state.used_bytes(), 4);
+        assert_eq!(state.get_through_eof(1, base, 4096, 0).as_deref(), Some(&tail[..]));
+        assert_eq!(state.get_through_eof(1, base + 1, 8, 0).as_deref(), Some(&tail[1..]));
+        assert!(state.get_through_eof(1, base - 1, 8, 0).is_none());
+        assert!(state.get_range(1, base, 4096, 0).is_none());
+        assert!(state.get_through_eof(1, base, 4096, 1).is_none());
+        state.invalidate(1);
+        assert!(state.get_through_eof(1, base, 4096, 0).is_none());
+    }
+
+    #[test]
+    fn eof_tail_cannot_replace_or_join_a_full_window() {
+        let cache = Mutex::new(ReadCache::new(4));
+        let page = [5; PAGE_BYTES];
+        let install_tail = || {
+            FillTicket::reserve(&cache, 1).unwrap().install_eof_tail(2, 4096, Some(2 * WINDOW_UNIT + 4), b"tail");
+        };
+        install_tail();
+        FillTicket::reserve(&cache, 1).unwrap().install(Some(1), &page);
+        install_tail();
+        let mut state = cache.lock().unwrap();
+        let resident = state.sample().residency;
+        assert_eq!((resident.windows, resident.window_bytes), (1, WINDOW_UNIT));
+        assert_eq!(state.get_through_eof(1, WINDOW_UNIT, 4096, 0).as_deref(), Some(&page[..]));
+        assert!(state.get_through_eof(1, 2 * WINDOW_UNIT, 4096, 0).is_none());
     }
 
     #[test]

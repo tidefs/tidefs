@@ -163,6 +163,37 @@ Proof.
     reflexivity.
 Qed.
 
+(* A short read with EOF from the same observation holds the whole suffix.
+   These bytes and its length stay coupled to the observed generation. *)
+Definition tail_reply (tail : file_view) current base offset size :=
+  if (current <=? generation tail) && (base <=? offset) &&
+     (offset - base <=? length (bytes tail))
+  then Some (range (bytes tail) (offset - base) size)
+  else None.
+
+Theorem current_tail_is_exact live base current offset size result :
+  tail_reply (File (generation live) (skipn base (bytes live)))
+    current base offset size = Some result ->
+  current <= generation live /\ base <= offset /\
+  result = range (bytes live) offset size.
+Proof.
+  unfold tail_reply, range; cbn.
+  destruct (_ && _) eqn:ok; [|discriminate].
+  repeat rewrite andb_true_iff in ok. repeat rewrite Nat.leb_le in ok.
+  intros H; inversion H; subst. destruct ok as [[fresh ordered] _].
+  split; [exact fresh|]. split; [exact ordered|].
+  rewrite skipn_skipn. f_equal. f_equal. lia.
+Qed.
+
+Theorem old_tail_cannot_claim_eof tail base offset size current :
+  generation tail < current -> tail_reply tail current base offset size = None.
+Proof.
+  intro H. assert (old : (current <=? generation tail) = false) by (apply Nat.leb_gt; lia).
+  unfold tail_reply. now rewrite old.
+Qed.
+Print Assumptions current_tail_is_exact.
+Print Assumptions old_tail_cannot_claim_eof.
+
 Theorem stale_or_crossing_window_misses window current base offset size :
   generation window < current \/ offset < base \/
   length (bytes window) < offset - base + size ->

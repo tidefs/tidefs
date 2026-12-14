@@ -6055,7 +6055,9 @@ impl FuseVfsAdapter {
             resolved_engine_fh
         };
 
-        let observe_size = fill_ticket.is_some() && plan.offset == 0 && !has_block_volume;
+        let tail_page = repeated_window.filter(|_| plan.offset != 0 && plan.size == 4096 && !has_block_volume);
+        let observe_size = fill_ticket.is_some() && !has_block_volume
+            && (plan.offset == 0 || tail_page.is_some());
         let without_atime = suppress_atime || writeback_write_only_cache_fill;
         let read_engine = |engine: &(dyn VfsEngineStatFs + Send)| {
             if observe_size {
@@ -6138,8 +6140,8 @@ impl FuseVfsAdapter {
 
         // ── cache fill ────────────────────────────────────────────────
         //
-        // A header and a complete file both start at zero. Only the
-        // existing whole-file size check can authorize a short reply.
+        // A header and a complete file both start at zero. A nonzero
+        // short tail needs the size from the same authoritative read.
         if let Some(ticket) = fill_ticket.filter(|_| !engine_data.is_empty()) {
             let got = engine_data.len() as u64;
             let requested = u64::from(plan.size);
@@ -6160,6 +6162,8 @@ impl FuseVfsAdapter {
             });
             if complete || window.is_some() {
                 ticket.install(if complete { None } else { window }, &engine_data);
+            } else if let Some(page) = tail_page {
+                ticket.install_eof_tail(page, plan.size, read_size, &engine_data);
             }
         }
 
