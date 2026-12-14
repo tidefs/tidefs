@@ -1704,6 +1704,8 @@ fn check_device_pool_name(pool: &str, config: &tidefs_pool_scan::PoolConfig) -> 
 
 #[derive(Debug)]
 struct OfflinePoolIntegrityReport {
+    pool_name: String,
+    pool_uuid: [u8; 16],
     dataset_path: String,
     verifier: tidefs_local_filesystem::OnlineVerifierReport,
     statfs: Result<tidefs_local_filesystem::FileSystemStatfs, String>,
@@ -1718,7 +1720,10 @@ impl OfflinePoolIntegrityReport {
             .canonical_dataset_online_verifier_report()
             .map_err(|error| format!("authenticated filesystem verifier failed: {error}"))?;
         let statfs = filesystem.statfs().map_err(|error| error.to_string());
+        let pool = filesystem.pool_runtime().pool();
         Ok(Self {
+            pool_name: pool.config().name.clone(),
+            pool_uuid: pool.pool_guid(),
             dataset_path: filesystem.mounted_dataset_path().to_owned(),
             verifier,
             statfs,
@@ -1889,9 +1894,9 @@ fn handle_pool_integrity_check(
     };
     let passed = report.passed();
     if json {
-        print_offline_integrity_json(&pool, device_paths.len(), &report);
+        print_offline_integrity_json(device_paths.len(), &report);
     } else {
-        print_offline_integrity_text(&pool, device_paths.len(), &report);
+        print_offline_integrity_text(device_paths.len(), &report);
     }
     if !passed {
         process::exit(1);
@@ -1915,13 +1920,10 @@ fn exit_offline_integrity_error(pool: &str, device_count: usize, json: bool, err
     process::exit(1)
 }
 
-fn print_offline_integrity_text(
-    pool: &str,
-    device_count: usize,
-    report: &OfflinePoolIntegrityReport,
-) {
+fn print_offline_integrity_text(device_count: usize, report: &OfflinePoolIntegrityReport) {
     let verifier = &report.verifier;
-    println!("pool integrity-check: {pool}");
+    println!("pool integrity-check: {}", report.pool_name);
+    println!("  pool uuid:     {}", hex_guid(&report.pool_uuid));
     println!("  source:        offline explicit devices (read-only Pool authority)");
     println!(
         "  scope:         filesystem dataset '{}' (not the whole Pool)",
@@ -1991,11 +1993,7 @@ fn print_offline_integrity_text(
     }
 }
 
-fn print_offline_integrity_json(
-    pool: &str,
-    device_count: usize,
-    report: &OfflinePoolIntegrityReport,
-) {
+fn print_offline_integrity_json(device_count: usize, report: &OfflinePoolIntegrityReport) {
     let verifier = &report.verifier;
     let selected_root = verifier.selected_root.as_ref().map(|root| {
         serde_json::json!({
@@ -2043,7 +2041,9 @@ fn print_offline_integrity_json(
         }),
     };
     let out = serde_json::json!({
-        "pool": pool,
+        "pool": report.pool_name,
+        "pool_name": report.pool_name,
+        "pool_uuid": hex_guid(&report.pool_uuid),
         "pass": report.passed(),
         "state_source": "offline-explicit-devices",
         "scope": "filesystem-dataset",

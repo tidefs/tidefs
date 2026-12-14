@@ -618,6 +618,19 @@ Proof. destruct records, bytes; cbn; intuition discriminate. Qed.
 
 Print Assumptions integrity_check_admits_only_without_limits.
 
+(* Only a collected verifier report can identify an inspected Pool. A
+   refusal or discovery candidate alone supplies no report identity. *)
+Definition offline_integrity_report_identity
+    (collected : option (nat * nat)) (claim_released : bool) :=
+  if claim_released then collected else None.
+
+Theorem offline_integrity_identity_comes_from_collected_report collected released identity :
+  offline_integrity_report_identity collected released = Some identity ->
+  collected = Some identity /\ released = true.
+Proof. destruct released; simpl; intuition discriminate. Qed.
+
+Print Assumptions offline_integrity_identity_comes_from_collected_report.
+
 (* Mount requires an expressible mountpoint and no kernel-only option.
    Both mount and unmount require a valid dataset target; unmount has no
    mountpoint or mount-mode option to check. *)
