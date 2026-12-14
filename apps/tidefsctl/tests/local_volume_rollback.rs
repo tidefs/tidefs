@@ -2079,6 +2079,91 @@ fn offline_volume_set_export_label_failure_releases_the_claim_after_commit() {
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_volume_clone_edits_keep_receipts_when_claim_removal_fails() {
+    use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-clone-claim", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").args(&members);
+        command
+    };
+    let created = json(&mut command(&["pool", "create", &pool, "--file-devices", "--no-mount"]));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let policy = PoolRedundancyPolicy::default();
+    let options = StoreOptions::default();
+    let mut runtime = PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options).unwrap();
+    runtime.create_volume("data", DatasetId::from_bytes([13; 16]), 4 << 20,
+        Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+    let mut data = runtime.open_volume("data").unwrap();
+    data.write_blocks(&runtime, 0, &[0x51; 4096]).unwrap();
+    data.flush(&mut runtime).unwrap();
+    drop(data);
+    drop(runtime);
+    let snapshot = format!("{pool}/data@saved");
+    let kept = format!("{pool}/kept");
+    let removed = format!("{pool}/removed");
+    success(command(&["snapshot", "create", &snapshot]).output().unwrap());
+    let fault = work.path().join("fail-import-claim.so");
+    success(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&fault)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+        .output().unwrap());
+    let fail_release = |op, target| {
+        assert!(!claim.exists());
+        let mut args = vec!["snapshot", "clone", op, target];
+        if op == "create" {
+            args.push(snapshot.as_str());
+        }
+        let output = command(&args).env("LD_PRELOAD", &fault)
+            .env("TIDEFS_TEST_IMPORT_CLAIM", &claim).output().unwrap();
+        assert!(std::fs::symlink_metadata(&claim).unwrap().is_file(), "{output:?}");
+        // The child has exited; remove only its retained test claim.
+        std::fs::remove_file(&claim).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let scan = json(&mut command(&["pool", "scan"]));
+        assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let committed = |op, target, receipt: &[&str]| {
+        let error = fail_release(op, target);
+        assert!(error.contains("snapshot change committed: volume clone '") && error.contains("Pool labels verified as Exported"), "{error}");
+        assert!(error.contains("release import claim") && error.contains("inspect the local import claim"), "{error}");
+        for field in receipt {
+            assert!(error.contains(field), "missing {field:?}: {error}");
+        }
+    };
+    let check_kept = || {
+        let runtime = PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options).unwrap();
+        assert_eq!(runtime.open_volume("kept").unwrap().read_blocks(&runtime, 0, 1).unwrap(), [0x51; 4096]);
+        runtime.dataset_catalog().lookup("kept").unwrap()
+    };
+    committed("create", &kept, &["'kept' source_snapshot='data@saved'", "promoted=false", " created;"]);
+    let id = check_kept();
+    success(command(&["snapshot", "clone", "create", &removed, &snapshot]).output().unwrap());
+    committed("delete", &removed, &["'removed' source_snapshot='data@saved'", "logically destroyed", "reclaim authority=pool-delete", "secure_erasure=false"]);
+    assert!(!command(&["volume", "get", &removed, "identity.guid"]).output().unwrap().status.success());
+    committed("promote", &kept, &["'kept' source_snapshot='data@saved'", "promoted=true", " promoted;"]);
+    assert_no_member_writes(&members, || {
+        let error = fail_release("delete", &kept);
+        assert!(error.contains("not an unpromoted volume clone") && error.contains("release refused import claim"), "{error}");
+        assert!(!error.contains("snapshot change committed"), "{error}");
+    });
+    success(command(&["snapshot", "destroy", &snapshot]).output().unwrap());
+    assert_eq!(check_kept(), id);
+    assert!(!claim.exists());
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_volume_clone_selector_failure_releases_the_claim_without_export() {
     use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
