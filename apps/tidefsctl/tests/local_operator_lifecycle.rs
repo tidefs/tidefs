@@ -13442,6 +13442,83 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_filesystem_rollback_refuses_a_snapshot_above_the_selected_quota() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "rollback-quota");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = format!("{}@saved", pool.name);
+    let payload = pool.mount.join("file");
+    let saved = vec![0x51; 512 << 10];
+    let current = vec![0x72; 64 << 10];
+    let write = |bytes| {
+        fs::write(&payload, bytes).unwrap();
+        File::open(&payload).unwrap().sync_all().unwrap();
+    };
+    pool.mount_again(&[]);
+    write(saved.as_slice());
+    success(
+        ctl()
+            .args(["snapshot", "create", &target])
+            .output()
+            .unwrap(),
+    );
+    write(current.as_slice());
+    success(
+        ctl()
+            .args(["filesystem", "set", &pool.name, "space.quota=131072"])
+            .output()
+            .unwrap(),
+    );
+    pool.export();
+
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let rollback = |member: &Path| {
+        ctl()
+            .args(["snapshot", "rollback", &target, "--devices"])
+            .arg(member)
+            .output()
+            .unwrap()
+    };
+    let refused = rollback(&pool.member);
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "rollback bypassed the selected quota: {refused:?}"
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("quota exceeded"),
+        "{refused:?}"
+    );
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    assert!(
+        matches!(
+            inotify::Reader::new(&watch, &mut buffer).next(),
+            Err(rustix::io::Errno::WOULDBLOCK)
+        ),
+        "refused rollback wrote to the Pool member"
+    );
+    pool.mount_again(&[]);
+    assert_eq!(fs::read(&payload).unwrap(), current);
+    success(
+        ctl()
+            .args(["filesystem", "set", &pool.name, "space.quota=1048576"])
+            .output()
+            .unwrap(),
+    );
+    pool.export();
+
+    success(rollback(&pool.member));
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&payload).unwrap(), saved);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn scheduled_snapshot_prune_refuses_without_changing_live_pools() {
     let work = tempfile::tempdir().unwrap();
     let first = Pool::new(work.path(), "scheduled-first");
