@@ -756,7 +756,7 @@ impl SecondaryFilesystemMount {
         path: &Path,
         requested_read_only: bool,
         root_profile: Option<CoherencyProfile>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::MountStartupError> {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
         use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
 
@@ -766,7 +766,7 @@ impl SecondaryFilesystemMount {
         } else {
             owner.attach_filesystem(dataset, requested_read_only).map_err(|e| e.to_string())?
         };
-        let mount = (|| {
+        let mount = (|| -> Result<_, crate::MountStartupError> {
             let (id, read_only, sync) = {
                 let mut fs = selected.borrow_mut();
                 let read_only = requested_read_only
@@ -828,21 +828,30 @@ impl SecondaryFilesystemMount {
             let ready = session.wait_until_initialized(Duration::from_secs(
                 crate::MOUNT_FUSE_INIT_TIMEOUT_SECS,
             ));
-            if !matches!(ready, Ok(true)) || session.guard.is_finished() {
-                let _ = session.join();
-                return Err(format!(
+            let unmount = if !matches!(ready, Ok(true)) || session.guard.is_finished() {
+                Err(format!(
                     "FUSE did not initialize at {}: {ready:?}",
                     path.display()
-                ));
-            }
-            match FuseExportUnmount::capture(path) {
+                ))
+            } else {
+                FuseExportUnmount::capture(path)
+            };
+            match unmount {
                 Ok(unmount) => {
                     dataset_replacement.install_kernel_cache_invalidator(session.notifier());
                     Ok((session, unmount, engine, *id.as_bytes(), read_only, dataset_replacement))
                 }
-                Err(error) => {
-                    let _ = session.join();
-                    Err(error)
+                Err(reason) => {
+                    let joined = session.join().map_err(|error| format!("FUSE carrier: {error}"));
+                    let root_close = if root {
+                        Self::close_joined_root(&selected, read_only, &dataset_replacement)
+                    } else {
+                        Ok(())
+                    };
+                    Err(crate::MountStartupError {
+                        reason,
+                        close_error: combine_completion_results(joined, root_close).err(),
+                    })
                 }
             }
         })();
@@ -861,10 +870,16 @@ impl SecondaryFilesystemMount {
                 })
             }
             Err(error) if root => Err(error),
-            Err(error) => match owner.detach_filesystem(selected) {
-                Ok(()) => Err(error),
-                Err(close) => Err(format!("{error}; additionally close filesystem: {close}")),
-            },
+            Err(error) => {
+                let close = owner.detach_filesystem(selected)
+                    .map_err(|error| format!("close filesystem: {error}"));
+                Err(crate::MountStartupError {
+                    reason: error.reason,
+                    close_error: combine_completion_results(
+                        error.close_error.map_or(Ok(()), Err), close,
+                    ).err(),
+                })
+            }
         }
     }
 
@@ -902,21 +917,29 @@ impl SecondaryFilesystemMount {
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
         let close = if self.primary {
-            let mut root = self.owner.borrow_mut();
-            root.release_all_locks_for_mount();
-            let drained = if self.read_only {
-                Ok(())
-            } else {
-                root.drain_joined_root_carrier().map_err(|error| error.to_string())
-            };
-            root.release_joined_root_inode_cache();
-            drop(root);
-            self.dataset_replacement.release_joined_read_caches();
-            drained
+            Self::close_joined_root(&self.owner, self.read_only, &self.dataset_replacement)
         } else {
             primary.detach_filesystem(self.owner).map_err(|error| error.to_string())
         };
         combine_completion_results(session, close)
+    }
+
+    fn close_joined_root(
+        owner: &SharedPoolDatasetOwner,
+        read_only: bool,
+        dataset_replacement: &crate::fuse_vfs_adapter::DatasetReplacementHandle,
+    ) -> Result<(), String> {
+        let mut root = owner.borrow_mut();
+        root.release_all_locks_for_mount();
+        let drained = if read_only {
+            Ok(())
+        } else {
+            root.drain_joined_root_carrier().map_err(|error| error.to_string())
+        };
+        root.release_joined_root_inode_cache();
+        drop(root);
+        dataset_replacement.release_joined_read_caches();
+        drained
     }
 }
 
@@ -1152,7 +1175,7 @@ impl SecondaryFilesystemMounts {
         for path in paths {
             let mount = self.automatic_mountpoint(&path, purpose).and_then(|mountpoint| {
                 let Some(mountpoint) = mountpoint else { return Ok(None); };
-                SecondaryFilesystemMount::open(&self.primary, manifest, &path, &mountpoint, manifest.read_only, None).map(Some)
+                self.open_carrier(manifest, &path, &mountpoint, manifest.read_only, None).map(Some)
             });
             match mount {
                 Ok(None) => {
@@ -1169,6 +1192,25 @@ impl SecondaryFilesystemMounts {
             }
         }
         Ok(())
+    }
+
+    fn open_carrier(
+        &mut self,
+        manifest: &LiveOwnerManifest,
+        dataset: &str,
+        path: &Path,
+        read_only: bool,
+        root_profile: Option<CoherencyProfile>,
+    ) -> Result<SecondaryFilesystemMount, String> {
+        SecondaryFilesystemMount::open(&self.primary, manifest, dataset, path, read_only, root_profile)
+            .map_err(|error| match error.close_error {
+                Some(close) => {
+                    let close = format!("close filesystem '{dataset}' after failed startup: {close}");
+                    self.first_close_error.get_or_insert_with(|| close.clone());
+                    format!("{}; additionally {close}", error.reason)
+                }
+                None => error.reason,
+            })
     }
 
     /// A finite wait is for admin requests only. Once the owner has committed
@@ -1359,9 +1401,9 @@ pub(crate) fn start_local_fuse_owner(
         if managed_mount {
             crate::MountStartupError::after_managed_mount(reason, drain, &pool_owner)
         } else {
-            match drain {
-                Ok(()) => reason.into(),
-                Err(error) => format!("{reason}; additionally {error}").into(),
+            crate::MountStartupError {
+                reason,
+                close_error: drain.err(),
             }
         }
     })
@@ -4664,7 +4706,7 @@ fn create_dataset_request(
         if result.exit_code != 0 {
             return result;
         }
-        match SecondaryFilesystemMount::open(&mounts.primary, manifest, dataset, &mountpoint, false, None) {
+        match mounts.open_carrier(manifest, dataset, &mountpoint, false, None) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
                 mounts.attach(mount);
@@ -4785,8 +4827,7 @@ fn mount_secondary_filesystem_request(
         if let Err(error) = mounts.finish_detached_carrier(dataset, root_profile.is_some(), shutdown) {
             return LivePoolAdminResponse::error(1, error);
         }
-        return match SecondaryFilesystemMount::open(
-            &mounts.primary,
+        return match mounts.open_carrier(
             manifest,
             dataset,
             path,

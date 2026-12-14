@@ -141,6 +141,25 @@ Print Assumptions busy_is_retryable_without_recording_a_close_failure.
 Print Assumptions detached_close_failure_survives_any_following_attempt.
 Print Assumptions detached_close_failure_prevents_clean_labels.
 
+(* Startup never publishes a carrier on error, so the inventory must keep
+   its failed close separately. No carrier or a clean unwind adds no error. *)
+Definition failed_secondary_startup prior (close : option bool) :=
+  secondary_close_failed prior (match close with Some false => CloseFailed | _ => Closed end).
+
+Theorem failed_startup_join_prevents_clean_labels prior next block_ok primary_ok :
+  may_export_labels
+    (negb (secondary_close_failed (failed_secondary_startup prior (Some false)) next) && block_ok)
+    primary_ok = false.
+Proof. apply detached_close_failure_prevents_clean_labels. Qed.
+
+Theorem no_new_close_failure_after_clean_startup_unwind prior :
+  failed_secondary_startup prior None = prior /\
+  failed_secondary_startup prior (Some true) = prior.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions failed_startup_join_prevents_clean_labels.
+Print Assumptions no_new_close_failure_after_clean_startup_unwind.
+
 (* The adapter supplies the kernel's normal disconnect or terminal error
    (including a negotiated abort errno), or a failed session join. Do not
    infer a clean close from a stopped thread or from later filesystem sync. *)
