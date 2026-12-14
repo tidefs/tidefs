@@ -6271,9 +6271,10 @@ The old `pool list` accepted valid JSON followed by EOF as a successful reply.
 It now reports the incomplete response and retains rows from verified owners.
 A real headless import, inventory, and export still completed.
 
-**Taken — snajpagent deeb, keep live status JSON error details diagnostic.**
-Direct Pool and device status errors must not publish topology or other
-status facts. Keep genuine typed refusals, text, and other operations intact.
+**Direct live Pool and device status JSON errors carry only typed diagnostics.**
+A refused request preserves its message and recognized diagnostic fields,
+without copying owner-supplied topology, mount, or health fields. The CLI
+rejects a typed refusal for a different operation. Text output is unchanged.
 
 **Direct live Pool and device status stop waiting after five seconds.**
 Each connected exchange has one deadline. Partial replies cannot extend it,
