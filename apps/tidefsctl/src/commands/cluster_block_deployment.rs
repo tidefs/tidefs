@@ -1212,6 +1212,7 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
 #[cfg(feature = "block-volume")]
 pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool> {
     use crate::commands::quorum_holder::route;
+    use std::io::Write;
 
     let _local = crate::commands::authz::require_local_only("cluster volume-recall");
     let deploy = validate(&args.identity.deployment)?;
@@ -1231,7 +1232,13 @@ pub(in crate::commands::cluster) fn recall(args: RecallArgs) -> io::Result<bool>
     let grant = args.grant;
     match result {
         Ok((slot, index)) => {
-            println!("recall confirmed: holder {holder} incarnation {inc} grant {grant} marked at index {index} (voter {slot}); return and fencing not confirmed");
+            let receipt = format!("recall confirmed: holder {holder} incarnation {inc} grant {grant} marked at index {index} (voter {slot}); return and fencing not confirmed");
+            let mut out = io::stdout().lock();
+            writeln!(out, "{receipt}")
+                .and_then(|()| out.flush())
+                .map_err(|error| io::Error::other(format!(
+                    "{receipt}; could not deliver recall receipt to stdout: {error}; verify status and holder drain before handoff"
+                )))?;
             Ok(true)
         }
         Err(e) => {

@@ -155,6 +155,22 @@ Proof.
  apply in_map_iff. exists r; split; auto. unfold mark. now rewrite E.
 Qed.
 
+(* Losing the CLI receipt neither withdraws a committed recall nor
+   discharges the reservation that blocks a successor. *)
+Theorem recall_output_failure_keeps_successor_waiting b h g successor :
+  existsb (exact h g) (rows b) = true -> holds b h g ->
+  let after := fst (planned_recall b h h g true false) in
+  after = fst (planned_recall b h h g true true) /\
+  after = start_recall b h g /\ holds after h g /\ activate after successor = after.
+Proof.
+  intros E H.
+  assert (Kept := planned_recall_preserves_every_blocker b h h g true false h g H).
+  unfold planned_recall in *. simpl in *. rewrite Nat.eqb_refl, E in *. simpl in *.
+  repeat split; auto. exact (holding_blocks _ h g successor Kept).
+Qed.
+
+Print Assumptions recall_output_failure_keeps_successor_waiting.
+
 (* One authenticated queue sequence, projected out of the committed ledger.
    Fresh means admissible next sequence, not arbitrary absent history. Other
    sequences cannot reset this projection: once superseded it stays Past.

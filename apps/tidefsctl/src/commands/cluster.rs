@@ -313,7 +313,7 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Ok(true) => (),
             Ok(false) => process::exit(2),
             Err(e) => {
-                eprintln!("cluster volume-recall: {e}");
+                cluster_message(format_args!("cluster volume-recall: {e}"));
                 process::exit(1);
             }
         },
