@@ -557,6 +557,15 @@ record and membership formats, `READDIR` carrier and edit admission.
 This changes reply size and decoding work, not the verification walk or
 the number of quorum checks.
 
+### Check rename operands after leader loss
+
+If the kernel has already sent `RENAME`, the mounted operand check can
+still meet a just-stopped leader. Use the bounded mounted wait for the
+same two names. Only the final verified pair can authorize a new edit.
+Keep a verified miss, an alias, and a distinct occupied target separate.
+Do not retry the whole syscall or spend an operation ID during this
+wait. Submission and exact recovery of a pending edit are unchanged.
+
 ### Plan a byte edit from the verified files
 
 At `tidefs/tidefs@4854cc634`, 24 mounted overwrites with `fsync`

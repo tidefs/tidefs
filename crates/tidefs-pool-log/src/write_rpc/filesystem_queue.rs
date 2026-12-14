@@ -325,6 +325,21 @@ impl FilesystemQueue<'_> {
             .await
     }
 
+    /// Check both names in one mounted view before submitting a new rename.
+    pub async fn rename_operands(&mut self, from: &[u8], to: &[u8]) -> io::Result<[Option<Nz>; 2]> {
+        match self
+            .observe_through_election(
+                Instant::now(),
+                FilesystemObservation::RenameCheck { from, to },
+                true,
+            )
+            .await?
+        {
+            FilesystemResult::RenameOperands(pair) => Ok(pair),
+            _ => Err(denied()),
+        }
+    }
+
     /// Capture the current directory after a fresh majority, never from an older handle.
     pub async fn capture_directory(&mut self) -> io::Result<DirectoryEntries> {
         match self

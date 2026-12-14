@@ -381,6 +381,22 @@ Proof.
   destruct refused, trace; simpl in *; intuition lia.
 Qed.
 
+(* Only the final verified name pair may inform a new submission. A
+   pending rename still reuses its saved request rather than these names. *)
+Definition rename_check_after_cut s (refused : bool) trace (pair : option (option nat * option nat)) :=
+  if may_observe s && barrier_ok (if refused then 3 else 0) trace then pair else None.
+
+Theorem rename_check_needs_fresh_pair s refused trace pair result :
+  rename_check_after_cut s refused trace pair = Some result ->
+  s = Idle /\ final_answer trace = true /\ sweeps trace <= 4 /\
+  (refused = false -> sweeps trace = 1) /\ pair = Some result.
+Proof.
+  unfold rename_check_after_cut. destruct s; simpl; try discriminate.
+  destruct (barrier_ok (if refused then 3 else 0) trace) eqn:B; try discriminate.
+  apply sync_recheck_bounded in B as [F L].
+  destruct refused, trace; simpl in *; intuition lia.
+Qed.
+
 (* The overwrite uses a zero-length inode observation before submission.
    A failed sweep consumes no edit. Only the final checked inode can
    supply the size used by the kernel-size fence. *)

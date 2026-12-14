@@ -430,10 +430,10 @@ impl Filesystem for Adapter<'_, '_> {
         if !self.queue.pending() {
             // Read both bindings from one verified root. The edit still
             // checks the exact predecessor at the voter.
-            let [source, target] = match self.confirmed(Observe::RenameCheck { from, to }) {
-                Ok(FilesystemResult::RenameOperands(pair)) => pair,
-                Ok(_) => return reply.error(libc::EIO),
-                Err(e) => return reply.error(e),
+            let [source, target] = match self.runtime.block_on(self.queue.rename_operands(from, to))
+            {
+                Ok(pair) => pair,
+                Err(_) => return reply.error(libc::EIO),
             };
             let Some(source) = source else {
                 return reply.error(libc::ENOENT);
