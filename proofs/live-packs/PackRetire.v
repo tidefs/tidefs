@@ -470,3 +470,18 @@ Proof. reflexivity. Qed.
 Print Assumptions changed_owner_issues_no_unlink.
 Print Assumptions changed_charge_issues_no_unlink.
 Print Assumptions post_unlink_retry_edits_no_name.
+
+(* Kernel range custody and allocation quotas protect different resources.
+   Loss of an owner releases its logical reservation, not the disk charge. *)
+Definition auxiliary_admits node disk pages node_limit disk_limit :=
+  (node + pages <=? node_limit) && (disk + pages <=? disk_limit).
+
+Theorem released_node_credit_does_not_replace_disk_credit disk pages node_limit disk_limit :
+  disk_limit < disk + pages ->
+  auxiliary_admits 0 disk pages node_limit disk_limit = false.
+Proof.
+  intros full. unfold auxiliary_admits.
+  apply Nat.leb_gt in full. now rewrite full, andb_false_r.
+Qed.
+
+Print Assumptions released_node_credit_does_not_replace_disk_credit.

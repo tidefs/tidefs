@@ -56,6 +56,7 @@ CUSTODY = sys.argv[4:] == ['custody-limit'] or CUSTODY_CONTROL
 NODE_LOSS = sys.argv[4:] == ['node-custody-loss']
 NODE_CUSTODY = sys.argv[4:] == ['node-custody'] or NODE_LOSS
 NODE_POLICY = sys.argv[4:] == ['node-custody-policy']
+NODE_QUOTA_LOSS = sys.argv[4:] == ['node-quota-loss']
 DETACH_MISSING = sys.argv[4:] == ['detach-missing']
 DETACH_REFUSE = DETACH_MISSING or sys.argv[4:] == ['detach-refused']
 LIVE_REFUSAL_DETACH = sys.argv[4:] == ['live-refusal-detach']
@@ -101,7 +102,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, CUSTODY, NODE_CUSTODY, NODE_POLICY, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, CUSTODY, NODE_CUSTODY, NODE_POLICY, NODE_QUOTA_LOSS, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -2914,6 +2915,99 @@ def node_custody(left, right):
     print('PASS: exact live and snapshot reads; same waiter acquired and returned node credit', flush=True)
 
 
+def node_quota_loss(left, right):
+    owner_attr = 'user.tidefs.pack-quota-owner'
+    required = '--require-pack-node-custody'
+    group = '24601'
+    policy = Path('/run/tidefs/cache-pack-pages')
+    assert not policy.exists()
+    for vol in (left, right):
+        os.setxattr(vol.directory, owner_attr, f'v1:{vol.target.replace("/", ":")}:{vol.project}:{group}'.encode())
+
+    def strict(vol):
+        return {'quota_identity': f'{vol.project}:{group}', 'quota_max_kib': f'{16 if vol is left else 40}:20',
+                'require_quota_owner': True, 'mirror': (required,)}
+
+    def group_charge(expected):
+        row = sp.check_output([ROOT / 'quota', '--group', DEVICE, group], text=True, timeout=10)
+        assert tuple(map(int, row.split())) == (20, expected * BLOCK), row
+
+    def node_ranges():
+        rows = [line.split() for line in Path('/proc/locks').read_text().splitlines()]
+        return [tuple(line[1:4] + line[6:]) for line in rows if len(line) >= 8 and line[5] == identity
+                and line[1] == 'OFDLCK']
+
+    args = [CLI, 'block', 'attach', right.target, *right.common, '--pack-follow',
+            '--pack-copy-dir', right.directory, '--pack-bytes', '12288', '--pack-quota-identity',
+            f'{right.project}:{group}', '--pack-quota-max-kib', '40:20', '--require-pack-quota-owner']
+    slots = Path('/sys/class/ublk-char')
+    before = set(slots.iterdir())
+    member = hashlib.sha256(right.image.read_bytes()).digest()
+    refused = sp.run([*args, required], stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+    assert refused.returncode != 0 and 'auxiliary pack node custody policy required' in refused.stdout, refused.stdout
+    assert set(slots.iterdir()) == before and not right.packs()
+    assert hashlib.sha256(right.image.read_bytes()).digest() == member
+    group_charge(2)
+    sp.run([CLI, 'pool', 'cache-pack-pages', '3', '--initialize'], check=True, timeout=15)
+    st = policy.stat()
+    assert st.st_size == 3
+    identity = f'{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}'
+    held = [('OFDLCK', 'ADVISORY', 'WRITE', '0', '2')]
+    gate = ROOT / 'orphan-edquot'
+    gate.mkdir()
+    snap = left.target + '@' + '1a' * 16
+    sp.run([CLI, 'snapshot', 'create', snap, *left.common], check=True, timeout=30)
+    with contextlib.ExitStack() as owner:
+        a, alog = owner.enter_context(left.attached('tier-owner', follow=True, crash=True, **strict(left)))
+        old = installed(left, a, 0x21)
+        assert node_ranges() == held and left.packs() == {old} and quota(21) == 4 * BLOCK
+        group_charge(5)
+        with right.attached('tier-waiter', follow=True, gate=gate, **strict(right)) as (b, blog):
+            seq = right.diskseq
+            for _ in range(10):
+                exact(b, 0x32)
+                assert not right.packs() and not (gate / 'refused').exists() and node_ranges() == held
+                time.sleep(.15)
+            with old.open('rb') as pin:
+                owner.close()
+                try:
+                    # No owner can hold the old lease now. Observe a new trial's
+                    # lease pinned at a real EDQUOT from the shared disk tier.
+                    until((gate / 'refused').exists, blog.read_text)
+                    assert node_ranges() == held and not right.packs() and quota(22) == BLOCK
+                    assert left.packs() == {old} and quota(21) == 4 * BLOCK
+                    group_charge(5)
+                    exact(b, 0x32)
+                    with left.attached('tier-cold', readonly=True) as (cold, _):
+                        exact(cold, 0x21)
+                    st = os.fstat(pin.fileno())
+                    assert (st.st_dev, st.st_ino) == (old.stat().st_dev, old.stat().st_ino)
+                    old.unlink()  # Fixture owns exactly this abandoned inode.
+                    (gate / 'release').touch()
+                    until((gate / 'retry-refused').exists, blog.read_text)
+                    assert os.fstat(pin.fileno()).st_nlink == 0 and not right.packs()
+                    group_charge(5)
+                    assert quota(21) == 4 * BLOCK and right.diskseq == seq
+                    exact(b, 0x32)
+                    print('GROUP EDQUOT after owner loss and again after unlink; 20 KiB still charged', flush=True)
+                finally:
+                    (gate / 'release').touch(exist_ok=True)
+            replacement = installed(right, b, 0x32)
+            assert replacement.exists() and node_ranges() == held and right.diskseq == seq
+            assert quota(21) == BLOCK and quota(22) == 4 * BLOCK
+            group_charge(5)
+        report = blog.read_text()
+        assert re.search(r'auxiliary pack node custody bypasses=[1-9]\d*', report), report
+        assert re.search(r' quota_bypasses=[2-9]\d*| quota_bypasses=1\d+', report), report
+    assert not node_ranges() and not left.packs() and not right.packs()
+    group_charge(2)
+    sp.run([CLI, 'snapshot', 'rollback', snap, *left.common], check=True, timeout=30)
+    for vol, value in ((left, 0x21), (right, 0x32)):
+        with vol.attached('tier-final', readonly=True) as (cold, _):
+            exact(cold, value)
+    print('PASS: node and disk ceilings compose through owner loss, final close, and exact reopen', flush=True)
+
+
 def node_custody_policy(left, right):
     policy = Path('/run/tidefs/cache-pack-pages')
     assert not policy.exists()
@@ -3873,6 +3967,10 @@ if LINK_SYNC:
 
 if RETIRE_HEADER:
     retry_retirement_header(left, right)
+    sys.exit(0)
+
+if NODE_QUOTA_LOSS:
+    node_quota_loss(left, right)
     sys.exit(0)
 
 if NODE_POLICY:
