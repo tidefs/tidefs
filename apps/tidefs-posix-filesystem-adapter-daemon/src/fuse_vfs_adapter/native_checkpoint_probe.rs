@@ -42,8 +42,16 @@ impl Provider {
 
     fn submit(&mut self, job: SharedCheckpointSync) -> io::Result<()> {
         match self {
-            Self::Local { submit, .. } => submit.take().unwrap().try_send(job).map_err(io::Error::other),
-            Self::Host { reservation, in_flight, held } => {
+            Self::Local { submit, .. } => submit
+                .take()
+                .unwrap()
+                .try_send(job)
+                .map_err(io::Error::other),
+            Self::Host {
+                reservation,
+                in_flight,
+                held,
+            } => {
                 *in_flight = Some(reservation.take().unwrap().submit(job, *held)?);
                 Ok(())
             }
@@ -61,10 +69,17 @@ impl Provider {
         match self {
             Self::Local { wake, results, .. } => {
                 wake.read_exact(&mut [0])?;
-                results.get_mut().unwrap().try_recv().map_err(io::Error::other)
+                results
+                    .get_mut()
+                    .unwrap()
+                    .try_recv()
+                    .map_err(io::Error::other)
             }
             Self::Host { in_flight, .. } => {
-                let result = in_flight.as_mut().expect("only a submitted job can wake").collect()?;
+                let result = in_flight
+                    .as_mut()
+                    .expect("only a submitted job can wake")
+                    .collect()?;
                 in_flight.take();
                 Ok(result)
             }
@@ -75,10 +90,13 @@ impl Provider {
     // outcome socket cannot stop a worker from holding the exact member.
     fn drain(&mut self) {
         match self {
-            Self::Local { results, .. } => { let _terminal = results.get_mut().unwrap().recv(); }
+            Self::Local { results, .. } => {
+                let _terminal = results.get_mut().unwrap().recv();
+            }
             Self::Host { in_flight, .. } => {
                 if let Some(job) = in_flight {
-                    job.wait_terminal().expect("trusted host probe closes custody after dropping member");
+                    job.wait_terminal()
+                        .expect("trusted host probe closes custody after dropping member");
                 }
             }
         }
@@ -114,7 +132,9 @@ pub(super) struct Probe {
 
 impl Probe {
     pub(super) fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
-        (self.turn.is_some() && !self.lost).then(|| self.provider.completion_fd()).flatten()
+        (self.turn.is_some() && !self.lost)
+            .then(|| self.provider.completion_fd())
+            .flatten()
     }
 
     pub(super) fn admit(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
@@ -449,7 +469,11 @@ fn native_fsync_collects_with_a_disjoint_write_held_for_the_next_checkpoint() {
         inode: first,
         peer: peer_ino,
         admitted_signal,
-        provider: Provider::Local { submit: Some(submit), wake, results: Mutex::new(results) },
+        provider: Provider::Local {
+            submit: Some(submit),
+            wake,
+            results: Mutex::new(results),
+        },
         turn: None,
         lost: false,
     });

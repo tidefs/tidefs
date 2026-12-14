@@ -12,7 +12,10 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::{atomic::{AtomicUsize, Ordering}, mpsc, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc, Arc, Mutex,
+};
 
 const GRANT: u8 = 1;
 const BUSY: u8 = 2;
@@ -25,7 +28,12 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 fn socket() -> io::Result<OwnedFd> {
-    Ok(socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?)
+    Ok(socket_with(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )?)
 }
 
 fn send(peer: BorrowedFd<'_>, packet: &[u8], rights: &[BorrowedFd<'_>]) -> io::Result<()> {
@@ -34,32 +42,60 @@ fn send(peer: BorrowedFd<'_>, packet: &[u8], rights: &[BorrowedFd<'_>]) -> io::R
     if !rights.is_empty() && !aux.push(SendAncillaryMessage::ScmRights(rights)) {
         return Err(invalid("member and custody descriptors did not fit"));
     }
-    let size = sendmsg(peer, &[IoSlice::new(packet)], &mut aux, SendFlags::NOSIGNAL | SendFlags::DONTWAIT)?;
-    if size != packet.len() { return Err(invalid("short member sync packet")); }
+    let size = sendmsg(
+        peer,
+        &[IoSlice::new(packet)],
+        &mut aux,
+        SendFlags::NOSIGNAL | SendFlags::DONTWAIT,
+    )?;
+    if size != packet.len() {
+        return Err(invalid("short member sync packet"));
+    }
     Ok(())
 }
 
-fn receive<const N: usize>(peer: BorrowedFd<'_>, count: usize, flags: RecvFlags) -> io::Result<([u8; N], Vec<OwnedFd>)> {
+fn receive<const N: usize>(
+    peer: BorrowedFd<'_>,
+    count: usize,
+    flags: RecvFlags,
+) -> io::Result<([u8; N], Vec<OwnedFd>)> {
     let mut packet = [0; N];
     let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut aux = RecvAncillaryBuffer::new(&mut control);
-    let msg = recvmsg(peer, &[IoSliceMut::new(&mut packet)], &mut aux, flags | RecvFlags::CMSG_CLOEXEC)?;
-    if msg.bytes == 0 { return Err(io::ErrorKind::BrokenPipe.into()); }
-    if msg.bytes != N || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+    let msg = recvmsg(
+        peer,
+        &mut [IoSliceMut::new(&mut packet)],
+        &mut aux,
+        flags | RecvFlags::CMSG_CLOEXEC,
+    )?;
+    if msg.bytes == 0 {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    if msg.bytes != N
+        || msg
+            .flags
+            .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+    {
         return Err(invalid("incomplete member sync packet"));
     }
     let mut descriptors = Vec::new();
     for message in aux.drain() {
-        let RecvAncillaryMessage::ScmRights(fds) = message else { return Err(invalid("unexpected ancillary message")); };
+        let RecvAncillaryMessage::ScmRights(fds) = message else {
+            return Err(invalid("unexpected ancillary message"));
+        };
         descriptors.extend(fds);
     }
-    if descriptors.len() != count { return Err(invalid("wrong number of sync descriptors")); }
+    if descriptors.len() != count {
+        return Err(invalid("wrong number of sync descriptors"));
+    }
     Ok((packet, descriptors))
 }
 
 fn member_id(member: &File) -> io::Result<[u8; 16]> {
     let stat = member.metadata()?;
-    if !stat.is_file() { return Err(invalid("probe requires a regular member")); }
+    if !stat.is_file() {
+        return Err(invalid("probe requires a regular member"));
+    }
     let mut id = [0; 16];
     id[..8].copy_from_slice(&stat.dev().to_le_bytes());
     id[8..].copy_from_slice(&stat.ino().to_le_bytes());
@@ -84,14 +120,21 @@ impl Reservation {
     pub fn submit(self, job: SharedCheckpointSync, held: bool) -> io::Result<InFlight> {
         let identity = member_id(&job.member)?;
         let member = File::open(format!("/proc/self/fd/{}", job.member.as_raw_fd()))?;
-        if member_id(&member)? != identity { return Err(invalid("descriptor was reopened on a different member")); }
+        if member_id(&member)? != identity {
+            return Err(invalid("descriptor was reopened on a different member"));
+        }
         let (custody, lease) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
         let mut request = [0; REQUEST];
         request[0] = u8::from(held);
         request[1..17].copy_from_slice(&rand::random::<[u8; 16]>());
         request[17..].copy_from_slice(&identity);
         send(self.0.as_fd(), &request, &[member.as_fd(), lease.as_fd()])?;
-        Ok(InFlight { peer: self.0, request, custody: File::from(custody), attempt: job.attempt })
+        Ok(InFlight {
+            peer: self.0,
+            request,
+            custody: File::from(custody),
+            attempt: job.attempt,
+        })
     }
 }
 
@@ -105,13 +148,19 @@ pub struct InFlight {
 }
 
 impl InFlight {
-    pub fn completion_fd(&self) -> BorrowedFd<'_> { self.peer.as_fd() }
+    pub fn completion_fd(&self) -> BorrowedFd<'_> {
+        self.peer.as_fd()
+    }
 
     pub fn collect(&mut self) -> io::Result<SharedCheckpointSyncResult> {
         let (result, _) = receive::<RESPONSE>(self.peer.as_fd(), 0, RecvFlags::DONTWAIT)?;
-        if result[..REQUEST] != self.request { return Err(invalid("completion names a different request or member")); }
+        if result[..REQUEST] != self.request {
+            return Err(invalid("completion names a different request or member"));
+        }
         let errno = i32::from_le_bytes(result[REQUEST..].try_into().unwrap());
-        if errno < 0 { return Err(invalid("invalid sync status")); }
+        if errno < 0 {
+            return Err(invalid("invalid sync status"));
+        }
         // Socket bytes have no custody authority. The trusted worker closes
         // the member then the write end before it sends its terminal result.
         let flags = rustix::fs::fcntl_getfl(&self.custody)?;
@@ -119,8 +168,15 @@ impl InFlight {
         let observed = self.wait_terminal();
         rustix::fs::fcntl_setfl(&self.custody, flags)?;
         observed?;
-        let result = if errno == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(errno)) };
-        Ok(SharedCheckpointSyncResult { attempt: Arc::clone(&self.attempt), result })
+        let result = if errno == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(errno))
+        };
+        Ok(SharedCheckpointSyncResult {
+            attempt: Arc::clone(&self.attempt),
+            result,
+        })
     }
 
     pub fn wait_terminal(&mut self) -> io::Result<()> {
@@ -138,7 +194,9 @@ impl InFlight {
 struct Slot(Arc<AtomicUsize>);
 
 impl Drop for Slot {
-    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Release); }
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 
 fn run(peer: OwnedFd, slot: Slot, held_job: &impl Fn() -> io::Result<()>) -> io::Result<()> {
@@ -148,15 +206,19 @@ fn run(peer: OwnedFd, slot: Slot, held_job: &impl Fn() -> io::Result<()>) -> io:
     let lease = descriptors.pop().unwrap();
     let member = File::from(descriptors.pop().unwrap());
     let flags = rustix::fs::fcntl_getfl(&member)?;
-    if request[17..] != member_id(&member)? || flags.intersection(rustix::fs::OFlags::ACCMODE) != rustix::fs::OFlags::RDONLY {
+    if request[17..] != member_id(&member)?
+        || flags.intersection(rustix::fs::OFlags::ACCMODE) != rustix::fs::OFlags::RDONLY
+    {
         return Err(invalid("service rejected descriptor identity or access"));
     }
     match request[0] {
-        0 => {},
+        0 => {}
         1 => held_job()?,
         _ => return Err(invalid("unknown probe mode")),
     }
-    let errno = rustix::fs::fdatasync(&member).err().map_or(0, |error| error.raw_os_error());
+    let errno = rustix::fs::fdatasync(&member)
+        .err()
+        .map_or(0, |error| error.raw_os_error());
     drop(member);
     drop(lease);
     drop(slot);
@@ -169,7 +231,11 @@ fn run(peer: OwnedFd, slot: Slot, held_job: &impl Fn() -> io::Result<()>) -> io:
 /// Bind only within the private test directory. Two fixed workers service
 /// all clients; admission counts reservations plus executing work together.
 /// `clients` bounds this finite QA service, not simultaneous work.
-pub fn serve(path: &Path, clients: usize, held_job: impl Fn() -> io::Result<()> + Sync) -> io::Result<()> {
+pub fn serve(
+    path: &Path,
+    clients: usize,
+    held_job: impl Fn() -> io::Result<()> + Sync,
+) -> io::Result<()> {
     let listener = socket()?;
     bind(&listener, &SocketAddrUnix::new(path)?)?;
     listen(&listener, 8)?;
@@ -181,20 +247,30 @@ pub fn serve(path: &Path, clients: usize, held_job: impl Fn() -> io::Result<()> 
             let (ready, held_job) = (&ready, &held_job);
             scope.spawn(move || loop {
                 let next = ready.lock().unwrap().recv();
-                let Ok((peer, slot)) = next else { break; };
-                if let Err(error) = run(peer, slot, held_job) { eprintln!("checkpoint probe worker: {error}"); }
+                let Ok((peer, slot)) = next else {
+                    break;
+                };
+                if let Err(error) = run(peer, slot, held_job) {
+                    eprintln!("checkpoint probe worker: {error}");
+                }
             });
         }
         let result = (|| {
             for _ in 0..clients {
                 let peer = accept_with(&listener, SocketFlags::CLOEXEC)?;
-                if held.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < WORKERS).then_some(n + 1)).is_err() {
+                if held
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                        (n < WORKERS).then_some(n + 1)
+                    })
+                    .is_err()
+                {
                     send(peer.as_fd(), &[BUSY], &[])?;
                     continue;
                 }
                 let slot = Slot(Arc::clone(&held));
                 send(peer.as_fd(), &[GRANT], &[])?;
-                jobs.try_send((peer, slot)).map_err(|_| invalid("reserved slot did not fit the service queue"))?;
+                jobs.try_send((peer, slot))
+                    .map_err(|_| invalid("reserved slot did not fit the service queue"))?;
             }
             Ok(())
         })();

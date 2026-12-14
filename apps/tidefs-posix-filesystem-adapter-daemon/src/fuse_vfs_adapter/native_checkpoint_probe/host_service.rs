@@ -9,7 +9,10 @@ fn await_marker(path: &Path) -> io::Result<()> {
     let deadline = Instant::now() + WAIT;
     while !path.exists() {
         if Instant::now() >= deadline {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, path.display().to_string()));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                path.display().to_string(),
+            ));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -18,7 +21,11 @@ fn await_marker(path: &Path) -> io::Result<()> {
 
 fn sandbox() -> PathBuf {
     let root = PathBuf::from(std::env::var_os("TIDEFS_TEST_SHARED_CHECKPOINT_DIR").unwrap());
-    assert!(root.file_name().unwrap().to_string_lossy().starts_with("tidefs-share."));
+    assert!(root
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("tidefs-share."));
     assert!(root.is_dir());
     root
 }
@@ -30,7 +37,8 @@ fn shared_checkpoint_host_provider() {
     serve(&root.join("provider"), 4, || {
         std::fs::File::create_new(root.join("held"))?;
         await_marker(&root.join("release"))
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[test]
@@ -55,11 +63,15 @@ fn shared_checkpoint_host_mount() {
     };
     std::fs::create_dir(&own).unwrap();
     let member = own.join("device.img");
-    std::fs::File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
+    std::fs::File::create_new(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
     let devices = std::slice::from_ref(&member);
     let auth = RootAuthenticationKey::demo_key();
     let options = StoreOptions::default();
-    let mut fs = LocalFileSystem::open_with_block_devices(&own, devices, options.clone(), auth).unwrap();
+    let mut fs =
+        LocalFileSystem::open_with_block_devices(&own, devices, options.clone(), auth).unwrap();
     fs.prepare_native_checkpoint_probe();
     let inode = fs.create_file("/selected", 0o640).unwrap().inode_id;
     let peer = fs.create_file("/peer", 0o640).unwrap().inode_id;
@@ -70,23 +82,42 @@ fn shared_checkpoint_host_mount() {
     let engine = VfsLocalFileSystem::new(fs);
     let owner = engine.shared_pool_owner();
     let tracker = owner.borrow().clone_writeback_range_tracker().unwrap();
-    let mut adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap()
+    let mut adapter = FuseVfsAdapter::new(Box::new(engine))
+        .unwrap()
         .with_writeback_cache_disabled()
         .with_writeback_range_tracker(tracker)
         .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
         .with_timestamp_policy(TimestampPolicy::NoAtime);
-    let reservation = Reservation::reserve(&root.join("provider")).unwrap().expect("shared worker capacity");
+    let reservation = Reservation::reserve(&root.join("provider"))
+        .unwrap()
+        .expect("shared worker capacity");
     let (admitted_signal, _admitted) = mpsc::sync_channel(1);
     adapter.native_checkpoint_probe = Some(Probe {
-        owner: owner.clone(), inode, peer, admitted_signal,
-        provider: Provider::Host { reservation: Some(reservation), in_flight: None, held },
-        turn: None, lost: false,
+        owner: owner.clone(),
+        inode,
+        peer,
+        admitted_signal,
+        provider: Provider::Host {
+            reservation: Some(reservation),
+            in_flight: None,
+            held,
+        },
+        turn: None,
+        lost: false,
     });
     let mount = own.join("mount");
     std::fs::create_dir(&mount).unwrap();
-    let session = fuser::spawn_mount2(adapter, &mount, &[fuser::MountOption::FSName(format!("tidefs-shared-{role}"))]).unwrap();
+    let session = fuser::spawn_mount2(
+        adapter,
+        &mount,
+        &[fuser::MountOption::FSName(format!("tidefs-shared-{role}"))],
+    )
+    .unwrap();
     assert!(session.wait_until_initialized(WAIT).unwrap());
-    let target = std::fs::OpenOptions::new().write(true).open(mount.join("selected")).unwrap();
+    let target = std::fs::OpenOptions::new()
+        .write(true)
+        .open(mount.join("selected"))
+        .unwrap();
     let peer = std::fs::File::open(mount.join("peer")).unwrap();
     target.write_all_at(&[after; 4096], 0).unwrap();
     if !held {
@@ -102,8 +133,15 @@ fn shared_checkpoint_host_mount() {
     if held {
         await_marker(&root.join("held")).unwrap();
         let pending = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-            &own, devices, "tidefs", PoolRedundancyPolicy::default(), options.clone(), auth, RecoveryPolicy::ReadOnly,
-        ).unwrap();
+            &own,
+            devices,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            options.clone(),
+            auth,
+            RecoveryPolicy::ReadOnly,
+        )
+        .unwrap();
         assert_eq!(pending.read_file("/selected").unwrap(), &[before; 4096]);
         drop(pending);
         let mut bytes = [0; 4096];
@@ -113,20 +151,33 @@ fn shared_checkpoint_host_mount() {
         std::fs::File::create_new(root.join("left-read")).unwrap();
         await_marker(&root.join("right-selected")).unwrap();
     } else {
-        assert!(!root.join("release").exists(), "right must sync while left's worker is held");
+        assert!(
+            !root.join("release").exists(),
+            "right must sync while left's worker is held"
+        );
     }
     outcome.recv_timeout(WAIT).unwrap().unwrap();
     drop((target, peer, sync.join().unwrap()));
     session.join().unwrap();
     drop(owner);
     let reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        &own, devices, "tidefs", PoolRedundancyPolicy::default(), options, auth, RecoveryPolicy::ReadOnly,
-    ).unwrap();
+        &own,
+        devices,
+        "tidefs",
+        PoolRedundancyPolicy::default(),
+        options,
+        auth,
+        RecoveryPolicy::ReadOnly,
+    )
+    .unwrap();
     assert_eq!(reopened.read_file("/selected").unwrap(), &[after; 4096]);
     assert_eq!(reopened.read_file("/peer").unwrap(), &[0x59; 4096]);
     if !held {
         assert!(!root.join("release").exists());
         std::fs::File::create_new(root.join("right-selected")).unwrap();
     }
-    eprintln!("independent Pool process {}: {role} selected exact bytes", std::process::id());
+    eprintln!(
+        "independent Pool process {}: {role} selected exact bytes",
+        std::process::id()
+    );
 }
