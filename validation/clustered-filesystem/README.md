@@ -918,6 +918,36 @@ replay and root repair checks. Each member starts with 108 frames after
 enrollment: 42 for the seven edits and 33 for each of the two interruptions.
 Bootstrap withholds exactly the 66 frames needed for the two cuts here.
 
+#### Full-window follower replay with pre-vote
+
+On Linux `6.8.0-147-generic` guests with QEMU KVM `8.2.2` and
+OpenRaft `0.10.2`, the raw-member overwrite passed plain replay,
+full-window repair, and full-window repair with a lost edit reply.
+All three passing runs used `--replay-voter 2`. Each ended with one
+committed overwrite at index 3 on all three original members.
+
+In both full-window runs, the extra cut stranded seven frames. The last
+attempt filled the arena and stopped after writing the backup, before
+writing the primary. Cold recovery changed only the missing root sector.
+With the edit reply withheld and voter 1 stopped, the pending read and
+sync returned `EIO` in the minority. The holder then synced the original
+descriptor and returned its grant through voters 2 and 3, without
+voter 1.
+
+An earlier full-window run failed in the mounted consumer before the
+fixture saw the overwrite and sync acknowledgment. An earlier lost-reply
+run verified the exact committed edit at index 4 and the minority sync
+refusal, but the follower stalled before the replay marker. Its last
+reported stage was `virtual filesystems ready`. The passing runs do not
+explain either failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Plain replay log | `4928dbf7e5cb7fe60017ce2bf4379f829a558e24797d23b74a5ad19099cad6ba` |
+| Full-window repair log | `c0e4003835703fd5b3fb611d45248838acdf038fd0527331b347b17bce9c56e9` |
+| Full-window lost-reply log | `f6ccaac115346d844e11729e1b7e4cb6ff5914c1b86e81bc92b75ae2901ebce9` |
+
 #### Combined clustered FUSE build
 
 On Linux `6.8.0-147-generic` guests with QEMU `8.2.2`, the raw-member
