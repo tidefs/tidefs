@@ -1976,7 +1976,7 @@ impl MemberReadPlan {
         reader: tidefs_local_object_store::pool::DetachedMemberRead,
         keyspace: FilesystemObjectKeyspace,
         view: &super::OpenFileRead,
-        stats: &std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheStats>>,
+        stats: &std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>,
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {

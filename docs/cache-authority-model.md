@@ -805,8 +805,9 @@ raw pin, reselect the same child under the Pool owner and accept the
 result only while the exact view and handle generation remain current.
 An edit, replacement, or other withdrawal takes the current child's
 guarded read path. A read-only child of a writable Pool is not a fixed
-view and stays inline. Leave manifest caching on the root worker: the
-child reads its manifest afresh and does not change the root's counters.
+view and stays inline. The first implementation read the child's
+manifest afresh; retained manifests now use the same dataset-scoped
+budget and observations as the root.
 
 Test the mounted child during a held member read, with a warm read on
 the same child, an overwrite that withdraws the view, and a file with
@@ -866,21 +867,28 @@ carrier. Do not trade unread payload corruption for a benchmark gain.
 
 ### Report pinned manifest metadata by Pool
 
-In live filesystem status, report one Pool sample and the root dataset
-row. Only that dataset uses the pinned manifest worker. Keep hits,
-misses, and fills for the life of the imported owner. Count a hit when
-both indexed locations match, a miss when the worker takes the fetch
-path, and a fill after budget admission. These are manifest events,
-not counts of replies or successful payload verifications.
+Share the existing capped manifest slot with writable child workers.
+Bind the manifest to the child's scoped key and indexed receipt as for
+the root. Charge the retained bytes to the dataset from the open view's
+admission ticket. Do not change the direct-read worker or reply rules.
 
 Report entries and charged buffer capacity together. An outstanding
 worker can retain a withdrawn view; release its gauges when the
-entry drops, not when the binding disappears. Keep the root row when
-empty. These bytes are part of the inode-state budget, not extra RAM.
-The report and the governor can sample at different times. Update only
-the manifest path; leave buffered hits, admission, and raw authority
-unchanged. Check that close releases the gauges, a different Pool is
-unaffected, and reimport resets the counters.
+entry drops, not when the binding disappears. Keep one statistics row
+per live filesystem engine, including empty rows. The carrier joins
+before engine detach; after closing its views, remove that dataset's
+row. Keep overall Pool activity since import without retaining a row
+for each dataset ever mounted. A remount starts a fresh row.
+
+Count a hit when both indexed locations match, a miss when the worker
+takes the fetch path, and a fill after budget admission. These are
+manifest events, not successful replies. The governor and manifest
+report can sample at different times. These bytes count toward the
+inode-state budget. Do not add them to its totals.
+
+Check child hits, distinct data in a sibling, slot release and row
+removal across unmount, and root behavior. Compare matched member
+read syscall counts on the live child path before timing mixed reads.
 
 ### Report fixed direct-read dispatch by Pool
 

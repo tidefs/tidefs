@@ -116,7 +116,10 @@ def main(cli, scratch, mode):
                 assert row['dataset_id'].replace('-', '') != '0' * 32, row
                 assert row['mount_activity']['fixed_reads_deferred'] == report['activity']['fixed_reads_deferred'] == 1
                 assert row['mount_history']['fixed_reads_pending'] == report['history']['fixed_reads_pending'] == expected_pending
-                assert all(n == 0 for n in status['mounted_direct_manifest_cache']['pool'].values())
+                manifests = status['mounted_direct_manifest_cache']
+                [root] = [row['stats'] for row in manifests['datasets']
+                          if row['dataset_id'].replace('-', '') == '0' * 32]
+                assert all(n == 0 for n in root.values()), root
 
             arm.touch(exist_ok=False)
             held = threads.submit(direct_read)

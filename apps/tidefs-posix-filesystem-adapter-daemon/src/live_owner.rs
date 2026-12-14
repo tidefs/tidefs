@@ -4107,7 +4107,7 @@ fn pool_status(
         Err(std::sync::TryLockError::Poisoned(_)) => return LivePoolAdminResponse::error(1, "active block export lock poisoned"),
     };
     let direct_manifest = match admin {
-        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.direct_manifest_cache_stats(),
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => Some(pool_owner.direct_manifest_cache_stats()),
         #[cfg(feature = "block-volume")]
         LiveOwnerAdmin::StandaloneBlock { .. } => None,
     };
@@ -4168,10 +4168,13 @@ fn pool_status(
                 status[name]["residency"] = json!(stats.residency);
             }
         }
-        if let Some((dataset, stats)) = direct_manifest {
+        if let Some(report) = direct_manifest {
             status["mounted_direct_manifest_cache"] = json!({
-                "pool": stats,
-                "datasets": [{"dataset_id": dataset.to_string(), "stats": stats}],
+                "pool": report.pool,
+                "datasets": report.datasets.iter().map(|(id, stats)| json!({
+                    "dataset_id": tidefs_dataset_lifecycle::DatasetId::from_bytes(*id).to_string(),
+                    "stats": stats,
+                })).collect::<Vec<_>>(),
             });
         }
         LivePoolAdminResponse::ok_machine_json(status.to_string())
@@ -4247,10 +4250,13 @@ fn pool_status(
                 }
             }
         }
-        if let Some((dataset, stats)) = direct_manifest {
+        if let Some(report) = direct_manifest {
             use std::fmt::Write;
-            let _ = write!(text, "\n  pinned manifest cache (Pool, root dataset {dataset}): hits={} misses={} fills={} retained_entries={} retained_bytes={}",
-                stats.hits, stats.misses, stats.fills, stats.retained_entries, stats.retained_bytes);
+            let _ = write!(text, "\n  pinned manifest cache (Pool): {}", report.pool);
+            for (id, stats) in report.datasets {
+                let dataset = tidefs_dataset_lifecycle::DatasetId::from_bytes(id);
+                let _ = write!(text, "\n    pinned manifest dataset {dataset}: {stats}");
+            }
         }
         // Keep the daemon's formatted text, but bind it to the same status
         // identity as the machine projection. A client must not parse titles.

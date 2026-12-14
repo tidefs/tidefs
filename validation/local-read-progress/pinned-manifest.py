@@ -31,12 +31,12 @@ def manifest_stats(pool, *, check_text=False):
     dataset, = report['datasets']
     assert dataset == dict(dataset_id='00000000-0000-0000-0000-000000000000', stats=stats), report
     if check_text:
-        prefix = f"pinned manifest cache (Pool, root dataset {dataset['dataset_id']}): "
-        line, = [line.strip() for line in pool.status(text=True).splitlines()
-                 if line.strip().startswith(prefix)]
-        assert dict(pair.split('=') for pair in line[len(prefix):].split()) == {
-            key: str(value) for key, value in stats.items()
-        }, (line, stats)
+        lines = [line.strip() for line in pool.status(text=True).splitlines()]
+        for prefix in ('pinned manifest cache (Pool): ', f"pinned manifest dataset {dataset['dataset_id']}: "):
+            line, = [line for line in lines if line.startswith(prefix)]
+            assert dict(pair.split('=') for pair in line[len(prefix):].split()) == {
+                key: str(value) for key, value in stats.items()
+            }, (line, stats)
     return stats
 
 

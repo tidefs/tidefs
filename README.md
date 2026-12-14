@@ -414,13 +414,14 @@ on a miss. It excludes any subsequent engine read, access time update
 and FUSE transport. Concurrent probes can overlap.
 
 To check whether direct-read workers reuse metadata, look for `pinned
-manifest cache` in `tidefsctl pool status POOL`. JSON shows the same sample
-under `mounted_direct_manifest_cache.pool` and in the root dataset row
-under `datasets`. That is the only dataset eligible for this worker path.
-`hits`, `misses`, and `fills` count manifest reuse, fetch attempts, and
-admitted entries since import. They do not measure payload-cache hits.
+manifest cache` in `tidefsctl pool status POOL`. JSON reports the Pool
+sample in `mounted_direct_manifest_cache.pool` and active filesystem
+rows in `datasets`. `hits`, `misses`, and `fills` count manifest reuse,
+fetch attempts, and admitted entries, not payload-cache hits. The Pool
+counts since import; each dataset counts since attachment. Unmounting
+a child removes its row without clearing the Pool's activity.
 `retained_entries` and `retained_bytes` show charged manifest buffers,
-including any kept alive by a pending worker. Those bytes are already
+including buffers kept alive by a pending worker. Those bytes are already
 included in `mounted_inode_cache.retained_bytes`; don't add them again.
 
 To see how many files share read history, check

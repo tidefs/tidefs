@@ -130,6 +130,24 @@ this workload. It does not establish a throughput gain or Ceph parity.
 The held-overwrite regression, four focused filesystem tests, Clippy,
 and the Rocq check of `CachedWholeFileRead.v` also passed.
 
+### Check child manifest reuse and retirement
+
+Run `child-manifest.py TIDEFSCTL SCRATCH` in the same private mount
+namespace with a baseline binary from `tidefs/tidefs@4e0aa6ed3`.
+Pass that run's `syscalls_per_worker_read` to the candidate with
+`--retained --reference RATE`. Check exact bytes, lower worker read I/O,
+and matching text and JSON statistics. Closing the handle releases the
+bytes, unmount removes the child row, and remount starts it at zero.
+Pool history survives unmount. The root and sibling rows stay unchanged.
+
+On Linux 6.8.0-147, both builds deferred all 64 requests. Worker read
+syscalls fell from 704 to 515; the candidate recorded 63 manifest hits
+and one miss in the batch. One manifest retained 5,300 bytes before close.
+In the alternating `--timing` runs, all 3,072 direct reads per build
+were deferred. Median batch throughput was 392 and 403 pairs/s, and
+median batch direct p95 was 2.34 and 2.28 ms. The batch ranges overlap;
+this test does not establish a throughput gain.
+
 ### Check a writable child during a pinned read
 
 Run `child-read.py TIDEFSCTL SCRATCH MODE` in the same private mount

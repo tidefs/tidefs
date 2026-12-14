@@ -1761,6 +1761,20 @@ Proof. unfold accepts_child_read. now destruct (Nat.eqb requested selected). Qed
 Print Assumptions child_read_refuses_sibling.
 Print Assumptions child_read_refuses_withdrawn_view.
 
+(* Joining a carrier releases its live entries before retiring the row.
+   Pool activity already includes the retired dataset. *)
+Definition retire_manifest_row (joined : bool) (retained pool_activity : nat)
+    : option nat :=
+  if joined && Nat.eqb retained 0 then Some pool_activity else None.
+Theorem manifest_retire_preserves_pool_activity n :
+  retire_manifest_row true 0 n = Some n.
+Proof. reflexivity. Qed.
+Theorem manifest_retire_requires_released_entries joined live n :
+  retire_manifest_row joined (S live) n = None.
+Proof. now destruct joined. Qed.
+Print Assumptions manifest_retire_preserves_pool_activity.
+Print Assumptions manifest_retire_requires_released_entries.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

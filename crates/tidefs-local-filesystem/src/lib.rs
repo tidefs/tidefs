@@ -2632,7 +2632,7 @@ impl DerefMut for PoolDatasetOwner {
 /// Pool owner. This spelling names the same object; it is not another owner.
 pub type LocalFileSystem = PoolDatasetOwner;
 
-/// Retained manifest metadata and reuse by the root direct-read worker.
+/// Retained manifest metadata and reuse by pinned direct-read workers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DirectManifestCacheStats {
     /// A retained manifest matched both live indexed locations.
@@ -2647,6 +2647,30 @@ pub struct DirectManifestCacheStats {
     pub retained_bytes: u64,
 }
 
+impl std::fmt::Display for DirectManifestCacheStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "hits={} misses={} fills={} retained_entries={} retained_bytes={}",
+            self.hits, self.misses, self.fills, self.retained_entries, self.retained_bytes)
+    }
+}
+
+/// One Pool sample, with rows for its live filesystem attachments.
+#[derive(Clone, Debug, Default)]
+pub struct DirectManifestCacheReport {
+    /// Activity since import and current residency.
+    pub pool: DirectManifestCacheStats,
+    /// Activity since attachment and current residency for each live dataset.
+    pub datasets: BTreeMap<[u8; 16], DirectManifestCacheStats>,
+}
+
+impl DirectManifestCacheReport {
+    fn record(&mut self, dataset: &[u8; 16], update: impl Fn(&mut DirectManifestCacheStats)) {
+        let stats = self.datasets.get_mut(dataset).expect("joined filesystem owns manifest activity");
+        update(stats);
+        update(&mut self.pool);
+    }
+}
+
 struct OpenFileRead {
     file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
@@ -2658,14 +2682,17 @@ struct CachedDirectManifest {
     stamp: tidefs_local_object_store::pool::DetachedMetadataStamp,
     bytes: Vec<u8>,
     _charge: OpenFileReadCharge,
-    stats: Arc<Mutex<DirectManifestCacheStats>>,
+    stats: Arc<Mutex<DirectManifestCacheReport>>,
 }
 
 impl Drop for CachedDirectManifest {
     fn drop(&mut self) {
-        let mut stats = self.stats.lock().unwrap();
-        stats.retained_entries -= 1;
-        stats.retained_bytes -= self._charge.credit.size;
+        let credit = &self._charge.credit;
+        let dataset = credit.partition.expect("open read credit is dataset-scoped");
+        self.stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+            stats.retained_entries -= 1;
+            stats.retained_bytes -= credit.size;
+        });
     }
 }
 
@@ -2674,45 +2701,42 @@ impl OpenFileRead {
 
     fn with_direct_manifest<T>(
         &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
-        stats: &Arc<Mutex<DirectManifestCacheStats>>,
+        stats: &Arc<Mutex<DirectManifestCacheReport>>,
         use_bytes: impl FnOnce(&[u8]) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
+        let credit = &self.charge.credit;
+        let dataset = credit.partition.expect("open read credit is dataset-scoped");
         {
             let mut slot = self.manifest.lock().unwrap();
             if let Some(entry) = slot.as_ref().filter(|entry| reader.metadata_matches(key, &entry.stamp)) {
-                {
-                    let mut stats = stats.lock().unwrap();
+                stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
                     stats.hits = stats.hits.saturating_add(1);
-                }
+                });
                 return use_bytes(&entry.bytes);
             }
             *slot = None;
         }
-        {
-            let mut stats = stats.lock().unwrap();
+        stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
             stats.misses = stats.misses.saturating_add(1);
-        }
+        });
         let Some((bytes, stamp)) = reader.observe_metadata(key, Self::MAX_CACHED_MANIFEST_BYTES)? else {
             return Ok(None);
         };
         let projected = use_bytes(&bytes)?;
         if let Some(stamp) = stamp.filter(|_| projected.is_some()) {
-            let credit = &self.charge.credit;
             let governor = &self.charge.governor;
             // The slot and its inline stamp are part of the view charge.
             if let Ok(credit) = governor.admit_for_partition(
-                credit.partition.expect("open read credit is dataset-scoped"),
-                credit.category, bytes.capacity() as u64,
+                dataset, credit.category, bytes.capacity() as u64,
             ) {
                 let mut slot = self.manifest.lock().unwrap();
                 // A concurrent replacement drops its accounting first.
                 *slot = None;
-                {
-                    let mut stats = stats.lock().unwrap();
+                stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
                     stats.fills = stats.fills.saturating_add(1);
                     stats.retained_entries += 1;
                     stats.retained_bytes += credit.size;
-                }
+                });
                 *slot = Some(CachedDirectManifest {
                     stamp, bytes, _charge: OpenFileReadCharge { governor: governor.clone(), credit },
                     stats: Arc::clone(stats),
@@ -3070,7 +3094,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
-    direct_manifest_stats: Arc<Mutex<DirectManifestCacheStats>>,
+    direct_manifest_stats: Arc<Mutex<DirectManifestCacheReport>>,
     file_preparation: Arc<[PreparationCredits; 2]>,
     volume_preparation: Arc<PreparationCredits>,
     attached: bool,
@@ -3119,7 +3143,10 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
-            direct_manifest_stats: Arc::default(),
+            direct_manifest_stats: Arc::new(Mutex::new(DirectManifestCacheReport {
+                pool: DirectManifestCacheStats::default(),
+                datasets: BTreeMap::from([(dataset, DirectManifestCacheStats::default())]),
+            })),
             file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
             volume_preparation: Arc::new(PreparationCredits::new(2)),
             attached: false,
@@ -3136,12 +3163,10 @@ impl SharedPoolDatasetOwner {
         (self.read_cache_budget.clone(), self.dataset.into())
     }
 
-    /// Pool lifetime snapshot for the root dataset, the only eligible worker.
+    /// Sample Pool lifetime totals and active dataset rows together.
     #[must_use]
-    pub fn direct_manifest_cache_stats(&self) -> Option<(DatasetId, DirectManifestCacheStats)> {
-        (!self.attached && self.dataset == ROOT_DATASET_ID).then(|| {
-            (DatasetId::from_bytes(self.dataset), *self.direct_manifest_stats.lock().unwrap())
-        })
+    pub fn direct_manifest_cache_stats(&self) -> DirectManifestCacheReport {
+        self.direct_manifest_stats.lock().unwrap().clone()
     }
 
     fn lock_selected(&self) -> PoolOwnerTurn<'_> {
@@ -3334,14 +3359,9 @@ impl SharedPoolDatasetOwner {
         Some(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
-                let plan = if owner.attached {
-                    // The retained manifest slot and telemetry are root-only.
-                    MemberReadPlan::prepare_detached(reader, keyspace, view.file, offset, len)
-                } else {
-                    MemberReadPlan::prepare_for_open(
-                        reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
-                    )
-                };
+                let plan = MemberReadPlan::prepare_for_open(
+                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
+                );
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
                     None => Ok(None),
@@ -4188,6 +4208,9 @@ impl SharedPoolDatasetOwner {
         if let Some(engine) = owner.parked_filesystems.remove(&secondary.dataset) {
             owner.retired_inode_activity.include(&engine.inode_cache.borrow());
         }
+        // Joining the carrier and closing its engine have released all its views.
+        let retired = self.direct_manifest_stats.lock().unwrap().datasets.remove(&secondary.dataset);
+        debug_assert!(retired.is_some_and(|stats| stats.retained_entries == 0 && stats.retained_bytes == 0));
         result
     }
 
@@ -4195,6 +4218,7 @@ impl SharedPoolDatasetOwner {
     pub fn attach_filesystem(&self, path: &str, read_only: bool) -> Result<Self> {
         let mut owner = self.borrow_mut();
         let dataset = owner.attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
+        self.direct_manifest_stats.lock().unwrap().datasets.insert(dataset, DirectManifestCacheStats::default());
         Ok(Self {
             owner: Arc::clone(&self.owner),
             published_dataset_space: Arc::clone(&self.published_dataset_space),
@@ -23516,19 +23540,32 @@ mod orphan_index_integration_tests {
         let resident = DirectManifestCacheStats {
             hits: 1, misses: 1, fills: 1, retained_entries: 1, retained_bytes: cached,
         };
-        assert_eq!(*manifest_stats.lock().unwrap(), resident);
+        {
+            let report = manifest_stats.lock().unwrap();
+            assert_eq!(report.pool, resident);
+            assert_eq!(report.datasets[&child.dataset], resident);
+            assert_eq!(report.datasets[&ROOT_DATASET_ID], DirectManifestCacheStats::default());
+        }
         let weight = held.charge.credit.size;
         assert_eq!(used(), before + cached);
         child.discard_open_read(4);
         assert!(read(edited, 4).is_none());
         assert_eq!(used(), before + cached);
-        assert_eq!(*manifest_stats.lock().unwrap(), resident);
+        {
+            let report = manifest_stats.lock().unwrap();
+            assert_eq!(report.pool, resident);
+            assert_eq!(report.datasets[&child.dataset], resident);
+            assert_eq!(report.datasets[&ROOT_DATASET_ID], DirectManifestCacheStats::default());
+        }
         drop(held);
         assert_eq!(used(), before - weight);
-        assert_eq!(primary.direct_manifest_cache_stats().unwrap().1, DirectManifestCacheStats {
-            retained_entries: 0, retained_bytes: 0, ..resident
-        });
-        assert!(child.direct_manifest_cache_stats().is_none());
+        let retired = DirectManifestCacheStats { retained_entries: 0, retained_bytes: 0, ..resident };
+        let dataset = child.dataset;
+        assert_eq!(primary.direct_manifest_cache_stats().datasets[&dataset], retired);
+        primary.detach_filesystem(child).unwrap();
+        let report = primary.direct_manifest_cache_stats();
+        assert!(!report.datasets.contains_key(&dataset));
+        assert_eq!(report.pool, retired);
     }
 
     #[test]
