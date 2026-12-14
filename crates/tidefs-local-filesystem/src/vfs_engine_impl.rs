@@ -10462,6 +10462,43 @@ mod tests {
     }
 
     #[test]
+    fn live_snapshot_list_json_qualifies_named_bookmark_origin() {
+        let work = tempfile::tempdir().unwrap();
+        let member = work.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = PoolDatasetOwner::open_with_block_devices(
+            work.path(), &[member], tidefs_local_object_store::StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        let id = DatasetId::from_bytes([0x42; 16]);
+        fs.create_filesystem_dataset(
+            "child", id, Vec::new(), DatasetFlags::default_create(), SyncGuarantee::Local,
+        ).unwrap();
+        let root = SharedPoolDatasetOwner::new(fs);
+        let child = root.attach_filesystem("child", false).unwrap();
+        {
+            let mut child = child.borrow_mut();
+            child.create_snapshot("saved").unwrap();
+            child.create_bookmark("anchor", "saved").unwrap();
+        }
+        let report = live_admin_response_to_assertion_json(
+            root.live_snapshot_list(&[*id.as_bytes()], true, ByteUnits::default()),
+        );
+        assert_eq!(report["ok"], true, "{report}");
+        let rows = report["json"]["snapshots"].as_array().unwrap();
+        let anchor = rows.iter().find(|row| row["name"] == "child@anchor").unwrap();
+        assert_eq!(anchor["origin"], "child@saved");
+        assert_eq!(anchor["kind"], "bookmark");
+
+        let text = live_admin_response_to_assertion_json(
+            root.live_snapshot_list(&[*id.as_bytes()], false, ByteUnits::default()),
+        );
+        assert!(text["text"].as_str().unwrap().lines().any(|row| {
+            row.starts_with("snapshot 'child@anchor' ") && row.ends_with("kind=bookmark origin='saved' holds=0")
+        }), "{text}");
+    }
+
+    #[test]
     fn live_noop_prune_checks_retained_snapshot_authority() {
         let (engine, _td) = temp_fs();
         let created = live_snapshot_admin(

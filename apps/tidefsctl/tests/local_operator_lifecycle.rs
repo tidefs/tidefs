@@ -2258,6 +2258,17 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
         let text = String::from_utf8(success(list().output().unwrap())).unwrap();
         assert!(text.contains("volume snapshot 'vol@vol-saved'"), "{text}");
         assert_eq!(text.contains("snapshot entry 'fs-saved'"), mixed, "{text}");
+        let report = json(&mut list());
+        let snapshots = report["snapshots"].as_array().unwrap();
+        assert_eq!(snapshots.len(), usize::from(mixed), "{report}");
+        if mixed {
+            assert_eq!(snapshots[0]["name"], "fs-saved");
+            assert_eq!(snapshots[0]["kind"], "snapshot");
+            assert_eq!(snapshots[0]["hold_count"], 0);
+        }
+        assert_eq!(report["volume_snapshots"].as_array().unwrap().len(), 1);
+        assert_eq!(report["volume_snapshots"][0]["path"], "vol@vol-saved");
+        assert_eq!(report["volume_snapshots"][0]["size"], 1 << 20);
         assert_eq!(digest(), before);
         let unused = work.path().join(format!("{suffix}-unused.img"));
         File::create(&unused).unwrap().set_len(64 << 20).unwrap();
@@ -2283,6 +2294,15 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
                 String::from_utf8_lossy(&refused.stderr).contains("every supplied device"),
                 "{refused:?}"
             );
+            let refused = ctl()
+                .args(["snapshot", "list", &pool.name, "--json", "--devices"])
+                .args(&supplied).output().unwrap();
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            assert!(refused.stderr.is_empty(), "{refused:?}");
+            let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report["error"].as_str().unwrap().contains("every supplied device"), "{report}");
+            assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
         }
         assert_eq!(digest(), before);
         assert_eq!(unused_digest(), unused_before);
@@ -2685,6 +2705,23 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
     json(ctl().args(["volume", "create", &volume, "--size", "1MiB"]));
     make_snapshot(&volume);
 
+    let list_json = |explicit: bool| {
+        let mut command = ctl();
+        command.args(["snapshot", "list", &pool.name]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        json(&mut command)
+    };
+    let live_json = list_json(false);
+    assert_eq!(list_json(true), live_json);
+    let snapshots = live_json["snapshots"].as_array().unwrap();
+    let row = |name| snapshots.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(row("anchor")["kind"], "bookmark");
+    assert_eq!(row("anchor")["origin"], "saved");
+    assert_eq!(row("first@saved")["hold_count"], 1);
+    assert_eq!(live_json["volume_snapshots"][0]["path"], "vol@saved");
+
     let check = |explicit: bool, names: &[&str]| {
         let mut list = ctl();
         list.args(["snapshot", "list", &pool.name]);
@@ -2713,7 +2750,12 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
     for explicit in [false, true] {
         check(explicit, &["saved", "anchor", "second@saved"]);
     }
+    let reduced = list_json(false);
+    assert_eq!(reduced, list_json(true));
+    assert_eq!(reduced["snapshots"].as_array().unwrap().len(), 3);
+    assert!(!reduced["snapshots"].as_array().unwrap().iter().any(|row| row["name"] == "first@saved"));
     pool.export();
+    assert_eq!(list_json(true), live_json);
     let offline = String::from_utf8(success(ctl().args(["snapshot", "list", &pool.name, "--devices"])
         .arg(&pool.member).output().unwrap())).unwrap();
     assert!(offline.lines().any(|row| row.starts_with("snapshot entry 'first@saved' ")), "{offline}");
@@ -11582,6 +11624,17 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
         assert!(diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
     };
     assert_ambiguous(list().output().unwrap());
+    let refused = list().arg("--json").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["kind"], "ambiguous_live_owner", "{report}");
+    assert_eq!(report["ok"], false, "{report}");
+    let candidates = report["candidate_pool_uuids"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "{report}");
+    assert!(candidates.contains(&Value::String(first_uuid.clone())));
+    assert!(candidates.contains(&Value::String(second_uuid.clone())));
+    assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
     assert_ambiguous(create());
     assert_ambiguous(bookmark("create", "anchor").output().unwrap());
     assert_eq!(list_on(&first), first_inventory);
