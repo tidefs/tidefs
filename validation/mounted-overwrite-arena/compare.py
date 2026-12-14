@@ -355,9 +355,16 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 assert timing_use["retained_retirement_bytes"] == clients * GRAIN
                 assert timing_use["free_bytes"] == 2 * GRAIN
             else:
-                pad_size, pad_digest = fill_zfs_headroom(name, pad)
+                if kind == "zfs-roomy":
+                    # Observe the same drained boundary as the filled arm.
+                    command("zpool", "sync", name)
+                else:
+                    pad_size, pad_digest = fill_zfs_headroom(name, pad)
                 timing_use = zfs_use(name)
-                check_headroom(timing_use["dataset_available"])
+                if kind == "zfs-roomy":
+                    assert timing_use["dataset_available"] >= 8 * HEADROOM
+                else:
+                    check_headroom(timing_use["dataset_available"])
             before = disk_stat()
 
         row, window = timed(target, clients, workload, warm=HEADROOM_WARM if headroom else WARM,
@@ -383,7 +390,10 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             command("zpool", "sync", name)
             final_use = zfs_use(name)
             if headroom:
-                check_headroom(final_use["dataset_available"])
+                if kind == "zfs-roomy":
+                    assert final_use["dataset_available"] >= 8 * HEADROOM
+                else:
+                    check_headroom(final_use["dataset_available"])
                 row["pad_bytes"] = pad_size
         else:
             final_use = None
@@ -466,7 +476,9 @@ def main():
     modes.add_argument("--compare-live-write", action="store_true",
                         help="compare ordinary arena WRITE replies through sync and close")
     modes.add_argument("--compare-headroom", action="store_true", help="compare steady overwrite with matched data headroom")
+    modes.add_argument("--compare-zfs-fill", action="store_true", help="compare filled and roomy OpenZFS standard")
     args = parser.parse_args()
+    headroom = args.compare_headroom or args.compare_zfs_fill
     scratch = args.scratch.resolve(strict=True)
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
             or os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")):
@@ -475,14 +487,16 @@ def main():
     disk = pathlib.Path("/sys/dev/block") / disk_id / "stat"
     if not disk.exists() or command("findmnt", "-rn", "-M", scratch, "-o", "FSTYPE").strip() != b"ext4":
         parser.error("requires the dedicated ext4 scratch device")
-    event(member_bytes=SIZE, warmups=HEADROOM_WARM if args.compare_headroom else WARM, steps=STEPS,
-          headroom_target=HEADROOM if args.compare_headroom else None, zfs=command("zfs", "version").decode().splitlines(),
+    event(member_bytes=SIZE, warmups=HEADROOM_WARM if headroom else WARM, steps=STEPS,
+          headroom_target=HEADROOM if headroom else None, zfs=command("zfs", "version").decode().splitlines(),
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0]
                     for p in (args.stock, *(args.bin_dir / f"tidefs-arena-{name}" for name in ("host", "mount", "seed")))})
     workloads = LIVE_ARMS if args.compare_live_write else {"sync": ("arena",) if args.trace_barriers else ARMS}
     if args.compare_headroom:
         workloads = {"sync": LIVE_ARMS["sync"]}
+    if args.compare_zfs_fill:
+        workloads = {"sync": ("zfs", "zfs-roomy")}
     complete = True
     for workload, arms in workloads.items():
         for clients in (1, 2):
@@ -491,7 +505,7 @@ def main():
                 for kind in arms[idx:] + arms[:idx]:
                     with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
                         result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk,
-                                         trace=args.trace_barriers, workload=workload, headroom=args.compare_headroom)
+                                         trace=args.trace_barriers, workload=workload, headroom=headroom)
                         if result is not None:
                             rows[kind].append(result)
             for kind, samples in rows.items():
@@ -502,7 +516,7 @@ def main():
                 else:
                     complete = False
                     event(arm=kind, workload=workload, clients=clients, result="incomplete", successful=len(samples))
-    if (args.compare_live_write or args.compare_headroom) and not complete:
+    if (args.compare_live_write or headroom) and not complete:
         raise SystemExit(1)
 
 
