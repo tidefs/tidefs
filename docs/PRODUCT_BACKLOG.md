@@ -933,6 +933,12 @@ exact old and new ublk data and committed the writer return. This does not
 recover a lost journal, admit a new key, or extend live TLS validity.
 See [offline member rebuild](../validation/clustered-ublk-cut/README.md#rebuild-a-stopped-voters-member-disk).
 
+**Taken — session nine, preserve the offline block member rebuild result when stdout fails.**
+The installed original-voter command panics on full stdout after rebuilding
+and releasing its member. Report the local position on stderr and retain
+exact-retry, journal custody, and the distinction from live quorum. Cover
+both original and promoted callers of the same offline rebuild path.
+
 **Delivered — session nine, discover a missing clustered block writer ticket ID.**
 `volume-status` reports only the authenticating writer’s pending ticket from
 its quorum-confirmed grant view. A confirmed writer view with no own ticket
