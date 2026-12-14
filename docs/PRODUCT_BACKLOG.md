@@ -52852,6 +52852,10 @@ missing root sector. In the lost-reply case, the original descriptor
 synced and the repaired pair returned the grant with the old leader
 still down. Earlier failures did not reach root repair.
 
+**Taken — session 6952, verify the mounted 18-frame replay refusal.**
+Start the compact-member check from the initial election and verify
+the exact refusal, intact member bytes, and later catch-up.
+
 **Compact clustered FUSE catch-up with pre-vote.** The
 [19-frame case](../validation/clustered-filesystem/README.md#compact-follower-catch-up-with-pre-vote)
 completed 96 overwrites, caught up on the same member, and served through
