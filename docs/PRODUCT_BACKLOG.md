@@ -3776,6 +3776,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve the storage-node snapshot receive receipt when stdout fails.**
+After the peer acknowledges a committed receive, report its result on stderr
+if stdout cannot deliver the report. Keep normal output and refusals unchanged.
+
 **Storage-node JSON configuration supports provisioned snapshot transport trust.**
 JSON and flag launches validate the same credential and peer identity files.
 On Linux loopback, the configured receiver reopened the exact data; the wrong
