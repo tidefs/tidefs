@@ -355,8 +355,10 @@ reduced that to one strict seal and retained exact readback. The trial
 improved compressible throughput, but dense throughput and tail latency
 varied against ordinary writes. Keep it experimental. The [root timings](../../validation/mounted-successor-ingress/README.md#measure-reclaim-verification-during-root-publication)
 showed that the largest step was rereading the previously selected reclaim
-pages. Verify the same exact pages and receipts with fewer reads before
-changing selector barriers or adding another publication path.
+pages. The [adjacent-frame trial](../../validation/mounted-successor-ingress/README.md#read-a-reclaim-page-with-its-adjacent-receipt)
+verified the same frames in fewer reads, but kept the work on the Pool
+owner. Keep both selector barriers. Bound the total verification work
+before widening the route.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before

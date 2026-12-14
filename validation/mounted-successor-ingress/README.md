@@ -1371,3 +1371,63 @@ throughput improvement or an OpenZFS comparison.
 | Reclaim stage matrix | `ce53566df6e9969253386a70f6e0d277ceae797d8a2b1790c9de9a3f69a963fb` |
 | Mounted regressions and three exact recovery cuts | `efee7650660d398ce649d315721a264b06e667412483c6789713533c0a37c53e` |
 | Linux filesystem release check without the probe | `67543ac77374a06ee5e98c4ea37d0d65015bb281e99dd76c3893edabf9115492` |
+
+## Read a reclaim page with its adjacent receipt
+
+All 150,410 page observations in a 768-pair Linux trace had the page
+frame immediately followed by its receipt. Many pages recurred across
+pairs. Merging reads across different pages was less attractive. With
+separate first-receipt, page, and final-receipt phases, the modeled
+256-page plan with a 1 KiB gap limit cut the median number of reads by
+30.3% but fetched 26.8% more bytes. A 32-page plan cut reads by 4.1% and
+fetched 3.6% more bytes. These are estimates from frame offsets, not I/O
+measurements.
+
+The mounted trial kept the first receipt read separate and fetched the
+page and the second receipt in one positioned read. It checked the
+indexed frame boundaries and both records, then compared the receipt
+bytes. A qualified page used two read requests instead of three, with no
+extra bytes read. Both root sync barriers remained in place, and the
+verification still ran under the Pool owner. The new path covered all
+measured predecessor pages in the instrumented candidate runs.
+
+Each input and arm ran six times with 64 measured durable overwrite pairs
+per run, on fresh disposable Linux singleton members. The fixture used
+the ordinary write path and the same counted mount-wide FUSE barrier in
+both arms. Reported latencies are medians of the six run percentiles.
+
+| Input | Profiled page-read p50, ordinary → adjacent (ms) | Uninstrumented cycle p50, ordinary → adjacent (ms) | Uninstrumented cycle p95, ordinary → adjacent (ms) | Paired throughput change, median (range) |
+| --- | ---: | ---: | ---: | ---: |
+| Compressible | 5.030 → 4.453 | 16.221 → 13.881 | 22.598 → 16.636 | +13.15% (−5.45% to +45.98%) |
+| Dense | 4.725 → 4.519 | 19.759 → 18.588 | 26.072 → 25.727 | +3.86% (−5.30% to +27.63%) |
+
+The dense arm regressed end-to-end in the separately instrumented batch,
+alongside longer root sync times. The fixture checked the exact selected
+root and file bytes after healthy runs. With a damaged selected page
+header or receipt header, both arms returned `EIO` from mounted `fsync`.
+The fixture stopped the owner before restoring the damaged byte. Read-only
+and repair-writeback imports then recovered the previous root and both
+previous file contents. The model checks window bounds and acceptance
+for the bytes actually observed; it does not treat the combined read as
+an atomic media snapshot.
+
+Keep the prototype off `master`. It reduces requests per page without
+bounding the number of selected pages. Before expanding its use, resolve
+how the ordinary reader's predecessor fallback maps to the candidate,
+check relocated and nonadjacent pairs, and test corruption between the
+two receipt observations. Price a packed, bounded reclaim base and new
+debt under sustained overwrite load. This is not an OpenZFS comparison.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted frame trace source | `346a0ffb0f3b3679ff3f755a3954e8b814d5170e` |
+| Mounted frame trace log | `a58f9fb4ee2e039f9a948505624f67bce1232be5dde6f8e3b64a40c807675993` |
+| Adjacent-frame experiment | `56204cd6b9e70dfa7c7f39fc926f1f559dfb4e2b` |
+| Timing executable | `07c2e005fb81b7e4361fe0a66f05f35c08f8c4afbdde399bc273333982088035` |
+| Profiled timing matrix | `c6ac664372757ca037cbc1d709d1d59f370ef445c2d924394b288e41ec9e204f` |
+| Uninstrumented timing matrix | `f8d671e0e5fcd71b623474468d3f28ec7b0bddc366f98dc18c099dedc9821659` |
+| Mounted damage test source | `ded9eb9ffb16064939d4f3f3fb8d7c43694e1226` |
+| Mounted damage test executable | `41f84e8f67393e693a4e453785e0a1eb406286985b79a05fbd4d8eb224ea38d4` |
+| Mounted damage log | `1cf82faed594a07271aa90fa7cdc22f6c006e187f8109a1ddcb87dd731f5cfc6` |
+| Mounted regressions and filesystem release check | `33a88ff8c0b835c9e870ea84529f3bcc6d9fde548961c4e994888dce85106249` |
+| Rocq model, `AdjacentReclaimRead.v` | `dc99a91df2032120a811ccee80e96430a287227b` |
