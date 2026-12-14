@@ -8086,6 +8086,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, deliver block learner admission and readiness responses.**
+After quorum confirms the admission or readiness view, the CLI panics if
+stdout rejects it. Preserve the exact admission index and distinguish the
+held readiness observation from authority to promote the learner.
+
 **Fixed — final block voter replacement reports a failed receipt write.**
 In the [installed Linux replacement check](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter),
 the old CLI panicked when `/dev/full` rejected the final receipt. The
