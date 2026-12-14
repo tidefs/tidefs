@@ -221,6 +221,50 @@ static void sleep_until(uint64_t ns) {
     do { rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL); } while (rc == EINTR);
     if (rc) { errno = rc; fail("sleep until load release", FIRST); }
 }
+/* A sleeping witness, not a CPU burner. Keep samples in memory until
+ * the window is over. One runnable thread cannot speak for every vCPU. */
+enum { WAKE_MS = 10, WAKE_SLOTS = 45000 / WAKE_MS };
+struct wake_probe {
+    atomic_bool stop;
+    uint64_t epoch;
+    uint64_t late[WAKE_SLOTS];
+};
+static void *observe_wake(void *arg) {
+    struct wake_probe *w = arg;
+    const uint64_t period = WAKE_MS * NS_PER_MS;
+    for (unsigned i = 0; i < WAKE_SLOTS; ++i) {
+        uint64_t due = w->epoch + i * period;
+        sleep_until(due);
+        if (atomic_load_explicit(&w->stop, memory_order_relaxed)) return NULL;
+        uint64_t lag = monotonic_ns() - due;
+        w->late[i] = lag + 1; // Zero means no observation at this slot.
+        i += lag / period;
+    }
+    errno = ETIMEDOUT;
+    fail("wake probe exhausted its slot budget", FIRST);
+    return NULL;
+}
+static void finish_wake(struct wake_probe *w, pthread_t thread, uint64_t begin, uint64_t end) {
+    atomic_store_explicit(&w->stop, 1, memory_order_relaxed);
+    int rc = pthread_join(thread, NULL);
+    if (rc) { errno = rc; fail("join wake probe", FIRST); }
+    unsigned due = 0, seen = 0, late10 = 0, late50 = 0;
+    uint64_t max = 0;
+    for (unsigned i = 0; i < WAKE_SLOTS; ++i) {
+        uint64_t release = w->epoch + i * WAKE_MS * NS_PER_MS;
+        if (release < begin) continue;
+        if (release >= end) break;
+        ++due;
+        if (!w->late[i]) continue;
+        ++seen;
+        uint64_t lag = w->late[i] - 1;
+        late10 += lag >= 10 * NS_PER_MS;
+        late50 += lag >= 50 * NS_PER_MS;
+        if (lag > max) max = lag;
+    }
+    printf("CUT-SIBLING-WAKE %u %u %u %u %llu\n", due, seen, late10, late50,
+           (unsigned long long)max);
+}
 static void *pace_load(void *arg) {
     struct paced_load *load = arg;
     _Alignas(BLOCK) unsigned char page[8 * BLOCK];
@@ -245,34 +289,49 @@ static void *pace_load(void *arg) {
     fail("paced load exhausted its slot budget", FIRST);
     return NULL;
 }
-static int paced_window(const char *load_disk, const char *probe_disk, const char *arg) {
+static int paced_window(const char *load_disk, const char *probe_disk, const char *arg, int diagnostic) {
     char *end;
     unsigned long ms = strtoul(arg, &end, 10);
-    if (*end || ms < LOAD_MIN_MS || ms > LOAD_MAX_MS) return 2;
+    if (*end || (ms && (ms < LOAD_MIN_MS || ms > LOAD_MAX_MS)) || (!ms && !diagnostic)) return 2;
     _Alignas(BLOCK) unsigned char page[WINDOW_BYTES];
     unsigned char want[WINDOW_BYTES];
     uint64_t ns[WINDOW_SAMPLES];
     expected_window(want, 2);
-    int load_fd = open(load_disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    int load_fd = ms ? open(load_disk, O_RDONLY | O_DIRECT | O_CLOEXEC) : -1;
     int probe_fd = open(probe_disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
-    if (load_fd < 0 || probe_fd < 0) fail("open paced sibling devices", FIRST);
+    if ((ms && load_fd < 0) || probe_fd < 0) fail("open paced sibling devices", FIRST);
     const uint64_t epoch = monotonic_ns() + 50 * NS_PER_MS;
     struct paced_load load = { .fd = load_fd, .epoch = epoch, .period = ms * NS_PER_MS, .want = want };
-    pthread_t thread;
-    int rc = pthread_create(&thread, NULL, pace_load, &load);
-    if (rc) { errno = rc; fail("start paced load", FIRST); }
+    pthread_t thread, wake_thread;
+    struct wake_probe wake = { .epoch = epoch };
+    int rc;
+    if (diagnostic) {
+        rc = pthread_create(&wake_thread, NULL, observe_wake, &wake);
+        if (rc) { errno = rc; fail("start wake probe", FIRST); }
+    }
+    if (ms) {
+        rc = pthread_create(&thread, NULL, pace_load, &load);
+        if (rc) { errno = rc; fail("start paced load", FIRST); }
+    }
     sleep_until(epoch + 100 * NS_PER_MS);
+    if (diagnostic && (puts("CUT-SIBLING-PROBE-BEGIN") == EOF || fflush(stdout)))
+        fail("announce start of sibling probe", FIRST);
     uint64_t begin = monotonic_ns();
     for (unsigned i = 0; i < WINDOW_SAMPLES; ++i)
         ns[i] = window_sample(probe_fd, page, want, WINDOW_BYTES, WINDOW_BYTES);
     uint64_t end_ns = monotonic_ns();
     atomic_store_explicit(&load.stop, 1, memory_order_relaxed);
-    rc = pthread_join(thread, NULL);
-    if (rc) { errno = rc; fail("wait for paced load", FIRST); }
-    if (close(probe_fd) || close(load_fd)) fail("close paced sibling devices", FIRST);
+    if (diagnostic && (puts("CUT-SIBLING-PROBE-END") == EOF || fflush(stdout)))
+        fail("announce end of sibling probe", FIRST);
+    if (diagnostic) finish_wake(&wake, wake_thread, begin, end_ns);
+    if (ms) {
+        rc = pthread_join(thread, NULL);
+        if (rc) { errno = rc; fail("wait for paced load", FIRST); }
+    }
+    if (close(probe_fd) || (ms && close(load_fd))) fail("close paced sibling devices", FIRST);
     unsigned offered = 0, issued = 0, completed = 0, carry = 0;
     uint64_t max_delay = 0;
-    for (unsigned slot = 0; slot < LOAD_SLOTS; ++slot) {
+    for (unsigned slot = 0; ms && slot < LOAD_SLOTS; ++slot) {
         const uint64_t release = epoch + slot * load.period;
         const struct load_event ev = load.events[slot];
         if (release >= end_ns) break;
@@ -286,7 +345,7 @@ static int paced_window(const char *load_disk, const char *probe_disk, const cha
         completed += ev.done <= end_ns;
         if (ev.issue - release > max_delay) max_delay = ev.issue - release;
     }
-    printf("CUT-SIBLING-PACE %lu %u %u %u %u %llu\n", ms, offered, issued, completed, carry,
+    if (ms) printf("CUT-SIBLING-PACE %lu %u %u %u %u %llu\n", ms, offered, issued, completed, carry,
            (unsigned long long)max_delay);
     printf("CUT-WIDE-BATCH %u %llu", WINDOW_SAMPLES, (unsigned long long)(end_ns - begin));
     for (unsigned i = 0; i < WINDOW_SAMPLES; ++i) printf(" %llu", (unsigned long long)ns[i]);
@@ -744,7 +803,9 @@ int main(int argc, char **argv) {
                            !strcmp(argv[1], "time-wide") ? WINDOW_SAMPLES : 1);
     }
     if (argc == 5 && !strcmp(argv[1], "sibling-paced"))
-        return paced_window(argv[2], argv[3], argv[4]);
+        return paced_window(argv[2], argv[3], argv[4], 0);
+    if (argc == 5 && !strcmp(argv[1], "sibling-diagnose"))
+        return paced_window(argv[2], argv[3], argv[4], 1);
     if (argc == 4 && !strcmp(argv[1], "sibling-load"))
         return sibling_load(argv[2], argv[3], 0);
     if (argc == 4 && !strcmp(argv[1], "sibling-recall"))

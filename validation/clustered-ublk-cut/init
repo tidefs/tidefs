@@ -1477,7 +1477,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
                 SIBLING-SOLO|SIBLING-OVERLAP)
-                    if [ "$action" = SIBLING-OVERLAP ] && [ "${sibling_period_ms:-0}" != 0 ]; then
+                    if [ "${sibling_diagnostics:-0}" = 1 ]; then
+                        period=0
+                        [ "$action" != SIBLING-OVERLAP ] || period=$sibling_period_ms
+                        consumer sibling-diagnose /dev/ublkb0 /dev/ublkb1 "$period" ||
+                            { cat /holder.log /sibling.log; fail 'exact sibling diagnostic batch'; }
+                    elif [ "$action" = SIBLING-OVERLAP ] && [ "${sibling_period_ms:-0}" != 0 ]; then
                         consumer sibling-paced /dev/ublkb0 /dev/ublkb1 "$sibling_period_ms" ||
                             { cat /holder.log /sibling.log; fail 'exact paced sibling batch'; }
                     else

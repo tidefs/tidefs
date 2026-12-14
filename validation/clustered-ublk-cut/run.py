@@ -461,6 +461,7 @@ def stage(opts, report, tmp):
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
                                       f'source_route_expiry={opts.source_route_expiry or ""}\n'
                                       f'sibling_period_ms={opts.stream_sibling_period_ms}\n'
+                                      f'sibling_diagnostics={int(opts.stream_sibling_diagnostics)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram or opts.stream_sibling else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -548,6 +549,34 @@ def offers_alpn(payload, name):
     return payload.startswith(b'\x16\x03') and ext + name in payload
 
 
+class WitnessWindow:
+    """Time one-shot reader TLS flows at the switch, without decoding payload."""
+
+    def __init__(self):
+        self.syn, self.calls, self.closed = {}, {}, []
+
+    def observe(self, origin, voter, port, flags, payload):
+        key = voter, port
+        if origin and flags & 2:
+            self.syn.setdefault(key, time.monotonic_ns())
+        elif origin and offers_alpn(payload, b'tidefs-read/1'):
+            hello = time.monotonic_ns()
+            self.calls.setdefault(key, (self.syn.get(key, hello), hello))
+        if flags & (1 | 4):  # FIN or RST; neither establishes a successful witness.
+            call = self.calls.pop(key, None)
+            if call:
+                syn, hello = call
+                self.closed.append((voter, hello - syn, time.monotonic_ns() - hello))
+            self.syn.pop(key, None)
+        require(len(self.syn) + len(self.calls) + len(self.closed) <= 8192,
+                'sibling witness timing budget exceeded')
+
+    def report(self, batch):
+        require(self.closed, 'no one-shot TLS flow completed in diagnostic window')
+        print(f'SIBLING-WIRE {batch} {len(self.closed)} {len(self.calls)} ' +
+              ' '.join(f'{v}:{before}:{after}' for v, before, after in self.closed), flush=True)
+
+
 class Lab:
     def __init__(self, opts, tmp, stack):
         self.opts, self.tmp, self.stack = opts, tmp, stack
@@ -559,6 +588,7 @@ class Lab:
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
         self.cut_rxe = False
         self.range_flows = set()
+        self.witness_window = None
         self.range_data = Counter()
         self.range_quorum_cut = False
         self.range_dropped = 0
@@ -1018,6 +1048,12 @@ class Lab:
                             self.roce[slot, dest] += 1
                         if tcp:
                             self.traffic[slot, dest] += 1
+                            if self.witness_window is not None:
+                                src, dst, flags, payload = tcp
+                                if slot == 6 and dest <= 3 and dst == 19202:
+                                    self.witness_window.observe(True, dest, src, flags, payload)
+                                elif slot <= 3 and dest == 6 and src == 19202:
+                                    self.witness_window.observe(False, slot, dst, flags, payload)
                             if slot == (6 if self.opts.source_route_expiry else 5) and dest == self.lone_probe and tcp[1] == 19202:
                                 src, _, flags, payload = tcp
                                 if offers_alpn(payload, b'tidefs-acquire/1'):
@@ -2123,10 +2159,23 @@ def stream_sibling(lab, source):
         at = len(lab.lines[6])
         rx, tcp, flows = lab.roce.copy(), lab.traffic.copy(), lab.range_flows.copy()
         marker = f'CUT-SIBLING-DONE SIBLING-{kind}'
+        if lab.opts.stream_sibling_diagnostics:
+            lab.witness_window = WitnessWindow()
         command(f'SIBLING-{kind}')
         lab.wait(marker, lambda: marker in lab.lines[6][at:], 40, holders=(6,))
         [raw] = [line for line in lab.lines[6][at:] if line.startswith('CUT-WIDE-BATCH ')]
         count, duration, *samples = map(int, raw.split()[1:])
+        if lab.witness_window is not None:
+            measured = lab.lines[6][at:]
+            require(measured.count('CUT-SIBLING-PROBE-BEGIN') == measured.count('CUT-SIBLING-PROBE-END') == 1,
+                    'missing guest diagnostic interval markers')
+            [wake] = [line.split()[1:] for line in measured if line.startswith('CUT-SIBLING-WAKE ')]
+            due, seen, late10, late50, max_delay = map(int, wake)
+            require(abs(duration - due * 10_000_000) <= 10_000_000 and 0 <= late50 <= late10 <= seen <= due
+                    and seen > 0 and max_delay >= 0, 'invalid guest wake accounting')
+            print(f'SIBLING-WAKE {batch} {due} {seen} {late10} {late50} {max_delay}', flush=True)
+            lab.witness_window.report(batch)
+            lab.witness_window = None
         require(count == len(samples) == 64 and min(samples) > 0 and sum(samples) <= duration,
                 'partial or invalid timed sibling batch')
         loads = [line.split()[1:] for line in lab.lines[6][at:] if line.startswith('CUT-SIBLING-LOAD-DONE ')]
@@ -4055,6 +4104,8 @@ def main():
                         help='stop the reader while its pre-device source check is pending')
     parser.add_argument('--stream-sibling', choices=['control', 'stream'],
                         help='time a warm sibling next to one QD1 reader, then recall both')
+    parser.add_argument('--stream-sibling-diagnostics', action='store_true',
+                        help='record guest wake lateness and passive one-shot TLS flow time')
     parser.add_argument('--stream-sibling-period-ms', type=int, default=0, metavar='MS',
                         help='offer one QD1 load read per absolute slot (10–50 ms), skipping misses')
     parser.add_argument('--stream-sibling-reverse', action='store_true',
@@ -4140,6 +4191,8 @@ def main():
     require(opts.stream_sibling_period_ms == 0 or
             (opts.stream_sibling and 10 <= opts.stream_sibling_period_ms <= 50),
             '--stream-sibling-period-ms needs a sibling run and a period from 10 to 50 ms')
+    require(not opts.stream_sibling_diagnostics or (opts.stream_sibling and opts.stream_sibling_period_ms),
+            '--stream-sibling-diagnostics requires a paced sibling run')
     require(not opts.stream_sibling_reverse or opts.stream_sibling, '--stream-sibling-reverse needs a sibling run')
     if opts.stream_sibling:
         require(opts.blocks == 2 and opts.rxe_root and opts.reader_host_ram == 'none' and
