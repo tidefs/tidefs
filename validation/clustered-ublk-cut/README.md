@@ -2514,6 +2514,30 @@ the separate unexplained TLS EOF, the signed package kernel, or physical RDMA.
 | ublk and FUSE run | `efdd44be4e38df909e2e72b53b421e39da778ccd3dcb27aeef00bf24b1fc54b6` |
 | Filesystem cold package switch | `94a0083080f5dc96ffdeabe324eea8a763d8d7334cec1a1ef6cbb3e1a407ec5a` |
 
+### Signed source rejoin on the packaged pre-vote kernel
+
+On December 14, 2026 UTC, the [offline receiver](../offline-transfer/README.md#offline-verified-0fbbd8279)
+at `tidefs/tidefs@0fbbd8279a31294c41c88012c610487ecd07dd03` passed
+both `--source-raft-split` cases on packaged Linux `7.3.8` with built-in
+RXE and ublk. The same referenced two-block command used 192 MiB members.
+Warm and cold reads refused in a true minority. After quorum returned,
+the first cold read on the original descriptor retrieved the exact bytes
+without a retry. The switch dropped 40 source Raft packets before that
+read in `until-warm`, and 24 before plus 18 during it in `until-cold`.
+
+Both runs returned the source grant at committed index 13. A successor
+writer read both original blocks, synced a third, read all three back,
+and returned its grant. This covers the two source-link cuts, not an
+uncontrolled transport failure, all-voter restart, promoted consensus
+renewal, or physical RDMA.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Source rejoined before cold read | `9ea9ed0e852fe5ebd54f090e9f579cde2f34ae418abaeab49034319e9df56665` |
+| Rejoin switch trace | `916f7ece933b70c50fd0ac4f9298ef0067f40fb6afcee37e22ff3dcb22bde84f` |
+| Source link held through cold read | `008a5d63a0fff5158c9609a6f329a2968857f589fe30fc214a9bef60446aa9ac` |
+| Held-cut switch trace | `f5ba989996fed1b6a42a820e427e3955845b63eef8f81aed4842229e0d5b8430` |
+
 ### Ordinary warm recovery with native pre-vote
 
 On December 14, 2026 UTC, three fresh runs of the pre-vote CLI above
