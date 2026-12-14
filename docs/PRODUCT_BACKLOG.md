@@ -4550,10 +4550,13 @@ Bind successful ordinary live `pool integrity-check --json` evidence to the
 checked Pool name and UUID. Keep text and offline verification unchanged.
 Verify mounted same-name Pools and reject mismatched success replies.
 
-**Taken — snajpagent deeb, exact Pool identity in live scrub JSON.**
-Check the selected name and UUID before publishing clean or failed
-`pool scrub --json` findings. Leave text, the scrub scope, and the separately
-claimed integrity-check route unchanged.
+**Live `pool scrub --json` verifies the Pool identity.**
+The old CLI printed findings from a mismatched reply. It now checks the
+retained Pool name and UUID before printing clean or failed reports. A real
+device rebuild still passed scrub with the matching identity, and a corrupt
+filesystem still reported its findings. Update the CLI and owner together:
+new clients refuse older JSON scrub reports without identity. Text and the
+scrub scope are unchanged.
 
 **Ordinary Pool creation reports unconfirmed member initialization.**
 A Linux write failure after the leading label was written left a discoverable
