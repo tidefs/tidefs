@@ -5139,7 +5139,8 @@ fn live_filesystem_upgrade_preserves_reports_when_stdout_fails() {
 fn offline_filesystem_upgrade_targets_a_named_only_pool() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-named-upgrade");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
     let target = |name| format!("{}/{name}", pool.name);
     for name in ["selected", "sibling"] {
         json(ctl().args(["filesystem", "create", &target(name), "--devices"]).arg(&pool.member));
@@ -5151,8 +5152,14 @@ fn offline_filesystem_upgrade_targets_a_named_only_pool() {
         command
     };
     let upgrade = || feature_command("upgrade", "selected");
-    let updated = success(upgrade().output().unwrap());
-    assert!(String::from_utf8_lossy(&updated).contains("upgrade complete"), "{updated:?}");
+    let lost_report = || {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        upgrade().stdout(Stdio::from(full)).output().unwrap()
+    };
+    let updated = lost_report();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    assert!(!claim.exists());
     let list = |name| feature_command("set-strategy", name).arg("--list").output().unwrap();
     let selected = success(list("selected"));
     assert!(String::from_utf8_lossy(&selected).contains("org.tidefs:posix_acl"), "{selected:?}");
@@ -5182,9 +5189,20 @@ fn offline_filesystem_upgrade_targets_a_named_only_pool() {
     assert_eq!(success(list("selected")), selected);
     let reopened = success(upgrade().output().unwrap());
     assert!(String::from_utf8_lossy(&reopened).contains("are already enabled"), "{reopened:?}");
+    let already_enabled = lost_report();
+    assert!(!claim.exists());
     assert_eq!(member_state(), before, "repeat upgrade must not write the member");
     assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"],
         "EXPORTED");
+
+    for (output, expected) in [(updated, "upgrade complete"), (already_enabled, "are already enabled")] {
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "upgrade report stdout failure: {diagnostic}");
+        assert!(diagnostic.contains("failed to write upgrade report to stdout"), "{diagnostic}");
+        assert!(diagnostic.contains(&target("selected")), "{diagnostic}");
+        assert!(diagnostic.lines().any(|line| line.starts_with("filesystem 'selected'") && line.contains(expected)), "{diagnostic}");
+        assert!(!diagnostic.contains("panicked"), "{diagnostic}");
+    }
 }
 
 #[test]
