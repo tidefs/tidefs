@@ -46,3 +46,27 @@ Section Anchor.
 End Anchor.
 Print Assumptions retained_anchor_is_exact.
 Print Assumptions all_io_requires_fresh_read.
+
+(* A staged head may survive even when its final sync returns an error.
+   Only a fresh owner can resolve that outcome. *)
+Inductive head_owner := Ready | ReopenRequired.
+
+Definition finish_head_barrier owner (synced : bool) :=
+  match owner with
+  | Ready => if synced then Ready else ReopenRequired
+  | ReopenRequired => ReopenRequired
+  end.
+
+Definition may_change_head owner :=
+  match owner with Ready => true | ReopenRequired => false end.
+
+Theorem failed_head_barrier_refuses_further_head_changes :
+  may_change_head (finish_head_barrier Ready false) = false.
+Proof. reflexivity. Qed.
+
+Theorem another_barrier_does_not_unfence_head synced :
+  finish_head_barrier ReopenRequired synced = ReopenRequired.
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_head_barrier_refuses_further_head_changes.
+Print Assumptions another_barrier_does_not_unfence_head.

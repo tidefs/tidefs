@@ -1601,7 +1601,11 @@ impl IntentLog {
     /// Flush any batched entries and sync to durable storage.
     pub fn flush_and_sync(&mut self, store: &mut LocalObjectStore) -> Result<()> {
         self.flush(store)?;
-        IntentLogRawStateAuthority::sync_all(store)
+        // The head is already appended. If its final barrier fails, do
+        // not let this owner advance or retire it on a later operation.
+        IntentLogRawStateAuthority::sync_all(store).inspect_err(|_| {
+            self.requires_reopen = true;
+        })
     }
 
     /// Flush batched entries and sync the store.
