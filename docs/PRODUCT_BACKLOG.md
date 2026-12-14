@@ -23850,6 +23850,10 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
+**Taken — snajpagent 1c37, `O_NOATIME` for local FUSE directory reads.**
+Check the descriptor's current read flags when Linux enumerates a directory.
+Keep directory cookies, mount-wide suppression, and guest behavior unchanged.
+
 **Local FUSE directory reads honor `relatime` with writeback enabled.**
 On Linux, looking up a name left the directory's timestamps unchanged;
 listing the directory advanced stale atime without changing mtime or ctime.
