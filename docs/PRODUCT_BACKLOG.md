@@ -51522,6 +51522,11 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
+**Taken — session 6952, four-kernel clustered FUSE cold quorum with pre-vote.**
+Retain the mounted descriptor through minority refusal and a restart of
+all three voters on their original raw members. Check exact readback,
+grant return, and journal history on the pre-vote stack.
+
 **Four-kernel clustered FUSE recovery repeat.** The
 [raw-member rename, resize, and lost warm overwrite reply](../validation/clustered-filesystem/README.md#combined-clustered-fuse-build)
 passed leader loss, cold readback, grant return, and exact journal
