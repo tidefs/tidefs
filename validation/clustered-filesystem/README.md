@@ -1502,13 +1502,32 @@ stopped at least one run. One slot-one trial instead elected voter 2.
 Waiting for both enrollment listeners before bootstrap, in a disposable
 fixture copy, did not make the other reply-cut cases reach the cut.
 These runs do not establish why startup stalled. No product or fixture
-defaults changed. Minority return remains unverified on this build.
+defaults changed.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | Tested CLI | `b8fc4aa8a4f5bc9e26432fa59f08c4cf1339e9ce4e59df6613716c65f311a825` |
 | Confirmed handback log | `dda0c1b1328f4d4a13d270580e1f639a9c6ac50b07f7bba8394f3513283e194b` |
 | Recall-only custody and diagnostic failure log | `1792d1f4a292516cb174438644354af6b69d9c5c7fab5bb124a28d167fb2fb0d` |
+
+#### Refuse grant return with only one voter
+
+With OpenRaft `0.10.2`, the fixture stopped voter 1 and voter 3 before
+unmounting the holder. Voter 2 stayed up throughout the return window.
+The holder exited with status 1 after 24.067 seconds and reported that
+the recall of grant 2 was unconfirmed. No voter recorded a committed
+recall or release for that grant.
+
+After voter 3 restarted, the pair committed term 5 and refused a
+successor. The verified diagnostic at index 11 named grant 2 and
+reported `recall-requested=false`. Both journals retained the exact
+prior commands and added only the successor's denied acquisition.
+The member bytes did not change. Voter 1 stayed down.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Minority unmount log | `1f87c1c5718bc12067d1f71a80cbd9423f054f6a0e6fe1c1f4c97e003adea889` |
 
 #### Recover a lost recall reply after leader loss
 

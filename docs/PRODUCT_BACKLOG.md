@@ -51787,16 +51787,17 @@ confirmed the original release after the leader stopped. The surviving
 pair did not append another release for that grant. A third writer read
 the exact bytes and returned its own grant while the leader was down.
 
-**Taken — session 6952, clustered FUSE minority unmount with pre-vote.**
-Leave only one voter alive while an idle holder unmounts. Verify an
-unconfirmed return and the retained grant after a second voter rejoins.
+**Clustered FUSE minority unmount with pre-vote.** The
+[one-voter unmount](../validation/clustered-filesystem/README.md#refuse-grant-return-with-only-one-voter)
+reported an unconfirmed return. After a second voter rejoined, the pair
+refused a successor and identified the original grant. Neither a recall
+nor a release committed, and the member bytes were unchanged.
 
 **Clustered FUSE grant return with pre-vote.** The
 [mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)
 passed after leader loss. After holder death with the recall reply
 withheld, the cold pair preserved the recall and refused a successor,
-but the refusal did not identify the grant. Minority return remains
-unverified on this build. Offline
+but the refusal did not identify the grant. Offline
 replay of the cold pair's agreed prefix recovered the exact `Busy`
 attempt and returned the recalled grant for that attempt. After fixing
 the standalone probe's loopback setup, the copied pair elected and
