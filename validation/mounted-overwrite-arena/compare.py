@@ -302,20 +302,33 @@ def publication_phases(path, window, count):
 def host_phases(path, window, pool, clients, whole):
     raw = path.read_bytes()
     stages = set("PHCSAWBEDRTUV")
-    by_birth, publications = {}, {}
+    by_birth, publications, opportunities = {}, {}, {}
     for tag, stamp, identity, epoch, birth in struct.iter_unpack("<B7xQ16sQQ", raw):
         tag = chr(tag)
-        assert tag in stages and identity == bytes.fromhex(pool) and epoch and birth
+        assert tag in stages | {"G"} and identity == bytes.fromhex(pool) and epoch and birth
         row = by_birth.setdefault((epoch, birth), {})
         assert tag not in row, (epoch, birth, tag)
         row[tag] = stamp
     for key, row in by_birth.items():
+        if "G" in row:
+            opportunities.setdefault(row.pop("G"), []).append((key, row))
         assert row.keys() == stages, (key, set(row))
         ordered = [row[tag] for tag in "PHCSAWBEDRTUV"]
         assert ordered == sorted(ordered), (key, row)
         if window[0] <= row["P"] and row["V"] <= window[1]:
             publications.setdefault(row["U"], []).append(row)
-    results = {}
+    ready = 0
+    for point, entries in opportunities.items():
+        assert len(entries) == 2
+        for key, row in entries:
+            assert row["T"] <= point <= row["U"], (point, key, row)
+        pubs = [publications.get(row["U"]) for _, row in entries]
+        if all(pubs):
+            assert sorted(map(len, pubs)) == [1, 2]
+            # The probe publishes the complete wide alone; it only counts.
+            assert point <= next(p[0]["U"] for p in pubs if len(p) == 2) <= next(p[0]["U"] for p in pubs if len(p) == 1)
+            ready += 1
+    results = {"ready_mixed": ready}
     for width in range(1 if clients == 2 else 2, 3):
         columns = {}
         count, overlapping = 0, 0
@@ -357,7 +370,7 @@ def host_phases(path, window, pool, clients, whole):
 
 def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False, host_trace=False):
     size = DATA + grains * GRAIN + 256 * 1024
-    arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole")
+    arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole", "arena-ready-mixed")
     live_grains = 3 if wide else 2
     write_size = (2 if wide else 1) * GRAIN
     sizes = (write_size, GRAIN)[:clients]
@@ -398,12 +411,14 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             options = dict(env)
             if kind == "arena-live":
                 options["TIDEFS_ARENA_QA_LIVE_WRITE"] = "1"
-            if kind in ("arena-wide", "arena-mixed", "arena-whole"):
+            if kind in ("arena-wide", "arena-mixed", "arena-whole", "arena-ready-mixed"):
                 options["TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE"] = "1"
-            if kind in ("arena-mixed", "arena-whole"):
+            if kind in ("arena-mixed", "arena-whole", "arena-ready-mixed"):
                 options["TIDEFS_ARENA_QA_MIXED_ADMISSION"] = "1"
-            if kind == "arena-whole":
+            if kind in ("arena-whole", "arena-ready-mixed"):
                 options["TIDEFS_ARENA_QA_WHOLE_HOST_POST"] = "1"
+            if kind == "arena-ready-mixed":
+                options["TIDEFS_ARENA_QA_READY_MIXED"] = "1"
             if trace_owner:
                 options.update(LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log))
             owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids,
@@ -519,8 +534,9 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 row.update(reused_grains=reused, publications=final_use["generation"] - timing_use["generation"])
                 assert row["publications"] >= clients * STEPS
                 if wide:
-                    words = clients if kind in ("arena-wide", "arena-mixed", "arena-whole") else clients + 1
-                    assert row["publications"] == STEPS * words
+                    words = clients if kind in ("arena-wide", "arena-mixed", "arena-whole", "arena-ready-mixed") else clients + 1
+                    if kind != "arena-ready-mixed":
+                        assert row["publications"] == STEPS * words, row["publications"]
             assert initial_use["retired_bytes"] == 0
             assert initial_use["free_bytes"] == (grains - live_grains) * GRAIN
             row["publications_with_warmup"] = final_use["generation"] - initial_use["generation"]
@@ -546,7 +562,9 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 row["barriers"] = split_barriers(barrier_log, window)
                 assert row["barriers"]["overwrite"]["count"] == clients * STEPS
         if host_trace:
-            row["host_phases"] = host_phases(host_log, window, ids[0], clients, kind == "arena-whole")
+            if kind == "arena-ready-mixed":
+                assert row["publications"] == clients * STEPS + row["barriers"].get("retirement", {}).get("count", 0), row["publications"]
+            row["host_phases"] = host_phases(host_log, window, ids[0], clients, kind in ("arena-whole", "arena-ready-mixed"))
             row["host_trace_sha256"] = hashlib.sha256(host_log.read_bytes()).hexdigest()
         assert member.stat().st_size == size
         detach()
@@ -594,7 +612,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
     except Exception as error:
         log.seek(0, 2)
         log.seek(max(0, log.tell() - 1500))
-        event(arm=kind, grid=grains, member_bytes=size, workload=workload, clients=clients, round=round_no, result="failed", error=str(error),
+        event(arm=kind, grid=grains, member_bytes=size, workload=workload, clients=clients, round=round_no, result="failed", error=str(error) or repr(error),
               selected_usage=arena_use(member, grains, live_grains=live_grains)
               if capacity and not mixed and arena and owner is not None and owner.poll() is None else None,
               owner_log=log.read().decode(errors="replace"))
@@ -639,8 +657,10 @@ def main():
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
     modes.add_argument("--trace-host", type=pathlib.Path, help="trace owner, worker, and publisher phases for a wide WRITE")
+    modes.add_argument("--trace-ready-mixed", type=pathlib.Path, help="count if a wide and narrow request are ready at an idle publisher")
     args = parser.parse_args()
-    wide = args.compare_wide or args.compare_mixed or args.compare_whole or args.trace_host is not None
+    host_trace = args.trace_ready_mixed or args.trace_host
+    wide = args.compare_wide or args.compare_mixed or args.compare_whole or host_trace is not None
     grids = (64, 256) if wide else CAPACITY_GRIDS
     capacity = wide or args.compare_capacity or args.trace_publication is not None
     headroom = args.compare_headroom or args.compare_zfs_fill
@@ -648,7 +668,7 @@ def main():
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
             or os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")):
         parser.error("requires the named disposable host, a private mount namespace, and its scratch mount")
-    if (args.trace_publication or args.trace_host) and (command("stat", "-f", "-c", "%T", "/run").strip() != b"tmpfs"
+    if (args.trace_publication or host_trace) and (command("stat", "-f", "-c", "%T", "/run").strip() != b"tmpfs"
                                    or os.stat("/run").st_dev == os.stat("/proc/1/root/run").st_dev):
         parser.error("phase traces require private tmpfs at /run")
     disk_id = command("findmnt", "-rn", "-M", scratch, "-o", "MAJ:MIN").decode().strip()
@@ -678,20 +698,22 @@ def main():
         workloads = {"sync": ("arena-mixed", "arena-whole", "zfs")}
     if args.trace_host:
         workloads = {"sync": ("arena-mixed", "arena-whole")}
+    if args.trace_ready_mixed:
+        workloads = {"sync": ("arena-whole", "arena-ready-mixed")}
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
-            for clients in (1,) if args.compare_wide else (2,) if args.compare_mixed else (1, 2):
+            for clients in (1,) if args.compare_wide else (2,) if args.compare_mixed or args.trace_ready_mixed else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
                     order = idx % len(arms)
                     for kind in arms[order:] + arms[:order]:
                         with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
                             result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk,
-                                             trace=args.trace_barriers or args.trace_publication or args.trace_host,
+                                             trace=args.trace_barriers or args.trace_publication or host_trace,
                                              workload=workload, headroom=headroom, grains=grains,
                                              capacity=capacity, publication=args.trace_publication is not None,
-                                             wide=wide, mixed=args.compare_mixed, host_trace=args.trace_host is not None)
+                                             wide=wide, mixed=args.compare_mixed, host_trace=host_trace is not None)
                             if result is not None:
                                 rows[kind].append(result)
                 for kind, samples in rows.items():

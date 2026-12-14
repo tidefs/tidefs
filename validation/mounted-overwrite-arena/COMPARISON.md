@@ -1114,3 +1114,42 @@ threads or compare these instrumented throughput numbers.
 | Optimized instrumented mount and host binaries | `37c42cb5006e5b5ca4a053843965e13958880fda542d58e836cd11011125218b`; `962fde4b739209f5b1c50c4b3a61b10d13da8812e1d68fea0d1efb3d585d8603` |
 | 24 run summaries with trace digests | `8329997911354567b3eb35af1fe940a92b0f32dd5495ac963beb31b3ae5726a8` |
 | Focused Linux tests, 213 passed and two ignored | `6a0b6e424c0f2ad145e2109fb2bde00489c29f51c09842a81099ec638e557177` |
+
+## Count wide and narrow writes that are already ready
+
+The two-grant owner cannot hold a complete wide and narrow operation at
+once. The probe allows one extra grant only for their combination. It
+charges metadata, a retirement row, and a distinct data birth for each
+grain, and folds retirement before the larger placement budget runs
+short. The host worker count, waiting-byte budget, and two barriers stay
+unchanged. The publisher still commits one application write at a time.
+It never waits for a partner.
+
+The trace counts an opportunity only when the publisher is idle and the
+owner already has terminal receipts for both writes. The parser checks
+that each counted event falls between terminal collection and the two
+separate publications. Two clients repeatedly wrote 256 KiB and 128 KiB
+to distinct inodes and called `fsync`. All 12 final arms completed and
+checked exact live and retained bytes on reimport.
+
+| Grains | Opportunities by probe run | Probe overwrite publications | Additional probe retirements |
+| ---: | --- | ---: | ---: |
+| 64 | 0, 10, 0 | 1,152 | 0 |
+| 256 | 0, 9, 3 | 1,152 | 2 |
+
+The control had no opportunities and 1,152 overwrite publications at
+each capacity. Replacing two publications with one at every observed
+opportunity would remove 22 of 2,304 overwrite publications, or 0.95%,
+before pricing the grouped edit. This is a count for the recorded
+schedules, not a bound for other clients or for an implementation that
+changes the schedule. The probe changed placement overlap, so any
+throughput difference between these instrumented runs is not a batching
+result. The first probe revision retained the two-grant retirement
+threshold; its six arms did not qualify. Only the corrected probe is
+counted here. Do not implement mixed ready grouping for this workload.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Optimized probe mount | `739a7e685af393b3125b31576539381fcd476917c5a33e220289d379cdc2d939` |
+| 12 corrected run summaries | `b9f81d0808edf2025978488b42265e14ce994b9e23ce0c26f994586af659a6eb` |
+| Focused Linux tests, 213 passed and two ignored | `503d22ab02d5abbdf098bd27267ee03c5fd224dc8e2c4c59ff44dbdf5fd2a08d` |

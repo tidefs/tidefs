@@ -107,3 +107,10 @@ and use the private Linux mount namespace with `/run` on tmpfs. The runner
 puts bounded phase records there, checks one complete record sequence per
 Pool and birth, and removes the logs when each arm finishes. Use
 `--compare-whole` without tracing for performance qualification.
+
+On `experiment/arena-ready-mixed`, `compare.py --trace-ready-mixed
+<barriers.so>` compares the whole-job carrier with a diagnostic third
+placement grant. It records when a complete wide write and a disjoint
+narrow write are both ready at the idle publisher. Neither arm changes
+publication grouping. Run it in the same private namespace as
+`--trace-host`.
