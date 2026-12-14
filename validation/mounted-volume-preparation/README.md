@@ -27,6 +27,14 @@ The untouched leaf must retain its data. Run `flush-map-two-existing`
 with the same gate as the guarded control on the flat-only candidate. Run
 `flush-map-flat-rewrite-plain` without instrumentation to check recovery.
 
+To check packing during a real member sync, build both discarded-after-use
+source copies with the `flush-pack` gate. Add `--pack-during-sync` to
+`flush-map-flat-rewrite-serial` on the baseline and to
+`flush-map-flat-rewrite-overlap` on the candidate. Repeat with `--mirror`.
+The candidate reaches the pack gate while FUSE's member sync is held.
+Releasing packing alone must not let either request reply. Check the FUSE
+file, changed volume data, neighboring holes, and untouched leaf on reopen.
+
 To hold the actual committed map read instead of the successor encoder,
 use `flush-map-flat-rewrite-read-serial` on the control and
 `flush-map-flat-rewrite-read-overlap` on the candidate. The runner uses
