@@ -4456,6 +4456,11 @@ impl SharedPoolDatasetOwner {
             Ok(value) => std::path::PathBuf::from(value),
             Err(err) => return live_admin_error(2, err),
         };
+        let (pool_name, pool_uuid) = {
+            let fs = self.borrow();
+            let pool = fs.store.pool();
+            (pool.config().name.clone(), pool.pool_guid())
+        };
         let guid = |value: &[u8; 16]| {
             value
                 .iter()
@@ -4468,6 +4473,12 @@ impl SharedPoolDatasetOwner {
             tidefs_local_object_store::pool::DeviceReplacementResult,
         >| {
             if wants_json {
+                // A failed request can leave evidence of an earlier replacement.
+                // Do not attribute that evidence to a different pair of paths.
+                let evidence = evidence.filter(|result| {
+                    result.old_path.as_os_str() == old_device_path.as_os_str()
+                        && result.new_path.as_os_str() == new_device_path.as_os_str()
+                });
                 let old_device_guid = evidence
                     .as_ref()
                     .map(|result| guid(&result.old_device_guid));
@@ -4481,6 +4492,9 @@ impl SharedPoolDatasetOwner {
                     message.clone(),
                     json!({
                         "status": "refused",
+                        "pool_name": pool_name,
+                        "pool_uuid": guid(&pool_uuid),
+                        "operation": "replace",
                         "old_device_path": old_device_path.display().to_string(),
                         "new_device_path": new_device_path.display().to_string(),
                         "old_device_guid": old_device_guid,
@@ -4551,8 +4565,11 @@ impl SharedPoolDatasetOwner {
                     message,
                     json!({
                         "status": "incomplete",
-                        "old_device_path": old_device_path.display().to_string(),
-                        "new_device_path": new_device_path.display().to_string(),
+                        "pool_name": pool_name,
+                        "pool_uuid": guid(&pool_uuid),
+                        "operation": "replace",
+                        "old_device_path": result.old_path.display().to_string(),
+                        "new_device_path": result.new_path.display().to_string(),
                         "old_device_guid": guid(&result.old_device_guid),
                         "new_device_guid": guid(&result.new_device_guid),
                         "objects_rebuilt": result.objects_rebuilt,
@@ -4585,8 +4602,11 @@ impl SharedPoolDatasetOwner {
             LivePoolAdminResponse::ok_machine_json(
                 json!({
                     "status": "completed",
-                    "old_device_path": old_device_path.display().to_string(),
-                    "new_device_path": new_device_path.display().to_string(),
+                    "pool_name": pool_name,
+                    "pool_uuid": guid(&pool_uuid),
+                    "operation": "replace",
+                    "old_device_path": result.old_path.display().to_string(),
+                    "new_device_path": result.new_path.display().to_string(),
                     "old_device_guid": guid(&result.old_device_guid),
                     "new_device_guid": guid(&result.new_device_guid),
                     "objects_total": result.objects_total,

@@ -1119,6 +1119,29 @@ Qed.
 
 Print Assumptions live_device_removal_report_requires_exact_pool_path_and_commit.
 
+Definition live_device_replacement_report
+    success expected reply old_path reported_old new_path reported_new committed detach shape :=
+  live_device_removal_report success expected reply old_path reported_old committed shape &&
+  Nat.eqb new_path reported_new && Bool.eqb success detach.
+
+Theorem live_device_replacement_report_requires_exact_paths_and_committed_detach
+    success expected reply old_path reported_old new_path reported_new committed detach shape :
+  live_device_replacement_report success expected reply old_path reported_old new_path reported_new
+    committed detach shape = true ->
+  reply = Some expected /\ old_path = reported_old /\ new_path = reported_new /\
+  committed = success /\ detach = success /\ shape = true.
+Proof.
+  unfold live_device_replacement_report. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[Report New] Detach].
+  apply live_device_removal_report_requires_exact_pool_path_and_commit in Report
+    as [Pool [Old [Commit Shape]]].
+  split; [exact Pool |]. split; [exact Old |]. split; [exact New |].
+  split; [exact Commit |]. split; [|exact Shape].
+  destruct success, detach; simpl in Detach; congruence.
+Qed.
+
+Print Assumptions live_device_replacement_report_requires_exact_paths_and_committed_detach.
+
 (* Row counts can both be zero; identity and both row arrays are still required. *)
 Definition live_snapshot_inventory expected reply (filesystem_rows volume_rows : bool) :=
   lists_pool true expected reply && filesystem_rows && volume_rows.

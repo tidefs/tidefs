@@ -1299,21 +1299,34 @@ fn print_live_owner_response(
         }
     }
     let device_remove_json = route.json && (route.command, route.operation) == ("device", "remove");
-    if device_remove_json {
+    let device_replace_json = route.json && (route.command, route.operation) == ("device", "replace");
+    if device_remove_json || device_replace_json {
         if exit_code == 0 {
             let LivePoolAdminResponseBody::MachineJson(body) = &response.body else {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                    "expected a machine JSON device removal receipt",
+                    if device_replace_json {
+                        "expected a machine JSON device replacement receipt"
+                    } else {
+                        "expected a machine JSON device removal receipt"
+                    },
                 )));
             };
             let value = parse_live_owner_machine_json(body)?;
-            validate_live_device_removal_report(&value, route, true)?;
+            if device_replace_json {
+                validate_live_device_replacement_report(&value, route, true)?;
+            } else {
+                validate_live_device_removal_report(&value, route, true)?;
+            }
             println!("{value:#}");
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
             return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                "failed live device removal must carry an error, not a receipt",
+                if device_replace_json {
+                    "failed live device replacement must carry an error, not a receipt"
+                } else {
+                    "failed live device removal must carry an error, not a receipt"
+                },
             )));
         }
     }
@@ -1480,6 +1493,11 @@ fn print_live_owner_response(
                         || value.get("topology_committed").is_some()
                 }) {
                     validate_live_device_removal_report(value, route, false)?;
+                }
+            }
+            if device_replace_json {
+                if let Some(value) = &detail {
+                    validate_live_device_replacement_report(value, route, false)?;
                 }
             }
             Err(LiveOwnerRequestError::Owner { exit_code, message, detail })
@@ -1992,6 +2010,46 @@ fn validate_live_device_removal_report(
     };
     if !truthful {
         return Err(malformed("live device removal report did not confirm an outcome matching the exit code"));
+    }
+    Ok(())
+}
+
+fn validate_live_device_replacement_report(
+    value: &serde_json::Value,
+    route: &LivePoolRoute<'_>,
+    success: bool,
+) -> Result<(), LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    if !reply_confirms_pool(value, route) {
+        return Err(malformed("live device replacement report did not confirm the requested Pool name and UUID"));
+    }
+    let path_matches = |field| match route.args.0.get(field) {
+        Some(LivePoolAdminArg::String(path)) => value[field].as_str() == Some(path.as_str()),
+        _ => false,
+    };
+    if value["operation"].as_str() != Some("replace")
+        || !path_matches("old_device_path") || !path_matches("new_device_path")
+    {
+        return Err(malformed("live device replacement report did not confirm both requested paths and operation"));
+    }
+    let media_claims = ["media_privacy_claimed", "secure_erase_claimed", "sanitization_claimed", "decommissioning_claimed"];
+    let truthful = if success {
+        let old = value["old_device_guid"].as_str().and_then(parse_hex_uuid);
+        let new = value["new_device_guid"].as_str().and_then(parse_hex_uuid);
+        value["status"].as_str() == Some("completed")
+            && old.is_some() && new.is_some() && old != new
+            && value["objects_failed"].as_u64() == Some(0)
+    } else {
+        matches!(value["status"].as_str(), Some("refused" | "incomplete"))
+    };
+    if !truthful || value["topology_committed"].as_bool() != Some(success)
+        || value["old_device_detach_allowed"].as_bool() != Some(success)
+        || media_claims.into_iter().any(|field| match value.get(field) {
+            Some(claim) => claim.as_bool() != Some(false),
+            None => success,
+        })
+    {
+        return Err(malformed("live device replacement report did not confirm an outcome matching the exit code"));
     }
     Ok(())
 }
