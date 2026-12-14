@@ -283,6 +283,33 @@ Proof.
 Qed.
 End HostPorts.
 
+Module HostPacket.
+(* Kernel observations on the inherited descriptor. A trusted supervisor
+   supplies the expected interface and MAC and keeps the binding stable. *)
+Record Binding := binding {
+  interface : option nat;
+  source_mac : nat;
+  whole_frame : bool;
+  tide_protocol : bool;
+  ingress_only : bool
+}.
+Definition matches expected mac (fd : Binding) :=
+  match interface fd with
+  | Some name => (name =? expected) && (source_mac fd =? mac) &&
+                 whole_frame fd && tide_protocol fd && ingress_only fd
+  | None => false
+  end.
+
+Theorem packet_requires_exact_binding expected mac fd :
+  matches expected mac fd = true ->
+  interface fd = Some expected /\ source_mac fd = mac /\
+  whole_frame fd = true /\ tide_protocol fd = true /\ ingress_only fd = true.
+Proof.
+  unfold matches. destruct (interface fd) as [name|]; [|discriminate].
+  rewrite !Bool.andb_true_iff, !Nat.eqb_eq. intuition congruence.
+Qed.
+End HostPacket.
+
 (* The Wishbone slave checks the sequence and the link checks the session.
    Here a commit may have taken effect even when the bus master has no
    confirmation. Neither a missing generation word nor a later failed

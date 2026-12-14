@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from manager import REPORT, ROOT, receive, start_manager
+from packet import bound_packet
 from sume_control import open_serial, plan, serve
 from tap import bound_tap
 
@@ -44,9 +45,37 @@ def mac(raw):
     return bytes.fromhex(raw.replace(':', ''))
 
 
+def verify_frame_port(port, fd, owner_mac, interfaces):
+    tap = port.get('frame_tap')
+    interface = port.get('frame_interface')
+    if 'frame_tap' in port and 'frame_interface' in port:
+        raise LaunchRefused('choose one frame interface kind')
+    mode = os.fstat(fd).st_mode
+    if 'frame_tap' in port or not stat.S_ISSOCK(mode):
+        if (not isinstance(tap, str) or not tap or len(tap) > 15 or tap in interfaces
+                or not bound_tap(fd, tap.encode('ascii'))):
+            raise LaunchRefused('expected a distinct bound TAP for each configured frame port')
+        interfaces.add(tap)
+        return
+    # Inspect the inherited socket without taking ownership or changing it.
+    frame = socket.socket(fileno=fd)
+    try:
+        if 'frame_interface' in port or frame.family == socket.AF_PACKET:
+            if (not isinstance(interface, str) or not interface or interface in interfaces
+                    or not os.get_blocking(fd) or not bound_packet(frame, interface, owner_mac)):
+                raise LaunchRefused('expected a dedicated bound TideFS packet socket')
+            interfaces.add(interface)
+        elif (frame.family, frame.type) == (socket.AF_UNIX, socket.SOCK_SEQPACKET):
+            frame.getpeername()  # A local fixture must already be connected.
+        else:
+            raise LaunchRefused('expected a whole-frame packet port')
+    finally:
+        frame.detach()
+
+
 def deployment(config):
     mapping = plan(config['map'])
-    ports, fds, pools, histories, taps = [], set(), set(), set(), set()
+    ports, fds, pools, histories, interfaces = [], set(), set(), set(), set()
     for key, kind in zip(PORTS, ('Volume', 'Filesystem'), strict=True):
         port = config[key]
         selection = port['selection']
@@ -73,12 +102,7 @@ def deployment(config):
                 raise ValueError('expected distinct inherited descriptors')
             os.fstat(fd)
             fds.add(fd)
-        mode = os.fstat(ethernet).st_mode
-        if 'frame_tap' in port or not stat.S_ISSOCK(mode):
-            name = port.get('frame_tap', '').encode('ascii')
-            if not name or len(name) > 15 or name in taps or not bound_tap(ethernet, name):
-                raise LaunchRefused('expected a distinct bound TAP for each configured frame port')
-            taps.add(name)
+        verify_frame_port(port, ethernet, bytes(selection['owner']), interfaces)
         ports.append((selection, history, ethernet, root_fd, approved_root(port, selection)))
     return mapping, ports
 

@@ -323,6 +323,17 @@ forwarding. Use the same isolated TAP pairs described below. The fixture
 rejects an unbound or swapped owner port before sending a board command,
 then writes, syncs and reads both devices across cold handback.
 
+Run `--provision-packet` with a trusted supervisor that creates two
+isolated `veth` pairs (`blkcard`/`blkpool` and `fscard`/`fspool`) and opens
+the sockets before dropping privileges. Set their MACs to
+`02:00:00:00:00:01` through `02:00:00:00:00:04`, respectively. Keep the
+interfaces up without IP addresses or external peers. Pass seven inherited
+descriptors as a comma-separated `TIDEFS_TEST_PACKET_FDS` value: the four
+interfaces in that order, then an unbound socket, an `fspool` socket with
+the wrong EtherType, and an `fspool` socket with outgoing copies enabled.
+[packet.py](linux/packet.py) contains the socket setup. This is a virtual
+Ethernet test, not a physical SFP+ qualification.
+
 Run `--bridge-loss` in that same private namespace with a fresh rule
 dropping stable block write replies for sector 32 on the card-facing TAP:
 
@@ -818,7 +829,17 @@ Use the local serial character device in `serial` and the path to the
 `tidefs-card-owner` executable in `peer`. In the top-level `block` and
 `file` objects, set `selection` to the [manager's selection](#restart-the-local-manager),
 `history` to its already enrolled private history file, and `frame_fd`
-to an inherited whole-frame Ethernet socket or TAP descriptor. For a TAP,
+to an inherited whole-frame descriptor. For a Linux packet socket, set
+`frame_interface` to the expected interface name. The launcher checks an
+already bound, blocking `AF_PACKET`/`SOCK_RAW` socket with EtherType
+`0x88b5`, the configured owner MAC, no vnet header and
+`PACKET_IGNORE_OUTGOING=1`. Give each owner a dedicated interface. The
+supervisor opens the sockets, then drops privileges before launching
+TideFS. Don't rebind the sockets or repurpose the interfaces while the
+owners are active. An already connected local `SOCK_SEQPACKET` peer can
+still carry frames in fixtures.
+
+For a TAP,
 set `frame_tap` to the expected kernel interface name. Use distinct TAP
 names without packet information, vnet headers, or multiple queues. The
 launcher checks the inherited TAP binding before starting either owner;
