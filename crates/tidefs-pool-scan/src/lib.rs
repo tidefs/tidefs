@@ -2148,12 +2148,47 @@ pub fn linux_member_range(
     Ok((backing, start, end))
 }
 
-/// The block identity behind an open, bound Linux loop device. For a file
-/// this is the containing filesystem's device, not a path or a devnode.
+/// Block dependencies of an open loop device and its verified sysfs node.
+/// For a regular image, include its ext4 filesystem's active journal, if any.
 #[cfg(target_os = "linux")]
-pub fn linux_loop_backing_device(file: &fs::File) -> std::io::Result<u64> {
+pub fn linux_loop_pack_dependencies(
+    file: &fs::File,
+    node: &Path,
+) -> std::io::Result<(u64, Option<PathBuf>)> {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::{ffi::OsStr, io::Error, os::fd::AsRawFd, os::unix::ffi::OsStrExt};
+
     let info = linux_loop_status(file)?;
-    Ok(if info.rdevice == 0 { info.device } else { info.rdevice })
+    if info.rdevice != 0 {
+        return Ok((info.rdevice, None));
+    }
+    if rustix::fs::major(info.device) == 0 {
+        return Err(Error::other("loop backing has no block device identity"));
+    }
+    // The sysfs text is a lookup hint, not proof of the bound file. It
+    // contains raw path bytes followed by a single newline.
+    let name = fs::read(node.join("loop/backing_file"))?;
+    let name = name
+        .strip_suffix(b"\n")
+        .map(|bytes| Path::new(OsStr::from_bytes(bytes)))
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| Error::other("loop backing file has no visible absolute path"))?;
+    let image = fs::File::from(open(name, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?);
+    let metadata = image.metadata()?;
+    if !metadata.is_file() || metadata.dev() != info.device || metadata.ino() != info.inode {
+        return Err(Error::other(
+            "loop backing file identity differs from kernel status",
+        ));
+    }
+    // Reopen the checked inode, not the name. An O_PATH handle cannot run
+    // ioctl and opening an unchecked name could open a special device.
+    let readable = open(
+        format!("/proc/self/fd/{}", image.as_raw_fd()),
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let journal = linux_ext4_external_journal_block_node(&readable)?;
+    Ok((info.device, journal))
 }
 
 // Linux UAPI loop_info64. Only the leading identity and offset are used.
@@ -2245,7 +2280,7 @@ pub fn linux_btrfs_block_nodes(
     Ok(Some(nodes))
 }
 
-/// Find the external journal backing a held ext4 directory. Query ext4's
+/// Find the external journal backing a held ext4 file or directory. Query ext4's
 /// live devices, not the primary superblock's recorded journal number.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]

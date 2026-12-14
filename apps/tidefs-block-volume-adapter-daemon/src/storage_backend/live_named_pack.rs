@@ -255,9 +255,13 @@ fn block_dependencies(candidate: &NamedPackDirectoryCandidate) -> io::Result<Has
             if backing.join("loop").try_exists()? {
                 // An anonymous backing filesystem may still depend on this
                 // attachment. Do not treat an unknown edge as a leaf.
-                let source = include!("named_pack_loop_source.inc")
+                let (source, journal) = loop_pack_dependencies(&backing)?;
+                let (source, journal) = include!("named_pack_loop_source.inc")
                     .ok_or_else(|| io::Error::other("loop backing has no block device identity"))?;
                 follow(source)?;
+                if let Some(journal) = journal {
+                    follow(journal)?;
+                }
             }
         }
     }
@@ -269,7 +273,7 @@ fn block_path(dev: u64) -> Option<PathBuf> {
     (major != 0).then(|| PathBuf::from(format!("/sys/dev/block/{major}:{}", libc::minor(dev))))
 }
 
-fn loop_backing_device(node: &Path) -> io::Result<u64> {
+fn loop_pack_dependencies(node: &Path) -> io::Result<(u64, Option<PathBuf>)> {
     let name = node.file_name().ok_or_else(|| io::Error::other("loop device has no name"))?;
     let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(Path::new("/dev").join(name))?;
@@ -279,5 +283,5 @@ fn loop_backing_device(node: &Path) -> io::Result<u64> {
     {
         return Err(io::Error::other("loop device identity differs from sysfs"));
     }
-    tidefs_pool_scan::linux_loop_backing_device(&file)
+    tidefs_pool_scan::linux_loop_pack_dependencies(&file, node)
 }
