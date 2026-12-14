@@ -13519,13 +13519,15 @@ mod tests {
         let mut volume = pool.open_volume_export("vol").unwrap();
         volume.write_blocks(&pool, start, &[3; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
-        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
-            .unwrap().unwrap().read().unwrap();
-        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
-            panic!("expected a detached allocation beside a verified absent path");
-        };
         let expected = [[3; BLOCK], [0; BLOCK]].concat();
-        assert_eq!(read.read().unwrap().unwrap(), expected);
+        for standalone in [true, false] {
+            let map = volume.prepare_volume_map_read(&pool, start, 2, standalone)
+                .unwrap().unwrap().read().unwrap();
+            let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, standalone).unwrap() else {
+                panic!("expected a detached allocation beside a verified absent path");
+            };
+            assert_eq!(read.read().unwrap().unwrap(), expected);
+        }
         volume.write_blocks(&pool, start + 2, &[5; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         for standalone in [true, false] {
@@ -13533,11 +13535,10 @@ mod tests {
                 .unwrap().unwrap().read().unwrap();
             // A present leaf containing only a non-overlapping allocation
             // is still a hole in the requested slice.
-            match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
-                (true, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
-                (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
-                _ => panic!("wrong carrier path for a verified hole"),
-            }
+            let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, standalone).unwrap() else {
+                panic!("expected a detached allocation beside a verified mapped hole");
+            };
+            assert_eq!(read.read().unwrap().unwrap(), expected);
         }
 
         for (start, count, expected) in [

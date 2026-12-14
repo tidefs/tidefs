@@ -245,7 +245,28 @@ def padded_pair_bytes(gap):
     return bytes(BLOCK) + PAIR_PREFIX + bytes(gap) + SPAN + bytes(BLOCK)
 
 
+def one_padded_span(shape):
+    if shape == 'same':
+        return 2 * BLOCK, BLOCK, bytes(BLOCK) + SPAN + bytes(BLOCK)
+    if shape == 'left':
+        return BOUNDARY, BOUNDARY - BLOCK, bytes(BLOCK) + SPAN + bytes(BLOCK)
+    assert shape == 'right'
+    at = BOUNDARY - len(SPAN)
+    return at, at - BLOCK, bytes(BLOCK) + SPAN + bytes(BLOCK)
+
+
 def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
+    if kind.startswith('read-padded-span-'):
+        _, at, expected = one_padded_span(kind.removeprefix('read-padded-span-'))
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+        try:
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            block_io(fd, at, expected)
+            print('done', flush=True)
+        finally:
+            os.close(fd)
+        return
     if kind == 'read-padded-pair':
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
         try:
@@ -501,7 +522,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
 
 
 def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, read_split=False,
-             outer_padding=False):
+             outer_padding=False, single_padding=None):
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
@@ -539,6 +560,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
     leaf_read = mode.startswith('block-read-leaves-')
     pair_receipt_hold = mirror and (pair_read or leaf_read)
     receipt_hold = pair_receipt_hold or mode.startswith('block-read-allocation-receipt-')
+    if single_padding:
+        span_at, padded_span_at, padded_span = one_padded_span(single_padding)
     leaf_gap = bytes(BLOCK * (3 if mode == 'block-read-leaves-three-gap'
                               else 2 if mode.startswith('block-read-leaves-wide-gap')
                               else int(mode.startswith('block-read-leaves-gap'))))
@@ -1424,7 +1447,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                         block_io(fd, BOUNDARY - len(PAIR_PREFIX), PAIR_PREFIX, write=True)
                         block_io(fd, BOUNDARY + len(leaf_gap), SPAN, write=True)
                     elif block_read:
-                        block_io(fd, 2 * BLOCK, SPAN, write=True)
+                        block_io(fd, span_at if single_padding else 2 * BLOCK, SPAN, write=True)
                     if scan or plan_committed:
                         # The scan turns this committed block and its adjacent hole into zeros.
                         block_io(fd, 2 * BLOCK, PREFIX, write=True)
@@ -1456,14 +1479,18 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 for name, allocation_at in zip(('allocation-offset', 'peer-allocation-offset'), allocations):
                     (row / name).write_text(str(allocation_at))
             if receipt_hold:
-                body = SPAN if pair_receipt_hold else PREFIX + SPAN
+                # The offset-zero prefix is packed with SPAN only when
+                # both were seeded in the first leaf of this flush.
+                body = SPAN if pair_receipt_hold or single_padding == 'left' else PREFIX + SPAN
                 allocation, receipt = allocation_positions(images[1] if mirror else image, body)
                 (row / 'receipt-offset').write_text(str(receipt))
             if saturated:
                 third = start('third', disks['third'])
             if dual:
                 second = start('sibling', disks['sibling'])
-            if outer_padding:
+            if single_padding:
+                block = start(f'read-padded-span-{single_padding}', disks['volume'])
+            elif outer_padding:
                 block = start('read-padded-pair', disks['volume'], str(padded_offset), str(padded_gap))
             elif pair_read:
                 kind = 'read-wide-gap' if len(gap) > BLOCK else 'read-gap' if gap else 'read-pair'
@@ -1650,7 +1677,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 check_volume_node(members, disks['volume'], allocations, 'payload', 0)
             if receipt_hold:
                 if mirror:
-                    if outer_padding:
+                    if single_padding:
+                        read_at, expected = padded_span_at, padded_span
+                    elif outer_padding:
                         read_at, expected = padded_offset, padded_pair_bytes(padded_gap)
                     elif pair_read:
                         read_at, expected = 4 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + gap + SPAN[:2 * BLOCK]
@@ -1728,6 +1757,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                                  bytes(BLOCK) + PAIR_PREFIX + SPAN + bytes(BLOCK))
                     elif pair_read:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
+                    elif single_padding:
+                        block_io(fd, 0, PREFIX)
+                        block_io(fd, padded_span_at, padded_span)
                     elif node_hold or (receipt_hold and not leaf_read) or payload_hold:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + SPAN + bytes(BLOCK))
                         block_io(fd, BOUNDARY, bytes(BLOCK))
@@ -1999,7 +2031,12 @@ if __name__ == '__main__':
         parser.add_argument('--read-split', action='store_true', help='hold the second leaf of a clean split read')
         parser.add_argument('--outer-padding', action='store_true',
                             help='include a hole at each end of a mirrored allocation pair')
+        parser.add_argument('--single-padding', choices=('same', 'left', 'right'),
+                            help='hold a sole allocation receipt with holes in or across a leaf')
         args = parser.parse_args()
+        if args.single_padding and (not args.mirror or args.mode not in (
+                'block-read-allocation-receipt-serial', 'block-read-allocation-receipt-overlap')):
+            parser.error('--single-padding requires a mounted mirror single receipt hold')
         if args.outer_padding and (not args.mirror or args.mode not in (
                 'block-read-pair-serial', 'block-read-pair-overlap', 'block-read-pair-wide-gap',
                 'block-read-leaves-gap', 'block-read-leaves-gap-overlap')):
@@ -2031,4 +2068,5 @@ if __name__ == '__main__':
         if args.short_peer_map and (not args.mirror or not args.mode.endswith('-overlap')):
             parser.error('--short-peer-map requires a mirror overlap run')
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-                 args.mirror, args.short_peer_map, args.read_map_level, args.read_split, args.outer_padding)
+                 args.mirror, args.short_peer_map, args.read_map_level, args.read_split,
+                 args.outer_padding, args.single_padding)
