@@ -268,3 +268,30 @@ fn ordinary_import_and_host_lane_refuse_private_compact_stamp() {
     assert_eq!(member.begin_epoch(&KEY).unwrap().root.epoch, 2);
     member.finish().unwrap();
 }
+
+#[cfg(feature = "compact-arena-qa")]
+#[test]
+fn census_checks_selected_delta_without_repairing_media() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    let delta = scratch.path().join("delta");
+    super::fixture::create(&base, ID, DATASET, &KEY, GRAINS, false, false).unwrap();
+    let tip = super::fixture::create(&delta, ID, DATASET, &KEY, GRAINS, true, false).unwrap();
+    assert_eq!(census(&base, ID, DATASET, &KEY).unwrap(), [2, 8, 3, 5, 0, 0, 1, 1]);
+    let delta_file = OpenOptions::new().read(true).write(true).open(&delta).unwrap();
+    let exact = snapshot(&delta_file);
+    assert_eq!(census(&delta, ID, DATASET, &KEY).unwrap(), [3, 8, 3, 4, 1, 1, 2, 1]);
+    assert_eq!(snapshot(&delta_file), exact);
+    assert!(census(&delta, ID, DATASET, &[0; 32]).is_err());
+
+    let before = snapshot(&File::open(base).unwrap());
+    delta_file.write_all_at(&before[2], SELECTOR_OFFSETS[2]).unwrap();
+    assert!(census(&delta, ID, DATASET, &KEY).is_err());
+    assert_eq!(snapshot(&delta_file)[2], before[2]);
+    delta_file.write_all_at(&exact[2], SELECTOR_OFFSETS[2]).unwrap();
+
+    let slot = Geometry::page_offset(tip.root.slot).unwrap();
+    delta_file.write_all_at(&[0], slot).unwrap();
+    assert!(census(&delta, ID, DATASET, &KEY).is_err());
+    assert_eq!(&snapshot(&delta_file)[..3], &exact[..3]);
+}
