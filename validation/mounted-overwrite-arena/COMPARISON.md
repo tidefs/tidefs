@@ -877,3 +877,67 @@ it is not a two-grain commit or performance result.
 | Exact optimized QA seed binary | `12a4665b26c31100884709afba242830c80b866055834f4bdeb79a7c23780945` |
 | Focused Linux tests, 211 passed and two ignored | `0888d0ae5110c0406929b01f145a87c4ecfbe2e7e19b08bbd9a8d5d08a95d8db` |
 | Default and early-reply mounted regressions | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
+
+## Publish both grains from one wide request
+
+The opt-in arena funds two adjacent placements from one initialized file
+under the existing two-slot limit. Both go through the host WRITE service.
+The owner does not publish a prefix or expose a completed grain early. It
+updates the inode version and timestamp once, verifies both placed grains,
+and acknowledges the single request after both selector barriers. The
+worst-case publisher work is 118 metadata pages: one inode edit, four edits
+per grain, two edits per eligible fold, and one root. The two reservations
+cover 128 pages and leave the existing 20-page control floor. Up to two
+eligible folds repay two new retirement rows under pressure; a selected-free
+destination never comes from its own fold.
+
+Six mounted cases hold the publisher or second host write, cut the owner
+at the witness or first normal copy, inject a short second write followed
+by `EIO`, or corrupt the second body before verification. A witness-only
+cut recovers both old grains. The first normal-copy cut recovers both new
+grains. A short second write returns an error without advancing the selector;
+a new request can reuse the released slots. Damage before verification
+returns `EIO` and recovery keeps the old view. Disjoint reads and a second
+Pool read and write progress while the first is held, using the same two host
+services. The focused library test also holds an exact old read pin, checks
+stale or split receipts, and verifies the inode revision after reopen.
+These are process cuts, not power-loss tests.
+
+### Complete 256 KiB write plus fsync
+
+Use one client, 32 warmups, 192 aligned submissions, and three rotating
+runs at each capacity. The narrow and wide arms use the same arena mount
+binary and start with the same live and retained files as OpenZFS. The
+application uses one 256 KiB `pwrite` and then `fsync` in every arm. The
+narrow mount receives two separate FUSE requests. All 18 runs verified
+exact live and retained bytes after reimport. Device flushes are counted
+inside the timed workload. Arena selected generations are counted between
+quiescent boundaries.
+
+| Grains | Arm | Median MiB/s | Median p95 (ms) | Runs MiB/s | Runs p95 (ms) | Publications | Guest flushes |
+| ---: | --- | ---: | ---: | --- | --- | ---: | ---: |
+| 64 | Arena, fragmented | 28.95 | 10.35 | 28.95, 27.07, 31.86 | 10.35, 10.67, 8.82 | 384 | 768 |
+| 64 | Arena, two grains | 44.23 | 6.51 | 44.23, 40.79, 50.11 | 6.51, 6.73, 5.67 | 192 | 384 |
+| 64 | OpenZFS standard | 65.83 | 4.55 | 63.59, 65.83, 69.69 | 4.47, 4.67, 4.55 | — | 192 |
+| 256 | Arena, fragmented | 21.48 | 14.50 | 21.33, 21.48, 28.08 | 14.50, 16.84, 10.87 | 384 | 768 |
+| 256 | Arena, two grains | 36.01 | 8.89 | 15.06, 36.01, 44.53 | 46.51, 8.89, 6.31 | 192 | 384 |
+| 256 | OpenZFS standard | 54.58 | 6.97 | 54.58, 43.12, 67.04 | 6.97, 8.54, 4.56 | — | 192 |
+
+The candidate halves publications and device flushes relative to narrow
+FUSE. It improves throughput and median p95 at both capacities, but it
+still trails OpenZFS. The largest arena row had 31.375 MiB effective
+headroom; the comparable OpenZFS datasets had about 39 MiB available.
+That is closer than the small-grid arms, not equal geometry. The large
+wide arm also varied from 15.06 to 44.53 MiB/s. Keep the candidate off
+`master`; neither this workload nor the earlier per-grain sync workload
+qualifies parity. The current carrier admits one wide write per Pool at
+a time. The fixture verifies cross-Pool progress but does not measure
+wide-write fairness or sustained multi-client throughput.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Exact optimized QA mount binary | `8b01968ec11d32276191fa99decabb3ad14a66690b153018a5240e35b777d22c` |
+| Six mounted wide-write cases | `03380643f3b2558f37c5fa86f4a2e98d62f983ebab814241fa067e9ce2313ecb` |
+| 18 comparison runs | `4bf927c719005fe8f799abfb3a87ee7188b349b340331cd153779737115a9c64` |
+| Focused Linux tests, 212 passed and two ignored | `358a51cb5a298be486f97588f7857d3c468985c0def2ae6fbfe7d2fae0085b0c` |
+| Rocq compile and kernel check; 17 closed results | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |

@@ -206,3 +206,26 @@ Proof. intros Nonempty Bounded. unfold fold_for_pressure.
 
 Print Assumptions row_pressure_triggers_even_with_free_grains.
 Print Assumptions eligible_fold_preserves_two_grant_rows.
+
+(* One inode and root, four edits for each replacement, two further
+   edits per independently eligible fold. Both placements are funded
+   together; the folds do not supply their destinations. *)
+Theorem pair_preserves_control_floor free_pages folds :
+  2 * 64 + 20 <= free_pages -> folds <= 2 ->
+  20 <= free_pages - ((1 + 2 * 4 + 2 * folds) * 9 + 1).
+Proof. lia. Qed.
+
+Theorem pair_retirement_is_bounded retired folds limit :
+  retired + 2 <= limit -> folds <= retired -> retired - folds + 2 <= limit.
+Proof. lia. Qed.
+
+Definition pair_selected normal left_verified right_verified :=
+  normal && left_verified && right_verified.
+
+Theorem pair_cannot_select_when_second_fails normal left_verified :
+  pair_selected normal left_verified false = false.
+Proof. unfold pair_selected. now rewrite andb_false_r. Qed.
+
+Print Assumptions pair_preserves_control_floor.
+Print Assumptions pair_retirement_is_bounded.
+Print Assumptions pair_cannot_select_when_second_fails.

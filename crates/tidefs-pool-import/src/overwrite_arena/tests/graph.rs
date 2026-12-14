@@ -614,6 +614,73 @@ fn large_grid_reuses_retired_births_before_exhausting_rows() {
 }
 
 #[test]
+fn one_wide_request_funds_two_exact_births_and_advances_one_inode_version() {
+    use super::writer::{PairAdmission, ReadAdmission, ReadReply, ReadView, Writer, WritePressure};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    crate::overwrite_arena::seed::create_disposable_layout(&path, "arena-qa-pair", ID, DATASET, &KEY, 8, true).unwrap();
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let inode = InodeKey(2, 1);
+    let a = (inode, 0);
+    let b = (inode, 1);
+    let bytes = |x| vec![x; GRAIN_BYTES as usize].into_boxed_slice();
+    let pair = |writer: &mut Writer, x| {
+        let PairAdmission::Ready([a, b]) = writer.admit_pair(a, [bytes(x), bytes(x + 1)]).unwrap()
+        else { panic!("two funded placements") };
+        let a = writer.collect(a.run()).unwrap().unwrap();
+        let b = writer.collect(b.run()).unwrap().unwrap();
+        assert_ne!(a.grain, b.grain);
+        assert_eq!(a.birth.0, b.birth.0);
+        assert_eq!(a.birth.1 + 1, b.birth.1);
+        [a, b]
+    };
+    assert!(writer.admit_pair(b, [bytes(10), bytes(11)]).is_err());
+    let work = writer.reserve(a, bytes(11)).unwrap().unwrap();
+    assert!(matches!(writer.admit_pair(a, [bytes(12), bytes(13)]).unwrap(), PairAdmission::Wait(WritePressure::Pending, _)));
+    writer.collect(work.cancel()).unwrap();
+    let first = pair(&mut writer, 31);
+    assert!(writer.begin_overwrite(a, first[0], 1).is_err());
+    assert!(writer.accept_placement(a, first[0], 1).is_err());
+    assert!(writer.begin_pair(a, [first[1], first[0]], 1).is_err());
+    let publish = writer.begin_pair(a, first, 1).unwrap();
+    let done = publish.run();
+    assert_eq!(writer.state().live.inodes[&inode].data_version, 1);
+    writer.finish_publication(done).unwrap();
+    assert_eq!(writer.state().live.inodes[&inode].data_version, 2);
+    let ReadAdmission::Ready(pin) = writer.reserve_read(ReadView::Live, a, 0..1).unwrap() else { panic!("old live pin") };
+    let second = pair(&mut writer, 41);
+    let done = writer.begin_pair(a, second, 2).unwrap().run();
+    writer.finish_publication(done).unwrap();
+    assert!(matches!(writer.admit_pair(a, [bytes(51), bytes(52)]).unwrap(), PairAdmission::Wait(WritePressure::Retirement, _)));
+    // Only the other half of the first pair is eligible: the original seed
+    // is retained and the first half still has an outstanding read pin.
+    let drain = writer.begin_retirement().unwrap().expect("drain the unpinned birth").run();
+    assert_eq!(writer.finish_publication(drain).unwrap(), Some(first[1].grain));
+    let third = pair(&mut writer, 51);
+    assert_eq!(third[0].grain, first[1].grain);
+    assert!(third[0].birth > first[1].birth);
+    let done = writer.begin_pair(a, third, 3).unwrap().run();
+    writer.finish_publication(done).unwrap();
+    assert_eq!(writer.state().ranges[&first[0].grain].birth, first[0].birth);
+    assert_eq!(writer.state().live.inodes[&inode].data_version, 4);
+    assert!(matches!(writer.collect_read(pin.run()).unwrap(), ReadReply::Retry));
+    writer.export().unwrap();
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    assert_eq!(writer.state().live.inodes[&inode].data_version, 4);
+    for (view, mapping, byte) in [(ReadView::Live, a, 51), (ReadView::Live, b, 52),
+        (ReadView::Retained(1), a, b'A'), (ReadView::Retained(1), b, b'C')]
+    {
+        let ReadAdmission::Ready(read) = writer.reserve_read(view, mapping, 0..1).unwrap() else { panic!("exact reopened grain") };
+        let ReadReply::Bytes(reply) = writer.collect_read(read.run()).unwrap() else { panic!("exact reopened reply") };
+        assert_eq!(reply.bytes(), &[byte]);
+    }
+    writer.export().unwrap();
+}
+
+#[test]
 fn lost_publication_completion_fences_live_admission_even_after_media_selection() {
     use super::writer::{ReadView, Writer};
     let dir = tempfile::tempdir().unwrap();

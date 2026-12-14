@@ -49,6 +49,14 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     const char *stage = getenv("TIDEFS_ARENA_QA_STAGE");
     if (count == GRAIN && offset >= DATA && arm && member && stage && !strcmp(stage, "body") &&
         ((const unsigned char *)buf)[0] == 0xc1 && !access(arm, F_OK) && selected_member(fd, member)) park();
+    if (offset >= DATA && arm && member && stage && !access(arm, F_OK) && selected_member(fd, member)) {
+        if (count == GRAIN && !strcmp(stage, "second-body") && ((const unsigned char *)buf)[0] == 0xc2)
+            park();
+        if (!strcmp(stage, "short-second") && ((const unsigned char *)buf)[0] == 0xc2) {
+            if (count == GRAIN) return real(fd, buf, count / 2, offset);
+            if (count == GRAIN / 2) { errno = EIO; return -1; }
+        }
+    }
     if (count == FRAME && offset == WITNESS && arm && member && stage &&
         !strcmp(stage, "before-witness") && !memcmp(buf, "TIDERNG1", 8) &&
         !access(arm, F_OK) && selected_member(fd, member)) {

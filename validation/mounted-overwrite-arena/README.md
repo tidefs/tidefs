@@ -67,3 +67,11 @@ seed. The probe compares the default `max_write` with 256 KiB selected
 by `TIDEFS_ARENA_QA_PROBE_WIDE_WRITE=1`. The probe does not enable
 256 KiB placement. A wide FUSE WRITE must return `EOPNOTSUPP` and leave
 both grains and the selected generation unchanged.
+
+On `experiment/arena-wide-commit`, use `--wide-commit` to test the
+opt-in two-grain write and recovery path. The private launcher enables
+it with `TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE=1`; the wire probe on its own
+still rejects wide writes. Use the `--wide-alpha` seeder fixture and a
+host WRITE service with two slots per Pool. `compare.py --compare-wide`
+compares the same 256 KiB application write and `fsync` against narrow
+FUSE fragmentation and OpenZFS. It uses one client per Pool.

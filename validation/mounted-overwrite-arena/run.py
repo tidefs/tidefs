@@ -128,7 +128,7 @@ def overwrite(path, byte, started=None):
         os.close(fd)
 
 
-def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=None, wide_wire=False):
+def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=None, wide_wire=False, wide_commit=False):
     sockets, locks = (scratch / name for name in ("sockets", "locks"))
     sockets.mkdir(mode=0o700)
     locks.mkdir(mode=0o700)
@@ -524,12 +524,114 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
             unmount(peer_target, other)
             print(f"PASS: full retirement rows with free grains, {stage} {outcome}, exact recovery", flush=True)
 
+    def check_wide_commit(shim):
+        stages = ("before-witness", "witness", "one-normal", "second-body", "short-second", "damaged-second")
+        for index, stage in enumerate(stages):
+            member, target, peer_member, peer_target = (scratch / f"pair-{index}-{name}" for name in ("member", "target", "peer", "peer-target"))
+            target.mkdir()
+            peer_target.mkdir()
+            primary = member, target, f"arena-qa-pair-{index}", f"{0xd0 + index:02x}" * 16, "f1" * 16, "f2" * 16
+            peer = peer_member, peer_target, f"arena-qa-pair-peer-{index}", f"{0xe0 + index:02x}" * 16, "f3" * 16, "f4" * 16
+            for spec, mode in ((primary, ["--wide-alpha"]), (peer, [])):
+                subprocess.run([binaries / "tidefs-arena-seed", spec[0], *spec[2:], "8", *mode], input=KEY, check=True, timeout=6)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TIDEFS_") and k != "LD_PRELOAD"}
+            arm, ready, release = (scratch / f"pair-{index}-{name}" for name in ("arm", "ready", "release"))
+            cut = dict(env, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE="before-witness" if stage == "damaged-second" else stage,
+                       TIDEFS_ARENA_QA_MEMBER=str(member), TIDEFS_ARENA_QA_ARM=str(arm),
+                       TIDEFS_ARENA_QA_READY=str(ready), TIDEFS_ARENA_QA_RELEASE=str(release))
+            host_cut = stage in ("second-body", "short-second")
+            worker = spawn("tidefs-arena-host", ["write", sockets, locks, 3, 2], env=cut if host_cut else env)
+            until((sockets / "arena-write.sock").is_socket, "pair WRITE service")
+            owner = mount(*primary, env=dict(env if host_cut else cut, TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE="1"))
+            other = mount(*peer, env=env)
+            prior = pread(member, COPIES[0], FRAME)
+            path = target / "alpha"
+            def write_pair():
+                fd = os.open(path, os.O_RDWR | os.O_DIRECT)
+                try:
+                    with mmap.mmap(-1, GRAIN * 2) as data:
+                        data[:] = b"\xc1" * GRAIN + b"\xc2" * GRAIN
+                        assert os.pwrite(fd, data, 0) == 2 * GRAIN
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            reader = os.open(path, os.O_RDONLY)
+            arm.touch()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads:
+                request = threads.submit(write_pair)
+                try:
+                    if stage == "short-second":
+                        expect_io({errno.EIO}, lambda: request.result(timeout=6))
+                        assert [pread(member, at, FRAME) for at in COPIES] == [prior] * 3
+                        assert pread(member, DATA + 4 * GRAIN, GRAIN) == b"\xc2" * (GRAIN // 2) + bytes(GRAIN // 2)
+                    else:
+                        def at_gate():
+                            assert not request.done(), request.exception() if request.done() else None
+                            return ready.exists()
+                        until(at_gate, f"two-grain {stage} gate")
+                        copies = [pread(member, at, FRAME) for at in COPIES]
+                        assert not request.done()
+                        if stage in ("before-witness", "damaged-second", "second-body"):
+                            assert copies == [prior] * 3
+                        elif stage == "witness":
+                            assert copies[:2] == [prior] * 2 and word(copies[2], 40) == word(prior, 40) + 1
+                        else:
+                            assert copies[:2].count(prior) == 1 and word(copies[2], 40) == word(prior, 40) + 1
+                        if stage == "second-body":
+                            until(lambda: pread(member, DATA + 3 * GRAIN, GRAIN) == b"\xc1" * GRAIN, "first host placement")
+                        for target_path in (target / "beta", peer_target / "beta"):
+                            assert threads.submit(pread, target_path, 0, GRAIN).result(timeout=3) == b"B" * GRAIN
+                        threads.submit(overwrite, peer_target / "alpha", 0xD6).result(timeout=3)
+                        expect_io({errno.EAGAIN}, lambda: os.pread(reader, GRAIN, 0))
+                        if stage in ("witness", "one-normal"):
+                            kill_owner(target, owner)
+                        if stage == "damaged-second":
+                            assert pread(member, DATA + 4 * GRAIN, GRAIN) == b"\xc2" * GRAIN
+                            replace_byte(member, DATA + 4 * GRAIN, b"!")
+                finally:
+                    arm.unlink(missing_ok=True)
+                    release.touch()
+                if stage in ("before-witness", "second-body"):
+                    request.result(timeout=6)
+                    assert word(pread(member, COPIES[0], FRAME), 40) == word(prior, 40) + 1
+                elif stage in ("witness", "one-normal"):
+                    expect_io({errno.EIO, errno.ENOTCONN}, lambda: request.result(timeout=6))
+                elif stage == "damaged-second":
+                    expect_io({errno.EIO}, lambda: request.result(timeout=6))
+                    kill_owner(target, owner)
+                else:
+                    # No half became visible and the two credits can be used again.
+                    assert pread(path, 0, GRAIN) == b"A" * GRAIN and pread(path, GRAIN, GRAIN) == b"C" * GRAIN
+                    write_pair()
+                    assert word(pread(member, COPIES[0], FRAME), 40) == word(prior, 40) + 1
+            if stage in ("witness", "one-normal", "damaged-second"):
+                expect_io({errno.EIO, errno.ENOTCONN}, lambda: os.close(reader))
+            else:
+                os.close(reader)
+                unmount(target, owner)
+            owner = mount(*primary, env=env)
+            new = stage in ("before-witness", "one-normal", "second-body", "short-second")
+            assert pread(path, 0, GRAIN) == (b"\xc1" if new else b"A") * GRAIN
+            assert pread(path, GRAIN, GRAIN) == (b"\xc2" if new else b"C") * GRAIN
+            assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
+            assert [pread(member, DATA + n * GRAIN, GRAIN) for n in range(3)] == [x * GRAIN for x in (b"A", b"B", b"C")]
+            unmount(target, owner)
+            unmount(peer_target, other)
+            worker.terminate()
+            worker.wait(timeout=6)
+            (sockets / "arena-write.sock").unlink(missing_ok=True)
+            print(f"PASS: two-grain {stage}, exact visible and retained bytes after reimport", flush=True)
+
     shim = scratch / "cut.so"
     subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC", "-o", shim,
                     pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=6)
 
     try:
         spawn("tidefs-arena-host", ["read", sockets, locks, 2, 1])
+        if wide_commit:
+            until((sockets / "arena-read.sock").is_socket, "READ endpoint")
+            check_wide_commit(shim)
+            return
         write = spawn("tidefs-arena-host", ["write", sockets, locks, 2, 1])
         for lane in ("read", "write"):
             until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} endpoint")
@@ -895,12 +997,13 @@ def main():
     modes.add_argument("--full-rows", type=pathlib.Path, metavar="BASELINE_MOUNT",
                        help="resume a full arena populated by this prior QA mount binary")
     modes.add_argument("--wide-wire", action="store_true", help="trace aligned two-grain direct writes")
+    modes.add_argument("--wide-commit", action="store_true", help="exercise one two-grain publication and its cuts")
     args = parser.parse_args()
     if os.geteuid() != 0 or args.disposable_host != os.uname().nodename:
         parser.error("requires root on the named disposable host")
     with tempfile.TemporaryDirectory(prefix="tidefs-arena-", dir="/tmp") as directory:
         baseline = args.full_rows.resolve(strict=True) if args.full_rows else None
-        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write, baseline, args.wide_wire)
+        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write, baseline, args.wide_wire, args.wide_commit)
 
 
 if __name__ == "__main__":

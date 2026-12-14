@@ -55,12 +55,14 @@ def mounted(path):
     return any(line.split()[4] == str(path) for line in pathlib.Path("/proc/self/mountinfo").read_text().splitlines())
 
 
-def body(client, step):
-    return hashlib.shake_256(f"overwrite:{client}:{step}".encode()).digest(GRAIN)
+def body(client, step, size=GRAIN):
+    return hashlib.shake_256(f"overwrite:{client}:{step}".encode()).digest(size)
 
 
 def verify(path, expected):
-    assert pread(path, 0, GRAIN + 1) == expected, path
+    for offset in range(0, len(expected), GRAIN):
+        assert pread(path, offset, GRAIN) == expected[offset:offset + GRAIN], path
+    assert pread(path, len(expected), 1) == b"", path
 
 
 def metrics(rows):
@@ -68,7 +70,7 @@ def metrics(rows):
     return round(ordered[math.ceil(0.95 * len(ordered)) - 1] / 1e6, 5)
 
 
-def timed(target, clients, workload="sync", warm=WARM, before_timing=None):
+def timed(target, clients, workload="sync", warm=WARM, before_timing=None, size=GRAIN):
     first = []
     prepared = threading.Barrier(clients + 1, timeout=30)
     start = threading.Barrier(clients + 1, action=lambda: first.append(time.monotonic_ns()), timeout=120)
@@ -78,9 +80,9 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None):
         keep_open = workload == "sync"
         fd = os.open(path, os.O_RDWR) if keep_open else None
         try:
-            with mmap.mmap(-1, GRAIN) as buf:
+            with mmap.mmap(-1, size) as buf:
                 rows = []
-                inputs = [body(index, step) for step in range(-warm, STEPS)]
+                inputs = [body(index, step, size) for step in range(-warm, STEPS)]
                 for step, data in enumerate(inputs, -warm):
                     buf[:] = data
                     if step == 0:
@@ -94,7 +96,7 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None):
                             output = os.open(path, os.O_RDWR)
                         stage = "pwrite"
                         write_begin = time.monotonic_ns()
-                        assert os.pwrite(output, buf, 0) == GRAIN
+                        assert os.pwrite(output, buf, 0) == size
                         written = time.monotonic_ns()
                         stage = "fsync"
                         if workload != "dirty-close":
@@ -132,12 +134,12 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None):
     end = max(done for _, done in results)
     columns = list(zip(*(row for rows, _ in results for row in rows)))
     seconds = (end - first[0]) / 1e9
-    return dict(seconds=round(seconds, 6), mib_s=round(clients * STEPS * GRAIN / (1 << 20) / seconds, 5),
+    return dict(seconds=round(seconds, 6), mib_s=round(clients * STEPS * size / (1 << 20) / seconds, 5),
                 p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]), fsync_p95_ms=metrics(columns[2]),
                 close_p95_ms=metrics(columns[3]), writes=clients * STEPS), (first[0], end)
 
 
-def arena_use(member, grains=GRANULES, *, births=None):
+def arena_use(member, grains=GRANULES, *, births=None, live_grains=2):
     # Diagnostic parser only. Cold arena import independently authenticates
     # the complete selected graph and its dependencies.
     copies = [pread(member, offset, FRAME) for offset in COPIES]
@@ -195,7 +197,7 @@ def arena_use(member, grains=GRANULES, *, births=None):
     # Census at quiescent boundaries: client calls and their read pins have
     # drained. Retireable bytes still need a separate or folded selection.
     reclaimable = retired - pinned
-    assert live == len(FILES) * GRAIN
+    assert live == live_grains * GRAIN
     return dict(generation=generation, capacity_bytes=grains * GRAIN, physical_pages=len(pages),
                 live_bytes=live, retired_bytes=retired, free_bytes=free,
                 retained_retirement_bytes=pinned, reclaimable_bytes=reclaimable,
@@ -278,9 +280,11 @@ def publication_phases(path, window, count):
             for key, values in columns.items()}
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False):
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False):
     size = DATA + grains * GRAIN + 256 * 1024
-    arena = kind in ("arena", "arena-live")
+    arena = kind in ("arena", "arena-live", "arena-wide")
+    live_grains = 3 if wide else 2
+    write_size = (2 if wide else 1) * GRAIN
     target, member = root / "mount", root / "member"
     target.mkdir()
     suffix = secrets.token_hex(4)
@@ -314,6 +318,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             options = dict(env)
             if kind == "arena-live":
                 options["TIDEFS_ARENA_QA_LIVE_WRITE"] = "1"
+            if kind == "arena-wide":
+                options["TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE"] = "1"
             if trace_owner:
                 options.update(LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log))
             owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids,
@@ -342,7 +348,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
 
     try:
         if arena:
-            command(binaries / "tidefs-arena-seed", member, name, *ids, str(grains), data=KEY)
+            command(binaries / "tidefs-arena-seed", member, name, *ids, str(grains), *(["--wide-alpha"] if wide else []), data=KEY)
         with member.open("r+b" if arena else "x+b") as f:
             os.posix_fallocate(f.fileno(), 0, size)
             os.fsync(f.fileno())
@@ -369,10 +375,12 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         mount_type = command("findmnt", "-rn", "-M", target, "-o", "FSTYPE").strip()
         assert mount_type == (b"zfs" if zfs_created else b"fuse"), mount_type
         expected = [bytes([65 + index]) * GRAIN for index in range(2)]
+        if wide:
+            expected[0] += b"C" * GRAIN
         if not arena:
             for path, data in zip(FILES, expected):
                 with (target / path).open("xb", buffering=0) as f:
-                    assert f.write(data) == GRAIN
+                    assert f.write(data) == len(data)
                     os.fsync(f.fileno())
             dirfd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -384,7 +392,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         for path, data in zip(FILES, expected):
             verify(target / path, data)
 
-        initial_use = arena_use(member, grains) if arena else zfs_use(name) if zfs_created else None
+        initial_use = arena_use(member, grains, live_grains=live_grains) if arena else zfs_use(name) if zfs_created else None
         before = disk_stat()
         warm = HEADROOM_WARM if headroom or capacity else WARM
         timing_use, pad, pad_size, pad_digest = None, target / "headroom-pad", 0, None
@@ -393,11 +401,11 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         def start_headroom_measurement():
             nonlocal before, timing_use, pad_size, pad_digest
             if arena:
-                timing_use = arena_use(member, grains, births=initial_births)
+                timing_use = arena_use(member, grains, births=initial_births, live_grains=live_grains)
                 if headroom:
                     check_headroom(timing_use["effective_headroom"])
                     assert timing_use["free_bytes"] == 2 * GRAIN
-                assert timing_use["retained_retirement_bytes"] == clients * GRAIN
+                assert timing_use["retained_retirement_bytes"] == clients * write_size
             else:
                 if capacity or kind == "zfs-roomy":
                     # Observe the same drained boundary as the filled arm.
@@ -413,21 +421,23 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             before = disk_stat()
 
         row, window = timed(target, clients, workload, warm=warm,
-                            before_timing=start_headroom_measurement if headroom or capacity else None)
+                            before_timing=start_headroom_measurement if headroom or capacity else None, size=write_size)
         after = disk_stat()
         if arena:
             final_births = {}
-            final_use = arena_use(member, grains, births=final_births if headroom or capacity else None)
+            final_use = arena_use(member, grains, births=final_births if headroom or capacity else None, live_grains=live_grains)
             if headroom or capacity:
                 if headroom:
                     check_headroom(final_use["effective_headroom"])
-                assert final_use["retained_retirement_bytes"] == clients * GRAIN
+                assert final_use["retained_retirement_bytes"] == clients * write_size
                 reused = sum(final_births[g] > initial_births[g] for g in final_births.keys() & initial_births.keys())
                 assert reused > 0
                 row.update(reused_grains=reused, publications=final_use["generation"] - timing_use["generation"])
                 assert row["publications"] >= clients * STEPS
+                if wide:
+                    assert row["publications"] == STEPS * (1 if kind == "arena-wide" else 2)
             assert initial_use["retired_bytes"] == 0
-            assert initial_use["free_bytes"] == (grains - len(FILES)) * GRAIN
+            assert initial_use["free_bytes"] == (grains - live_grains) * GRAIN
             row["publications_with_warmup"] = final_use["generation"] - initial_use["generation"]
             assert row["publications_with_warmup"] >= clients * (warm + STEPS)
         elif zfs_created:
@@ -457,7 +467,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             command("zpool", "import", "-d", member, "-o", "cachefile=none", name)
         else:
             attach()
-        verify(target / "alpha", body(0, STEPS - 1))
+        verify(target / "alpha", body(0, STEPS - 1, write_size))
         verify(target / "beta", body(1, STEPS - 1) if clients == 2 else expected[1])
         row["reopen_read_ms"] = round((time.monotonic_ns() - begin) / 1e6, 4)
         if pad_digest is not None:
@@ -473,7 +483,9 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             assert mounted(retained)
         for index, file in enumerate(FILES):
             if arena:
-                assert pread(member, DATA + index * GRAIN, GRAIN) == expected[index]
+                assert pread(member, DATA + index * GRAIN, GRAIN) == expected[index][:GRAIN]
+                if wide and index == 0:
+                    assert pread(member, DATA + 2 * GRAIN, GRAIN) == expected[index][GRAIN:]
             elif kind == "stock":
                 assert command(stock, "snapshot", "extract", f"{name}@retained", file, env=env) == expected[index]
             else:
@@ -495,7 +507,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         log.seek(0, 2)
         log.seek(max(0, log.tell() - 1500))
         event(arm=kind, grid=grains, member_bytes=size, workload=workload, clients=clients, round=round_no, result="failed", error=str(error),
-              selected_usage=arena_use(member, grains) if capacity and arena and owner is not None and owner.poll() is None else None,
+              selected_usage=arena_use(member, grains, live_grains=live_grains) if capacity and arena and owner is not None and owner.poll() is None else None,
               owner_log=log.read().decode(errors="replace"))
         return None
     finally:
@@ -532,8 +544,10 @@ def main():
     modes.add_argument("--compare-capacity", action="store_true", help="compare equal contents across member sizes")
     modes.add_argument("--trace-publication", type=pathlib.Path,
                        help="trace the selected publisher on the capacity sweep")
+    modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     args = parser.parse_args()
-    capacity = args.compare_capacity or args.trace_publication is not None
+    grids = (64, 256) if args.compare_wide else CAPACITY_GRIDS
+    capacity = args.compare_wide or args.compare_capacity or args.trace_publication is not None
     headroom = args.compare_headroom or args.compare_zfs_fill
     scratch = args.scratch.resolve(strict=True)
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
@@ -547,7 +561,7 @@ def main():
     if not disk.exists() or command("findmnt", "-rn", "-M", scratch, "-o", "FSTYPE").strip() != b"ext4":
         parser.error("requires the dedicated ext4 scratch device")
     event(member_bytes=SIZE if not capacity else None, warmups=HEADROOM_WARM if headroom or capacity else WARM, steps=STEPS,
-          grids=CAPACITY_GRIDS if capacity else (GRANULES,),
+          grids=grids if capacity else (GRANULES,),
           headroom_target=HEADROOM if headroom else None, zfs=command("zfs", "version").decode().splitlines(),
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0]
@@ -561,10 +575,12 @@ def main():
         workloads = {"sync": ("arena", "arena-live", "zfs")}
     if args.trace_publication:
         workloads = {"sync": ("arena", "arena-live")}
+    if args.compare_wide:
+        workloads = {"sync": ("arena", "arena-wide", "zfs")}
     complete = True
-    for grains in CAPACITY_GRIDS if capacity else (GRANULES,):
+    for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
-            for clients in (1, 2):
+            for clients in (1,) if args.compare_wide else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
                     for kind in arms[idx:] + arms[:idx]:
@@ -572,7 +588,8 @@ def main():
                             result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk,
                                              trace=args.trace_barriers or args.trace_publication,
                                              workload=workload, headroom=headroom, grains=grains,
-                                             capacity=capacity, publication=args.trace_publication is not None)
+                                             capacity=capacity, publication=args.trace_publication is not None,
+                                             wide=args.compare_wide)
                             if result is not None:
                                 rows[kind].append(result)
                 for kind, samples in rows.items():
