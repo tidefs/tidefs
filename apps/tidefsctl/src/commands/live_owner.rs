@@ -3873,6 +3873,56 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_scrub_requires_the_requested_target_and_scan_verdict() {
+        use serde_json::json;
+
+        for (requested, fields, exit, expected_error) in [
+            ("root@saved", json!({"snapshot": "tank@saved", "pass": true}), 0, None),
+            ("root@saved", json!({"snapshot": "tank@other", "pass": true}), 0, Some("requested snapshot")),
+            ("child@saved", json!({"snapshot": "tank/child@saved", "pass": false}), 1, None),
+            ("child@saved", json!({"snapshot": "tank/other@saved", "pass": false}), 1, Some("requested snapshot")),
+            ("disk@saved", json!({"target": "tank/disk@saved", "pass": true}), 0, None),
+            ("disk@saved", json!({"target": "tank/disk@other", "pass": false}), 1, Some("requested snapshot")),
+            ("root@missing", json!({"target": "tank/root@missing", "scope": null, "pass": false}), 1, None),
+            ("disk@saved", json!({"target": "tank/disk@saved", "snapshot": "tank/disk@other", "pass": true}), 0, Some("requested snapshot")),
+            ("disk@saved", json!({"pass": true}), 0, Some("requested snapshot")),
+            ("disk@saved", json!({"target": "tank/disk@saved", "pass": true}), 1, Some("exit status")),
+            ("disk@saved", json!({"target": "tank/disk@saved", "pass": false}), 0, Some("exit status")),
+            ("disk@saved", json!({"target": "tank/disk@saved"}), 1, Some("exit status")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket_path = dir.path().join("owner.sock");
+            let listener = UnixListener::bind(&socket_path).unwrap();
+            write_owner_manifest(dir.path(), &socket_path);
+            let mut report = fields;
+            report["pool"] = json!("tank");
+            report["pool_name"] = json!("tank");
+            report["pool_uuid"] = json!(hex_uuid(&[0x42; 16]));
+            let response = LivePoolAdminResponse::command_report_machine_json(exit, report.to_string());
+            let owner = spawn_owner_response(listener, response);
+            let route = LivePoolRoute {
+                command: "snapshot",
+                operation: "scrub",
+                pool: "tank",
+                pool_uuid: Some([0x42; 16]),
+                json: true,
+                args: live_admin_args([("target", LivePoolAdminArg::String(requested.into()))]),
+            };
+
+            let result = send_live_owner_request_at(dir.path(), &route);
+            let request = owner.join().unwrap();
+            assert_eq!(request.command, LivePoolAdminCommand::SnapshotScrub);
+            assert_eq!(request.args.0.get("target"), route.args.0.get("target"));
+            if let Some(expected) = expected_error {
+                assert!(matches!(result, Err(LiveOwnerRequestError::Owner { ref message, .. })
+                    if message.contains(expected)), "{report}: {result:?}");
+            } else {
+                assert_eq!(result.unwrap(), exit, "{report}");
+            }
+        }
+    }
+
+    #[test]
     fn pool_repair_machine_report_uses_typed_live_owner_route() {
         let dir = tempfile::tempdir().unwrap();
         let socket_path = dir.path().join("owner.sock");
