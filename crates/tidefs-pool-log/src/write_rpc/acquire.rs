@@ -364,8 +364,7 @@ impl Server {
             return Err(bad());
         }
         if b[40] == SURRENDER_DISK {
-            if is_operator || self.domain.peer_disk_slots.is_none()
-                || !self.domain.canonical_volume() || v.block_genesis_seal().is_none()
+            if is_operator || !self.domain.disk_surrender || v.block_genesis_seal().is_none()
             {
                 return Err(denied());
             }
@@ -620,6 +619,9 @@ impl Client {
     pub(super) async fn surrender_drained_disk(
         &self, id: u64, holder: &Holder, offer: GrantOffer,
     ) -> io::Result<Option<Nz>> {
+        if !self.domain.disk_surrender {
+            return Err(denied());
+        }
         self.check_read_offer(holder, offer)?;
         let reply = self.acquire_exchange(id, offer.scope, SURRENDER_DISK, offer.serial.get(), None).await?;
         match reply[32] {

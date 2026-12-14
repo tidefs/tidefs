@@ -26,6 +26,11 @@ impl ReservationCommand {
             && available.allows(c.requested_tiers()))
     }
 
+    /// Identify the opcode only; callers still validate the complete record.
+    pub fn is_disk_surrender_payload(record: &[u8]) -> bool {
+        record.starts_with(b"TDLG\x01") && record.get(5) == Some(&SURRENDER_DISK)
+    }
+
     pub(super) fn requested_tiers(&self) -> CacheTiers {
         match &self.action {
             Action::Try(_, _, _, tiers) => *tiers,

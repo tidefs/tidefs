@@ -45,6 +45,9 @@ pub struct Args {
     /// Immutable per-dataset budget in 64 KiB disposable disk allowances
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=128))]
     peer_disk_slots: Option<u8>,
+    /// Allow ordered disk surrender in a fresh enrollment. Older voters cannot join.
+    #[arg(long, requires = "peer_disk_slots")]
+    disk_surrender: bool,
 }
 
 const INCARNATION: NonZeroU64 = NonZeroU64::MIN;
@@ -123,6 +126,7 @@ pub(in crate::commands) fn run(args: Args) -> io::Result<()> {
                 volume_bytes: report.volume_bytes,
                 peer_cache_slots: args.peer_cache_slots,
                 peer_disk_slots: args.peer_disk_slots,
+                disk_surrender: args.disk_surrender,
             },
             ca,
             voters: rows.try_into().map_err(|_| bad("expected three voters"))?,

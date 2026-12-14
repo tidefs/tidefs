@@ -52,6 +52,7 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
         volume_bytes: 0,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     let owner = EnrolledHolder {
         scope: Scope {

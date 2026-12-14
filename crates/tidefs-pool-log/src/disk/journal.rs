@@ -11,7 +11,8 @@ use std::{
     path::Path,
 };
 
-const MAGIC: &[u8; 8] = b"TIDERA01";
+const LEGACY_MAGIC: &[u8; 8] = b"TIDERA01";
+const DISK_SURRENDER_MAGIC: &[u8; 8] = b"TIDERA02";
 const BOUNDARY_LIMIT: usize = 4096;
 // End each append at a fresh file block on the supported storage profile; an
 // uncommitted append must not modify the block containing a published tail.
@@ -42,18 +43,26 @@ pub(super) struct Boundary {
     pub end: u64,
 }
 impl Boundary {
+    fn magic(&self) -> &'static [u8; 8] {
+        if self.domain.disk_surrender { DISK_SURRENDER_MAGIC } else { LEGACY_MAGIC }
+    }
+
     pub fn read(dir: &Path) -> io::Result<Self> {
         let mut bytes = Vec::new();
         File::open(dir.join("image"))?
             .take((BOUNDARY_LIMIT + 1) as u64)
             .read_to_end(&mut bytes)?;
         if !(40..=BOUNDARY_LIMIT).contains(&bytes.len())
-            || &bytes[..8] != MAGIC
+            || !matches!(&bytes[..8], b"TIDERA01" | b"TIDERA02")
             || blake3::hash(&bytes[40..]).as_bytes() != &bytes[8..40]
         {
             return Err(invalid());
         }
-        Ok(serde_json::from_slice(&bytes[40..])?)
+        let boundary: Self = serde_json::from_slice(&bytes[40..])?;
+        if &bytes[..8] != boundary.magic() {
+            return Err(invalid());
+        }
+        Ok(boundary)
     }
     pub fn publish(&self, dir: &Path) -> io::Result<()> {
         let body = serde_json::to_vec(self)?;
@@ -62,7 +71,7 @@ impl Boundary {
         }
         let tmp = dir.join("image.next");
         let mut file = File::create(&tmp)?;
-        file.write_all(MAGIC)?;
+        file.write_all(self.magic())?;
         file.write_all(blake3::hash(&body).as_bytes())?;
         file.write_all(&body)?;
         file.sync_all()?;

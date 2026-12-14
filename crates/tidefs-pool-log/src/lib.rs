@@ -45,6 +45,9 @@ pub struct Domain {
     /// Immutable count of per-dataset 64 KiB disposable disk extents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_disk_slots: Option<u8>,
+    /// Immutable enrollment for voters that can replay disk surrender.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disk_surrender: bool,
 }
 /// A control record binds its projection independently of voter-local paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +61,9 @@ impl Domain {
     }
 
     fn valid_mode(&self) -> bool {
+        if self.disk_surrender && !(self.canonical_volume() && self.peer_disk_slots.is_some_and(|n| n > 0)) {
+            return false;
+        }
         if self.peer_cache_slots.into_iter().chain(self.peer_disk_slots).any(|n| {
             !self.canonical_volume() || usize::from(n) > tidefs_delegation_rpc::authority::MAX_HOLDERS
         }) {
@@ -85,6 +91,9 @@ impl Domain {
         if let Some(slots) = self.peer_disk_slots {
             h.update(b"peer-disk-slots\0");
             h.update(&[slots]);
+        }
+        if self.disk_surrender {
+            h.update(b"disk-surrender\0");
         }
         *h.finalize().as_bytes()
     }
@@ -130,7 +139,8 @@ impl Domain {
     }
     fn valid_reservation_payload(&self, payload: &[u8]) -> bool {
         let tiers = CacheTiers::new(self.peer_cache_slots.is_some(), self.peer_disk_slots.is_some());
-        ReservationCommand::valid_with_tiers(self.pool, self.dataset, self.canonical_volume(), tiers, payload)
+        (self.disk_surrender || !ReservationCommand::is_disk_surrender_payload(payload))
+            && ReservationCommand::valid_with_tiers(self.pool, self.dataset, self.canonical_volume(), tiers, payload)
     }
 
     fn record(&self, c: &ReservationCommand) -> Record {
@@ -162,5 +172,6 @@ fn test_volume_domain() -> Domain {
         volume_bytes: 64 << 20,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     }
 }

@@ -528,14 +528,14 @@ impl Voter {
     /// Only a committed and applied entry yields a decision. A transport/IO
     /// error or timeout is an unknown outcome, never an authorization.
     pub async fn propose(&self, cmd: &ReservationCommand) -> io::Result<(u64, Decision)> {
-        if !cmd.belongs_to(self.domain.pool, self.domain.dataset)
-            || (cmd.requires_block() && !self.domain.canonical_volume())
+        let record = self.domain.record(cmd);
+        if !self.domain.valid_reservation_payload(&record.payload)
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let r = self
             .core
-            .client_write(self.domain.record(cmd))
+            .client_write(record)
             .await
             .map_err(io::Error::other)?;
         Ok((r.log_id.index, r.data))

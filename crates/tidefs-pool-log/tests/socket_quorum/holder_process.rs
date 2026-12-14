@@ -86,6 +86,7 @@ fn read_and_exit() {
         volume_bytes: u64::from_le_bytes(blob().try_into().unwrap()),
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     let mut roots = RootCertStore::empty();
     roots.add(blob().into()).unwrap();

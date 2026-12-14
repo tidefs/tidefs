@@ -376,6 +376,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         volume_bytes: 0,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     check_genesis(&domain)?;
     let mut roots = RootCertStore::empty();

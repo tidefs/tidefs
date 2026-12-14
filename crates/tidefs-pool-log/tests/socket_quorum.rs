@@ -188,6 +188,7 @@ async fn only_enrolled_socket_peers_can_elect_and_preserve_a_reservation() {
         volume_bytes: 0,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     let (roots, c, _) = credentials();
     let mut listeners = vec![];
@@ -487,6 +488,7 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
         volume_bytes: 0,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     let mut n = VoterNet::new(
         d,
@@ -1341,6 +1343,7 @@ async fn cancelling_writer_read_drains_only_its_pin_and_late_reply_cannot_publis
         volume_bytes: 64 << 20,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     let (roots, c, _) = credentials();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();

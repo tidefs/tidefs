@@ -71,6 +71,7 @@ pub(super) fn seed(dir: &Path, dataset: [u8; 16]) -> (Domain, PathBuf) {
             volume_bytes: geometry.capacity_bytes,
             peer_cache_slots: None,
             peer_disk_slots: None,
+            disk_surrender: false,
         },
         seed,
     )

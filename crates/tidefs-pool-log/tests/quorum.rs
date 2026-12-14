@@ -203,6 +203,7 @@ async fn recheck_needs_a_new_quorum_on_the_same_voter() {
         volume_bytes: 0,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     let mut nodes = BTreeMap::new();
     for id in 1..=3 {
@@ -435,6 +436,7 @@ async fn isolated_leader_cannot_grant_and_new_majority_keeps_committed_reader() 
         volume_bytes: 0,
         peer_cache_slots: None,
         peer_disk_slots: None,
+        disk_surrender: false,
     };
     let mut nodes = BTreeMap::new();
     for id in 1..=3 {

@@ -243,7 +243,7 @@ mod tests {
             let domain = Domain { pool: owner.pool().pool_guid(), dataset: *dataset.as_bytes(),
                 root: root.digest, filesystem: false, volume_bytes: geometry.capacity_bytes,
                 peer_cache_slots: None,
-                peer_disk_slots: None };
+                peer_disk_slots: None, disk_surrender: false };
             Self { dir, member, domain }
         }
 

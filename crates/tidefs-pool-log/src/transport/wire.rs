@@ -432,6 +432,7 @@ mod tests {
             volume_bytes: 0,
             peer_cache_slots: None,
             peer_disk_slots: None,
+            disk_surrender: false,
         };
         let sender = Sender {
             id: 2,

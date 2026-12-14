@@ -118,7 +118,9 @@ impl<'a> FrameSink<'a> {
         // Disk operations are synchronous and serialized by this sink. No
         // private payload borrows the extent. Propose only after it closes.
         drop(self.disk.take());
-        self.disk_surrender = Some(DiskSurrender::Pending(Instant::now()));
+        if self.client.domain.disk_surrender {
+            self.disk_surrender = Some(DiskSurrender::Pending(Instant::now()));
+        }
         eprintln!("cluster frame disk: local custody released: {cause}");
     }
 
