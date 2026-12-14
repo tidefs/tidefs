@@ -3579,6 +3579,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, distinguish a nested `root` leaf from the live Pool root.**
+Use the full catalog path to reserve `root` on live filesystem and volume
+creation. Check mounted creation, exact root refusal, and cold reopen on Linux.
+
 **Live dataset destroy preserves its outcome when JSON output fails.**
 If stdout fails, the CLI exits with an error and reports the confirmed
 filesystem or volume deletion, or the original owner refusal, on stderr.
