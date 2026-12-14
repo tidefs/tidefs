@@ -310,13 +310,19 @@ impl PoolVolume {
         for candidates in std::iter::once(first).chain(fallback) {
             let mut spans = base.clone();
             let mut bytes = Vec::new();
-            let mut source_bytes = 0;
+            let mut smallest = None;
             for (&key, &mask) in &candidates {
+                let begin = bytes.len();
                 let source = runtime.pool.read_complete_named_pack(key)?;
                 append_compacted_pack(&mut bytes, &mut spans, key, mask, &source)?;
-                source_bytes += source.len();
+                let retained = bytes.len() - begin;
+                if retained < source.len()
+                    && smallest.is_none_or(|(size, _, _)| retained < size)
+                {
+                    smallest = Some((retained, key, begin));
+                }
             }
-            if candidates.len() == 1 && source_bytes <= bytes.len() {
+            if candidates.len() == 1 && smallest.is_none() {
                 continue;
             }
             let pack = runtime.pool.named_pack_content_key(&bytes);
@@ -333,8 +339,32 @@ impl PoolVolume {
                     span.reference.object_key = pack;
                 }
             }
-            self.publish_named_pack(runtime, chunk, &spans, &bytes, pack)?;
-            return Ok(retired);
+            match self.publish_named_pack(runtime, chunk, &spans, &bytes, pack) {
+                Ok(()) => return Ok(retired),
+                Err(error) if include!("named_pack_retry_unnamed_pressure.inc") => {
+                    let Some((size, source, begin)) = smallest else { return Err(error); };
+                    let retained = &bytes[begin..begin + size];
+                    let destination = runtime.pool.named_pack_content_key(retained);
+                    if destination == source {
+                        return Err(error);
+                    }
+                    // The failed attempt installed no name and did not start
+                    // publishing. Reuse its authenticated bytes and bindings;
+                    // do not reread any of the at most four source packs.
+                    let first_page = (begin / volume_ranges::BLOCK) as u16;
+                    for (span, prior) in spans.iter_mut().zip(&base) {
+                        if prior.pack_page.is_some() && prior.reference.object_key == source {
+                            span.pack_page = span.pack_page.map(|page| page - first_page);
+                            span.reference.object_key = destination;
+                        } else {
+                            *span = *prior;
+                        }
+                    }
+                    self.publish_named_pack(runtime, chunk, &spans, retained, destination)?;
+                    return Ok(vec![source]);
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(Vec::new())
     }

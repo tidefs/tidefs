@@ -1064,6 +1064,33 @@ Redirect "named-pack-singleton-fits" Eval vm_compute in
   "count <= usize::from(volume_map_wire::MAX_PACK_BLOCKS)"%string.
 Print Assumptions coalescing_reads_at_most_four_with_singletons.
 
+(* The backend reports this refusal only while it owns a fresh unnamed
+   inode and before linkat. A started Pool append has a different result.
+   The retry uses a single source's already authenticated output interval. *)
+Inductive pack_prepare_result :=
+| PackUnnamedNoSpace | PackNamedOrOtherFailure | PackPublicationUncertain | PackPublished.
+
+Definition may_retry_compacted_pack (sources : nat) (outcome : pack_prepare_result) :=
+  (1 <? sources) &&
+  match outcome with PackUnnamedNoSpace => true | _ => false end.
+
+Theorem smaller_pack_retry_only_before_naming sources outcome :
+  may_retry_compacted_pack sources outcome = true ->
+  1 < sources /\ outcome = PackUnnamedNoSpace.
+Proof.
+  unfold may_retry_compacted_pack. rewrite Bool.andb_true_iff, Nat.ltb_lt.
+  destruct outcome; cbn; intuition discriminate.
+Qed.
+
+Theorem smaller_pack_retry_keeps_source_rank base rank :
+  base + rank - base = rank.
+Proof. lia. Qed.
+
+Redirect "named-pack-retry-unnamed-pressure" Eval vm_compute in
+  "candidates.len() > 1 && matches!(&error, PoolRuntimeError::Store(StoreError::UnnamedPackNoSpace { .. }))"%string.
+Print Assumptions smaller_pack_retry_only_before_naming.
+Print Assumptions smaller_pack_retry_keeps_source_rank.
+
 Definition retarget_pack_span {Key : Type} packed chosen (key new_key : Key) :=
   if packed && chosen then new_key else key.
 

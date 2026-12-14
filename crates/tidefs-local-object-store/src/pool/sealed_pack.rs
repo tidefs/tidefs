@@ -371,10 +371,19 @@ impl Directory {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::existing(&self.dir, &name),
             other => other,
         };
+        // A failure before naming drops only our unnamed inode. Never
+        // offer that retry after linkat or for an existing staging inode.
+        let unnamed_err = |source: io::Error| {
+            if source.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error()) {
+                StoreError::UnnamedPackNoSpace { path: self.path.clone(), source }
+            } else {
+                err(source)
+            }
+        };
         let (file, unnamed) = match candidate {
             Ok(file) => (file, false),
             Err(error) if error.kind() == io::ErrorKind::NotFound =>
-                (self.staged_file(bytes).map_err(err)?, true),
+                (self.staged_file(bytes).map_err(unnamed_err)?, true),
             Err(error) => return Err(err(error)),
         };
         let mut check = vec![0; bytes.len()];
@@ -390,9 +399,11 @@ impl Directory {
                     return Err(err(io::Error::other("unsealed pack candidate differs")));
                 }
             }
-            tidefs_linux_fsverity::enable(&file).map_err(err)?;
+            tidefs_linux_fsverity::enable(&file)
+                .map_err(|error| if unnamed { unnamed_err(error) } else { err(error) })?;
         }
-        file.sync_all().map_err(err)?;
+        file.sync_all()
+            .map_err(|error| if unnamed { unnamed_err(error) } else { err(error) })?;
         file.read_exact_at(&mut check, 0).map_err(err)?;
         if check != bytes || !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
             return Err(err(io::Error::other("sealed pack readback differs")));
