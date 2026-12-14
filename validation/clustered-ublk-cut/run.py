@@ -2226,17 +2226,17 @@ def off_node_disk_credit(lab, votes):
         require(rows == [expected], f'reader {slot}: wrong admission {rows}; expected {expected}')
         print(f'OFF-NODE reader={slot} admission={" ".join(rows[0])}', flush=True)
 
-    def read(slot, source, hit, *, removed=False):
+    def read(slot, source, hit, *, removed=False, first=False, collision=False):
         start = len(lab.lines[slot])
         rx, control = lab.roce.copy(), lab.traffic.copy()
         marker = 'CUT-OFF-NODE-READ '
-        command(slot, 'READ')
+        command(slot, 'READ-FIRST' if first else 'READ')
         lab.wait(f'reader {slot} verified read',
                  lambda: any(line.startswith(marker) for line in lab.lines[slot][start:]), 90)
         [sectors] = [int(line.removeprefix(marker)) for line in lab.lines[slot][start:] if line.startswith(marker)]
         forward = lab.roce[source, slot] - rx[source, slot]
         reverse = lab.roce[slot, source] - rx[slot, source]
-        require(sectors == (-1 if removed else 16 if hit else 0) and
+        require(sectors == (-1 if removed else 16 if hit or collision else 0) and
                 ((forward == reverse == 0) if hit else (forward > 0 and reverse > 0)),
                 f'reader {slot}: wrong cache route sectors={sectors} RXE={forward}/{reverse}')
         require(any(lab.traffic[s, slot] > control[s, slot] for s in votes), 'missing fresh voter response')
@@ -2252,6 +2252,23 @@ def off_node_disk_credit(lab, votes):
             require(lab.has(slot, 'cluster frame source: grant returned at committed index'), 'missing source receipt')
 
     owner, contender = DISK_OWNER, DISK_CONTENDER
+    if lab.opts.disk_stride:
+        lab.spawn(owner, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-stride')
+        ready(owner, True)
+        two_way = lab.opts.disk_stride == 'two-way'
+        read(owner, SOURCE_SLOT, False, first=True)
+        read(owner, SOURCE_SLOT, False, collision=not two_way)
+        for _ in range(4):
+            read(owner, SOURCE_SLOT, two_way, first=True, collision=not two_way)
+            read(owner, SOURCE_SLOT, two_way, collision=not two_way)
+        stop(owner, 'READER')
+        stats = [line for line in lab.lines[owner] if 'cluster frame disk: bytes=' in line]
+        expected = 'bytes=65536 hits=16 rejected=0 fills=4' if two_way else 'bytes=65536 hits=0 rejected=18 fills=20'
+        require(len(stats) == 1 and expected in stats[0], f'wrong stride disk counts {stats}')
+        stop(SOURCE_SLOT, 'SOURCE')
+        stop(SECOND_SOURCE, 'SOURCE')
+        print(f'PASS: exact strided reads, {lab.opts.disk_stride} placement', flush=True)
+        return
     if lab.opts.off_node_preflight:
         lab.spawn(owner, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-local-bypass')
         ready(owner, False, local_bypass=True)
@@ -4190,6 +4207,8 @@ def main():
                         help='prove the next read after NVMe removal releases its local node pages')
     parser.add_argument('--nvme-loss-modules', type=Path,
                         help='with one off-node disk credit, remove the owner cache controller using matching NVMe modules')
+    parser.add_argument('--disk-stride', choices=['direct', 'two-way'],
+                        help='probe two seeded blocks eight apart with the specified cache placement')
     parser.add_argument('--off-node-preflight', choices=['zero-pages'],
                         help='start a peer reader with no node pages before a healthy off-node reader')
     parser.add_argument('--off-node-disk-credit', type=int, choices=[1, 2],
@@ -4491,11 +4510,16 @@ def main():
         require(opts.off_node_disk_credit == 1 and all((opts.nvme_loss_modules / name).is_file() for name in
                 ('hkdf.ko', 'nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko')),
                 '--nvme-loss-modules needs --off-node-disk-credit 1 and matching modules')
+    if opts.disk_stride:
+        require(opts.off_node_disk_credit == 1 and opts.blocks == 9 and
+                not opts.off_node_preflight and not opts.nvme_loss_modules,
+                '--disk-stride needs one disk credit, nine seeded blocks and healthy virtio tiers')
     if opts.off_node_disk_credit:
-        require(opts.rxe_root and opts.blocks == 3 and not opts.peer_disk and not opts.cluster_disk_credit
+        require(opts.rxe_root and opts.blocks == (9 if opts.disk_stride else 3) and
+                not opts.peer_disk and not opts.cluster_disk_credit
                 and opts.reader_host_ram == 'none' and opts.reader_cache_frames is None
                 and not any(value is True for value in vars(opts).values()),
-                '--off-node-disk-credit requires an isolated RXE run with --blocks 3')
+                '--off-node-disk-credit requires an isolated RXE run with the scenario block count')
         opts.peer_disk = 'disk-only'
         opts.guests = DISK_CONTENDER
     require(',' not in str(opts.out), 'image paths cannot contain comma')

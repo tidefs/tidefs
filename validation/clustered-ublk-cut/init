@@ -1625,10 +1625,12 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         stats=/sys/class/block/${tier_device##*/}/stat
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
-                READ)
+                READ|READ-FIRST)
                     before=0
                     [ "$removed" = 1 ] || before=$(busybox awk '{print $3}' "$stats")
-                    consumer direct-one "/dev/$peer_device" "$count" || { cat /holder.log; fail 'off-node exact read'; }
+                    target=$count
+                    [ "$action" != READ-FIRST ] || target=1
+                    consumer direct-one "/dev/$peer_device" "$target" || { cat /holder.log; fail 'off-node exact read'; }
                     sectors=-1
                     if [ "$removed" = 0 ]; then
                         after=$(busybox awk '{print $3}' "$stats")
