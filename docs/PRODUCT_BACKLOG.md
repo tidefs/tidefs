@@ -54951,10 +54951,6 @@ the standalone probe's loopback setup, the copied pair elected and
 reported that grant on three exact replays of the denied attempt. The
 original live status failure remains open.
 
-**Taken — session 6952, trace clustered filesystem cold-pair append progress.**
-Distinguish a missing append reply from a reply that reaches the leader
-without advancing the durable commit position. Keep the trace in QA.
-
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
 refusal. Both baseline trials failed before attaching. On OpenRaft
@@ -54969,6 +54965,10 @@ Two separate [cold-pair startups](../validation/clustered-filesystem/README.md#r
 stalled before mounting. Both voters stored the new term's blank entry
 but did not record its commit. Exact copies reopened without the old
 leader and committed a newer term. The original stall remains unexplained.
+A [live trace](../validation/clustered-filesystem/README.md#trace-append-responses-before-a-cold-pair-commit)
+captured one slow start: an append timed out before the follower
+produced its response, and a later append succeeded and committed.
+None of the twelve fresh starts reproduced the original stall.
 
 **Clustered FUSE setup failure returns the unused grant.** Linux
 rejected a mount backed by a non-FUSE character device. The previously

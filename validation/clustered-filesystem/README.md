@@ -132,6 +132,27 @@ did not reproduce the stall, and the original cause remains open.
 | First stopped pair, same CLI | `4499e4293551e8984021196f5c5e3141063f44a009e03c0f43cd9e8afaf4aa30` |
 | Second stopped pair, same CLI | `99c11bf2ad13401c6ae33b4696ccbe38b322c0e5a5bbd022459e9e9477070ccf` |
 
+#### Trace append responses before a cold-pair commit
+
+Four control starts and eight traced starts all confirmed a fresh
+majority in the startup-only fixture. In the slow traced run, voter 2 led voters
+2 and 3. Its first append to voter 3 timed out before voter 3 logged
+the response. A later append response matched the term-2 blank at
+index 2, about 1.216 seconds after the first attempt began. By 6.723
+seconds after launching the pair, both journals recorded the commit.
+The seven other traced runs elected voter 3 and observed the pair's
+commit in 1.629 to 2.821 seconds.
+
+The pair committed after the retry. The trace does not show why the
+first response was late or what stopped progress in the two earlier
+failures. The trace stayed in QA, and no election settings changed.
+
+| Slow traced run | SHA-256 |
+| --- | --- |
+| Fixture and durable journal observations | `bab0fd58d382e8e0702da696702c27a62f37e77679bf5cdfdb220899dbfc1562` |
+| Voter 2 append trace | `3be2505f06acb549e21355402c3065c0d9ef5709833ab15a43001feb83769802` |
+| Voter 3 append trace | `2ce22fd9ca2e2ed51d838d03bd8e5206de197f31848438c5db285f1ecdf3db61` |
+
 ### Voter restart with unavailable stderr
 
 Run `voter.py --mounted --overwrite --voter-stderr full-pipe` or use
