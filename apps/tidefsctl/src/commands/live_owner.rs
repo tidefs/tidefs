@@ -1536,10 +1536,18 @@ fn print_live_owner_response(
             )));
         }
     }
-    if exit_code == 0 && route.json && (route.command, route.operation) == ("snapshot", "get") {
-        let value = parse_live_snapshot_property_report(&response.body, route)?;
-        println!("{value:#}");
-        return Ok(exit_code);
+    let snapshot_get_json = route.json && (route.command, route.operation) == ("snapshot", "get");
+    if snapshot_get_json {
+        if exit_code == 0 {
+            let value = parse_live_snapshot_property_report(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live snapshot get must carry an error, not property values",
+            )));
+        }
     }
     let identified_status = matches!((route.command, route.operation), ("pool" | "device", "status"));
     if identified_status && exit_code != 0
@@ -1714,6 +1722,14 @@ fn print_live_owner_response(
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live device get must carry an error, not property values",
+                )));
+            }
+            if snapshot_get_json && detail.as_ref().is_some_and(|value| {
+                !value.is_object() || value.get("items").is_some() || value.get("value").is_some()
+                    || value.get("display_value").is_some() || value["ok"].as_bool() == Some(true)
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live snapshot get must carry an error, not property values",
                 )));
             }
             if dataset_set_json && detail.as_ref().is_some_and(|value| {

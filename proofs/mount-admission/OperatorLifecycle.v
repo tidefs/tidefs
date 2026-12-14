@@ -1155,6 +1155,22 @@ Qed.
 
 Print Assumptions live_snapshot_property_report_requires_exact_pool_target_and_selection.
 
+(* A nonzero snapshot property reply is a typed refusal, not a row report.
+   Optional diagnostic detail may not carry property values or success. *)
+Definition live_snapshot_property_refusal failed typed_error valid_detail property_values reports_success :=
+  failed && typed_error && valid_detail && negb property_values && negb reports_success.
+
+Theorem live_snapshot_property_refusal_requires_error_without_values
+    failed typed_error valid_detail property_values reports_success :
+  live_snapshot_property_refusal failed typed_error valid_detail property_values reports_success = true ->
+  failed = true /\ typed_error = true /\ valid_detail = true /\
+  property_values = false /\ reports_success = false.
+Proof.
+  unfold live_snapshot_property_refusal. rewrite !andb_true_iff, !negb_true_iff. tauto.
+Qed.
+
+Print Assumptions live_snapshot_property_refusal_requires_error_without_values.
+
 (* The Pool name appears in both the structured identity and the report
    subject. A single property and an all-property report are distinct. *)
 Definition live_pool_property_report expected reply legacy_name (subject : nat)
