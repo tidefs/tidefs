@@ -839,27 +839,29 @@ Proof. destruct observed; simpl; intros done; [eauto | discriminate]. Qed.
 Redirect "named-pack-external-log-required" Eval vm_compute in "require_log && observed.is_none()"%string.
 Print Assumptions completed_required_pack_log_is_observed.
 
-(* Apply the closed graph rule to every observed ublk disk. Its userspace
-   server's storage is not enumerated by the kernel block graph. *)
-Theorem admitted_pack_roster_has_no_ublk {Key : Type}
-    (ublk : Key -> bool) edges observed roots :
+(* Apply the closed graph rule to opaque block frontends such as ublk and
+   NBD, whose server storage is not enumerated by the kernel block graph. *)
+Theorem admitted_pack_roster_excludes_opaque_frontends {Key : Type}
+    (opaque : Key -> bool) edges observed roots :
   (forall key, In key roots -> In key observed) ->
   (forall key child, In key observed -> In child (edges key) -> In child observed) ->
-  existsb ublk observed = false ->
+  existsb opaque observed = false ->
   forall root, In root roots ->
-    ~ reaches_serving Key (fun key => ublk key = true) edges root.
+    ~ reaches_serving Key (fun key => opaque key = true) edges root.
 Proof.
   intros seeded closed clear.
   apply (admitted_pack_roster_excludes_dependency Key
-    (fun key => ublk key = true) edges (fun key => In key observed) roots seeded closed).
-  intros key blocked hit. assert (existsb ublk observed = true) as conflict.
+    (fun key => opaque key = true) edges (fun key => In key observed) roots seeded closed).
+  intros key blocked hit. assert (existsb opaque observed = true) as conflict.
   { apply existsb_exists. exists key; auto. }
   congruence.
 Qed.
 
 Redirect "named-pack-ublk-dependency" Eval vm_compute in
   "dependencies.iter().any(|node| node.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b""ublkb"")))"%string.
-Print Assumptions admitted_pack_roster_has_no_ublk.
+Redirect "named-pack-nbd-dependency" Eval vm_compute in
+  "dependencies.iter().any(|node| node.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b""nbd"")))"%string.
+Print Assumptions admitted_pack_roster_excludes_opaque_frontends.
 
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(&serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.
