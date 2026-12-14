@@ -565,6 +565,32 @@ fn no_owner_device_replace_json_refuses_without_touching_paths() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn unavailable_owner_refusal_keeps_json_when_stdout_fails() {
+    let pool = format!("missing-owner-output-{}-{}", std::process::id(),
+        NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed));
+    let request = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args([
+            "device", "offline", &pool, "11111111111111111111111111111111", "--json",
+        ]);
+        command
+    };
+    let normal = request().output().unwrap();
+    assert_eq!(normal.status.code(), Some(1), "{normal:?}");
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    let refusal: serde_json::Value = serde_json::from_slice(&normal.stdout).unwrap();
+    assert_eq!(refusal["owner_required"], true, "{refusal}");
+    assert!(refusal["error"].as_str().unwrap().contains("cannot use a live-owner interface"), "{refusal}");
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = request().stdout(full).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "routing refusal stdout failure: {stderr}");
+    assert!(stderr.contains("failed to write live owner routing refusal to stdout"), "{stderr}");
+    assert!(output.stderr.ends_with(&normal.stdout), "{stderr}");
+}
+
+#[test]
 fn no_owner_device_offline_and_online_json_refuse_by_exact_guid() {
     let pool_name = format!(
         "device-state-no-owner-{}-{}",

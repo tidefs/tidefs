@@ -10624,6 +10624,64 @@ fn live_device_commands_refuse_two_owners_with_the_same_name() {
 
 #[test]
 #[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
+fn ambiguous_owner_refusal_keeps_json_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "routing-first");
+    let mut second = Pool::new(work.path(), "routing-second");
+    second.name.clone_from(&first.name);
+    let export = |pool: &Pool<'_>| {
+        success(ctl().args(["pool", "export", &pool.name, "--devices"])
+            .arg(&pool.member).output().unwrap());
+    };
+    for pool in [&first, &second] {
+        json(pool.create().arg("--mountpoint").arg(&pool.mount));
+        export(pool);
+        fs::create_dir_all(&pool.mount).unwrap();
+    }
+    let mount = |pool: &Pool<'_>| {
+        let owner = json(ctl().args(["pool", "import", &pool.name, "--read-only", "--mountpoint"])
+            .arg(&pool.mount).arg("--devices").arg(&pool.member));
+        owner["pool_uuid"].as_str().unwrap().to_owned()
+    };
+    let first_uuid = mount(&first);
+    let second_uuid = mount(&second);
+    let request = || {
+        let mut command = ctl();
+        command.args([
+            "device", "offline", &first.name, "11111111111111111111111111111111", "--json",
+        ]);
+        command
+    };
+    let claim_bytes = || [&first_uuid, &second_uuid]
+        .map(|uuid| fs::read(Path::new("/run/tidefs/import").join(uuid)).unwrap());
+    let member_digests = || [&first.member, &second.member]
+        .map(|path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize());
+    let before = (claim_bytes(), member_digests());
+    let normal = request().output().unwrap();
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = request().stdout(full).output().unwrap();
+    let after = (claim_bytes(), member_digests());
+    for pool in [&first, &second] {
+        export(pool);
+    }
+    assert_eq!(after, before);
+    assert_eq!(normal.status.code(), Some(1), "{normal:?}");
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    let refusal: Value = serde_json::from_slice(&normal.stdout).unwrap();
+    assert_eq!(refusal["kind"], "ambiguous_live_owner", "{refusal}");
+    let candidates = refusal["candidate_pool_uuids"].as_array().unwrap();
+    assert_ne!(first_uuid, second_uuid);
+    assert_eq!(candidates.len(), 2, "{refusal}");
+    assert!(candidates.contains(&Value::String(first_uuid))
+        && candidates.contains(&Value::String(second_uuid)), "{refusal}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "ambiguous owner routing refusal stdout failure: {stderr}");
+    assert!(stderr.contains("failed to write live owner routing refusal to stdout"), "{stderr}");
+    assert!(output.stderr.ends_with(&normal.stdout), "{stderr}");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn administrative_mirror_member_survives_export_and_returns_online() {
     check_administrative_mirror_member_transition(true);
 }
