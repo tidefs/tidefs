@@ -2131,6 +2131,60 @@ fn offline_status_refuses_a_shortened_member() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_reports_both_inspection_and_claim_release_failures() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, _, pool) = fixture(work.path(), false);
+    let uuid = uuid_hex(&pool.uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let library = import_claim_unlink_fault(work.path());
+    let shortened = CAPACITY / 2;
+    File::options().write(true).open(&members[1]).unwrap().set_len(shortened).unwrap();
+    let before = members.each_ref().map(|member| digest(member));
+
+    for (json, fail_release, include_short) in [
+        (true, false, true),
+        (true, true, true),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "status", &pool.name]);
+        if json {
+            command.arg("--json");
+        }
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        let paths = if include_short { &members[..] } else { &members[..1] };
+        let output = command.arg("--devices").args(paths).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let record = fs::symlink_metadata(&claim);
+        if fail_release {
+            assert!(record.unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+        } else {
+            assert!(matches!(record, Err(error) if error.kind() == std::io::ErrorKind::NotFound));
+        }
+        assert_eq!(members.each_ref().map(|member| digest(member)), before);
+
+        let error = if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"].as_str().unwrap().replace('-', ""), uuid, "{report}");
+            assert!(report.get("health").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(error.contains(&format!("member has {shortened} bytes, label declares {CAPACITY}")), include_short, "{error}");
+        assert_eq!(error.contains("release import lock"), fail_release, "{error}");
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";
