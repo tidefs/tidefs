@@ -1933,6 +1933,22 @@ Qed.
 
 Print Assumptions live_legacy_hold_requires_visible_root.
 
+(* Inventory row spelling comes from the source path, not mount order.
+   None represents the bare snapshot name reserved for the root. *)
+Definition live_hold_inventory_source (root source : nat) : option nat :=
+  if Nat.eqb root source then None else Some source.
+
+Theorem live_hold_inventory_names_the_filesystem root source :
+  (live_hold_inventory_source root source = None <-> source = root) /\
+  (source <> root -> live_hold_inventory_source root source = Some source).
+Proof.
+  unfold live_hold_inventory_source. destruct (Nat.eqb root source) eqn:Root.
+  - apply Nat.eqb_eq in Root. intuition congruence.
+  - apply Nat.eqb_neq in Root. intuition congruence.
+Qed.
+
+Print Assumptions live_hold_inventory_names_the_filesystem.
+
 (* Defrag may dispatch an unmatched name for a diagnostic but may only edit
    the exact filesystem on a visible writable mount. *)
 Definition live_defrag_admits source carrier running writable expected observed covers :=

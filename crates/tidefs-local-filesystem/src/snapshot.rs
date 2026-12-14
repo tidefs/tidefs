@@ -1427,17 +1427,18 @@ impl LocalFileSystem {
             return checked(&self.filesystem, self.snapshot_record_for_hold(name)?).map(|row| vec![row]);
         }
         let mut holds = Vec::new();
-        let mut append = |engine: &crate::FilesystemDatasetEngine, qualify| -> Result<()> {
+        let mut append = |engine: &crate::FilesystemDatasetEngine| -> Result<()> {
+            let path = &engine.mounted_dataset_path;
             for record in engine.state.snapshots.values().filter(|record| record.hold_count > 0) {
                 let mut row = checked(engine, record)?;
-                if qualify {
-                    row.snapshot_name = format!("{}@{}", engine.mounted_dataset_path, row.snapshot_name);
+                if path != "root" {
+                    row.snapshot_name = snapshot_record_catalog_name_for_dataset(record, path);
                 }
                 holds.push(row);
             }
             Ok(())
         };
-        append(&self.filesystem, false)?;
+        append(&self.filesystem)?;
         for id in secondary {
             if *id == self.mounted_dataset_id() {
                 // A managed primary may also appear in the mount registry.
@@ -1446,7 +1447,7 @@ impl LocalFileSystem {
             let engine = self.parked_filesystems.get(id).ok_or(FileSystemError::CorruptState {
                 reason: "mounted filesystem is missing from the Pool owner",
             })?;
-            append(engine, true)?;
+            append(engine)?;
         }
         Ok(holds)
     }
