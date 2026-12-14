@@ -501,46 +501,80 @@ fn read_labels(
 }
 
 // A bounded dictionary of exact, previously authenticated sector images.
-// This reduces repeated hashing, not the set of checked media: even a hit
-// requires a fresh read of all bytes at the exact expected placement.
+// A hit still requires a fresh read of the entire expected sector.
 #[derive(Default)]
 struct FrameImages {
-    slots: std::collections::BTreeMap<u64, (FramePlacement, Box<[u8]>)>,
-    #[cfg(target_os = "linux")]
-    reservation: Option<tidefs_cache_core::PeerReadReservation>,
+    datasets: std::collections::BTreeMap<DatasetId, DatasetImages>,
+    count: usize,
 }
+
+struct DatasetImages {
+    // Also tracks a refused admission, without polling the host on every frame.
+    checked: FramePlacement,
+    slots: std::collections::BTreeMap<u64, (FramePlacement, Box<[u8]>)>,
+    limit: usize,
+    #[cfg(target_os = "linux")]
+    _reservation: tidefs_cache_core::PeerReadReservation,
+}
+
+impl DatasetImages {
+    fn open(placement: FramePlacement) -> Self {
+        #[cfg(target_os = "linux")]
+        let (_reservation, limit) = {
+            use tidefs_cache_core::PeerReadReservation;
+            let admission = PeerReadReservation::on_host(placement.identity.pool, placement.frame.key.dataset.0);
+            let limit = match admission.status() {
+                // Charge an extra sector per entry for its placement and index.
+                "reserved" => PeerReadReservation::RESIDENT_BYTES / (2 * FRAME_BYTES),
+                "not_configured" => FrameImages::LIMIT,
+                _ => 0,
+            };
+            (admission, limit)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let limit = FrameImages::LIMIT;
+        Self {
+            checked: placement,
+            slots: Default::default(),
+            limit,
+            #[cfg(target_os = "linux")]
+            _reservation,
+        }
+    }
+}
+
 impl FrameImages {
     const LIMIT: usize = 2048;
 
-    fn resident_limit(&mut self, _pool: [u8; 16]) -> usize {
-        #[cfg(target_os = "linux")]
-        {
-            use tidefs_cache_core::PeerReadReservation;
-            let admission = self.reservation.get_or_insert_with(|| {
-                PeerReadReservation::for_pool_verification_on_host(_pool)
-            });
-            // Charge a full extra sector per entry for its placement and
-            // index. This bounds logical occupancy, not process RSS.
-            if !admission.permits_retention() {
-                return 0;
-            }
-            if admission.status() == "reserved" {
-                return PeerReadReservation::RESIDENT_BYTES / (2 * FRAME_BYTES);
-            }
-        }
-        Self::LIMIT
+    fn retain(&mut self, live: &std::collections::BTreeMap<u64, FramePlacement>) {
+        let mut count = 0;
+        self.datasets.retain(|_, bucket| {
+            bucket.slots.retain(|at, (prior, _)| live.get(at) == Some(prior));
+            count += bucket.slots.len();
+            !bucket.slots.is_empty() || live.get(&bucket.checked.offset) == Some(&bucket.checked)
+        });
+        self.count = count;
     }
 
-    fn verify(&mut self, p: &FramePlacement, bytes: &[u8], limit: usize) -> Result<(), Error> {
-        let same_binding = self.slots.get(&p.offset).filter(|(prior, _)| prior == p);
-        if let Some((_, image)) = same_binding {
-            // Use the canonical error path on any difference. Different bytes
-            // never hit even if the cached binding is otherwise unchanged.
+    fn verify(&mut self, p: &FramePlacement, bytes: &[u8]) -> Result<(), Error> {
+        let id = p.frame.key.dataset;
+        if id.0 == p.identity.pool {
+            // Pool catalog, lifecycle and allocator aren't owned by a dataset.
+            return Ok(verify(&p.frame, bytes).map(|_| ())?);
+        }
+        if let Some((_, image)) = self.datasets.get(&id)
+            .and_then(|bucket| bucket.slots.get(&p.offset))
+            .filter(|(prior, _)| prior == p)
+        {
             return check_verified_image(&p.frame, image, bytes);
         }
         verify(&p.frame, bytes)?;
-        if limit != 0 && (self.slots.len() < limit || self.slots.contains_key(&p.offset)) {
-            self.slots.insert(p.offset, (*p, bytes.into()));
+        let bucket = self.datasets.entry(id).or_insert_with(|| DatasetImages::open(*p));
+        bucket.checked = *p;
+        if bucket.slots.contains_key(&p.offset) || (bucket.slots.len() < bucket.limit && self.count < Self::LIMIT) {
+            if bucket.slots.insert(p.offset, (*p, bytes.into())).is_none() {
+                self.count += 1;
+            }
         }
         Ok(())
     }
@@ -1010,18 +1044,33 @@ mod tests {
         };
         let second = FramePlacement { offset: first.offset + BLOCK, ..first };
         let mut images = FrameImages::default();
-        images.verify(&first, &bytes, 0).unwrap();
-        assert!(images.slots.is_empty());
-        images.verify(&first, &bytes, 1).unwrap();
-        images.verify(&second, &bytes, 1).unwrap();
-        assert_eq!(images.slots.len(), 1);
-        assert!(images.slots.contains_key(&first.offset));
+        let mut bucket = DatasetImages::open(first);
+        bucket.limit = 0;
+        images.datasets.insert(key.dataset, bucket);
+        images.verify(&first, &bytes).unwrap();
+        assert_eq!(images.count, 0);
+        images.datasets.get_mut(&key.dataset).unwrap().limit = 1;
+        images.verify(&first, &bytes).unwrap();
+        images.verify(&second, &bytes).unwrap();
+        assert_eq!(images.count, 1);
+        assert!(images.datasets[&key.dataset].slots.contains_key(&first.offset));
+        let other_key = FrameKey { dataset: DatasetId([5; 16]), ..key };
+        let mut other_bytes = [0; FRAME_BYTES];
+        let frame = encode_into(other_key, b"other data", &mut other_bytes).unwrap();
+        let other = FramePlacement { offset: second.offset + BLOCK, frame, ..first };
+        let mut bucket = DatasetImages::open(other);
+        bucket.limit = 1;
+        images.datasets.insert(other_key.dataset, bucket);
+        images.verify(&other, &other_bytes).unwrap();
+        assert_eq!(images.count, 2);
         bytes[HEADER_BYTES] ^= 1;
         for p in [first, second] {
-            assert!(matches!(images.verify(&p, &bytes, 1), Err(Error::Frame(FrameError::DigestMismatch))));
+            assert!(matches!(images.verify(&p, &bytes), Err(Error::Frame(FrameError::DigestMismatch))));
         }
-        assert!(matches!(FrameImages::default().verify(&first, &bytes, 0),
-            Err(Error::Frame(FrameError::DigestMismatch))));
+        images.retain(&[(other.offset, other)].into());
+        assert_eq!(images.count, 1);
+        assert!(!images.datasets.contains_key(&key.dataset));
+        assert!(images.datasets[&other_key.dataset].slots.contains_key(&other.offset));
     }
 
     #[test]

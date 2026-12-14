@@ -330,13 +330,6 @@ impl PeerReadReservation {
         }
     }
 
-    /// Pool-wide verification templates use the same host cells as peer
-    /// readers. The self-key cannot alias a valid dataset of this Pool.
-    #[must_use]
-    pub fn for_pool_verification_on_host(pool: [u8; 16]) -> Self {
-        Self::on_host(pool, pool)
-    }
-
     #[must_use]
     pub fn status(&self) -> &'static str {
         match self.state {

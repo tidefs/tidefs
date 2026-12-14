@@ -464,14 +464,11 @@ impl Retained {
             .map_err(|_| Error::WriterFenced)?;
         // Drop templates for unreferenced placements before allowing new
         // ones. This never contributes to the allocator's live mark.
-        images
-            .slots
-            .retain(|at, (prior, _)| self.places.get(at) == Some(prior));
+        images.retain(&self.places);
         const SPAN: usize = 64;
         let wanted = |p: &FramePlacement| !data_only || p.frame.key.kind == Kind::Data;
         let mut frames = self.places.values().filter(|p| wanted(p)).peekable();
         let mut bytes = Vec::new();
-        let mut limit = None;
         while let Some(first) = frames.next() {
             let mut last = first.offset;
             while let Some(p) = frames.peek() {
@@ -492,8 +489,7 @@ impl Retained {
                     reader.verify_frame(p)?;
                 } else {
                     let at = (p.offset - first.offset) as usize;
-                    let limit = *limit.get_or_insert_with(|| images.resident_limit(reader.identity.pool));
-                    images.verify(p, &bytes[at..at + FRAME_BYTES], limit)?;
+                    images.verify(p, &bytes[at..at + FRAME_BYTES])?;
                 }
             }
         }

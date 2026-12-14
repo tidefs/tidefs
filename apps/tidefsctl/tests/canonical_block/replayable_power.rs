@@ -1642,8 +1642,8 @@ fn replayable_image_ram_uses_host_cell() {
     write(&disk, 8192, 0xb3);
     check(&disk, 4096, 0xa2);
     assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), seq);
-    assert!(!PeerReadReservation::for_pool_verification_on_host(ID.pool).permits_retention(),
-        "live replayable writer did not reserve the Pool verification cell");
+    assert!(!PeerReadReservation::on_host(ID.pool, VOL.0).permits_retention(),
+        "live replayable writer did not reserve the dataset verification cell");
     assert_eq!(set_mounted_ram_slots(1).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(Governor::mounted_read_cache_on_host().mounted_read_cache_host_status(), "bypassed");
     drop(disk);

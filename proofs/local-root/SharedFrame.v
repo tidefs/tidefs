@@ -173,3 +173,18 @@ Definition image_room admitted current cap := admitted && Nat.ltb current cap.
 Theorem image_room_needs_credit admitted current cap :
   image_room admitted current cap = true -> admitted = true /\ current < cap.
 Proof. unfold image_room. rewrite andb_true_iff, Nat.ltb_lt. auto. Qed.
+
+(* Images go to the bucket named by the authenticated placement, never
+   to a caller-selected dataset. The other bucket is not changed. *)
+Definition dataset_images_add (wanted target : nat) current admitted cap :=
+  if Nat.eqb wanted target && image_room admitted current cap then S current else current.
+Theorem dataset_image_cannot_spend_another_credit wanted target current admitted cap :
+  wanted <> target -> dataset_images_add wanted target current admitted cap = current.
+Proof. intro H. apply Nat.eqb_neq in H. unfold dataset_images_add. now rewrite H. Qed.
+Theorem dataset_image_credit_bounded wanted target current admitted cap :
+  current <= cap -> dataset_images_add wanted target current admitted cap <= cap.
+Proof.
+  intro H. unfold dataset_images_add.
+  destruct (Nat.eqb wanted target && image_room admitted current cap) eqn:E; [|exact H].
+  apply andb_true_iff in E as [_ C]. apply image_room_needs_credit in C as [_ L]. exact L.
+Qed.
