@@ -1484,13 +1484,16 @@ def block_learner(lab, votes, elected, expiry_window):
         disk_credit_ready(lab, DISK_CONTENDER, True)
         disk_credit_read(lab, votes, DISK_CONTENDER, SOURCE_SLOT, False)
         disk_credit_read(lab, votes, DISK_CONTENDER, SOURCE_SLOT, True)
+        stop_disk_credit_holder(lab, SOURCE_SLOT, 'SOURCE')
+        lab.spawn(SOURCE_SLOT, 'reopen-minority', log_label='voter-after-source-drain')
+        lab.wait('source voter reopened without a source grant',
+                 lambda: lab.has(SOURCE_SLOT, 'holder service on'), 90)
         command('MAINTENANCE-LIVE-DISK', 'CUT-MAINTENANCE-LIVE-DISK-REFUSED')
         live = reissue_grants(lab, 4, 'CUT-REPLACEMENT-BEFORE-DRAIN')
-        require({(r['holder'], r['mode'], r['recall_requested']) for r in live} ==
-                {(READERS[i], 'read', False) for i in (2, 3)}, 'maintenance probe did not see both exact grants')
+        require(len(live) == 1 and (live[0]['holder'], live[0]['mode'], live[0]['recall_requested']) ==
+                (READERS[3], 'read', False), 'maintenance probe did not isolate the disk reader grant')
         disk_credit_read(lab, votes, DISK_CONTENDER, SOURCE_SLOT, True)
         stop_disk_credit_holder(lab, DISK_CONTENDER, 'READER')
-        stop_disk_credit_holder(lab, SOURCE_SLOT, 'SOURCE')
         command('MAINTENANCE-DISK-DRAINED', 'CUT-MAINTENANCE-DISK-DRAINED')
         require(not reissue_grants(lab, 4, 'CUT-REPLACEMENT-AFTER-DRAIN'), 'grant survived the complete drain')
         for slot in votes:
@@ -1810,7 +1813,7 @@ def block_learner(lab, votes, elected, expiry_window):
         served_by = {dest for dest, _ in lab.successor_write_calls}
         require(served_by <= {1, 6}, f'write escaped the only successor majority: {served_by}')
         require(len(lab.boot_ids) == 19 + 3 * int(lab.opts.rebuild_promoted_member or lab.opts.check_promoted_service)
-                + 2 * int(lab.opts.check_promoted_consensus) + 5 * int(lab.opts.replacement_disk_credit),
+                + 2 * int(lab.opts.check_promoted_consensus) + 6 * int(lab.opts.replacement_disk_credit),
                 'missing independent replacement kernel restart')
         if lab.opts.rebuild_promoted_member:
             print('PASS: after the interrupted member rebuild, exact I/O required the promoted voter with its original journal', flush=True)
