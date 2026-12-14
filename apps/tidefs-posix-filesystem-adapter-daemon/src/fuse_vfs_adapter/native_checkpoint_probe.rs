@@ -5,8 +5,13 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use tidefs_local_filesystem::native_checkpoint_probe::{Pending, SharedCheckpointSync, SharedCheckpointSyncResult};
-use tidefs_local_filesystem::{vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey, SharedPoolDatasetOwner};
+use tidefs_local_filesystem::native_checkpoint_probe::{
+    Pending, SharedCheckpointSync, SharedCheckpointSyncResult,
+};
+use tidefs_local_filesystem::{
+    vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
+    SharedPoolDatasetOwner,
+};
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 
 struct Turn {
@@ -37,7 +42,10 @@ impl Probe {
         // The trial admits existing handle reads without atime and lets CLOSE
         // release handles. It does not open a second mutation turn.
         match op {
-            FuseAdmissionOp::Read | FuseAdmissionOp::Release | FuseAdmissionOp::Forget | FuseAdmissionOp::BatchForget => Ok(()),
+            FuseAdmissionOp::Read
+            | FuseAdmissionOp::Release
+            | FuseAdmissionOp::Forget
+            | FuseAdmissionOp::BatchForget => Ok(()),
             FuseAdmissionOp::Flush => Err(Errno::EIO),
             _ => Err(Errno::EBUSY),
         }
@@ -47,7 +55,14 @@ impl Probe {
         !datasync && self.inode.get() == ino && self.submit.is_some()
     }
 
-    pub(super) fn begin(&mut self, adapter: &FuseVfsAdapter, ctx: &RequestCtx, ino: u64, fh: u64, reply: ReplyEmpty) {
+    pub(super) fn begin(
+        &mut self,
+        adapter: &FuseVfsAdapter,
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        reply: ReplyEmpty,
+    ) {
         let submit = self.submit.take().unwrap();
         let handle = match adapter.resolve_file_handle(ino, fh, 0) {
             Ok(handle) => handle,
@@ -55,12 +70,17 @@ impl Probe {
         };
         let _guard = adapter.write_cache_reconciliation.lock(ino);
         let dirty = adapter.capture_file_sync_dirty(handle.inode_id);
-        let staged = adapter.prepare_file_sync_barrier(ctx, &handle, &dirty).and_then(|()| {
-            self.owner.borrow_mut().begin_native_checkpoint_probe().map_err(|error| {
-                eprintln!("native checkpoint preparation: {error}");
-                Errno::EIO
-            })
-        });
+        let staged = adapter
+            .prepare_file_sync_barrier(ctx, &handle, &dirty)
+            .and_then(|()| {
+                self.owner
+                    .borrow_mut()
+                    .begin_native_checkpoint_probe()
+                    .map_err(|error| {
+                        eprintln!("native checkpoint preparation: {error}");
+                        Errno::EIO
+                    })
+            });
         let (pending, job) = match staged {
             Ok(staged) => staged,
             Err(errno) => {
@@ -68,7 +88,11 @@ impl Probe {
                 return reply_empty_ok_or_errno(reply, result);
             }
         };
-        self.turn = Some(Turn { pending, dirty, reply: Some(reply) });
+        self.turn = Some(Turn {
+            pending,
+            dirty,
+            reply: Some(reply),
+        });
         if submit.try_send(job).is_err() {
             // No other job occupies this single-slot input. If its consumer
             // is gone no syscall can have started; keep the staged owner fenced.
@@ -79,13 +103,27 @@ impl Probe {
     pub(super) fn collect(&mut self, adapter: &FuseVfsAdapter) -> io::Result<()> {
         self.wake.read_exact(&mut [0])?;
         let completion = self.results.try_recv().map_err(io::Error::other)?;
-        let Turn { pending, dirty, reply } = self.turn.take().ok_or_else(|| io::Error::other("no staged checkpoint"))?;
+        let Turn {
+            pending,
+            dirty,
+            reply,
+        } = self
+            .turn
+            .take()
+            .ok_or_else(|| io::Error::other("no staged checkpoint"))?;
         let _guard = adapter.write_cache_reconciliation.lock(dirty.inode.get());
-        let result = self.owner.borrow_mut().complete_native_checkpoint_probe(pending, completion).map_err(|error| {
-            eprintln!("native checkpoint completion: {error}");
-            Errno::EIO
-        });
-        reply_empty_ok_or_errno(reply.unwrap(), adapter.finish_file_sync_dirty(dirty, false, result));
+        let result = self
+            .owner
+            .borrow_mut()
+            .complete_native_checkpoint_probe(pending, completion)
+            .map_err(|error| {
+                eprintln!("native checkpoint completion: {error}");
+                Errno::EIO
+            });
+        reply_empty_ok_or_errno(
+            reply.unwrap(),
+            adapter.finish_file_sync_dirty(dirty, false, result),
+        );
         Ok(())
     }
 
@@ -118,11 +156,15 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     let fail = mode == "eio";
     assert!(mode == "ok" || fail);
     let member = scratch.join("device.img");
-    std::fs::File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
+    std::fs::File::create_new(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
     let devices = std::slice::from_ref(&member);
     let options = StoreOptions::default();
     let auth = RootAuthenticationKey::demo_key();
-    let mut fs = LocalFileSystem::open_with_block_devices(&scratch, devices, options.clone(), auth).unwrap();
+    let mut fs =
+        LocalFileSystem::open_with_block_devices(&scratch, devices, options.clone(), auth).unwrap();
     fs.prepare_native_checkpoint_probe();
     let first = fs.create_file("/first", 0o640).unwrap().inode_id;
     fs.create_file("/peer", 0o640).unwrap();
@@ -145,16 +187,35 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         terminal.send(job.run()).unwrap();
         notify.write_all(&[1]).unwrap();
     });
-    let mut adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap()
+    let mut adapter = FuseVfsAdapter::new(Box::new(engine))
+        .unwrap()
         .with_writeback_cache_disabled()
         .with_writeback_range_tracker(tracker)
         .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
         .with_timestamp_policy(TimestampPolicy::NoAtime);
-    adapter.native_checkpoint_probe = Some(Probe { owner: owner.clone(), inode: first, submit: Some(submit), wake, results, turn: None, lost: false });
+    adapter.native_checkpoint_probe = Some(Probe {
+        owner: owner.clone(),
+        inode: first,
+        submit: Some(submit),
+        wake,
+        results,
+        turn: None,
+        lost: false,
+    });
     let mount = scratch.join("mount");
     std::fs::create_dir(&mount).unwrap();
-    let session = fuser::spawn_mount2(adapter, &mount, &[fuser::MountOption::FSName("tidefs-native-checkpoint-probe".into())]).unwrap();
-    let first = std::fs::OpenOptions::new().write(true).open(mount.join("first")).unwrap();
+    let session = fuser::spawn_mount2(
+        adapter,
+        &mount,
+        &[fuser::MountOption::FSName(
+            "tidefs-native-checkpoint-probe".into(),
+        )],
+    )
+    .unwrap();
+    let first = std::fs::OpenOptions::new()
+        .write(true)
+        .open(mount.join("first"))
+        .unwrap();
     let peer = std::fs::File::open(mount.join("peer")).unwrap();
     first.write_all_at(&[0x41; 4096], 0).unwrap();
     std::fs::File::create_new(scratch.join("arm")).unwrap();
@@ -165,25 +226,48 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     while !scratch.join("entered").exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(scratch.join("entered").exists(), "worker did not reach member barrier: {:?}", sync_reply.try_recv());
+    assert!(
+        scratch.join("entered").exists(),
+        "worker did not reach member barrier: {:?}",
+        sync_reply.try_recv()
+    );
     let during = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        &scratch, devices, "tidefs", PoolRedundancyPolicy::default(), options.clone(), auth, RecoveryPolicy::ReadOnly,
-    ).unwrap();
+        &scratch,
+        devices,
+        "tidefs",
+        PoolRedundancyPolicy::default(),
+        options.clone(),
+        auth,
+        RecoveryPolicy::ReadOnly,
+    )
+    .unwrap();
     assert_eq!(during.read_file("/first").unwrap(), &[0x21; 4096]);
     drop(during);
     let (peer_result, peer_reply) = mpsc::sync_channel(1);
     let peer_file = peer.try_clone().unwrap();
     let read = std::thread::spawn(move || {
         let mut bytes = [0; 4096];
-        peer_result.send(peer_file.read_exact_at(&mut bytes, 0).map(|()| bytes)).unwrap();
+        peer_result
+            .send(peer_file.read_exact_at(&mut bytes, 0).map(|()| bytes))
+            .unwrap();
     });
     let before_release = peer_reply.recv_timeout(WAIT);
     let prior_reply = sync_reply.try_recv();
     std::fs::write(scratch.join("release"), b"release").unwrap();
-    let reply = sync_reply.recv_timeout(WAIT).expect("completion must wake the native receiver");
-    assert_eq!(before_release.expect("native READ must finish before the worker is released").unwrap(), [0x52; 4096]);
+    let reply = sync_reply
+        .recv_timeout(WAIT)
+        .expect("completion must wake the native receiver");
+    assert_eq!(
+        before_release
+            .expect("native READ must finish before the worker is released")
+            .unwrap(),
+        [0x52; 4096]
+    );
     assert!(matches!(prior_reply, Err(mpsc::TryRecvError::Empty)));
-    assert_eq!(reply.err().and_then(|e| e.raw_os_error()), fail.then_some(libc::EIO));
+    assert_eq!(
+        reply.err().and_then(|e| e.raw_os_error()),
+        fail.then_some(libc::EIO)
+    );
     eprintln!("native direct READ before member sync; FSYNC collected from readiness; injected_eio={fail}");
     service.join().unwrap();
     sync.join().unwrap();
@@ -193,8 +277,18 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     assert_eq!(closed.is_err(), fail);
     drop(owner);
     let reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        &scratch, devices, "tidefs", PoolRedundancyPolicy::default(), options, auth, RecoveryPolicy::ReadOnly,
-    ).unwrap();
-    assert_eq!(reopened.read_file("/first").unwrap(), &[if fail { 0x21 } else { 0x41 }; 4096]);
+        &scratch,
+        devices,
+        "tidefs",
+        PoolRedundancyPolicy::default(),
+        options,
+        auth,
+        RecoveryPolicy::ReadOnly,
+    )
+    .unwrap();
+    assert_eq!(
+        reopened.read_file("/first").unwrap(),
+        &[if fail { 0x21 } else { 0x41 }; 4096]
+    );
     assert_eq!(reopened.read_file("/peer").unwrap(), &[0x52; 4096]);
 }
