@@ -53449,10 +53449,6 @@ stream and `UnexpectedEof` on a reused one. A later failure did not
 replace the first. A confirmed space refusal alone produced no report.
 A killed holder can lose the report. Sustained `EIO` remains open.
 
-**Taken — session 6952, trace clustered FUSE warm-up sync on the loopback carrier.**
-Run the workload without the journal cut. Correlate any sync barrier
-failure with transport headers and durable state before cleanup.
-
 In one run the new majority recovered write 37, then `fsync` returned
 `EIO` after write 61. All three voters had applied 61 edits through
 index 67, and their vote terms exceeded the last committed term. The
@@ -53462,7 +53458,8 @@ failure, but does not establish the cause of the failure at write 61.
 With [sync phase reporting](../validation/clustered-filesystem/README.md#sync-failure-phase-during-the-replicated-write-test),
 another run failed at the quorum barrier before the planned cut. A
 separate run recovered write 37 and reached the capacity limit with no
-sync failure. The later failure remains unexplained.
+sync failure. Two loopback controls without the cut each completed 104
+write-and-sync pairs without `EIO`. The earlier failures remain unexplained.
 
 **Clustered FUSE writes after name reuse.** In the [mounted rename test](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open),
 a second file took the first file’s old name. A write through the first

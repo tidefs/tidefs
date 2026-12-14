@@ -1748,6 +1748,20 @@ the warm-up failure does not explain it. Retry settings were unchanged.
 | Holder's quorum barrier report | `31db2d5b6be27b46666b364bf145279c51255cdc05a9059edd9ae0645643eacf` |
 | Replicated recovery through capacity | `d27129c5a9923c10f9c50a62b362a123037d9e218af02c17cbfc7da8959e7a69` |
 
+Two no-cut controls kept the initial quorum through mount and captured
+loopback TCP metadata during 96 write-and-sync pairs after eight warm-up
+pairs. One had no sibling files; the other had 13. Both completed without
+a sync error or a packet drop in the capture. Cold readback and both
+grant returns passed. All three journals agreed on 104 exact overwrites
+through index 106. There was no failing request to correlate with the
+trace. These controls do not explain the earlier error or measure
+performance.
+
+| No-cut control | SHA-256 |
+| --- | --- |
+| No siblings | `1b3729bcae22a1a60589ef0fa3a150609330c444bc0ffeae686c6da817a8a6ba` |
+| 13 siblings | `4c0929478f0dbac94d5fa9e03812ad5a7790d4f19b9e49dc5c1ce40b908a141f` |
+
 ### Unmount during a leader election
 
 ```sh
