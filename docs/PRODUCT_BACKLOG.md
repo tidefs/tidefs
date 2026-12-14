@@ -23152,9 +23152,11 @@ unrelated signed state. Matching chunks do not excuse unrelated inode or
 namespace changes, incorrect accounting, or pending intent. The check
 does not select the successor or grant write or acknowledgment authority.
 
-**Taken — snajpagent: bind the first ingest selector write to fresh custody and funded rechecks.**
-Specify the pre-witness gate in the completion model. Do not add a
-writer, reserve a format bit, or qualify native custody with a file test.
+**Design — recheck ingest coverage under the selector owner.**
+The [pre-witness gate](design/recovered-ingest-drain.md#recheck-coverage-under-the-owner-that-can-select-it)
+requires fresh coverage under both claims, exact settled selectors,
+whole-stream retirement and remaining funded work. The current inspection
+pair is not selectable; no custody path or writer was enabled.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

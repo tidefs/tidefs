@@ -481,3 +481,96 @@ Print Assumptions checked_requires_signed_exact_ordered_coverage.
 Print Assumptions closed_coverage_requires_quiescence_and_unchanged_state.
 Print Assumptions successful_inspection_requires_both_graphs.
 End SignedCoverage.
+
+Module PreWitness.
+(* Identities abstract exact authenticated values, not just sequence
+   numbers. The selected predecessor receipt binds the assignment and
+   frozen head. Inventory and the installed receipt are separate checks. *)
+Record binding := Bind {
+  member : nat;
+  predecessor_receipt : nat;
+  inventory : nat;
+  installed_receipt : nat
+}.
+
+Definition same_binding expected current :=
+  (member expected =? member current) &&
+  (predecessor_receipt expected =? predecessor_receipt current) &&
+  (inventory expected =? inventory current) &&
+  (installed_receipt expected =? installed_receipt current).
+
+Lemma same_binding_exact expected current :
+  same_binding expected current = true -> expected = current.
+Proof.
+  destruct expected, current. unfold same_binding; simpl.
+  rewrite !andb_true_iff, !Nat.eqb_eq. intros [[[-> ->] ->] ->]. reflexivity.
+Qed.
+
+(* Only the current retained owner can create this observation. Ending
+   either claim destroys it. No durable tickets or diagnostic booleans. *)
+Inductive owner := NoCustody | LocalImportOnly | RetainedWriter (epoch : nat).
+Record checked_under_custody := Checked {
+  checked_epoch : nat;
+  checked_binding : binding;
+  exact_coverage : bool
+}.
+
+Record funding := Fund {
+  write_requests : nat;
+  write_bytes : nat;
+  barriers : nat
+}.
+
+Definition funds need remaining :=
+  (write_requests need <=? write_requests remaining) &&
+  (write_bytes need <=? write_bytes remaining) &&
+  (barriers need <=? barriers remaining).
+
+(* Both span copies must match I1. The ordinary receipt copies must
+   still settle on R0. Retained ranges are checked separately from I/O
+   credit: even unlimited I/O cannot make overlapping space usable. *)
+Definition issue_witness custody checked current left_i1 right_i1 settled_r0
+    carries_retirement funded_ranges need remaining :=
+  match custody with
+  | RetainedWriter epoch =>
+      (epoch =? checked_epoch checked) && same_binding (checked_binding checked) current &&
+      exact_coverage checked && left_i1 && right_i1 && settled_r0 &&
+      carries_retirement && funded_ranges && funds need remaining
+  | _ => false
+  end.
+
+Theorem witness_requires_current_coverage_and_funded_transition custody checked current
+    left right r0 retirement ranges need remaining :
+  issue_witness custody checked current left right r0 retirement ranges need remaining = true ->
+  custody = RetainedWriter (checked_epoch checked) /\ checked_binding checked = current /\
+  exact_coverage checked = true /\ left = true /\ right = true /\ r0 = true /\
+  retirement = true /\ ranges = true /\
+  write_requests need <= write_requests remaining /\
+  write_bytes need <= write_bytes remaining /\ barriers need <= barriers remaining.
+Proof.
+  destruct custody; simpl; try discriminate.
+  unfold funds. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[[[[[[[Epoch Bound] Coverage] L] R] R0] Retire] Ranges] [[Req Bytes] Sync]].
+  apply same_binding_exact in Bound. apply Nat.leb_le in Req, Bytes, Sync.
+  now subst.
+Qed.
+
+Example a_new_owner_cannot_reuse_old_coverage :
+  let actual := Bind 1 4 8 9 in
+  issue_witness (RetainedWriter 3) (Checked 2 actual true) actual
+    true true true true true (Fund 3 12 3) (Fund 3 12 3) = false.
+Proof. reflexivity. Qed.
+
+Example complete_pair_still_needs_retirement_and_enough_barriers :
+  let actual := Bind 1 4 8 9 in
+  let current := Checked 2 actual true in
+  issue_witness (RetainedWriter 2) current actual true true true false true
+    (Fund 3 12 3) (Fund 3 12 3) = false /\
+  issue_witness (RetainedWriter 2) current actual true true true true true
+    (Fund 3 12 3) (Fund 3 12 2) = false /\
+  issue_witness (RetainedWriter 2) current actual true true true true true
+    (Fund 3 12 3) (Fund 3 12 3) = true.
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions witness_requires_current_coverage_and_funded_transition.
+End PreWitness.

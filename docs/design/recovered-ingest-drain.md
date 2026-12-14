@@ -1239,6 +1239,52 @@ nonempty file content, orphans, quotas, reservations, and any selected
 reclaim index or indexed companion work it would need to interpret. It
 does not select the successor or authorize retirement or acknowledgment.
 
+#### Recheck coverage under the owner that can select it
+
+Treat a closed inspection result as a diagnostic, not as evidence a later
+writer can redeem. The local import record excludes other local imports,
+not native writes. The selector owner must hold the exact import record
+and verified lower-member write exclusion from the first check through
+terminal I/O. It must not open the path again, convert the read-only Pool
+into a writer, or return an ordinary writable Pool while the hold is live.
+Ending either claim invalidates every observation from that operation.
+
+On the retained member, recover the settled roster and clear destroy
+witness, then bind the selected predecessor receipt, its frozen assignment
+and terminal, the installed inventory, and the derived successor receipt.
+Check both closures and the signed coverage under that custody. Use one
+cumulative read grant for the owner's check, including the final selector
+readback. Reuse verified observations while the same owner retains custody
+and their exact identities still match; a new owner must verify them anew.
+Before issuing the receipt witness, verify both span copies name the exact
+installed inventory and the receipt selector is still settled on the
+predecessor. A conflicting or partial receipt choice goes through cold
+classification, not another witness write based on cached coverage.
+
+The successor must carry exact whole-stream retirement and retained-range
+charges in the selected composition. The installed inspection pair today
+does not carry them. It is not a selectable successor. The owner must also
+fund the remaining selector writes, bytes and barriers, and preserve the
+nonoverlapping ranges reserved for retirement. Take the remaining credit
+from the selected assignment, not from spare capacity discovered after the
+freeze. If any check or coordinate fails, issue no new witness. After a
+write with an uncertain result, fence this owner and recover the exact
+selector choice. A witness alone does not release space or send a reply.
+
+`IngestCompletionWorkspace.PreWitness` checks the conjunction of retained
+custody, fresh identity and coverage, settled selectors, retirement and
+funding. It assumes the carrier verifies those inputs; it is not evidence
+that lower-member custody, selector writes or crash recovery work.
+
+**Is this good enough?** Keep the final readback bounded and make installed
+retry select existing frames without copying stream bodies. On a cheap
+singleton, inadequate reserve or too much readback work should force
+direct placement before taking on ingest debt. At equal durability,
+account for the claim, readback, both selector turns, and later reclaim.
+For concurrent checkpoint streams, require independently protected
+admission and retirement; do not extend the singleton's pause to a whole
+Pool. None of this establishes an OpenZFS or Ceph performance win.
+
 On Linux file and loop members, test an exact signed completion, a correctly
 signed graph with reordered or substituted stream chunks, a different inode,
 a bad signature, a missing retained row, and exact-fit and one-short read
