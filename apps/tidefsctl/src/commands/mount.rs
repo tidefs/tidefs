@@ -1007,6 +1007,7 @@ fn start_userspace(
     // checks the labels it opens; discovery does not grant custody.
     if let Err(error) = tidefs_pool_import::verify_selected_filesystem_label_features(&selected.features)
         .and_then(|()| tidefs_pool_import::verify_selected_device_layouts(&selected))
+        .and_then(|()| tidefs_pool_import::verify_selected_pool_states(&selected))
     {
         eprintln!("tidefsctl {operation}: {error}");
         process::exit(1);
