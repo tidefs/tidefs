@@ -201,3 +201,19 @@ Proof. now destruct free_before. Qed.
 Print Assumptions no_reply_for_body_or_uncertain.
 Print Assumptions selection_without_collection_is_not_reply.
 Print Assumptions a_new_placement_cannot_spend_the_same_edits_retirement.
+
+(* One host receipt covers both reserved births. The prepare callback must
+   verify both bodies before either normal selector is issued. *)
+Definition pair_can_select (terminal metadata left right : bool) :=
+  terminal && metadata && left && right.
+
+Theorem no_pair_selection_if_either_body_fails terminal metadata l r :
+  l = false \/ r = false -> pair_can_select terminal metadata l r = false.
+Proof. unfold pair_can_select. destruct terminal, metadata, l, r; simpl; intuition discriminate. Qed.
+
+Theorem pair_selection_requires_one_terminal_and_both_bodies t m l r :
+  pair_can_select t m l r = true -> t = true /\ m = true /\ l = true /\ r = true.
+Proof. unfold pair_can_select. now rewrite !andb_true_iff; tauto. Qed.
+
+Print Assumptions no_pair_selection_if_either_body_fails.
+Print Assumptions pair_selection_requires_one_terminal_and_both_bodies.

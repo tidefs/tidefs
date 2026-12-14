@@ -7,17 +7,26 @@ use tidefs_canonical_frame::overwrite_arena::compact::{
     Allocation, Edit, Frame, Locator, Replace, CHECKPOINT_PAGES,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Births(Locator, Option<Locator>);
+
+impl Births {
+    fn iter(self) -> impl Iterator<Item = Locator> {
+        [Some(self.0), self.1].into_iter().flatten()
+    }
+}
+
 pub(super) struct Writer {
     head: Choice,
     view: Retained,
-    staged: Option<Locator>,
+    staged: Option<Births>,
     sequence: u64,
     publisher: Option<Publisher>,
 }
 
 pub struct MountedWrite {
     pending: Pending,
-    placed: Locator,
+    placed: Births,
     mapping: usize,
     custody: File,
 }
@@ -29,7 +38,7 @@ pub enum WriteResult {
 }
 
 pub struct Placement {
-    placed: Locator,
+    placed: Births,
     mapping: usize,
     custody: File,
 }
@@ -62,7 +71,7 @@ pub struct Publication {
     next: Choice,
     state: State,
     view: Retained,
-    new: Locator,
+    new: Births,
     pages: Pages,
 }
 
@@ -75,7 +84,7 @@ pub struct Completed {
     publisher: Publisher,
     next: Choice,
     state: State,
-    new: Locator,
+    new: Births,
     _custody: File,
 }
 
@@ -123,51 +132,70 @@ impl Reader {
             .writer
             .as_mut()
             .ok_or_else(|| io::Error::other("not a writable compact claim"))?;
-        if mapping >= 3 || bytes.len() as u64 != GRAIN_BYTES {
-            return Err(io::Error::other("compact write shape"));
-        }
+        let grain_bytes = GRAIN_BYTES as usize;
+        let width = match bytes.len() {
+            len if mapping < 3 && len == grain_bytes => 1,
+            len if mapping == 0 && len == 2 * grain_bytes => 2,
+            _ => return Err(io::Error::other("compact write shape")),
+        };
         if w.staged.is_some() || w.publisher.is_none() {
             return Ok(None);
         }
-        let Some(grain) = self.live.allocations[..self.member.geometry.grains() as usize]
+        let mut free = self.live.allocations[..self.member.geometry.grains() as usize]
             .iter()
-            .position(|row| *row == Allocation::default())
-        else {
-            return Err(io::Error::from_raw_os_error(
-                rustix::io::Errno::NOSPC.raw_os_error(),
-            ));
+            .enumerate()
+            .filter(|(_, row)| **row == Allocation::default());
+        let mut sequence = w.sequence;
+        let mut admit = |body: &[u8]| -> io::Result<Locator> {
+            let (grain, _) = free.next().ok_or_else(|| {
+                io::Error::from_raw_os_error(rustix::io::Errno::NOSPC.raw_os_error())
+            })?;
+            sequence = sequence
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("compact birth exhausted"))?;
+            Ok(Locator {
+                grain: grain as u64,
+                epoch: w.head.root.epoch,
+                sequence,
+                digest: *blake3::hash(body).as_bytes(),
+            })
         };
-        let sequence = w
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("compact birth exhausted"))?;
-        let placed = Locator {
-            grain: grain as u64,
-            epoch: w.head.root.epoch,
-            sequence,
-            digest: *blake3::hash(bytes).as_bytes(),
-        };
+        let (left, right) = bytes.split_at(grain_bytes);
+        let first = admit(left)?;
+        let second = (width == 2).then(|| admit(right)).transpose()?;
+        let placed = Births(first, second);
         let custody = self
             .member
             .guard(FlockOperation::NonBlockingLockShared)
             .map_err(failed)?;
-        let body = host::buffer(Some(bytes))?;
-        let ticket = Ticket {
+        let ticket = |loc: Locator| Ticket {
             identity: self.member.identity,
-            serial: sequence,
-            birth: (placed.epoch, sequence),
-            grain: placed.grain,
-            digest: placed.digest,
+            serial: loc.sequence,
+            birth: (loc.epoch, loc.sequence),
+            grain: loc.grain,
+            digest: loc.digest,
         };
         w.sequence = sequence;
-        let pending = host::submit(
-            sockets,
-            Lane::Write,
-            ticket,
-            &self.member.file,
-            &custody,
-            &body,
-        )?;
+        let pending = if let Some(second) = second {
+            let body = host::pair_buffer([left, right])?;
+            host::submit_pair(
+                sockets,
+                [ticket(first), ticket(second)],
+                &self.member.file,
+                &custody,
+                &body,
+            )?
+        } else {
+            let body = host::buffer(Some(left))?;
+            host::submit(
+                sockets,
+                Lane::Write,
+                ticket(first),
+                &self.member.file,
+                &custody,
+                &body,
+            )?
+        };
         w.staged = Some(placed);
         Ok(Some(MountedWrite {
             pending,
@@ -235,12 +263,12 @@ impl Reader {
                 digest: [0; 32],
             },
         };
-        let reclaim = self
+        let mut reclaim = self
             .live
             .allocations
             .iter()
             .enumerate()
-            .find(|(_, a)| {
+            .filter(|(_, a)| {
                 a.death != 0 && !(a.introduced <= w.view.generation && w.view.generation < a.death)
             })
             .map(|(grain, a)| Locator {
@@ -253,14 +281,19 @@ impl Reader {
             first: placed.mapping as u64,
             old_inode: self.live.inodes[usize::from(placed.mapping == 2)],
             changed_ns: generation,
-            replace: [
-                Some(Replace {
-                    old: self.live.mappings[placed.mapping],
-                    new: placed.placed,
-                }),
-                None,
-            ],
-            reclaim: [reclaim, None],
+            replace: std::array::from_fn(|i| {
+                [Some(placed.placed.0), placed.placed.1][i].map(|new| Replace {
+                    old: self.live.mappings[placed.mapping + i],
+                    new,
+                })
+            }),
+            reclaim: std::array::from_fn(|i| {
+                if i == 0 || placed.placed.1.is_some() {
+                    reclaim.next()
+                } else {
+                    None
+                }
+            }),
         };
         let format = self.member.format;
         let encode_error = |e| io::Error::other(format!("compact edit: {e:?}"));
@@ -337,14 +370,16 @@ impl Publication {
                     return Err(SelectorError::UnverifiedClosure);
                 }
                 let mut body = vec![0; GRAIN_BYTES as usize];
-                self.source.read_exact_at(
-                    &mut body,
-                    self.geometry
-                        .data_offset(self.new.grain)
-                        .ok_or(SelectorError::UnverifiedClosure)?,
-                )?;
-                if blake3::hash(&body).as_bytes() != &self.new.digest {
-                    return Err(SelectorError::UnverifiedClosure);
+                for locator in self.new.iter() {
+                    self.source.read_exact_at(
+                        &mut body,
+                        self.geometry
+                            .data_offset(locator.grain)
+                            .ok_or(SelectorError::UnverifiedClosure)?,
+                    )?;
+                    if blake3::hash(&body).as_bytes() != &locator.digest {
+                        return Err(SelectorError::UnverifiedClosure);
+                    }
                 }
                 Ok(())
             })

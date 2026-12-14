@@ -26,7 +26,10 @@ fn main() -> Result<(), String> {
                     grain.parse::<u64>().map_err(|e| e.to_string())?, Path::new(dir))),
                 _ => return Err("compact gate requires <pool> <dev> <grain> <dir>".into()),
             };
-            serve_lane(Path::new(sockets), Path::new(locks), if cmd == "read" { Lane::Read } else { Lane::Write }, 3, cap.parse::<usize>().map_err(|e| e.to_string())?, gate)
+            let cap = cap.parse::<usize>().map_err(|e| e.to_string())?;
+            let (lane, workers) = if cmd == "read" { (Lane::Read, 3) }
+                else { (Lane::Write, if cap == 1 { 2 } else { 3 }) };
+            serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, gate)
                 .map_err(|e| e.to_string())?;
         }
         _ => return Err("compact media requires seed <path> <ids> <base|delta> or <read|write> <sockets> <locks> <cap> [<gate>]".into()),

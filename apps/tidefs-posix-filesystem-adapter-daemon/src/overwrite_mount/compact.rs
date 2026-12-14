@@ -37,6 +37,7 @@ struct Job {
 
 struct WriteJob {
     ino: u64,
+    count: u32,
     reply: ReplyWrite,
     body: Option<MountedWrite>,
     sync: Option<ReplyEmpty>,
@@ -118,7 +119,7 @@ impl Mount {
                 sync.error(errno);
             }
         } else {
-            job.reply.written(GRAIN_BYTES as u32);
+            job.reply.written(job.count);
             if let Some(sync) = job.sync {
                 sync.ok();
             }
@@ -249,7 +250,7 @@ impl Mount {
 impl Filesystem for Mount {
     fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<(), i32> {
         config
-            .set_max_write(GRAIN_BYTES as u32)
+            .set_max_write((if self.control.is_some() { 2 } else { 1 } * GRAIN_BYTES) as u32)
             .map_err(|_| libc::EINVAL)?;
         let _ = config.add_capabilities(crate::fusewire::init_flags::FUSE_ASYNC_DIO);
         Ok(())
@@ -471,9 +472,10 @@ impl Filesystem for Mount {
             return;
         };
         let len = FILES[(ino - 2) as usize].2;
-        if data.len() as u64 != GRAIN_BYTES
+        let count = data.len() as u64;
+        if !(count == GRAIN_BYTES || count == 2 * GRAIN_BYTES)
             || offset % GRAIN_BYTES != 0
-            || offset >= len
+            || offset.checked_add(count).is_none_or(|end| end > len)
             || write_flags & 1 != 0
         {
             reply.error(libc::EOPNOTSUPP);
@@ -497,6 +499,7 @@ impl Filesystem for Mount {
             Ok(Some(body)) => {
                 self.write = Some(WriteJob {
                     ino,
+                    count: count as u32,
                     reply,
                     body: Some(body),
                     sync: None,
