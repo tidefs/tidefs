@@ -8561,6 +8561,7 @@ impl Pool {
         }
         let old_receipt = match old_receipt_policy {
             OldReceiptPolicy::RequireValid => {
+                self.refuse_unfinished_raw_mirror_retirement(key)?;
                 match self.load_current_placement_receipt_strict(&authority_indices, key)? {
                     Some(receipt) => Some(receipt),
                     None if !self.has_unselected_canonical_genesis(class, key, &authority_indices)
@@ -10658,7 +10659,7 @@ impl Pool {
                 let Some(observation) = self.read_replacement_stage_input(key, &mut credit.read)? else { return Ok(None); };
                 observation
             } else {
-                self.get_with_current_receipt(class, key)?
+                self.read_prepublication_input(class, key)?
             } {
                 Some((current, receipt)) if current.as_slice() == payload => {
                     expected_receipts.insert(key, receipt);
@@ -10730,11 +10731,11 @@ impl Pool {
                 let checksum = crate::store::checksum64(&payload);
                 let key = parent.key;
                 let existing = match if let Some(credit) = staging.as_deref_mut() {
-                let Some(observation) = self.read_replacement_stage_input(key, &mut credit.read)? else { return Ok(None); };
-                observation
-            } else {
-                self.get_with_current_receipt(class, key)?
-            } {
+                    let Some(observation) = self.read_replacement_stage_input(key, &mut credit.read)? else { return Ok(None); };
+                    observation
+                } else {
+                    self.read_prepublication_input(class, key)?
+                } {
                     Some((current, receipt)) if all_leaves_exist && current == payload => {
                         expected_receipts.insert(key, receipt);
                         true
@@ -12798,7 +12799,7 @@ impl Pool {
             });
         }
 
-        match self.get_with_current_receipt(class, key) {
+        match self.read_prepublication_input(class, key) {
             Ok(Some((payload, receipt))) if payload == expected_payload => return Ok(receipt),
             Ok(Some(_)) => {
                 return Err(StoreError::InvalidOptions {
@@ -19486,6 +19487,43 @@ impl Pool {
             self.set_receipt_generation_authority_state(ReceiptGenerationAuthorityState::RecoveryRequired);
         }
         result
+    }
+
+    fn read_prepublication_input(
+        &self,
+        class: IoClass,
+        key: ObjectKey,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        self.refuse_unfinished_raw_mirror_retirement(key)?;
+        self.get_with_current_receipt(class, key)
+    }
+
+    // An indexed omission is a refusal hint, never permission to erase a
+    // pair. Only the retirement owner can authenticate it against the peer,
+    // check reachability and pins, and finish the exact old birth.
+    fn refuse_unfinished_raw_mirror_retirement(&self, key: ObjectKey) -> Result<()> {
+        let [left, right] = self.devices.as_slice() else {
+            return Ok(());
+        };
+        if self.properties.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 2 }) {
+            return Ok(());
+        }
+        for (omitted, peer) in [(left.store(), right.store()), (right.store(), left.store())] {
+            if !omitted.raw_mirror_omissions().contains_key(&key) {
+                continue;
+            }
+            let receipt = placement_receipt_object_key(key);
+            let empty = |store: &LocalObjectStore| {
+                store.version_locations(key).is_empty()
+                    && store.version_locations(receipt).is_empty()
+            };
+            if empty(omitted) && !empty(peer) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "raw mirror retirement must finish before reusing this key",
+                });
+            }
+        }
+        Ok(())
     }
 
     /// A completely absent pair on a member is possible after a cut between
@@ -28993,6 +29031,60 @@ mod tests {
             assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((bytes, receipt)), "{fault:?}");
             reopened.put_with_receipt(IoClass::Data, root, b"advance").unwrap();
             reopened.sync_all().unwrap();
+        }
+    }
+
+    #[test]
+    fn raw_mirror_split_retirement_refuses_new_writes_in_either_order() {
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let page = ObjectKey::from_name(b"recurring reclaim page");
+        let payload = &[7; 42];
+        let refusal = "raw mirror retirement must finish before reusing this key";
+        for omitted in [0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let (_, old) = pool.put_with_receipt(IoClass::Data, page, payload).unwrap();
+            pool.put(IoClass::Data, root, b"current").unwrap();
+            pool.sync_all().unwrap();
+            let canonical = pool.check_raw_mirror_named_projection(digest32(b"current"))
+                .unwrap().unwrap();
+            let slots = [(page, placement_receipt_object_key(page))];
+            let witness = BTreeMap::from([(page, digest32(&old.encode().unwrap()))]);
+            let member = pool.devices[omitted].store_mut();
+            let plan = member.plan_raw_checkpoint_with_omissions(
+                &[], false, &[canonical], &slots, None, false, witness, &BTreeMap::new(), None,
+            ).unwrap().unwrap();
+            assert!(member.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
+            drop(pool);
+
+            let mut pool = Pool::open(config, properties.clone(), &options).unwrap();
+            let frontiers = pool.raw_member_next_records();
+            let strict = pool.get_with_current_receipt(IoClass::Data, page);
+            assert!(matches!(strict, Err(StoreError::InvalidOptions {
+                reason: "strict read found a missing target receipt copy",
+            })), "{strict:?}");
+            let mut started = false;
+            let batch = pool.put_canonical_root_with_dependencies(
+                &[(page, payload)], 4, Some(0), &mut started, |_| b"next".to_vec(),
+            ).map(|_| ());
+            for result in [
+                batch,
+                pool.ensure_prepublication_data_object_with_receipt(page, payload).map(|_| ()),
+                pool.put_with_receipt(IoClass::Data, page, payload).map(|_| ()),
+            ] {
+                assert!(matches!(result, Err(StoreError::InvalidOptions { reason }) if reason == refusal), "{result:?}");
+            }
+            assert!(!started);
+            assert_eq!(pool.raw_member_next_records(), frontiers);
+            assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
+            assert_eq!(pool.read_raw_mirror_pair(1 - omitted, page).unwrap(), Some((old, payload.to_vec())));
+            assert!(pool.read_raw_mirror_pair(omitted, page).unwrap().is_none());
         }
     }
 

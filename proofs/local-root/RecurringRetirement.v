@@ -86,3 +86,47 @@ Proof. reflexivity. Qed.
 
 Print Assumptions any_cut.
 Print Assumptions stale_retirement_never_returns.
+
+(* Completion of a selected split is a separate owner turn. Model the
+   exact current omission and receipt checks independently from discovery.
+   A geometry quote is attached to the observed frontier. Losing a quote,
+   a lease or the exact peer is refusal, not ordinary write admission. *)
+Definition split_peer v : option bool :=
+  match state v with LeftOmitted => Some false | RightOmitted => Some true | _ => None end.
+
+Definition may_append v :=
+  match state v with LeftOmitted | RightOmitted => false | _ => true end.
+
+Definition finish_split v expected witness unheld same_frontier funded :=
+  match split_peer v with
+  | Some peer =>
+      if witness && unheld && same_frontier && funded
+      then step v (Retire expected peer) else v
+  | None => v
+  end.
+
+Theorem completion_requires_exact_authority v expected witness unheld same_frontier funded :
+  finish_split v expected witness unheld same_frontier funded <> v ->
+  generation v = expected /\ live v = false /\ witness = true /\ unheld = true /\
+  same_frontier = true /\ funded = true /\ state (finish_split v expected witness unheld same_frontier funded) = Gone.
+Proof.
+  destruct v as [s g b], s, witness, unheld, same_frontier, funded;
+    cbn [finish_split split_peer state] ; try (intro F; contradiction);
+    destruct b; cbn [step state generation live]; try (intro F; contradiction);
+    destruct (expected =? g) eqn:E; try (intro F; contradiction);
+    apply Nat.eqb_eq in E; intuition.
+Qed.
+
+Theorem split_cannot_append_even_if_its_peer_is_readable g (side : bool) :
+  let v := View (if side then LeftOmitted else RightOmitted) g false in
+  may_append v = false /\ step v (Install (S g) true true) = v.
+Proof. now destruct side. Qed.
+
+Theorem exact_funded_peer_completes_in_either_order g (side : bool) :
+  let v := View (if side then LeftOmitted else RightOmitted) g false in
+  finish_split v g true true true true = View Gone g false.
+Proof. destruct side; cbn [finish_split split_peer step state generation live]; now rewrite Nat.eqb_refl. Qed.
+
+Print Assumptions completion_requires_exact_authority.
+Print Assumptions split_cannot_append_even_if_its_peer_is_readable.
+Print Assumptions exact_funded_peer_completes_in_either_order.
