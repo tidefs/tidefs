@@ -2098,6 +2098,18 @@ Proof. unfold local_headless_reuse. now rewrite andb_true_iff, !negb_true_iff. Q
 
 Print Assumptions headless_reuse_requires_absent_carriers_and_clean_close.
 
+(* Close evidence is distinct from the currently observed Pool access. *)
+Definition live_status_close_evidence {Error : Type} (access : nat) (recorded : option Error) :=
+  (access, recorded).
+
+Theorem live_status_reports_recorded_close_without_changing_access
+    {Error : Type} (access : nat) (recorded : option Error) :
+  fst (live_status_close_evidence access recorded) = access /\
+  snd (live_status_close_evidence access recorded) = recorded.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions live_status_reports_recorded_close_without_changing_access.
+
 (* The consumer checks the operation on a retryable registry refusal. *)
 Definition registry_busy_reply (requested_operation : nat) := (requested_operation, false).
 

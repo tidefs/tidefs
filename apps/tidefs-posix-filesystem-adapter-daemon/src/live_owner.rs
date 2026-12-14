@@ -1967,6 +1967,10 @@ fn dispatch_request(
     #[cfg(not(target_os = "linux"))]
     let cache_report = matches!(request.command, LivePoolAdminCommand::PoolStatus)
         .then(|| admin.primary_cache_report()).flatten();
+    #[cfg(target_os = "linux")]
+    let mut filesystem_close_error = None;
+    #[cfg(not(target_os = "linux"))]
+    let filesystem_close_error = None;
     // Standalone block owners use this field for their ublk locator.
     let has_filesystem_mount = manifest.owner_kind == "fuse" && !manifest.mountpoint.is_empty();
     #[cfg(target_os = "linux")]
@@ -1981,6 +1985,7 @@ fn dispatch_request(
                     let status = request.command == LivePoolAdminCommand::PoolStatus;
                     if status {
                         cache_report = mounts.cache_report(admin);
+                        filesystem_close_error = mounts.close_result().err();
                     } else if request.command == LivePoolAdminCommand::PoolDestroy {
                         // The reported mountpoint describes the root only.
                         // A child can keep a filesystem carrier active without it.
@@ -2050,7 +2055,7 @@ fn dispatch_request(
 
     match request.command {
         LivePoolAdminCommand::PoolStatus => pool_status(
-            &request, manifest, admin, cache_report,
+            &request, manifest, admin, cache_report, filesystem_close_error.as_deref(),
             #[cfg(feature = "block-volume")]
             block_export,
         ),
@@ -4073,6 +4078,7 @@ fn pool_status(
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
     cache_report: Option<MountedCacheReport>,
+    filesystem_close_error: Option<&str>,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
     if let Err(err) = validate_request_arg_names(&request.args, &[]) {
@@ -4159,6 +4165,9 @@ fn pool_status(
     if request.output.wants_json() {
         let mut status =
             pool_status_json(manifest, carrier_statfs, physical_capacity, &topology, access);
+        if let Some(error) = filesystem_close_error {
+            status["filesystem_close_error"] = json!(error);
+        }
         status["volume_reclaim"] = json!({
             "pending_plans": release_debt.pending_plans,
             "pending_objects": release_debt.pending_objects,
@@ -4233,6 +4242,9 @@ fn pool_status(
         );
         {
             use std::fmt::Write;
+            if let Some(error) = filesystem_close_error {
+                let _ = write!(text, "\n  filesystem close error: {}", error.escape_debug());
+            }
             let _ = write!(text, "\n  volume reclaim: pending_plans={} pending_objects={}",
                 release_debt.pending_plans, release_debt.pending_objects);
         }
