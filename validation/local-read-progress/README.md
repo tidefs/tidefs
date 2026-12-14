@@ -186,6 +186,23 @@ Closing the descriptor must release the entry and bytes without clearing
 activity. The second Pool's sample stays empty. Export and reimport the
 first Pool to check that its counters reset.
 
+### Check vectored pinned payload reads
+
+Run `pinned-manifest.py TIDEFSCTL SCRATCH` in the same private mount
+namespace with a baseline from `tidefs/tidefs@1495c869c`. Pass that run's
+`syscalls_per_worker_read` to the candidate with `--reference-rate`.
+Include `--short-frame` in a separate candidate run to shorten one
+transfer and require an exact reply from the split fallback.
+
+On Linux 6.8.0-147, both builds deferred 61 of 64 requests. Worker read
+syscalls dropped from 507 to 384. The root and writable-child held
+read tests returned exact updated bytes after an overwrite. In a
+separate TideFS-only repeat on the same member, twelve 512-pair batches
+per build gave medians of 458 and 460 pairs/s and large-read p95 of
+1.96 and 1.94 ms. All direct reads were deferred, and the ranges
+overlapped. This verifies less worker I/O work, not faster media or a
+throughput gain.
+
 ### Count member reads after manifest retention
 
 Run `pinned-manifest.py TIDEFSCTL SCRATCH` in the same private mount

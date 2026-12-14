@@ -1029,14 +1029,26 @@ impl RawReadLease {
     }
 
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
+        self.read_payload(record, false)
+    }
+
+    pub(crate) fn read_payload(&self, record: &LeasedRawRecord, vectored: bool) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
-        let (payload, compression) = LocalObjectStore::read_bound_raw_record(
-            &self.current_file,
-            &self.path,
-            self.data_end,
-            location,
-        )?;
+        let split = || LocalObjectStore::read_bound_raw_record(
+            &self.current_file, &self.path, self.data_end, location,
+        );
+        #[cfg(target_os = "linux")]
+        let transfer = if vectored {
+            LocalObjectStore::try_read_vectored_raw_payload(
+                &self.current_file, &self.path, location, self.data_end,
+            ).unwrap_or_else(split)
+        } else {
+            split()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let transfer = { let _ = vectored; split() };
+        let (payload, compression) = transfer?;
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
         if compression != 0 {
@@ -13017,6 +13029,39 @@ impl LocalObjectStore {
         })())
     }
 
+    #[cfg(target_os = "linux")]
+    fn try_read_vectored_raw_payload(
+        file: &File, path: &Path, location: ObjectLocation, data_end: u64,
+    ) -> Option<Result<(Vec<u8>, u8)>> {
+        // Bound both the allocation and the one transfer by the held index.
+        if !(64 * 1024..=256 * 1024).contains(&location.payload_len) {
+            return None;
+        }
+        let len = Self::checked_record_total_len_u64(location.payload_len);
+        if location.record_offset.checked_add(len)? > data_end {
+            return None;
+        }
+        let offset = location.record_offset.try_into().ok()?;
+        if let Err(error) = Self::validate_indexed_payload_offset(location) {
+            return Some(Err(error));
+        }
+        let mut header_bytes = [0_u8; RECORD_HEADER_LEN];
+        let mut bytes = vec![0_u8; len as usize - RECORD_HEADER_LEN];
+        let mut buffers = [io::IoSliceMut::new(&mut header_bytes), io::IoSliceMut::new(&mut bytes)];
+        // A short transfer belongs to the old split reader. Full transfers
+        // must pass the same decoder and verifier; don't retry corruption.
+        if nix::sys::uio::preadv(file, &mut buffers, offset).ok()? != len as usize {
+            return None;
+        }
+        Some((|| {
+            let (header, range) = Self::decode_indexed_raw_header(
+                &header_bytes, location, data_end, RawFrameFormat::PoolCurrent,
+            )?;
+            let tail = RawRecordTail { header, header_bytes, range, bytes };
+            validate_location_record(location, tail.into_verified_record(path, location)?)
+        })())
+    }
+
     const SMALL_RAW_FRAME_BYTES: usize = 1024;
 
     fn small_raw_frame_len(location: ObjectLocation, data_end: u64) -> Option<usize> {
@@ -13568,6 +13613,31 @@ impl LocalObjectStore {
         Self::read_raw_record_tail(file, path, data_end, location, read, RawFrameFormat::PoolCurrent)
     }
 
+    fn decode_indexed_raw_header(
+        header: &[u8; RECORD_HEADER_LEN], location: ObjectLocation, data_end: u64, format: RawFrameFormat,
+    ) -> Result<(RecordHeader, CheckedRecordRange)> {
+        let record = decode_header(header, location.segment_id, location.record_offset)?;
+        if matches!(format, RawFrameFormat::PoolCurrent) {
+            require_current_raw_format(record, location.segment_id, location.record_offset)?;
+        }
+        if record.payload_len != location.payload_len {
+            return Err(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "record length differs from its indexed location",
+            });
+        }
+        let range = checked_record_range(record, location.segment_id, location.record_offset)?;
+        if range.end_offset > data_end {
+            return Err(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "record extends beyond the admitted data region",
+            });
+        }
+        Ok((record, range))
+    }
+
     fn read_raw_record_tail(
         file: &File,
         path: &Path,
@@ -13589,25 +13659,7 @@ impl LocalObjectStore {
         read.read_at(file, &mut header, location.record_offset)
             .map_err(|source| io_error("read_exact_at header", path, source))?;
 
-        let record = decode_header(&header, location.segment_id, location.record_offset)?;
-        if matches!(format, RawFrameFormat::PoolCurrent) {
-            require_current_raw_format(record, location.segment_id, location.record_offset)?;
-        }
-        if record.payload_len != location.payload_len {
-            return Err(StoreError::CorruptHeader {
-                segment_id: location.segment_id,
-                offset: location.record_offset,
-                reason: "record length differs from its indexed location",
-            });
-        }
-        let range = checked_record_range(record, location.segment_id, location.record_offset)?;
-        if range.end_offset > data_end {
-            return Err(StoreError::CorruptHeader {
-                segment_id: location.segment_id,
-                offset: location.record_offset,
-                reason: "record extends beyond the admitted data region",
-            });
-        }
+        let (record, range) = Self::decode_indexed_raw_header(&header, location, data_end, format)?;
         let tail_len =
             usize::try_from(range.end_offset - range.payload_offset).map_err(|_| {
                 StoreError::PayloadTooLarge {
@@ -16286,6 +16338,42 @@ mod block_device_open_tests {
             Err(StoreError::Io { operation: "read exact member frame", source, .. })
                 if source.kind() == io::ErrorKind::UnexpectedEof
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vectored_raw_payload_checks_the_complete_indexed_frame() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image,
+            StoreOptions { max_segment_bytes: 1024 * 1024, ..StoreOptions::test_fast() },
+            block_test_identity(),
+        ).unwrap();
+        let key = ObjectKey::from_name(b"vectored raw data record");
+        let payload = vec![0x6a; 128 * 1024];
+        store.put_pool_internal(key, &payload).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let location = store.location_of(key).unwrap();
+        let file = &store.current_file;
+        let end = location.record_offset + LocalObjectStore::checked_record_total_len_u64(location.payload_len);
+        let vectored = |bound| LocalObjectStore::try_read_vectored_raw_payload(file, &image, location, bound);
+        let split = || LocalObjectStore::read_bound_raw_record(file, &image, end, location);
+        assert_eq!(vectored(end).unwrap().unwrap(), (payload.clone(), 0));
+        assert_eq!(split().unwrap(), (payload, 0));
+        assert!(vectored(end - 1).is_none());
+        for offset in [location.record_offset, location.payload_offset, location.payload_offset + location.payload_len] {
+            let mut original = [0];
+            file.read_exact_at(&mut original, offset).unwrap();
+            file.write_all_at(&[original[0] ^ 1], offset).unwrap();
+            assert!(vectored(end).unwrap().is_err());
+            assert!(split().is_err());
+            file.write_all_at(&original, offset).unwrap();
+        }
+        file.set_len(end - 1).unwrap();
+        assert!(vectored(end).is_none());
+        assert!(matches!(split(), Err(StoreError::Io { source, .. })
+            if source.kind() == io::ErrorKind::UnexpectedEof));
     }
 
     #[test]

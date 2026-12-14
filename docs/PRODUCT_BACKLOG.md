@@ -29727,12 +29727,14 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, try a bounded vectored read for pinned payloads.**
-Read the header and tail separately in memory without a payload move.
-Keep verification and the split fallback. Compare exact mounted reads
-and mixed batches against the split reader.
+**Pinned payload reads use a bounded vectored transfer on Linux.**
+The worker reads the indexed header and tail without moving the payload.
+In the mounted check, 61 deferred reads used 384 worker read syscalls
+instead of 507. Short transfers still use the split reader. The matched
+mixed workload did not establish a throughput gain. See the
+[matched runs](../validation/local-read-progress/README.md#check-vectored-pinned-payload-reads).
 
-**Keep the split reader for pinned chunk payloads.**
+**Do not use the contiguous copy trial for pinned chunk payloads.**
 The Linux trial read the indexed header and tail in one transfer, then
 moved the verified payload to the front of the buffer. Against
 `tidefs/tidefs@20407fd23`, 64 exact 256 KiB worker requests took 512 → 384
@@ -29742,7 +29744,7 @@ across twelve 512-round batches per build fell from 354 to 295 paired
 reads/s and large-read p95 rose from 2.84 to 3.40 ms. Both builds deferred
 all 6,144 direct reads and hit the owner for the buffered reads. The ranges
 overlapped and the run did not isolate the cost of the move. Keep the
-current path rather than merge for syscall count alone.
+split fallback rather than merge the copy for syscall count alone.
 
 **Pinned direct-read workers retain one small verified manifest per view.**
 The worker checks the indexed manifest and receipt on each reuse. The

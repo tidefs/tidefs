@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 static int exact_member(int fd, const char *member) {
@@ -196,9 +197,7 @@ static void count_guarded_map_root(int fd, const void *buf, ssize_t result, off6
     if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(197);
 }
 
-ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
-    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
-    if (!real) _exit(195);
+static void stall_exact_read(int fd, uint64_t first, uint64_t second) {
     const char *offset_file = getenv("TIDEFS_TEST_STALL_EXACT_READ_OFFSET");
     const char *arm_exact = getenv("TIDEFS_TEST_STALL_ARM");
     const char *member_exact = getenv("TIDEFS_TEST_STALL_MEMBER");
@@ -212,8 +211,20 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         FILE *target = fopen(offset_file, "r");
         unsigned long long wanted;
         if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
-        if ((unsigned long long)offset == wanted && stall_member_path(fd, 0, member_exact)) _exit(196);
+        if ((first == wanted || second == wanted) && stall_member_path(fd, 0, member_exact)) _exit(196);
     }
+}
+
+static void stall_shrink_tail(int fd, const char *bytes, size_t count) {
+    static const char witness[] = "tidefs:truncate:retained-tail";
+    if (count >= 44 + sizeof witness - 1 && !memcmp(bytes, "VFSCHNK1", 8)
+        && !memcmp(bytes + 44, witness, sizeof witness - 1) && stall_member(fd, 0)) _exit(196);
+}
+
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(195);
+    stall_exact_read(fd, (uint64_t)offset, (uint64_t)offset);
     const char *manifest = getenv("TIDEFS_TEST_STALL_MANIFEST");
     if (manifest) {
         ssize_t result = real(fd, buf, count, offset);
@@ -225,13 +236,9 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
         if (!strcmp(manifest, "shrink-tail")) {
-            static const char witness[] = "tidefs:truncate:retained-tail";
             const char *bytes = buf;
             size_t start = result >= 104 && !memcmp(bytes + 96, "VFSCHNK1", 8) ? 96 : 0;
-            if (result >= (ssize_t)(start + 44 + sizeof witness - 1)
-                && !memcmp(bytes + start, "VFSCHNK1", 8)
-                && !memcmp(bytes + start + 44, witness, sizeof witness - 1)
-                && stall_member(fd, 0)) _exit(196);
+            if (result > 0) stall_shrink_tail(fd, bytes + start, (size_t)result - start);
             return result;
         }
         int second_receipt = !strcmp(manifest, "receipt-second");
@@ -314,6 +321,37 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     size_t min_read = minimum ? strtoul(minimum, NULL, 10) : 128 * 1024;
     if (getenv("TIDEFS_TEST_STALL_READ") && count >= min_read && stall_member(fd, 0)) _exit(196);
     return real(fd, buf, count, offset);
+}
+
+ssize_t preadv(int fd, const struct iovec *iov, int count, off_t offset) {
+    ssize_t (*real)(int, const struct iovec *, int, off_t) = dlsym(RTLD_NEXT, "preadv");
+    if (!real) _exit(195);
+    // Only the pinned payload transfer uses this header and tail shape.
+    if (count != 2 || iov[0].iov_len != 96 || !iov[1].iov_len)
+        return real(fd, iov, count, offset);
+    stall_exact_read(fd, (uint64_t)offset, (uint64_t)offset + iov[0].iov_len);
+    const char *manifest = getenv("TIDEFS_TEST_STALL_MANIFEST");
+    const char *minimum = getenv("TIDEFS_TEST_STALL_READ_MIN");
+    size_t min_read = minimum ? strtoul(minimum, NULL, 10) : 128 * 1024;
+    if (!manifest && getenv("TIDEFS_TEST_STALL_READ") && iov[1].iov_len >= min_read
+        && stall_member(fd, 0)) _exit(196);
+    const char *marker = getenv("TIDEFS_TEST_SHORT_VECTORED_FRAME");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    if (marker && arm && member && !access(arm, F_OK) && exact_member(fd, member)) {
+        static atomic_flag taken = ATOMIC_FLAG_INIT;
+        if (!atomic_flag_test_and_set(&taken)) {
+            struct iovec short_iov[2] = { iov[0], iov[1] };
+            short_iov[1].iov_len--;
+            int witness = open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (witness < 0 || close(witness)) _exit(191);
+            return real(fd, short_iov, count, offset);
+        }
+    }
+    ssize_t result = real(fd, iov, count, offset);
+    if (manifest && !strcmp(manifest, "shrink-tail") && result > (ssize_t)iov[0].iov_len)
+        stall_shrink_tail(fd, iov[1].iov_base, (size_t)result - iov[0].iov_len);
+    return result;
 }
 
 static void count_cold_member_sync(int fd) {

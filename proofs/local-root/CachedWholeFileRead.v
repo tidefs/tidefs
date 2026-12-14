@@ -1775,6 +1775,19 @@ Proof. now destruct joined. Qed.
 Print Assumptions manifest_retire_preserves_pool_activity.
 Print Assumptions manifest_retire_requires_released_entries.
 
+(* Transport refusal can retry. A complete frame has one verified result. *)
+Definition vectored_frame_or_split {A : Type}
+    (vector : option (option A)) (split : option A) : option A :=
+  match vector with Some verified => verified | None => split end.
+Theorem short_vectored_frame_uses_split {A} (split : option A) :
+  vectored_frame_or_split None split = split.
+Proof. reflexivity. Qed.
+Theorem invalid_complete_vectored_frame_does_not_retry {A} (split : option A) :
+  vectored_frame_or_split (Some None) split = None.
+Proof. reflexivity. Qed.
+Print Assumptions short_vectored_frame_uses_split.
+Print Assumptions invalid_complete_vectored_frame_does_not_retry.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

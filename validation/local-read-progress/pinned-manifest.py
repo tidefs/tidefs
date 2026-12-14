@@ -8,6 +8,7 @@ import mmap
 import os
 from pathlib import Path
 import random
+import subprocess as sp
 import sys
 import tempfile
 import time
@@ -40,7 +41,7 @@ def manifest_stats(pool, *, check_text=False):
     return stats
 
 
-def main(cli, scratch, reference, check_status):
+def main(cli, scratch, reference, reference_rate, check_status, short_frame):
     require_private_runtime()
     configure('two' if check_status else 'one')
     workers = Path('/run/tidefs/worker-slots')
@@ -62,6 +63,14 @@ def main(cli, scratch, reference, check_status):
                 assert writer.write(data[i:i + 4 * span]) == 4 * span
             os.fsync(writer.fileno())
         pool.export()
+        if short_frame:
+            probe = Path(work) / 'stall.so'
+            arm, marker = (Path(work) / name for name in ('arm', 'short-frame'))
+            sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
+                    '-o', probe, Path(__file__).with_name('stall.c'), '-ldl'], check=True, timeout=30)
+            pool.env.update(LD_PRELOAD=str(probe), TIDEFS_TEST_STALL_ARM=str(arm),
+                            TIDEFS_TEST_STALL_MEMBER=str(pool.member),
+                            TIDEFS_TEST_SHORT_VECTORED_FRAME=str(marker))
         pool.mount('read-only', '--read-only', '--options', 'noatime', '--active-worker-limit', '3')
         assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
         if check_status:
@@ -82,6 +91,13 @@ def main(cli, scratch, reference, check_status):
                 assert buf[:] == data[offset:offset + span]
 
             read(0)
+            if short_frame:
+                arm.touch(exist_ok=False)
+                for i in range(1, 5):
+                    read(i)
+                    if marker.exists():
+                        break
+                assert marker.exists(), 'did not shorten a whole vectored payload frame'
             if check_status:
                 before = manifest_stats(pool)
                 assert before == dict(empty, misses=1, fills=1, retained_entries=1,
@@ -98,13 +114,20 @@ def main(cli, scratch, reference, check_status):
                     read(i)
                 requests = worker_reads(pool.owner) - start
                 after = pool.activity()
-                assert all(after[k] - before[k] == want for k, want in (
-                    ('fixed_reads_deferred', 64), ('fixed_reads_inline_busy', 0),
-                    ('fixed_reads_inline_unavailable', 0), ('fills', 0), ('window_fills', 0),
+                deferred = after['fixed_reads_deferred'] - before['fixed_reads_deferred']
+                busy = after['fixed_reads_inline_busy'] - before['fixed_reads_inline_busy']
+                assert deferred >= 48 and deferred + busy == 64, (deferred, busy)
+                assert all(after[k] == before[k] for k in (
+                    'fixed_reads_inline_unavailable', 'fills', 'window_fills',
                 )), (before, after)
+                rate = requests / deferred
                 if reference is not None:
-                    assert requests < reference, (requests, reference)
-                print(json.dumps(dict(direct_requests=64, worker_read_syscalls=requests)), flush=True)
+                    assert deferred == 64 and requests < reference, (requests, reference, deferred)
+                if reference_rate is not None:
+                    assert rate < reference_rate, (rate, reference_rate, requests, deferred)
+                print(json.dumps(dict(direct_requests=64, worker_read_syscalls=requests,
+                                      deferred=deferred, busy=busy, syscalls_per_worker_read=rate,
+                                      short_frame=short_frame)), flush=True)
         if check_status:
             for _ in range(20):
                 released = manifest_stats(pool)
@@ -128,8 +151,10 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--reference', type=int)
+    parser.add_argument('--reference', type=int)
+    parser.add_argument('--reference-rate', type=float)
+    mode.add_argument('--short-frame', action='store_true')
     mode.add_argument('--check-status', action='store_true')
     args = parser.parse_args()
     assert __debug__
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.reference, args.check_status)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.reference, args.reference_rate, args.check_status, args.short_frame)

@@ -865,6 +865,24 @@ exact replies. Check removal of stale metadata after an overwrite. Use
 the established no-fault mixed workload to measure the effect on the
 carrier. Do not trade unread payload corruption for a benchmark gain.
 
+### Fetch a pinned chunk without moving its payload
+
+The contiguous trial reduced worker read syscalls but did not improve
+mixed reads; it also moved every verified payload. Keep the 64–256 KiB
+admission bound. Read a selected chunk's header and tail into two
+buffers, in one Linux positioned vectored transfer. Derive their lengths
+from the held index. Leave the verified payload in its original buffer.
+
+Keep the same raw header decoder, payload and footer verifier, current
+indexed identity and both placement receipt checks. A short transfer
+or syscall error uses the split reader. A complete invalid frame returns
+its verification error. Only the pinned worker uses the new transport;
+ordinary detached reads, reclaim, scrub and recovery keep the split path.
+
+Compare exact mounted reads and worker syscalls on the same baseline.
+Check a short transfer, a changed frame and an overwrite during the hold.
+Reject the transport if the mixed workload shows a repeatable regression.
+
 ### Report pinned manifest metadata by Pool
 
 Share the existing capped manifest slot with writable child workers.

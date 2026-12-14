@@ -2015,7 +2015,7 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
-        Self::prepare_detached_with(reader, keyspace, file, offset, len, |reader, key, clipped| {
+        Self::prepare_detached_with(reader, keyspace, file, offset, len, false, |reader, key, clipped| {
             let Some(bytes) = reader.read_metadata(key)? else { return Ok(None); };
             decode_detached_manifest_window(file, &bytes, offset, clipped)
         })
@@ -2029,7 +2029,7 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
-        Self::prepare_detached_with(reader, keyspace, view.file, offset, len, |reader, key, clipped| {
+        Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, |reader, key, clipped| {
             view.with_direct_manifest(reader, key, stats, |bytes| {
                 decode_detached_manifest_window(view.file, bytes, offset, clipped)
             })
@@ -2042,6 +2042,7 @@ impl MemberReadPlan {
         file: FileContentIdentity,
         offset: u64,
         len: usize,
+        pinned: bool,
         load: impl FnOnce(&tidefs_local_object_store::pool::DetachedMemberRead, ObjectKey, usize)
             -> Result<Option<ContentManifestObject>>,
     ) -> Result<Option<Self>> {
@@ -2061,7 +2062,9 @@ impl MemberReadPlan {
         if short && manifest.chunk_size as usize != len {
             return Ok(None);
         }
-        Self::prepare_window(manifest, keyspace, file.inode, offset, clipped, |keys| reader.prepare(keys))
+        Self::prepare_window(manifest, keyspace, file.inode, offset, clipped, |keys| {
+            if pinned { reader.prepare_pinned(keys) } else { reader.prepare(keys) }
+        })
     }
 
     fn prepare_layout(

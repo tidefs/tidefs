@@ -2441,6 +2441,17 @@ impl DetachedMemberRead {
 
     /// Use the same lease for the requested chunks and their exact receipts.
     pub fn prepare(self, keys: &[(ObjectKey, u64, u64)]) -> Result<Option<PreparedMemberReads>> {
+        self.prepare_with_payload_io(keys, false)
+    }
+
+    /// Select the same rows for the pinned worker, with bounded payload transfers.
+    pub fn prepare_pinned(self, keys: &[(ObjectKey, u64, u64)]) -> Result<Option<PreparedMemberReads>> {
+        self.prepare_with_payload_io(keys, true)
+    }
+
+    fn prepare_with_payload_io(
+        self, keys: &[(ObjectKey, u64, u64)], vectored_payload: bool,
+    ) -> Result<Option<PreparedMemberReads>> {
         if !(1..=8).contains(&keys.len()) {
             return Ok(None);
         }
@@ -2462,6 +2473,7 @@ impl DetachedMemberRead {
             lease: self.lease,
             accounting: Arc::clone(&self.source.accounting),
             plans,
+            vectored_payload,
         }))
     }
 }
@@ -3081,6 +3093,7 @@ pub struct PreparedMemberReads {
     lease: crate::store::RawReadLease,
     accounting: Arc<crate::device::SingleReadAccounting>,
     plans: Vec<PreparedMemberRead>,
+    vectored_payload: bool,
 }
 
 impl PreparedMemberReads {
@@ -3154,7 +3167,9 @@ impl PreparedMemberReads {
                 };
                 &decoded
             };
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
+            let Some(payload) = self.accounting.observe(
+                self.lease.read_payload(&plan.payload, self.vectored_payload),
+            )? else {
                 return Ok(None);
             };
             verify_detached_payload(&payload, receipt)?;
@@ -13422,7 +13437,9 @@ impl Pool {
             });
         }
         let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
-        Ok(Some(PreparedMemberReads { lease, accounting: single.read_accounting(), plans }))
+        Ok(Some(PreparedMemberReads {
+            lease, accounting: single.read_accounting(), plans, vectored_payload: false,
+        }))
     }
 
     /// Pin an exact published map for a bounded, single-child read. The
@@ -13642,6 +13659,7 @@ impl Pool {
             lease,
             accounting: single.read_accounting(),
             plans,
+            vectored_payload: false,
         }))
     }
 
