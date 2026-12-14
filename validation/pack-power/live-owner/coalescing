@@ -220,6 +220,83 @@ write_shared_slice() {
     echo "PACK-SHARED-REUSE before=$before freed=$freed after=$after"
 }
 
+write_coalesce_pressure() {
+    attach_pack_fixture
+    # Two distinct 16-page packs in one leaf. Keep five pages of the
+    # first and six of the second, so eleven fit the wire but not ext4.
+    for first in 2097152 2162688; do
+        head -c 65536 /dev/urandom >"/tmp/pressure.$first"
+        fd-check write "$first" "/tmp/pressure.$first"
+        ls /backing/packs/.selected >/tmp/before
+        packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+        key=$(ls /backing/packs/.selected | grep -Fxv -f /tmp/before)
+        [ "${#key}" = 64 ]
+        if [ "$first" = 2097152 ]; then
+            printf '%s\n' "$key" >/backing/victims
+            skip=11
+        else
+            printf '%s\n' "$key" >/backing/subset-keep
+            skip=10
+        fi
+        dd if="/tmp/pressure.$first" of="/tmp/tail.$first" bs=4096 skip="$skip"
+        head -c "$((skip*4096))" /dev/urandom >"/tmp/head.$first"
+        fd-check write "$first" "/tmp/head.$first"
+    done
+    cp /tmp/tail.2097152 /backing/pressure.tail
+    cp /backing/victims /backing/pressure.compacted
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+    printf '%s\n' "$inst" >/backing/old.instance
+    ls /backing/packs/.selected >/backing/old.packs
+    ls -A /backing/packs >/tmp/pressure-names
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 3145728 /tmp/new
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    fill_backing
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 78; fi
+    grep -q 'No space left on device' /tmp/refused
+    echo "PACK-PRESSURE-BLOCKED before=$before"
+    case "$pack_case" in
+        *-before|*-after)
+            touch /named-pack-selector /coalesce-selector /cut-selector
+            case "$pack_case" in *-before) touch /cut-before-selection;; esac
+            touch /arm
+            packs coalesce 2 --instance "$inst" >/result 2>&1 &
+            while :; do sleep 60; done;;
+    esac
+    if ! packs coalesce 2 --instance "$inst" >/tmp/compacted 2>&1; then
+        cat /tmp/compacted
+        grep -q 'No space left on device' /tmp/compacted
+        ls -A /backing/packs | cmp - /tmp/pressure-names
+        echo PACK-PRESSURE-NOT-COALESCED
+        exit 79
+    fi
+    cat /tmp/compacted
+    victim=$(cat /backing/victims)
+    [ "$(grep -oE '[a-f0-9]{64}' /tmp/compacted)" = "$victim" ]
+    compacted=$(ls /backing/packs/.selected | grep -Fxv -f /backing/old.packs)
+    [ "${#compacted}" = 64 ]
+    cmp /backing/pressure.tail "/backing/packs/.selected/$compacted"
+    printf '%s\n' "$compacted" >/backing/pressure.compacted
+    (cat /tmp/pressure-names; echo "$compacted") | sort >/tmp/expected-names
+    ls -A /backing/packs | sort | cmp - /tmp/expected-names
+    verify_subset_keep
+    expect_coalesce_retirement "$victim"
+    freed=$(stat -f -c %f /backing)
+    [ "$freed" -ge $((before+11)) ]
+    packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    after=$(stat -f -c %f /backing)
+    [ "$after" -le $((freed-16)) ]
+    for first in 2097152 2162688; do
+        fd-check read "$first" "/tmp/head.$first"
+        head_bytes=$(stat -c %s "/tmp/head.$first")
+        fd-check read "$((first+head_bytes))" "/tmp/tail.$first"
+    done
+    fd-check read 3145728 /tmp/new
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/live.sha)" ]
+    echo "PACK-PRESSURE-REUSE before=$before freed=$freed after=$after"
+}
+
 write_single_fit() {
     attach_pack_fixture
     # The complete 33-page pack ranks ahead of the second pack's retained

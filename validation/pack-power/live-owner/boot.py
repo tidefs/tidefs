@@ -52,6 +52,7 @@ try:
                     'shared-before': 'before-first-selector', 'shared-after': 'first-selector-synced',
                     'shared-wide-before': 'before-first-selector', 'shared-wide-after': 'first-selector-synced',
                     'shared-overlap-before': 'before-first-selector', 'shared-overlap-after': 'first-selector-synced',
+                    'coalesce-pressure-before': 'before-first-selector', 'coalesce-pressure-after': 'first-selector-synced',
                     'subset-before': 'before-first-selector', 'subset-after': 'first-selector-synced',
                     'output-subset-before': 'before-first-selector',
                     'output-subset-after': 'first-selector-synced',
@@ -118,6 +119,8 @@ try:
                 assert 'PACK-LOOP-MOUNT' in log
             if pack_case in ('btrfs-backing', 'btrfs-loop-backing'):
                 assert 'PACK-BTRFS-MOUNT' in log
+            if pack_case == 'coalesce-pressure':
+                assert re.search(r'PACK-PRESSURE-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case == 'coalesce-single-fit':
                 assert re.search(r'PACK-SINGLE-FIT before=\d+ compacted=\d+ freed=\d+ after=\d+', log)
             if pack_case == 'distinct-over-limit':
@@ -190,7 +193,7 @@ try:
         assert log.count('PACK-NBD-COLD-OK') == 1
     elif pack_case in ('coalesce', 'coalesce-late'):
         assert 'PACK-COALESCE-COLD-OK' in log
-    elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after', 'shared-overlap-before', 'shared-overlap-after', 'subset-before', 'subset-after', 'output-subset-before', 'output-subset-after'):
+    elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after', 'shared-overlap-before', 'shared-overlap-after', 'coalesce-pressure-before', 'coalesce-pressure-after', 'subset-before', 'subset-after', 'output-subset-before', 'output-subset-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
     elif pack_case in ('shared-slice', 'shared-wide', 'shared-overlap'):
         assert 'PACK-SHARED-COLD-OK' in log
@@ -198,6 +201,8 @@ try:
         assert 'PACK-RETIRE-OVER-BUDGET-COLD' in log
     elif pack_case in ('subset', 'output-subset'):
         assert 'PACK-SUBSET-COLD-OK' in log
+    elif pack_case == 'coalesce-pressure':
+        assert 'PACK-PRESSURE-COLD' in log
     elif pack_case == 'coalesce-single-fit':
         assert 'PACK-SINGLE-FIT-COLD' in log
     elif pack_case == 'distinct-over-limit':
