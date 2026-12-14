@@ -28737,6 +28737,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, dispatch direct reads off writable child mounts.**
+Use the existing attached view and Pool worker credit. Verify the child
+reply across an edit and keep root manifest accounting and read-only
+attachments unchanged.
+
 **Pool status reports pinned manifest reuse and residency.**
 Text and JSON show the Pool and root dataset sample. Exact mounted reads
 recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
