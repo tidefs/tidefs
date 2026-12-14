@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select one completed overwrite or one eligible retirement under the Pool owner.
 
-use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, CONTROL_FLOOR, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, WRITE_PAGES};
+use super::{edit::{self, Staging}, Locator, MappingKey, Writer, CONTROL_FLOOR, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, WRITE_PAGES};
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
@@ -269,10 +269,11 @@ impl Writer {
     /// Transfer the single publisher with a bounded exact overwrite edit.
     pub fn begin_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<Publication> {
         let index = self.pending.iter().position(|entry| entry.as_ref().is_some_and(|entry|
-            entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
-            && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
+            entry.grant.mapping == mapping && entry.locator() == Some(placed)))
             .ok_or_else(|| refusal("arena sync does not match a completed placement"))?;
-        let grant = self.pending[index].as_ref().expect("matched reservation").grant;
+        let reservation = self.pending[index].as_ref().expect("matched reservation");
+        let grant = reservation.grant;
+        let changed_ns = reservation.visible_at().unwrap_or(changed_ns);
         if self.state.live.mappings.get(&mapping) != Some(&grant.predecessor) || self.state.ranges.contains_key(&placed.grain) {
             return Err(refusal("arena overwrite predecessor or range changed"));
         }

@@ -115,16 +115,30 @@ impl ReadWork {
 }
 
 impl Writer {
-    fn current_locator(&self, view: ReadView, mapping: MappingKey) -> Option<Locator> {
-        match view {
-            ReadView::Live => self.state.live.mappings.get(&mapping),
-            ReadView::Retained(id) => self.state.retained.as_ref().filter(|view| view.id == id)?
-                .files.mappings.get(&mapping),
-        }.copied()
-    }
-
-    fn pending_live_read(&self, view: ReadView, mapping: MappingKey) -> bool {
-        view == ReadView::Live && self.pending.iter().flatten().any(|entry| entry.grant.mapping == mapping)
+    fn readable_locator(&self, view: ReadView, mapping: MappingKey) -> Result<Option<Locator>> {
+        if view == ReadView::Live {
+            if let Some(entry) = self.pending.iter().flatten().find(|entry| entry.grant.mapping == mapping) {
+                if entry.visible_at().is_none() { return Ok(None); }
+                let locator = entry.locator().expect("visible reservation has an exact locator");
+                if self.state.live.mappings.get(&mapping) != Some(&entry.grant.predecessor)
+                    || self.state.ranges.contains_key(&locator.grain) || self.free.contains(&locator.grain)
+                { return Err(refusal("arena live read disagrees with its reserved birth")); }
+                return Ok(Some(locator));
+            }
+        }
+        let (files, generation) = match view {
+            ReadView::Live => (&self.state.live, self.choice.generation),
+            ReadView::Retained(id) => {
+                let selected = self.state.retained.as_ref().filter(|view| view.id == id)
+                    .ok_or_else(|| refusal("arena retained view is not selected"))?;
+                (&selected.files, selected.generation)
+            }
+        };
+        let locator = *files.mappings.get(&mapping).ok_or_else(|| refusal("arena read mapping is not selected"))?;
+        if !self.state.ranges.get(&locator.grain).is_some_and(|range| range.birth == locator.birth && range.covers(generation)) {
+            return Err(refusal("arena read mapping is not covered by its physical birth"));
+        }
+        Ok(Some(locator))
     }
 
     /// The carrier supplies an already resolved inode incarnation and byte
@@ -134,18 +148,10 @@ impl Writer {
         if clip.start >= clip.end || clip.end > GRAIN_BYTES as usize {
             return Err(refusal("arena read requires a nonempty clip within one grain"));
         }
-        if self.pending_live_read(view, mapping) { return Ok(ReadAdmission::Wait); }
+        let Some(locator) = self.readable_locator(view, mapping)? else { return Ok(ReadAdmission::Wait); };
         let Some(slot) = self.reads.iter().zip(self.read_credits.iter())
             .position(|(pin, credit)| pin.is_none() && !credit.load(Ordering::Acquire))
         else { return Ok(ReadAdmission::Wait); };
-        let locator = self.current_locator(view, mapping).ok_or_else(|| refusal("arena read mapping is not selected"))?;
-        let generation = match view {
-            ReadView::Live => self.choice.generation,
-            ReadView::Retained(_) => self.state.retained.as_ref().expect("selected retained view").generation,
-        };
-        if !self.state.ranges.get(&locator.grain).is_some_and(|range| range.birth == locator.birth && range.covers(generation)) {
-            return Err(refusal("arena read mapping is not covered by its physical birth"));
-        }
         #[cfg(test)]
         let offset = self.member.geometry().data_offset(locator.grain).ok_or_else(|| refusal("arena read grain out of bounds"))?;
         let custody = self.member.retain_member_io()?;
@@ -175,7 +181,7 @@ impl Writer {
         let pin = slot.take().expect("matched read ticket");
         if matches!(completion.outcome, Ok(None)) { return Ok(ReadReply::Cancelled); }
         self.check_selected_view()?;
-        if self.pending_live_read(pin.view, pin.mapping) || self.current_locator(pin.view, pin.mapping) != Some(pin.locator) {
+        if self.readable_locator(pin.view, pin.mapping)? != Some(pin.locator) {
             return Ok(ReadReply::Retry);
         }
         completion.outcome.map(|bytes| ReadReply::Bytes(ReadBuffer {
