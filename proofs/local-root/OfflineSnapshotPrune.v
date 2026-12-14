@@ -37,3 +37,24 @@ Proof.
   apply filter_In in Present as [Present Unheld].
   destruct b; [discriminate|assumption].
 Qed.
+
+(* The authenticated preflight may report a no-op on a read-only dataset.
+   Recovered policy gates the edit itself. *)
+Definition enforce_read_only (read_only : bool) (planned : Admission) : Admission :=
+  match planned with
+  | OpenWriter => if read_only then Refused else OpenWriter
+  | _ => planned
+  end.
+
+Theorem read_only_never_opens_snapshot_writer planned :
+  enforce_read_only true planned <> OpenWriter.
+Proof. destruct planned; discriminate. Qed.
+
+Theorem read_only_preserves_noop_report read_only :
+  enforce_read_only read_only ReadOnlyReport = ReadOnlyReport.
+Proof. reflexivity. Qed.
+
+Theorem recovered_read_only_refuses_edit preflight recovered :
+  enforce_read_only recovered (enforce_read_only preflight OpenWriter) = OpenWriter ->
+  preflight = false /\ recovered = false.
+Proof. destruct preflight, recovered; simpl; intuition discriminate. Qed.

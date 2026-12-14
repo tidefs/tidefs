@@ -2710,6 +2710,13 @@ fn apply_snapshot_hold_change(
     }.map_err(|error| error.to_string())
 }
 
+fn require_writable_snapshot_root(fs: &LocalFileSystem) -> Result<(), String> {
+    if fs.mounted_access_readonly().map_err(|error| error.to_string())? {
+        return Err(format!("filesystem '{}' is read-only", fs.mounted_dataset_path()));
+    }
+    Ok(())
+}
+
 fn change_exported_snapshot_root<A, T>(
     pool: &str,
     devices: &[PathBuf],
@@ -2752,7 +2759,11 @@ fn change_exported_snapshot_root<A, T>(
         let key = super::required_root_authentication_key(&format!("snapshot {operation}"))?;
         let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
             .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
-        Ok((key, inspect(&fs)?))
+        let plan = inspect(&fs)?;
+        if matches!(plan, ControlFlow::Continue(_)) {
+            require_writable_snapshot_root(&fs)?;
+        }
+        Ok((key, plan))
     })();
     let (key, admitted) = match preflight {
         Ok((_, ControlFlow::Break(report))) => {
@@ -2787,7 +2798,7 @@ fn change_exported_snapshot_root<A, T>(
         Ok(fs) => fs,
         Err(error) => return Err(release_snapshot_claim_for_recovery(owner, format!("writable filesystem open failed: {error}"))),
     };
-    let result = change(&mut fs, admitted);
+    let result = require_writable_snapshot_root(&fs).and_then(|()| change(&mut fs, admitted));
     if fs.mutation_requires_reopen() {
         let error = result.err().unwrap_or_else(|| "filesystem requires reopen".into());
         drop(fs);
