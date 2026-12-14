@@ -10803,18 +10803,34 @@ fn explicit_members_select_one_live_pool_for_qualified_snapshot_holds() {
     check("holds", &first.member, 1);
     check("holds", &second.member, 2);
     check("release", &second.member, 1);
+    check("hold", &second.member, 2);
     check("holds", &first.member, 1);
 
     success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
-    // The exported member still names a distinct Pool. Do not select the
-    // reachable sibling or reopen the exported filesystem for this command.
-    for operation in ["hold", "holds", "release"] {
+    let digest = || blake3::Hasher::new().update_reader(File::open(&first.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    // The same-qualified snapshot on the reachable sibling has a different count.
+    assert_eq!(String::from_utf8_lossy(&success(hold("holds", Some(&first.member)))),
+        "snapshot hold 'child@saved' kind=snapshot holds=1\n");
+    for operation in ["hold", "release"] {
         let refused = hold(operation, Some(&first.member));
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
         assert!(refused.stdout.is_empty(), "{refused:?}");
         assert!(String::from_utf8_lossy(&refused.stderr).contains("qualified holds require a live mounted filesystem"), "{refused:?}");
     }
-    check("holds", &second.member, 1);
+    let inspect = |target: &str, key: String| {
+        ctl().args(["snapshot", "holds", target, "--devices"]).arg(&first.member)
+            .env(KEY, key).output().unwrap()
+    };
+    let missing = inspect(&format!("{child}@missing"), "42".repeat(32));
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.is_empty(), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("child@missing"), "{missing:?}");
+    let wrong_key = inspect(&snapshot, "43".repeat(32));
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert_eq!(digest(), before);
+    check("holds", &second.member, 2);
     second.export();
     import(&first);
     check("holds", &first.member, 1);
@@ -10941,6 +10957,9 @@ fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     check_child("holds", 0);
     assert_eq!(root_holds(), root_before);
     pool.export();
+    let rows = success(ctl().args(["snapshot", "holds", &child_snapshot, "--devices"])
+        .arg(&pool.member).output().unwrap());
+    assert_eq!(rows, b"snapshot hold 'child@saved' kind=snapshot holds=0\n");
 }
 
 #[test]
