@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tidefs_vfs_engine::{
@@ -142,7 +142,7 @@ fn serve_owner(
     })
 }
 
-fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
+fn inventory_command(root: &Path, args: &[&str], json: bool) -> Command {
     let mut command = Command::new("timeout");
     command
         .args([
@@ -162,9 +162,47 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
     if json {
         command.arg("--json");
     }
-    let output = command.output().unwrap();
+    command
+}
+
+fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
+    let output = inventory_command(root, args, json).output().unwrap();
     assert_ne!(output.status.code(), Some(124), "{output:?}");
     output
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn aggregate_live_inventory_json_reports_stdout_failure_without_panicking() {
+    for (surface, operation, request) in [
+        ("pool", "list", LivePoolAdminCommand::PoolStatus),
+        ("pool", "status", LivePoolAdminCommand::PoolStatus),
+        ("dataset", "list", LivePoolAdminCommand::DatasetList),
+    ] {
+        for owner_refuses in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let response = if owner_refuses {
+                LivePoolAdminResponse::error(1, "owner declined inventory")
+            } else if surface == "dataset" {
+                LivePoolAdminResponse::ok_machine_json(json!({
+                    "ok": true, "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT, "items": [],
+                }).to_string())
+            } else {
+                status("exact", EXACT)
+            };
+            let owner = serve_reply(root.path(), "exact", EXACT, request, LivePoolAdminOutput::MachineJson, response);
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &[surface, operation], true)
+                .stdout(Stdio::from(full))
+                .output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("tidefsctl {surface} {operation}: failed to write live inventory JSON to stdout:")), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+            assert_eq!(stderr.contains("owner declined inventory"), owner_refuses, "{stderr}");
+        }
+    }
 }
 
 #[test]
