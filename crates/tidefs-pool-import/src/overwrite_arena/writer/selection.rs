@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select one completed overwrite or one eligible retirement under the Pool owner.
 
-use super::{edit::{self, Staging}, Locator, MappingKey, Writer, CONTROL_FLOOR, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, WRITE_PAGES};
+use super::{edit::{self, Staging}, Locator, MappingKey, Writer, CONTROL_FLOOR, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, RETIREMENT_LIMIT, WRITE_PAGES};
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
@@ -287,9 +287,11 @@ impl Writer {
         inode.subtree_revision = inode.subtree_revision.checked_add(1).ok_or_else(|| refusal("arena inode revision exhausted"))?;
         inode.times_ns[1] = changed_ns;
         inode.times_ns[2] = changed_ns;
-        // Drain under pressure, but never borrow the destination from the
-        // same publication. The grant already owns a selected-free grain.
-        let fold = if self.free.len() < OUTSTANDING { self.eligible_retirement() } else { None };
+        // Free grains and retirement rows are separate credits. Leave a row
+        // for each placement slot even when the member has many free grains.
+        // The current placement cannot borrow a grain from its own fold.
+        let pressure = self.free.len() < OUTSTANDING || self.state.retired.len() + OUTSTANDING >= RETIREMENT_LIMIT;
+        let fold = if pressure { self.eligible_retirement() } else { None };
         let pages = if fold.is_some() { WRITE_PAGES } else { OVERWRITE_PAGES };
         self.begin_publication(pages, Mutation::Overwrite { index, mapping, old: grant.predecessor, placed,
             before, old_inode, inode, fold })
