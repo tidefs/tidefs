@@ -2318,7 +2318,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
             },
         );
         if let Some(report) = report {
-            println!("{report}");
+            write_dataset_stdout(command, &report, None);
         }
         return;
     }
@@ -2359,8 +2359,11 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
             Ok(output)
         },
     ).unwrap_or_else(|error| exit_dataset_error(command, error, false));
-    for line in output {
-        println!("{line}");
+    if !output.is_empty() {
+        let report = output.join("\n");
+        let dataset = tidefs_dataset_lifecycle::qualified_dataset_name(&target.pool, &target.dataset);
+        let outcome = format!("strategy request completed for '{dataset}':\n{report}");
+        write_dataset_stdout(command, &report, Some(&outcome));
     }
 }
 

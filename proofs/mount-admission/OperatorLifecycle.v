@@ -2372,3 +2372,19 @@ Theorem missing_cluster_status_command_refuses_without_dispatch reachable :
 Proof. now destruct reachable. Qed.
 
 Print Assumptions missing_cluster_status_command_refuses_without_dispatch.
+
+(* A listing failure needs only an output error; an edit report must survive
+   even when the admitted batch had no net effect on the stored flags. *)
+Definition offline_strategy_delivery {Report : Type} (edit : bool)
+    (report : Report) (written flushed : bool) :=
+  if written && flushed then (0, None)
+  else (1, if edit then Some report else None).
+
+Theorem offline_strategy_stdout_failure_keeps_edit_report {Report : Type}
+    edit (report : Report) written flushed :
+  written = false \/ flushed = false ->
+  offline_strategy_delivery edit report written flushed =
+  (1, if edit then Some report else None).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions offline_strategy_stdout_failure_keeps_edit_report.
