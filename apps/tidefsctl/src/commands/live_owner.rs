@@ -2955,6 +2955,38 @@ mod tests {
     }
 
     #[test]
+    fn device_property_report_requires_exact_pool_and_valid_member() {
+        let route = LivePoolRoute {
+            command: "device",
+            operation: "get",
+            pool: "tank",
+            pool_uuid: Some([0x42; 16]),
+            json: true,
+            args: LivePoolAdminArgs::default(),
+        };
+        let uuid = hex_uuid(&[0x42; 16]);
+        let member = hex_uuid(&[0x81; 16]);
+        let report = serde_json::json!({
+            "ok": true, "operation": "get", "type": "device", "name": member,
+            "pool": "tank", "pool_name": "tank", "pool_uuid": uuid, "items": [],
+        });
+        for (field, wrong, diagnostic) in [
+            ("pool_uuid", serde_json::json!(hex_uuid(&[0x43; 16])), "requested Pool name and UUID"),
+            ("pool_uuid", serde_json::Value::Null, "requested Pool name and UUID"),
+            ("pool", serde_json::json!("other"), "requested Pool name and UUID"),
+            ("name", serde_json::json!("bad-guid"), "resolved member GUID"),
+        ] {
+            let mut value = report.clone();
+            value[field] = wrong;
+            let reply = LivePoolAdminResponse::ok_machine_json(value.to_string());
+            assert!(matches!(print_live_owner_response(reply, &route),
+                Err(LiveOwnerRequestError::Owner { message, .. }) if message.contains(diagnostic)));
+        }
+        let reply = LivePoolAdminResponse::ok_machine_json(report.to_string());
+        assert_eq!(parse_live_device_property_report(&reply.body, &route).unwrap(), report);
+    }
+
+    #[test]
     fn snapshot_scrub_rejects_another_pools_report_even_after_a_failed_scan() {
         let route = LivePoolRoute {
             command: "snapshot",
