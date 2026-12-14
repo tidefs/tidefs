@@ -510,7 +510,7 @@ fn offline_status_refuses_conflicting_selected_pool_names() {
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_export_refuses_a_reopened_pool_with_a_different_name() {
     use rustix::fs::{flock, FlockOperation};
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, MetadataExt};
     use std::process::Stdio;
     use std::time::Instant;
     use tidefs_types_pool_label_core::PoolState;
@@ -550,6 +550,13 @@ fn offline_export_refuses_a_reopened_pool_with_a_different_name() {
     let uuid = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let claim = lock_dir.join(uuid);
     let gate = File::open(lock_dir).unwrap();
+    let gate_metadata = gate.metadata().unwrap();
+    let gate_identity = format!(
+        "{:02x}:{:02x}:{}",
+        libc::major(gate_metadata.dev()),
+        libc::minor(gate_metadata.dev()),
+        gate_metadata.ino(),
+    );
     let selected = work.path().join("selected");
     let next = work.path().join("next");
     let export = |force| {
@@ -567,10 +574,20 @@ fn offline_export_refuses_a_reopened_pool_with_a_different_name() {
         symlink(&replacement, &next).unwrap();
         flock(&gate, FlockOperation::LockExclusive).unwrap();
         let mut child = export(force).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let fds = format!("/proc/{}/fd", child.id());
+        let pid = child.id().to_string();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !fs::read_dir(&fds).is_ok_and(|fds| {
-            fds.flatten().any(|entry| fs::read_link(entry.path()).is_ok_and(|target| target == lock_dir))
+        // The pre-exec child can inherit the gate descriptor. Wait for the
+        // CLI to block on the exact lock, not merely to hold an open FD.
+        while !fs::read_to_string("/proc/locks").is_ok_and(|locks| {
+            locks.lines().any(|line| {
+                let mut fields = line.split_ascii_whitespace().skip(1);
+                fields.next() == Some("->")
+                    && fields.next() == Some("FLOCK")
+                    && fields.next() == Some("ADVISORY")
+                    && fields.next() == Some("WRITE")
+                    && fields.next() == Some(pid.as_str())
+                    && fields.next() == Some(gate_identity.as_str())
+            })
         }) {
             if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
                 let _ = child.kill();
@@ -597,6 +614,7 @@ fn offline_export_refuses_a_reopened_pool_with_a_different_name() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(&format!("opened member {} at offset 0", selected.display())), "{error}");
         assert!(error.contains(&format!("belongs to Pool {other:?}, not {NAME:?}")), "{error}");
         assert_eq!([digest(&path), digest(&replacement)], before);
         assert!(!claim.exists(), "{}", claim.display());
