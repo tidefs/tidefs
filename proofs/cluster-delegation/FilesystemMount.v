@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool PeanoNat Lia List.
-Require FilesystemApply RecallWorker ReleaseReceipt.
+Require FilesystemApply FilesystemRead RecallWorker ReleaseReceipt.
 
 (* A transport failure may conceal a committed rename. No subsequent
    namespace operation may start while the exact pending request is unresolved. *)
@@ -307,6 +307,31 @@ Proof.
   apply sync_recheck_bounded in R as [F C].
   apply sync_recheck_bounded in B as [G D].
   repeat split; try assumption; lia.
+Qed.
+
+(* A retained read can wait only if the preferred route refused the
+   connection. At every miss both other routes must have closed. Only
+   the last sweep supplies the selected range, never a partial reply. *)
+Definition retained_read s live exact (refused : bool) trace root expected wanted offset count rows :=
+  let fuel := if refused then 3 else 0 in
+  if may_observe s && live && exact && barrier_ok fuel trace then
+    FilesystemRead.checked_range wanted offset count root expected rows
+  else None.
+
+Theorem retained_read_exact s live exact refused trace root expected wanted offset count rows bytes :
+  retained_read s live exact refused trace root expected wanted offset count
+    (map (@Some FilesystemRead.inode_row) rows) = Some bytes ->
+  s = Idle /\ live = true /\ exact = true /\ final_answer trace = true /\
+  sweeps trace <= 4 /\ (refused = false -> sweeps trace = 1) /\ root = expected /\
+  bytes = option_map (FilesystemRead.payload_range offset count)
+    (find (FilesystemRead.selected_row wanted) rows).
+Proof.
+  unfold retained_read. destruct s, live, exact; cbn [may_observe andb]; try discriminate.
+  destruct (barrier_ok (if refused then 3 else 0) trace) eqn:B; try discriminate.
+  rewrite FilesystemRead.verified_range_matches_lookup.
+  destruct (root =? expected) eqn:E; try discriminate.
+  apply Nat.eqb_eq in E. apply sync_recheck_bounded in B as [F L].
+  intros [= <-]. destruct refused, trace; simpl in *; intuition lia.
 Qed.
 
 (* The overwrite uses a zero-length inode observation before submission.

@@ -189,6 +189,7 @@ impl FilesystemQueue<'_> {
         self.open()?;
         let mut publish = Some(publish);
         let mut failure = SweepFailure::new();
+        let mut preferred_refused = false;
         for id in voter_slots(self.voter)? {
             let got = self
                 .client
@@ -206,9 +207,17 @@ impl FilesystemQueue<'_> {
                     if publish.is_none() {
                         return Err(e.into());
                     }
+                    if id == self.voter {
+                        preferred_refused = e.kind() == io::ErrorKind::ConnectionRefused;
+                    }
                     failure.record(e);
                 }
             }
+        }
+        // A data read needs a refusal at the last serving voter as well
+        // as two closed routes. Three broken streams alone don't qualify.
+        if matches!(req, FilesystemObservation::Inode { size: 1.., .. }) && !preferred_refused {
+            return Err(failure.error.into());
         }
         Err(failure)
     }
@@ -269,6 +278,25 @@ impl FilesystemQueue<'_> {
         self.observe_through_election(start, FilesystemObservation::Barrier)
             .await
             .map(|_| ())
+    }
+
+    /// Retry a retained read only through a likely leader loss. Metadata
+    /// observations still get a single sweep.
+    pub async fn read_range(
+        &mut self,
+        inode: Nz,
+        offset: u64,
+        size: u32,
+    ) -> io::Result<FilesystemResult> {
+        let request = FilesystemObservation::Inode {
+            inode,
+            offset,
+            size,
+        };
+        if size == 0 {
+            return self.observe(request, |result| result).await;
+        }
+        self.observe_through_election(Instant::now(), request).await
     }
 
     /// Check the inode before an overwrite or resize. No operation ID or

@@ -115,7 +115,7 @@ Require transport interruptions on all three routes and connection
 closures on at least two distinct routes.
 This is a reason to wait, not evidence of a vote. Refused connections alone,
 a local gate failure or a malformed reply cannot justify another sweep.
-Keep ordinary reads and the first sweep of each job unchanged. Stop
+Keep the first sweep of each job unchanged. Stop
 rechecking a job on success or when the interruption condition fails.
 Schedule the three possible rechecks at 250, 1,750 and 2,500 ms from the
 start of the first sweep. Skip a time already passed rather than issuing
@@ -306,7 +306,7 @@ the size comparison and submit the edit once, outside the wait. The
 existing exact-request rule still applies if the leader disappears
 *during* the edit. Do not retry an uncertain mutation as a new write.
 
-Ordinary reads and attribute lookups keep their original wait.
+Attribute lookups keep their original wait.
 The healthy write still needs one observation and one edit. An election
 can delay other calls on this serial mount. Reject the change if the
 surviving journals do not contain exactly the original edit and the one
@@ -338,6 +338,33 @@ leader cut with the same cut before the change. Reject success before a
 new term commits, a lost or duplicate edit, a changed inode, nonzero
 extension bytes or any successful truncate in a minority. Check the
 same history after cold restart and exercise lost resize replies.
+
+### Read an open file after leader loss
+
+At `tidefs/tidefs@622ede685`, the first mounted `pread` after stopping
+the leader returned `EIO` in 40 ms. Both survivors still recorded the
+old term. By 1.470 seconds they had committed a new term. The same
+descriptor then returned the acknowledged overwrite.
+
+For a nonempty FUSE read, use the [bounded wait for sync](#sync-after-a-filesystem-leader-disappears)
+only when the preferred voter refuses the connection and both other
+routes close without answering. Require that pattern again before each
+recheck. It suggests that the last voter to serve the holder has stopped.
+It does not establish a new leader. Three closed connections alone can
+also mean a broken relay. Keep the existing single sweep in that case,
+including after a partial reply and three failed TLS handshakes.
+
+Repeat only the same inode, offset and count on the pinned root. Discard
+incomplete replies. Each attempt still needs an open writer, a fresh
+majority and a matching verified reply. Do not retry pending edits or
+serve cached bytes. Metadata, guest requests and edits keep their waits.
+
+A healthy read still takes one observation. Up to nine extra route calls
+can delay other calls on this serial mount. A slow route or long election
+can still exhaust the wait. Reject a short or stale range, success before
+the new term commits, a read from a minority or a new journal command.
+Compare the first read through the same cut, normal reads and recovery
+on the original descriptor. Check cold readback and grant return.
 
 ### Read an inode from the verified filesystem
 

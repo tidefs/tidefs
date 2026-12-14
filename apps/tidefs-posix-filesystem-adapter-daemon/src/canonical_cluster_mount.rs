@@ -81,11 +81,11 @@ impl Adapter<'_, '_> {
     ) -> Result<(NamedFile, Vec<u8>), i32> {
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
         let size = size.min(tidefs_canonical_frame::MAX_PAYLOAD as u32);
-        match self.confirmed(Observe::Inode {
-            inode,
-            offset,
-            size,
-        })? {
+        match self
+            .runtime
+            .block_on(self.queue.read_range(inode, offset, size))
+            .map_err(|_| libc::EIO)?
+        {
             FilesystemResult::File(file, bytes) => Ok((file, bytes)),
             FilesystemResult::Absent => Err(libc::ENOENT),
             FilesystemResult::Directory(_) => Err(libc::EIO),
