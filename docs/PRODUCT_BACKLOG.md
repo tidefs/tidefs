@@ -21900,9 +21900,10 @@ Use the [bounded inline intent gate](design/foreground-storage-redesign.md#gate-
 for a separate recovery experiment. Offline receipts and a single
 fold passed process cuts and injected errors on disposable Linux.
 The fold retry requires a fresh sync even when the copies agree.
-Mounted inline receipts, bank reuse, and power-loss behavior remain
-untested. Two operations do not save waits through drain. Do not
-change the default selector or barrier count.
+Keep the two-position inline window offline. Two 128 KiB overwrites
+issued 944 KiB of member writes and four sync calls through fold,
+before arming. Prioritize repeated closure work in the mounted compact
+path. Do not change the selector or barrier count.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

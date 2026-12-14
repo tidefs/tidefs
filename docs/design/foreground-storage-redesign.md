@@ -3076,6 +3076,41 @@ stability: retry owed a fresh sync and readback. Removing that sync made
 the fault test report a false success. The fixture still has no mounted
 inline writer, bank retirement, reuse, or power-loss qualification.
 
+**Keep the two-position inline window offline.** Three runs on
+pinned ext4 produced the same member I/O counts. Each run overwrote
+the same 128 KiB grain twice. The recorder counted complete positioned
+reads and writes and successful sync calls on the member, excluding
+lock files and process overhead. These are member API counts, not
+physical device traffic or latency.
+
+| Stage | Read (KiB) | Write (KiB) | Sync calls |
+| --- | ---: | ---: | ---: |
+| Seed the base | 0 | 424 | 2 |
+| Arm the empty window | 1,432 | 544 | 2 |
+| Submit the first overwrite | 1,612 | 264 | 1 |
+| Submit the second overwrite | 1,612 | 264 | 1 |
+| Fold to the canonical checkpoint | 2,216 | 416 | 2 |
+| Retry the converged fold | 1,660 | 0 | 1 |
+| Reopen the selected checkpoint | 820 | 0 | 0 |
+
+From an armed window through a successful fold, the two overwrites
+issued 5,440 KiB of reads, 944 KiB of writes, and four sync calls. This
+excludes retry and reopen. Starting from the base adds the arming work
+for 1,488 KiB of writes and six calls. Both intent receipts read the
+whole four-copy window before storing and reading back their pair.
+The fold writes three canonical grains, although this workload changes
+one grain. A warm owner might avoid some base and window reads; it
+would not remove the two intent copies or the canonical fold.
+
+A larger window only has a call-count advantage if arming can share
+the fold waits and additional verification stays bounded. With
+separate two-call arming, more than four intents per window are needed
+just to reduce calls. No rollover contract or matched result supports
+that change yet. Keep the offline path as a recovery control. Return
+to the mounted compact path and reduce repeated closure work only if
+an invalid or stale dependency still refuses before a selecting copy
+moves. Keep the two barriers and rerun the matched OpenZFS gate.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3130,6 +3165,8 @@ inline writer, bank retirement, reuse, or power-loss qualification.
 | Offline receipt build, ext4 cuts, negative control, and regression manifest | `eed06d3eefeb92d50d642fb999566a29a82601cb0cdead23913708548946d410` |
 | Offline inline fold and repeat-cut harness | `f8ced12a7c60fa855db42daed123e14876adb78d` |
 | Offline fold build, ext4 cuts, regression, and Rocq evidence manifest | `5e1bba483ed6e80d40dc6140e4f4e3a63da572b168b0fced0f69f93e6c292cc9` |
+| Inline member I/O accounting harness | `d31bad3284dae74f30b333de0ec436d1476f5188` |
+| Inline cost inputs, binary pin and ext4 evidence manifest | `376578cbe2f904b29973474f1083b4094a53a32a232385a2c6dbf16b2e3486bd` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
