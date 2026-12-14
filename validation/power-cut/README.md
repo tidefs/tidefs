@@ -806,6 +806,35 @@ not a second stop on an immutable page recreated after split retirement.
 The recovery log SHA-256 is
 `3c5189d58f972f6f746de7e6d389bb21177c9f7e8fa5a40ddd2f57eb819ee857`.
 
+A fresh rerun with the repaired harness passed in both member orders.
+A-first stopped at 652 acknowledged writes with write 653 outstanding;
+B-first stopped at 1,411 with write 1,412 outstanding. The host verified
+the stopped batches, both retry boots acknowledged exactly the outstanding
+write, and both final boots verified the extended prefix and exported
+without retrying it. Log SHA-256:
+`c512f0ad9995679b6e7ab7c3ff123ae48508321ae576e2b3f62b811bedaeda50`.
+
+###### Mounted continuation after a split retirement
+
+The signed `tidefs/tidefs@3c99cf487` binary continued from both earlier
+first-omission stops using copies of the original media and the original
+fixture keys. From 796 acknowledged operations in A-first order and 808
+in B-first order, the mounted FUSE and ublk writers reached all 2,048
+operations. Each boot verified the starting prefix, final live bytes,
+saved file and volume clone, then exported cleanly.
+
+The scoped cut waited for a new frame for the same immutable reclaim page
+on the first member. Neither workload hit that cut. Both members in each
+pair ended with no current frame for that page or its receipt in the selected
+inventory or active append span. This is a bounded mounted continuation,
+not a second cut on the same key or proof that the peer's completion
+workspace remains funded through a cut.
+
+| First selected omission | Console SHA-256 | Read-only media inspection SHA-256 |
+| --- | --- | --- |
+| A | `f373f13e1a07889c9b07ee83d045b09dfe158e0bd932d29b12269ad443be1ebc` | `0846dac2c7fac4ce1cef5a3385ba3a88ecb259d58e164c2c2cf13a6a5bc20446` |
+| B | `b8bc1e9d048e06495c572ff7bfb5d88e3e5c4a678daf3b8bfce35e35359d23d0` | `0c6e0de1e0c4c36741e0b4e235669330c3064351b2670a1241743ab24fd3a461` |
+
 #### Mounted reclaim prepare blocks clean export after restart
 
 On December 14, 2026, the signed offline package from

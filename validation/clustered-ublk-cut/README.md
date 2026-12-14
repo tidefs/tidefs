@@ -2441,6 +2441,20 @@ pair; it does not prove route resolution or restart liveness.
 | Uncut full RXE | `0e5773a9ed8f558a9b2637e755a91847f2429dda5a0756096dedf9cc20d2bc24` |
 | Uncut full TCP | `76228fc23806e0bc01cac61dc87f2020aec6718efc2a35922d91298648270bf9` |
 
+#### Signed route controls stopped before quorum on 3c99cf487
+
+On December 14, 2026, the signed `tidefs/tidefs@3c99cf487` CLI and
+packaged Linux 7.3.8 ran three independent controls on fresh 1,536 MiB
+members: TCP with 1,024 blocks, TCP with 128, and RXE with 128. All
+three reached the 90-second deadline for forming the initial quorum.
+Every voter reported `CUT-BOOT`; none reported a completed seed install
+or a seed error. The fixture installs and verifies the seed before it
+starts the voter. These attempts did not exercise either block route
+and do not reproduce the earlier `ENETUNREACH`.
+
+Route-control log SHA-256:
+`4221e0852e4742aafa7f506f5f8376f623408ba098b8488087fdc0769d0eecb5`.
+
 #### Installed Linux comparison after a complete voter restart
 
 The runner from `tidefs/tidefs@65cd10345` used the installed Nix CLI from

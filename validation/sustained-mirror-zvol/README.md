@@ -2190,6 +2190,27 @@ this gap.
 | Quiet preflight samples | `4e7d4668a96d3ad4d249b038b765f99863d026f3742ec8948402d7c95bf9e7dc` |
 | Outer VM CPU and pressure samples | `7b2c4df9aab536642b9a180be297c240430775678f1d37a59f902d83f01bd3bf` |
 
+## Shared-kernel smoke on signed 3c99cf487
+
+On December 14, 2026, the signed `tidefs/tidefs@3c99cf487` userspace
+and OpenZFS 2.4.5 ran on the same Linux 7.3.8 comparison kernel. The
+mirror smoke made 64 acknowledged synchronous writes on each arm, cut
+the entire guest, and verified all 16,384 pages after restart on both
+arms. The comparison kernel includes the OpenZFS modules and is not the
+offline package's kernel image.
+
+The sustained comparison did not start. No sequence of three consecutive
+15-second samples met the quiet-host criteria within nine minutes. CPU
+steal exceeded the 2% bound in all 36 samples (3.776% minimum, 6.716%
+median, 16.727% maximum). The smoke qualifies neither sustained speed
+nor cross-revision speed changes.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Exact post-cut smoke | `8d3d4179bf893fbf8b65675df6c568299a38ad9d7d5574e8b302e62953c2b3a5` |
+| Sustained preflight refusal | `409d2cf0eacfd1ae402ff83623132b35eca75826af17aee46be34e983626aa3a` |
+| Host samples | `574a1271647474c9bdaefdbb182d70236e763360c6b3fa8715b6fccc32bf95a8` |
+
 ## File writer alone on the saved mixed mirror
 
 On the same signed `tidefs/tidefs@2001ca6ca` CLI, removing the volume
