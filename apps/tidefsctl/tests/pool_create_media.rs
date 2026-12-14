@@ -517,6 +517,123 @@ fn encrypted_create_refuses_automatic_mount_before_writing() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn ordinary_create_reports_unconfirmed_member_initialization() {
+    use std::os::unix::process::CommandExt;
+    use tidefs_local_filesystem::ROOT_AUTHENTICATION_ENV_VAR;
+    use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pool = "create-unconfirmed";
+    for (name, json, encrypted) in [
+        ("plain", true, false),
+        ("encrypted", true, true),
+        ("text", false, false),
+    ] {
+        let path = dir.path().join(format!("{name}.img"));
+        let envelope = dir.path().join(format!("{name}.envelope"));
+        let file = member(&path);
+        let before = digest(&path);
+        let mut command = create_command(pool, &[&path], false);
+        if json {
+            command.arg("--json");
+        }
+        if encrypted {
+            command
+                .args(["--feature-flags", "encryption", "--encryption-envelope"])
+                .arg(&envelope)
+                .env(ROOT_AUTHENTICATION_ENV_VAR, "42".repeat(32));
+        }
+        // The real leading label write fits. The trailing write returns EFBIG
+        // instead of killing the child. No behavior changes in the CLI for testing.
+        // SAFETY: this changes only the child's limit and signal disposition before exec.
+        unsafe {
+            command.pre_exec(|| {
+                let limit = libc::rlimit {
+                    rlim_cur: 1 << 20,
+                    rlim_max: 1 << 20,
+                };
+                if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                    || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_ne!(digest(&path), before);
+        let mut trailing = vec![0; POOL_LABEL_SIZE];
+        file.read_exact_at(&mut trailing, MEMBER_BYTES - POOL_LABEL_SIZE as u64)
+            .unwrap();
+        assert!(trailing.iter().all(|&byte| byte == 0));
+        let scan = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "scan", "--json", "--devices"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(scan.status.success(), "{scan:?}");
+        let scan: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+        let selected = &scan["devices"][0];
+        assert_eq!(selected["label_valid"], true, "{scan}");
+        assert_eq!(selected["pool_name"], pool, "{scan}");
+        let guid = selected["pool_guid"].as_str().unwrap();
+
+        if json {
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                    panic!("expected a JSON unconfirmed creation report ({error}): {output:?}")
+                });
+            assert!(output.stderr.is_empty(), "{output:?}");
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(
+                report["kind"], "member_initialization_unconfirmed",
+                "{report}"
+            );
+            assert_eq!(report["pool_name"], pool, "{report}");
+            assert_eq!(report["attempted_pool_guid"], guid, "{report}");
+            assert_eq!(report["members_may_have_changed"], true, "{report}");
+            assert!(
+                report.get("created").is_none() && report.get("state").is_none(),
+                "{report}"
+            );
+            assert!(
+                report["error"].as_str().unwrap().contains("File too large"),
+                "{report}"
+            );
+            let recovery = report["recovery"].as_str().unwrap();
+            assert!(
+                recovery.contains("inspect the supplied members before retrying"),
+                "{report}"
+            );
+            if encrypted {
+                assert!(
+                    recovery.contains("retain the encryption envelope"),
+                    "{report}"
+                );
+                assert!(envelope.is_file());
+            }
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                error.contains("File too large") && error.contains(guid),
+                "{output:?}"
+            );
+            assert!(error.contains("members may have changed"), "{output:?}");
+        }
+        if !encrypted {
+            let retry = create(pool, &[&path], false);
+            assert!(retry.status.success(), "{retry:?}");
+            let report: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+            assert_eq!(report["pool_guid"], guid, "{report}");
+            assert_eq!(report["state"], "EXPORTED", "{report}");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn create_reports_external_lock_without_mutating_other_members() {
     use rustix::fs::{flock, FlockOperation};
 
