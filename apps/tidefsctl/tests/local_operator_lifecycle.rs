@@ -1974,6 +1974,185 @@ fn explicit_fuse_abort_withholds_clean_pool_export() {
 }
 
 #[test]
+#[ignore = "requires cc, /dev/fuse, fusectl, findmnt, and mount permissions"]
+fn failed_secondary_fuse_startup_retains_the_carrier_close_result() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let capture_hook = work.path().join("fail-fuse-mount-capture.so");
+    assert!(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&capture_hook)
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/fail_fuse_mount_capture.c"
+        ))
+        .arg("-ldl")
+        .status()
+        .unwrap()
+        .success());
+
+    for (abort, suffix) in [
+        (false, "clean-child-startup"),
+        (true, "aborted-child-startup"),
+    ] {
+        let mut pool = Pool::new(work.path(), suffix);
+        let created = json(pool.create().arg("--no-mount"));
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        let child = format!("{}/child", pool.name);
+        json(
+            ctl()
+                .args(["filesystem", "create", &child, "--devices"])
+                .arg(&pool.member),
+        );
+        fs::create_dir(&pool.mount).unwrap();
+        let marker = work.path().join(format!("{suffix}.waiting"));
+        let resume = work.path().join(format!("{suffix}.release"));
+        let log_path = work.path().join(format!("{suffix}.log"));
+        let log = File::create(&log_path).unwrap();
+        pool.child = Some(
+            ctl()
+                .args([
+                    "pool",
+                    "import",
+                    &pool.name,
+                    "--foreground",
+                    "--no-mount",
+                    "--devices",
+                ])
+                .arg(&pool.member)
+                .env("LD_PRELOAD", &capture_hook)
+                .env("TIDEFS_TEST_FUSE_MOUNT", &pool.mount)
+                .env("TIDEFS_TEST_CAPTURE_WAITING", &marker)
+                .env("TIDEFS_TEST_CAPTURE_RELEASE", &resume)
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        let pid = loop {
+            let output = ctl()
+                .args(["pool", "status", &pool.name, "--json"])
+                .output()
+                .unwrap();
+            if output.status.success() {
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert!(report.get("filesystem_close_error").is_none());
+                break report["pid"].clone();
+            }
+            assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            assert!(
+                start.elapsed() < Duration::from_secs(8),
+                "{}",
+                fs::read_to_string(&log_path).unwrap()
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        let mount = ctl()
+            .args(["filesystem", "mount", &child])
+            .arg(&pool.mount)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !marker.is_file() {
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "capture hook was not reached: {}",
+                fs::read_to_string(&log_path).unwrap()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        let mount_identity = || {
+            Command::new("findmnt")
+                .args(["-nr", "-o", "ID,MAJ:MIN,FSTYPE", "--mountpoint"])
+                .arg(&pool.mount)
+                .output()
+                .unwrap()
+        };
+        let identity = success(mount_identity());
+        let identity_fields = std::str::from_utf8(&identity)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        let [_, device, kind] = identity_fields.as_slice() else {
+            panic!("expected one new mount: {identity_fields:?}");
+        };
+        assert!(*kind == "fuse" || kind.starts_with("fuse."));
+        let abort_error = std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string();
+        if abort {
+            let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+            fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+            let start = Instant::now();
+            loop {
+                let log = fs::read_to_string(&log_path).unwrap();
+                if log.contains("FUSE session run loop exiting") && log.contains(&abort_error) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(3), "{log}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        File::create(&resume).unwrap();
+        let refused = mount.wait_with_output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let error = String::from_utf8(refused.stderr).unwrap();
+        assert!(error.contains("resolve FUSE mount for export"), "{error}");
+        let status = ready_pool_status(&pool.name);
+        assert_eq!(status["pid"], pid, "{status}");
+        assert!(status["mountpoint"].is_null(), "{status}");
+        let export = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+        let exit = pool.child.take().unwrap().wait().unwrap();
+        // A disconnected FUSE superblock can outlive its owner. No mount
+        // identity was admitted, so the owner must not guess what to remove.
+        let remaining = mount_identity();
+        if remaining.status.success() {
+            assert!(abort, "clean unwind left a mounted carrier: {remaining:?}");
+            assert_eq!(remaining.stdout, identity, "refuse to unmount a successor");
+            success(Command::new("umount").arg(&pool.mount).output().unwrap());
+        } else {
+            assert_eq!(remaining.status.code(), Some(1), "{remaining:?}");
+            assert!(
+                remaining.stdout.is_empty() && remaining.stderr.is_empty(),
+                "{remaining:?}"
+            );
+        }
+        let labels = tidefs_pool_scan::scan_labels(std::slice::from_ref(&pool.member)).unwrap();
+        let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
+        if abort {
+            assert_eq!(selected.state, PoolState::Active, "{export:?}");
+            assert_eq!(export.status.code(), Some(1), "{export:?}");
+            assert!(!exit.success() && claim.is_file());
+            assert!(
+                String::from_utf8_lossy(&export.stderr).contains("Pool label export withheld"),
+                "{export:?}"
+            );
+            assert!(error.contains(&abort_error), "{error}");
+            assert!(
+                status["filesystem_close_error"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&abort_error),
+                "{status}"
+            );
+        } else {
+            assert_eq!(selected.state, PoolState::Exported, "{export:?}");
+            success(export);
+            assert!(exit.success() && !claim.exists());
+            assert!(status.get("filesystem_close_error").is_none(), "{status}");
+        }
+        pool.mount_dataset_again(Some("child"), &[], &[]);
+        assert!(fs::read_dir(&pool.mount).is_ok());
+        pool.export();
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+        assert!(!claim.exists());
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     struct Cover<'a>(&'a Path);
