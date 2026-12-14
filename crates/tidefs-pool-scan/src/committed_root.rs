@@ -179,7 +179,7 @@ impl CommittedRootLocator {
 
     /// Scan segment footers from this member's own segment table.
     ///
-    /// For each sealed segment in `table`, this reads the last
+    /// For each sealed segment large enough to contain a footer, this reads the last
     /// [`COMMITTED_ROOT_ENTRY_SIZE`] bytes (the footer) from the
     /// device and attempts to parse a committed root.
     ///
@@ -201,10 +201,14 @@ impl CommittedRootLocator {
                 continue;
             }
 
-            let footer_offset = desc
-                .base_offset
-                .saturating_add(desc.size_bytes)
-                .saturating_sub(COMMITTED_ROOT_ENTRY_SIZE as u64);
+            let footer_size = COMMITTED_ROOT_ENTRY_SIZE as u64;
+            if desc.size_bytes < footer_size {
+                continue;
+            }
+            let Some(end) = desc.base_offset.checked_add(desc.size_bytes) else {
+                continue;
+            };
+            let footer_offset = end - footer_size;
 
             file.seek(SeekFrom::Start(footer_offset))
                 .map_err(|e| RootLocatorError::Io {

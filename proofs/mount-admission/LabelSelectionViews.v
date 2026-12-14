@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat List.
+From Stdlib Require Import Arith.PeanoNat Lia List.
 
 (* JSON inventory and live mutation requests are emitted only after all of
    their path arguments have an exact encoding. *)
@@ -277,6 +277,23 @@ Proof. unfold segment_footer_admitted. now rewrite !Bool.andb_false_r. Qed.
 
 Print Assumptions admitted_segment_footer_comes_from_table_member.
 Print Assumptions mismatched_segment_footer_does_not_contribute.
+
+(* Check the complete footer interval before converting it to a disk seek. *)
+Definition segment_footer_offset max_offset base size width :=
+  if andb (Nat.leb width size) (Nat.leb (base + size) max_offset)
+  then Some (base + size - width) else None.
+
+Theorem segment_footer_offset_stays_in_segment max_offset base size width offset :
+  segment_footer_offset max_offset base size width = Some offset ->
+  base <= offset /\ offset + width = base + size /\ base + size <= max_offset.
+Proof.
+  unfold segment_footer_offset.
+  destruct (Nat.leb width size) eqn:HasRoom;
+    destruct (Nat.leb (base + size) max_offset) eqn:EndFits; simpl; try discriminate.
+  intros [= <-]. apply Nat.leb_le in HasRoom. apply Nat.leb_le in EndFits. lia.
+Qed.
+
+Print Assumptions segment_footer_offset_stays_in_segment.
 
 Section AssemblyBounds.
   (* The label layout supplies the bound. Count is checked before work
