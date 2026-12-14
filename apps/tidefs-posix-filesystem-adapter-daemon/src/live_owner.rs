@@ -1019,14 +1019,21 @@ impl SecondaryFilesystemMounts {
     }
 
     fn check_export_mounts(&self) -> Result<(), String> {
-        let mut carriers = self.primary_mount.iter().chain(self.mounts.iter().map(|mount| &mount.unmount)).peekable();
-        if carriers.peek().is_none() {
+        if self.primary_mount.is_none() && self.mounts.is_empty() {
             return Ok(());
         }
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
         let rows: Vec<_> = mountinfo_rows(&table).collect();
         let mut present = std::collections::BTreeSet::new();
-        for mount in carriers {
+        if let Some(primary) = &self.primary_mount {
+            // Unlike managed mounts, the direct primary must be present for
+            // admin export. Its session drives shutdown after external detach.
+            if !primary.check_visible_mount(&rows)? {
+                return Err(format!("{} is not a single visible FUSE mount", primary.path.display()));
+            }
+            present.insert(primary.identity.id);
+        }
+        for mount in self.mounts.iter().map(|mount| &mount.unmount) {
             if mount.check_visible_mount(&rows)? {
                 present.insert(mount.identity.id);
             }

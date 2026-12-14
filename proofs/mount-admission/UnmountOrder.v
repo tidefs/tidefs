@@ -106,6 +106,20 @@ Qed.
 
 Print Assumptions covered_path_refuses_export_before_any_detach.
 
+(* A direct primary requires a visible path for an explicit export. Managed
+   carriers can already be detached and are still joined during shutdown. *)
+Definition detach_after_direct_primary_check primary paths graph mounts :=
+  match primary with
+  | None | Some Original => detach_after_path_checks paths graph mounts
+  | _ => []
+  end.
+
+Theorem detached_direct_primary_refuses_export_before_any_detach paths graph mounts :
+  detach_after_direct_primary_check (Some Absent) paths graph mounts = [].
+Proof. reflexivity. Qed.
+
+Print Assumptions detached_direct_primary_refuses_export_before_any_detach.
+
 (* The parsed mount table gives a unique ID to each mount. `covers_path`
    abstracts equality or a prefix at a path-component boundary. A Linux
    namespace root may point to itself, but is still the target's parent,
