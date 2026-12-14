@@ -3,7 +3,7 @@ use super::{
     wire::{bad, header, n, nz, server_id, HEADER},
     *,
 };
-use tidefs_canonical_frame::{namespace_wire::valid_name, MAX_PAYLOAD};
+use tidefs_canonical_frame::{namespace_wire::{valid_name, MAX_NAME_BYTES}, MAX_PAYLOAD};
 use tidefs_delegation_rpc::{Access, Holder};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -13,6 +13,7 @@ const CALL: u16 = 0x031a;
 const REPLY: u16 = 0x031b;
 const PREFIX: usize = 105;
 const RESULT: usize = 49;
+const MAX_OPERAND_BYTES: usize = 1 + 2 * MAX_NAME_BYTES;
 
 // Unlike the single-exchange RPC sender, do not half-close after a frame.
 async fn send_frame(
@@ -61,6 +62,7 @@ pub enum FilesystemObservation<'a> {
     Barrier,
     Directory,
     Lookup(&'a [u8]),
+    RenameCheck { from: &'a [u8], to: &'a [u8] },
     Inode { inode: Nz, offset: u64, size: u32 },
 }
 
@@ -68,6 +70,7 @@ pub enum FilesystemResult {
     Absent,
     File(NamedFile, Vec<u8>),
     Directory(DirectoryEntries),
+    RenameOperands([Option<Nz>; 2]),
 }
 
 // A Format-1 Names frame uses 272 bytes per row. The compact wire
@@ -128,6 +131,14 @@ impl<'a> FilesystemObservation<'a> {
                 })
             }
             3 if bytes.is_empty() => Ok(Self::Directory),
+            4 => {
+                let (&len, pair) = bytes.split_first().ok_or_else(bad)?;
+                let (from, to) = pair.split_at_checked(usize::from(len)).ok_or_else(bad)?;
+                if valid_name(from).is_err() || valid_name(to).is_err() {
+                    return Err(bad());
+                }
+                Ok(Self::RenameCheck { from, to })
+            }
             _ => Err(bad()),
         }
     }
@@ -135,6 +146,11 @@ impl<'a> FilesystemObservation<'a> {
         match self {
             Self::Barrier => prefix.push(0),
             Self::Directory => prefix.push(3),
+            Self::RenameCheck { from, to } if valid_name(from).is_ok() && valid_name(to).is_ok() => {
+                prefix.extend([4, from.len() as u8]);
+                prefix.extend(from);
+                prefix.extend(to);
+            }
             Self::Lookup(name) if valid_name(name).is_ok() => {
                 prefix.push(1);
                 prefix.extend(name);
@@ -158,7 +174,7 @@ impl<'a> FilesystemObservation<'a> {
             return false;
         }
         match self {
-            Self::Barrier | Self::Directory => false,
+            Self::Barrier | Self::Directory | Self::RenameCheck { .. } => false,
             Self::Lookup(_) => len == 0,
             Self::Inode {
                 inode,
@@ -178,6 +194,20 @@ fn digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
     hash.update(h);
     hash.update(b);
     *hash.finalize().as_bytes()
+}
+
+fn rename_operands(out: &[u8], request: FilesystemObservation<'_>) -> io::Result<FilesystemResult> {
+    let FilesystemObservation::RenameCheck { from, to } = request else {
+        return Err(bad());
+    };
+    if out.len() != RESULT {
+        return Err(bad());
+    }
+    let pair = [Nz::new(n(out, 33)), Nz::new(n(out, 41))];
+    if pair.contains(&Some(Nz::MIN)) || (from == to && pair[0] != pair[1]) {
+        return Err(bad());
+    }
+    Ok(FilesystemResult::RenameOperands(pair))
 }
 
 impl Server {
@@ -224,7 +254,7 @@ impl Server {
         let round = nz(&h, 60)?;
         let len = u32::from_le_bytes(h[16..20].try_into().unwrap()) as usize;
         if round.get() <= previous
-            || !(PREFIX..=PREFIX + 255).contains(&len)
+            || !(PREFIX..=PREFIX + MAX_OPERAND_BYTES).contains(&len)
             || h != header(
                 scope.pool,
                 scope.holder,
@@ -258,6 +288,9 @@ impl Server {
                     FilesystemObservation::Directory => {
                         member.entries().map(FilesystemResult::Directory)
                     }
+                    FilesystemObservation::RenameCheck { from, to } => {
+                        member.rename_operands(from, to).map(FilesystemResult::RenameOperands)
+                    }
                     FilesystemObservation::Lookup(name) => member.lookup(name).map(|p| {
                         p.map_or(FilesystemResult::Absent, |a| {
                             FilesystemResult::File(a, Vec::new())
@@ -290,6 +323,12 @@ impl Server {
                 directory_bytes(rows, &mut out)?;
             }
             FilesystemResult::Absent => out.resize(RESULT, 0),
+            FilesystemResult::RenameOperands(pair) => {
+                out.push(3);
+                for inode in pair {
+                    out.extend(inode.map_or(0, Nz::get).to_le_bytes());
+                }
+            }
         }
         send_frame(
             stream,
@@ -320,7 +359,7 @@ impl Client {
         request: FilesystemObservation<'_>,
         publish: impl FnOnce(Option<(NamedFile, Vec<u8>)>) -> T,
     ) -> io::Result<T> {
-        if matches!(request, FilesystemObservation::Directory) {
+        if matches!(request, FilesystemObservation::Directory | FilesystemObservation::RenameCheck { .. }) {
             return Err(bad());
         }
         self.holder_scope(holder)?;
@@ -331,7 +370,7 @@ impl Client {
             match result {
                 FilesystemResult::Absent => Ok(publish(None)),
                 FilesystemResult::File(file, data) => Ok(publish(Some((file, data)))),
-                FilesystemResult::Directory(_) => Err(bad()),
+                FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(bad()),
             }
         })
         .await?
@@ -455,7 +494,7 @@ impl Client {
             return Err(bad());
         }
         match out[32] {
-            0 if !matches!(request, FilesystemObservation::Directory)
+            0 if !matches!(request, FilesystemObservation::Directory | FilesystemObservation::RenameCheck { .. })
                 && len == RESULT
                 && out[33..].iter().all(|&b| b == 0) =>
             {
@@ -466,6 +505,7 @@ impl Client {
             {
                 decode_directory(&out[RESULT..]).map(FilesystemResult::Directory)
             }
+            3 => rename_operands(&out, request),
             1 => {
                 let file = NamedFile {
                     inode: nz(&out, 33)?,

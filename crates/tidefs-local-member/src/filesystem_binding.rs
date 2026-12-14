@@ -823,6 +823,13 @@ impl FilesystemVoterMember {
             .into_voter_entries(self.selected.binding.dataset)
     }
 
+    /// Return both name bindings from the same verified selection.
+    pub fn rename_operands(&self, from: &[u8], to: &[u8]) -> Result<[Option<NonZeroU64>; 2], Error> {
+        self.selected
+            .checked_view(self.reader()?)?
+            .voter_name_pair(self.selected.binding.dataset, from, to)
+    }
+
     pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
         Ok(self
             .observe_file(FileQuery::Name(name))?

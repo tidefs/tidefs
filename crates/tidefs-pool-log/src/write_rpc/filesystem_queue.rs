@@ -343,7 +343,7 @@ impl FilesystemQueue<'_> {
         {
             FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
-            FilesystemResult::Directory(_) => Err(denied()),
+            FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(denied()),
         }
     }
 

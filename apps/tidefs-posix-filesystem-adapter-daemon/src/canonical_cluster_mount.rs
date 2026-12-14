@@ -74,7 +74,7 @@ impl Adapter<'_, '_> {
         {
             FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
-            FilesystemResult::Directory(_) => Err(libc::EIO),
+            FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
         }
     }
     fn read_file(
@@ -92,7 +92,7 @@ impl Adapter<'_, '_> {
         {
             FilesystemResult::File(file, bytes) => Ok((file, bytes)),
             FilesystemResult::Absent => Err(libc::ENOENT),
-            FilesystemResult::Directory(_) => Err(libc::EIO),
+            FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
         }
     }
     fn file_attr(&self, file: NamedFile) -> FileAttr {
@@ -428,25 +428,19 @@ impl Filesystem for Adapter<'_, '_> {
             return reply.error(libc::EINVAL);
         }
         if !self.queue.pending() {
-            let rows = match self.confirmed(Observe::Directory) {
-                Ok(FilesystemResult::Directory(rows)) => rows,
+            // Read both bindings from one verified root. The edit still
+            // checks the exact predecessor at the voter.
+            let [source, target] = match self.confirmed(Observe::RenameCheck { from, to }) {
+                Ok(FilesystemResult::RenameOperands(pair)) => pair,
                 Ok(_) => return reply.error(libc::EIO),
                 Err(e) => return reply.error(e),
             };
-            // Names come from one fresh verified root, not an open directory
-            // capture. No other attachment can mutate between this check and
-            // the edit, which still checks the exact predecessor at the voter.
-            let lookup = |name| {
-                rows.binary_search_by(|(row, _)| row.as_slice().cmp(name))
-                    .ok()
-                    .map(|i| rows[i].1)
-            };
-            let Some(source) = lookup(from) else {
+            let Some(source) = source else {
                 return reply.error(libc::ENOENT);
             };
             // No distributed orphan pins yet: replacing a distinct inode
             // would unlink it while an open file description can still exist.
-            match lookup(to) {
+            match target {
                 Some(inode) if inode == source => return reply.ok(),
                 Some(_) => return reply.error(libc::EOPNOTSUPP),
                 None => (),

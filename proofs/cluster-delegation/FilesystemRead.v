@@ -158,8 +158,8 @@ End DirectoryCapture.
 Print Assumptions shared_directory_preserves_fresh_rows.
 Print Assumptions shared_directory_cannot_serve_without_quorum.
 
-(* Both names come from a single verified directory observation. Captured
-   snapshots and separately selected observations are not inputs here. *)
+(* Both operands come from one verified namespace. A capture and two
+   separately selected observations are not inputs. *)
 Section RenamePreflight.
 Variable lookup : nat -> nat -> option nat. (* selected root, name *)
 Inductive rename_plan := NoSource | Alias | Occupied | Move.
@@ -169,18 +169,32 @@ Definition classify source target :=
   | Some a, Some b => if a =? b then Alias else Occupied
   | Some _, None => Move
   end.
-Definition rename_preflight majority writer root expected verified from to :=
+Definition rename_operands majority writer root expected verified from to :=
   if majority && writer && (root =? expected) && verified
-  then Some (classify (lookup root from) (lookup root to)) else None.
+  then Some (lookup root from, lookup root to) else None.
+Theorem rename_operands_match_selected_view majority writer root expected verified from to pair :
+  rename_operands majority writer root expected verified from to = Some pair ->
+  majority = true /\ writer = true /\ root = expected /\ verified = true /\
+  pair = (lookup expected from, lookup expected to).
+Proof.
+  unfold rename_operands.
+  destruct (majority && writer && (root =? expected) && verified) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. destruct E as [[[A B] C] D].
+  apply Nat.eqb_eq in C. subst root. intros [= <-]. now repeat split.
+Qed.
+Definition rename_preflight majority writer root expected verified from to :=
+  option_map (fun pair => classify (fst pair) (snd pair))
+    (rename_operands majority writer root expected verified from to).
 Theorem rename_preflight_uses_one_selected_view majority writer root expected verified from to plan :
   rename_preflight majority writer root expected verified from to = Some plan ->
   majority = true /\ writer = true /\ root = expected /\ verified = true /\
   plan = classify (lookup expected from) (lookup expected to).
 Proof.
   unfold rename_preflight.
-  destruct (majority && writer && (root =? expected) && verified) eqn:E; [|discriminate].
-  repeat rewrite andb_true_iff in E. destruct E as [[[A B] C] D].
-  apply Nat.eqb_eq in C. subst root. intros [= <-]. now repeat split.
+  destruct (rename_operands majority writer root expected verified from to) as [pair|] eqn:E;
+    [|discriminate].
+  apply rename_operands_match_selected_view in E as (M & W & R & V & ->).
+  intros [= <-]. now repeat split.
 Qed.
 Theorem rename_preflight_move_never_replaces source target :
   classify source target = Move -> exists inode, source = Some inode /\ target = None.

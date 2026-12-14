@@ -568,6 +568,18 @@ impl PoolView<'_> {
         }
     }
 
+    pub(super) fn voter_name_pair(
+        &self,
+        id: DatasetId,
+        from: &[u8],
+        to: &[u8],
+    ) -> Result<[Option<NonZeroU64>; 2], Error> {
+        valid_name(from)?;
+        valid_name(to)?;
+        let names = &fs(&self.catalog, id)?.names;
+        Ok([names.get(from).copied(), names.get(to).copied()])
+    }
+
     pub(super) fn verify_voter_data(
         &self,
         id: DatasetId,

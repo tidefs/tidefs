@@ -514,6 +514,22 @@ separate runs. Each extra inode must cost one member read per barrier,
 not two. Several observations can still precede one listing. This does
 not address round-trip cost or the linear cost of checking all files.
 
+### Check two rename names without sending a directory
+
+Before a new mounted rename, read both name bindings from the same
+verified, selected namespace. Return two inode numbers, using zero for
+absence. The holder distinguishes a missing source, two names for the
+same inode, a different occupied target, and a vacant target. It submits
+an edit only for the last case. A retry of a pending edit uses its exact
+saved request, not the current names.
+
+Use a distinct observation opcode and result tag. Validate both names,
+their boundaries, the round and the request digest. A peer that does not
+understand this observation cannot authorize a rename. Keep the existing
+record and membership formats, `READDIR` carrier and edit admission.
+This changes reply size and decoding work, not the verification walk or
+the number of quorum checks.
+
 ### Plan a byte edit from the verified files
 
 At `tidefs/tidefs@4854cc634`, 24 mounted overwrites with `fsync`
