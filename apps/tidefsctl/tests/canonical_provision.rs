@@ -2754,7 +2754,8 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
         "--json",
     ];
     let run = |extra: &[&str]| cli(t.path(), &[&args[..], extra].concat());
-    let run_full = |extra: &[&str]| {
+    let text_args = &args[..args.len() - 1];
+    let run_full = |args: &[&str], extra: &[&str]| {
         let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
             .current_dir(t.path()).args(args).args(extra)
@@ -2777,9 +2778,20 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
     assert_eq!(result["root_digest"], digest.as_str());
     assert_eq!(result["pass"], true);
     assert_eq!(result["missing_root_copies"], 0);
-    let passed = run_full(&["--minimum-generation", &g, "--expected-root-digest", digest.as_str()]);
+    let fence = ["--minimum-generation", &g, "--expected-root-digest", digest.as_str()];
+    let passed = run_full(&args, &fence);
     let verified = format!("Canonical Pool {POOL} member {MEMBER} verified at generation {g} ({digest})");
     assert!(passed.contains(&verified) && passed.contains("root descriptor copies agree"), "{passed}");
+    let verified_text = format!("Verified retained data at generation {g} ({digest}) on member {MEMBER}");
+    let assert_text_findings = |extra: &[&str], copies: &str, code| {
+        let out = cli(t.path(), &[text_args, extra].concat());
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{verified_text}\n{copies}\n"));
+        let blocked = run_full(text_args, extra);
+        assert!(blocked.contains(&verified_text) && blocked.contains(copies), "{blocked}");
+        assert!(!blocked.contains("panicked"), "{blocked}");
+    };
+    assert_text_findings(&fence, "Root descriptor copies agree", 0);
     let refusal = |out: Output| {
         assert!(!out.status.success(), "{out:?}");
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -2793,8 +2805,16 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
         .unwrap()
         .contains("RootDigestMismatch"));
     assert!(invalid.get("root_digest").is_none());
-    let refused = run_full(&["--expected-root-digest", wrong.as_str()]);
+    let wrong = ["--expected-root-digest", wrong.as_str()];
+    let refused = run_full(&args, &wrong);
     assert!(refused.contains("RootDigestMismatch") && !refused.contains(&verified), "{refused}");
+    let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let refused = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .current_dir(t.path()).args(text_args).args(wrong)
+        .stdout(std::process::Stdio::from(full)).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("RootDigestMismatch") && !stderr.contains(&verified_text), "{stderr}");
     assert!(!run(&["--max-bytes", "4096"]).status.success());
     assert_eq!(fs::read(&path).unwrap(), clean);
 
@@ -2806,8 +2826,9 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
     let result = refusal(run(&[]));
     assert_eq!(result["root_digest"], digest.as_str());
     assert_eq!(result["missing_root_copies"], 1);
-    let degraded = run_full(&[]);
+    let degraded = run_full(&args, &[]);
     assert!(degraded.contains(&verified) && degraded.contains("root descriptor copies missing: 1"), "{degraded}");
+    assert_text_findings(&[], "Root descriptor copies missing: 1", 1);
     assert_eq!(fs::read(&path).unwrap(), damaged);
 
     let mut damaged = clean.clone();

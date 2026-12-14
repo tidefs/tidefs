@@ -4500,9 +4500,10 @@ and reported the verified root and whether its descriptor copies agreed.
 A root-digest mismatch kept its original refusal and did not report a
 verified root. All three checks left the member unchanged.
 
-**Taken — snajpagent ba0690, preserve canonical Pool integrity text findings when stdout fails.**
-Retain the verified root and descriptor-copy verdict on stderr if text output
-cannot be delivered. Leave JSON and ordinary integrity checks unchanged.
+**Canonical Pool integrity checks preserve text findings when stdout fails.**
+On Linux, undeliverable text reports exited 1 and preserved the verified root
+and descriptor-copy verdict on stderr. A digest mismatch kept its original
+refusal. Member bytes, normal text, and JSON output were unchanged.
 
 **Early offline dataset refusals preserve JSON output.** A missing or blank
 member, or a member that belongs to a different Pool, now returns the existing
