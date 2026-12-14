@@ -63,6 +63,15 @@ Proof.
   unfold admits_volume_snapshot_delete. rewrite !andb_true_iff, !Nat.leb_le. tauto.
 Qed.
 
+(* Offline filesystem deletion reads the captured manifest before writable
+   recovery. The writer still checks the exact admitted snapshot reference. *)
+Definition may_activate_filesystem_snapshot_delete catalog_valid manifest_readable :=
+  catalog_valid && manifest_readable.
+
+Theorem unreadable_captured_manifest_refuses_filesystem_delete_activation catalog_valid :
+  may_activate_filesystem_snapshot_delete catalog_valid false = false.
+Proof. unfold may_activate_filesystem_snapshot_delete. apply andb_false_r. Qed.
+
 (* Ordinary volume removal adds a catalog admission check before the same
    reclaim plan. Either refusal prevents opening the offline writer. *)
 Definition admits_offline_volume_destroy catalog_valid graph_valid candidates limit :=

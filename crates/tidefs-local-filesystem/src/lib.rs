@@ -11033,14 +11033,23 @@ impl PoolDatasetOwner {
         Ok((key, record))
     }
 
-    /// Check a retained snapshot and its catalog dependencies without writing.
+    /// Check a retained snapshot's catalog dependencies and authenticated
+    /// manifest before an offline writer can activate the Pool.
     pub fn check_snapshot_delete(&self, name: &str) -> Result<()> {
         let (_, record) = self.snapshot_for_deletion(name)?;
         self.ensure_snapshot_authority_consistent()?;
-        let path = snapshot::snapshot_record_catalog_name_for_dataset(record, self.mounted_dataset_path());
-        self.dataset_catalog().check_destroy(&path)
+        let path =
+            snapshot::snapshot_record_catalog_name_for_dataset(record, self.mounted_dataset_path());
+        self.dataset_catalog()
+            .check_destroy(&path)
             .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
-        Ok(())
+        recovery::read_pool_authenticated_transaction_manifest(
+            self.store.pool(),
+            &root_commit_from_summary(&record.root),
+            self.filesystem.root_authentication_key,
+            self.object_keyspace(),
+        )
+        .map(drop)
     }
 
     /// Delete after offline admission has revalidated the source and retained
