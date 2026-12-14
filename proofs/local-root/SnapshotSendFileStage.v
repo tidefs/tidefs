@@ -45,3 +45,18 @@ Proof.
     destruct (write_frames write_ok tail) as [suffix|]; try discriminate.
     injection H as <-. now rewrite (IH suffix eq_refl).
 Qed.
+
+(* A checkpoint scans only the frames appended since the previous marker.
+   A previous marker itself is part of that suffix, not its own prefix. *)
+Section CheckpointPrefix.
+  Context {Byte Digest : Type}.
+  Variable update : Digest -> list Byte -> Digest.
+  Hypothesis update_app : forall digest prefix suffix,
+    update (update digest prefix) suffix = update digest (prefix ++ suffix).
+
+  Theorem checkpoint_extends_exact_encoded_prefix initial prefix suffix :
+    (length (concat prefix) + length (concat suffix),
+     update (update initial (concat prefix)) (concat suffix)) =
+    (length (concat (prefix ++ suffix)), update initial (concat (prefix ++ suffix))).
+  Proof. now rewrite concat_app, length_app, update_app. Qed.
+End CheckpointPrefix.

@@ -158,6 +158,11 @@ StreamEnd. File output does not allocate an encoded stream buffer, but record
 planning still collects payloads in memory. Remote transport still uses the
 vector encoder.
 
+Each planned checkpoint extends the digest and byte count over only the
+records appended since the previous checkpoint. The prefix excludes the
+stream header and the marker being generated, but includes prior markers.
+Resume still verifies the supplied cursor against the encoded prefix.
+
 ## Import reconciliation rule
 
 Allowed import transformations are limited to authority-preserving receive

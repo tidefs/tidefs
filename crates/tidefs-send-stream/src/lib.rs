@@ -1999,6 +1999,7 @@ impl SendBuilder {
         let max_payload = usize::try_from(header.max_record_payload)
             .map_err(|_| SendStreamError::LengthOverflow("max record payload"))?;
         let checkpoint_interval = header.checkpoint_interval_records as u64;
+        let mut checkpoint_prefix = CheckpointPrefix::new();
         let mut payload_bytes_since_checkpoint = 0_u64;
         let base_object_digests = base_root
             .as_ref()
@@ -2024,6 +2025,7 @@ impl SendBuilder {
                 let object_index = stats.objects_sent;
                 maybe_checkpoint(
                     &mut records,
+                    &mut checkpoint_prefix,
                     &mut stats,
                     snapshot_index as u32,
                     object_index,
@@ -2044,6 +2046,7 @@ impl SendBuilder {
                 let object_index = stats.objects_sent;
                 maybe_checkpoint(
                     &mut records,
+                    &mut checkpoint_prefix,
                     &mut stats,
                     snapshot_index as u32,
                     object_index,
@@ -2102,6 +2105,7 @@ impl SendBuilder {
                 let object_index = stats.objects_sent;
                 maybe_checkpoint(
                     &mut records,
+                    &mut checkpoint_prefix,
                     &mut stats,
                     snapshot_index as u32,
                     object_index,
@@ -2641,6 +2645,7 @@ impl ReceiveBuilder {
 
 fn maybe_checkpoint(
     records: &mut Vec<SendRecord>,
+    prefix: &mut CheckpointPrefix,
     stats: &mut SendStats,
     snapshot_index: u32,
     object_index: u64,
@@ -2654,14 +2659,14 @@ fn maybe_checkpoint(
     if !records_since_manifest.is_multiple_of(checkpoint_interval) {
         return Ok(());
     }
-    let digest = digest_records_until(records, records.len())?;
+    prefix.extend(records)?;
     let cursor = SendCursor {
         snapshot_index,
         object_index,
         record_index: stats.records_sent,
         payload_offset: payload_bytes_since_checkpoint,
-        stream_offset: encoded_records_len(records)?,
-        stream_digest: digest,
+        stream_offset: prefix.bytes,
+        stream_digest: prefix.digest.finalize(),
     };
     records.push(
         SendRecord::new(SendRecordPayload::ResumeMarker(ResumeMarker {
@@ -2843,15 +2848,29 @@ fn digest_records_until(records: &[SendRecord], end: usize) -> Result<Bytes32, S
     Ok(digest.finalize())
 }
 
-fn encoded_records_len(records: &[SendRecord]) -> Result<u64, SendStreamError> {
-    records
-        .iter()
-        .enumerate()
-        .try_fold(0_u64, |sum, (index, record)| {
-            let len = encode_record(record, index as u64)?.len() as u64;
-            sum.checked_add(len)
-                .ok_or(SendStreamError::LengthOverflow("encoded records"))
-        })
+struct CheckpointPrefix {
+    records: usize,
+    bytes: u64,
+    digest: StreamDigest,
+}
+
+impl CheckpointPrefix {
+    fn new() -> Self {
+        Self { records: 0, bytes: 0, digest: StreamDigest::new() }
+    }
+
+    fn extend(&mut self, records: &[SendRecord]) -> Result<(), SendStreamError> {
+        // The plan only appends. Include prior markers, but never the marker
+        // being built. Cursor offsets count record bytes, not the header.
+        for record in &records[self.records..] {
+            let frame = encode_record(record, self.records as u64)?;
+            self.bytes = self.bytes.checked_add(frame.len() as u64)
+                .ok_or(SendStreamError::LengthOverflow("encoded records"))?;
+            self.digest.update(&frame);
+            self.records += 1;
+        }
+        Ok(())
+    }
 }
 
 struct StreamDigest(blake3::Hasher);
