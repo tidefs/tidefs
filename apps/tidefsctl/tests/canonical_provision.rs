@@ -1846,7 +1846,7 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     let pristine = fs::read(&path).unwrap();
     let backup_even = (size - LABEL_AREA_BYTES) as usize + B;
     let digest = blake3::Hash::from_bytes(tip.digest).to_hex();
-    let repair_command = |digest: &str, limit: Option<usize>| {
+    let repair_command = |digest: &str, limit: Option<usize>, json: bool| {
         let cli = env!("CARGO_BIN_EXE_tidefsctl");
         let mut cmd = match limit {
             Some(n) => {
@@ -1868,8 +1868,8 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
             MEMBER,
             "--expected-root-digest",
             digest,
-            "--json",
         ]);
+        cmd.args(json.then_some("--json"));
         cmd
     };
     let status = |json: bool| {
@@ -1902,7 +1902,7 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
             "status modified the member"
         );
     };
-    let repair = |digest: &str| repair_command(digest, None).output().unwrap();
+    let repair = |digest: &str| repair_command(digest, None, true).output().unwrap();
     let refused = |digest: &str, error: &str, expected: &[u8]| {
         let reason = repair_refusal(repair(digest));
         assert!(reason.contains(error), "{reason}");
@@ -1974,7 +1974,7 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     // First repair the tip's primary; Linux then refuses the predecessor's
     // backup write at the file-size limit. The failed command owes no receipt.
     fs::write(&path, &damaged).unwrap();
-    let cut = repair_command(&digest, Some(backup_even)).output().unwrap();
+    let cut = repair_command(&digest, Some(backup_even), true).output().unwrap();
     let cut = repair_refusal(cut);
     let mut partial = damaged.clone();
     partial[odd..odd + B].copy_from_slice(&pristine[odd..odd + B]);
@@ -2006,7 +2006,7 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     let mut torn = pristine.clone();
     torn[odd + 24] ^= 1;
     fs::write(&path, &torn).unwrap();
-    let short = repair_command(&digest, Some(odd + 64)).output().unwrap();
+    let short = repair_command(&digest, Some(odd + 64), true).output().unwrap();
     explain(&repair_refusal(short), 0);
     inspect(
         serde_json::json!({"state":"not-needed","copies":0}),
@@ -2023,6 +2023,35 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
             "only the two bad copies may change"
         );
     }
+    let on_full = |digest: &str, limit, json| {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        repair_command(digest, limit, json).stdout(full).output().unwrap()
+    };
+    let delivery_error = |output: Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("tidefsctl pool repair: failed to write stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        stderr.into_owned()
+    };
+    for json in [true, false] {
+        fs::write(&path, &torn).unwrap();
+        let completed = on_full(&digest, None, json);
+        assert!(fs::read(&path).unwrap() == pristine, "only the bad descriptor may change");
+        let error = delivery_error(completed);
+        assert!(error.contains("Repaired 1 root descriptor") && error.contains(MEMBER), "{error}");
+        assert!(error.contains(&format!("generation {} ({digest})", tip.generation)), "{error}");
+        assert_eq!(report(repair(&digest))["repaired_root_copies"], 0);
+    }
+    fs::write(&path, &damaged).unwrap();
+    let refusal = delivery_error(on_full(&wrong, None, true));
+    assert!(refusal.contains("RootDigestMismatch") && !refusal.contains("Repaired"), "{refusal}");
+    assert!(fs::read(&path).unwrap() == damaged);
+    let incomplete = delivery_error(on_full(&digest, Some(backup_even), true));
+    explain(&incomplete, 1);
+    assert!(!incomplete.contains("Repaired"), "{incomplete}");
+    assert!(fs::read(&path).unwrap() == partial);
+    assert_eq!(report(repair(&digest))["repaired_root_copies"], 1);
     inspect(
         serde_json::json!({"state":"not-needed","copies":0}),
         &pristine,

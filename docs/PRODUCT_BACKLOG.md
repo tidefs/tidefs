@@ -4186,10 +4186,11 @@ both commands exited 1 without panicking when text or JSON could not be written.
 If refusal JSON could not be delivered, stderr preserved the original root
 selection error. The member image and the normal report formats were unchanged.
 
-**Taken — snajpagent ba0690, preserve canonical descriptor repair outcomes when stdout fails.**
-Distinguish a completed repair from a refusal when its report cannot be
-delivered. Verify that only the missing descriptor is repaired and that a
-retry reports zero repaired copies. Live repair remains separate.
+**Canonical descriptor repair preserves its outcome when stdout fails.**
+On Linux, undeliverable text and JSON receipts left the repaired copy count
+and verified generation and digest on stderr. A retry repaired zero copies.
+Wrong-digest refusals left the member unchanged, and an interrupted repair
+reported only the copies it had verified. Live repair is unchanged.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
