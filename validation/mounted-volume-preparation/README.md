@@ -153,6 +153,14 @@ For the peer receipt hold, run `block-read-allocation-receipt-serial
 --mirror` on the candidate. A damaged peer receipt must fall back to the
 guarded reader. The fixture restores it and checks exact bytes after reopen.
 
+For a second receipt hold, use `block-read-pair-serial --mirror` on the
+baseline and `block-read-pair-overlap --mirror` on the candidate. Use
+`block-read-leaves-gap --mirror` and `block-read-leaves-gap-overlap --mirror`
+for the same comparison across adjacent leaves with one hole block. The
+candidate must let the FUSE fsync finish before the receipt is released.
+`block-read-pair-wide-gap --mirror` retains the guarded path. Each run
+checks exact bytes after damaging the peer receipt and after clean reopen.
+
 For a payload hold, run `block-read-allocation-payload-serial --mirror`
 on the baseline and `block-read-allocation-payload-overlap --mirror` on
 the candidate. The fixture stalls the exact allocation offset on either

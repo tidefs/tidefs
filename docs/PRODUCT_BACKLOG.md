@@ -46551,10 +46551,12 @@ payloads between two receipt observations and then rechecks the exact births
 and live inode under the Pool owner. A refused plan uses guarded admission.
 The write buffer and ordered publication path are unchanged.
 
-**Taken — mounted mirror verification for an unpadded allocation pair (snajpagent).**
-Use the existing two member leases for two plain allocations in a clean
-read of at most 64 KiB. Hold the second receipt on Linux and require an
-unrelated FUSE fsync to complete. Keep outer padding and wide gaps guarded.
+**Mounted mirror allocation pairs can verify receipts off-lock.**
+In matched Linux ublk runs, an unrelated FUSE fsync completed during the
+held second allocation receipt, both within one leaf and across two. The
+baseline waited. A damaged peer receipt still returned the exact range
+through the guarded reader. The two-block gap stayed guarded, both
+carriers reopened exactly, and there is no new pin or publication credit.
 
 **A bounded standalone mirror read can include outer holes around two allocations.**
 In matched Linux ublk runs, a sibling write synced during the held second
