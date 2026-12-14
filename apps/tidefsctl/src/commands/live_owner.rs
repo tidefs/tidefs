@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use tidefs_posix_filesystem_adapter_daemon::live_owner::MAX_LIVE_OWNER_MANIFEST_BYTES;
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
-    LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse, LivePoolAdminResponseBody,
-    MAX_LIVE_POOL_ADMIN_REQUEST_BYTES,
+    LivePoolAdminErrorKind, LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse,
+    LivePoolAdminResponseBody, MAX_LIVE_POOL_ADMIN_REQUEST_BYTES,
 };
 
 #[derive(Debug, Clone)]
@@ -1681,6 +1681,11 @@ fn print_live_owner_response(
                 .as_deref()
                 .map(parse_live_owner_machine_json)
                 .transpose()?;
+            let detail = if identified_status && route.json {
+                detail.map(|detail| live_status_error_detail(detail, route)).transpose()?
+            } else {
+                detail
+            };
             if volume_scrub_json && detail.as_ref().is_some_and(|value| {
                 value.get("pass").is_some() || value.get("scan_error").is_some()
             }) {
@@ -1785,6 +1790,24 @@ fn print_live_owner_response(
             Err(LiveOwnerRequestError::Owner { exit_code, message, detail })
         }
     }
+}
+
+fn live_status_error_detail(
+    detail: serde_json::Value,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = || live_admin_error_to_request_error(LivePoolAdminError::malformed(
+        "live status error did not contain a valid diagnostic for the requested command",
+    ));
+    // Status failures may describe only the error, not the Pool or its members.
+    let kind: LivePoolAdminErrorKind = serde_json::from_value(detail).map_err(|_| malformed())?;
+    match &kind {
+        LivePoolAdminErrorKind::UnsupportedCommand { command, operation }
+        | LivePoolAdminErrorKind::OwnerBusy { command, operation, .. }
+            if command != route.command || operation != route.operation => return Err(malformed()),
+        _ => {}
+    }
+    serde_json::to_value(kind).map_err(|_| malformed())
 }
 
 fn decode_live_pool_admin_response(
