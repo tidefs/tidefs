@@ -7,6 +7,69 @@ use std::os::unix::{
 use std::process::Stdio;
 
 #[test]
+#[ignore = "requires isolated Linux ublk, a C compiler and local TMPDIR"]
+fn live_block_snapshot_waits_for_a_delayed_member_barrier() {
+    assert_eq!(std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(), Ok("1"));
+    let directory = tempfile::tempdir().unwrap();
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let member = directory.path().join("member");
+    let socket = directory.path().join("job.sock");
+    let arm = directory.path().join("barrier.arm");
+    let marker = directory.path().join("barrier.delayed");
+    let library = directory.path().join("barrier.so");
+    assert!(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../validation/guest-block/delay-snapshot-barrier.c",
+        ))
+        .arg("-ldl").status().unwrap().success());
+
+    let mut pool = LocalPool::create_replayable(&member, ID, 4 << 20).unwrap();
+    let tip = pool.create_volume(VOL, 8192).unwrap();
+    drop(pool);
+    let mut attach = export_command(&member, VOL, tip.generation.get(), None);
+    attach.arg("--job-socket").arg(&socket)
+        .env("LD_PRELOAD", &library)
+        .env("TIDEFS_TEST_SNAPSHOT_MEMBER", &member)
+        .env("TIDEFS_TEST_SNAPSHOT_DELAY_ARM", &arm)
+        .env("TIDEFS_TEST_SNAPSHOT_DELAY_MARKER", &marker);
+    let (owner, dev, _) = wait_for_device(Server(attach.spawn().unwrap()), true);
+    let direct = OpenOptions::new().read(true).write(true).custom_flags(libc::O_DIRECT)
+        .open(format!("/proc/self/fd/{}", dev.as_raw_fd())).unwrap();
+    let status = cli(&["block", "reclaim", "status", "--json", "--socket", socket.to_str().unwrap()]);
+    let generation = status["generation"].as_u64().unwrap();
+    let bytes = Page([0x6a; 4096]);
+    direct.write_all_at(&bytes.0, 0).unwrap();
+    // The dirty write is acknowledged. Only the next real member fdatasync
+    // on this idle attachment is delayed, with no modification to its result.
+    File::create_new(&arm).unwrap();
+    let id = [0x62; 16];
+    let snapshot = "62".repeat(16);
+    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "block", "snapshot", &snapshot, "--expected-generation", &generation.to_string(),
+            "--instance", status["instance"].as_str().unwrap(), "--socket",
+        ]).arg(&socket).arg("--json").output().unwrap();
+    drop(direct);
+    drop(dev);
+    stop_export(owner);
+
+    assert!(marker.is_file() && !arm.exists(), "delay did not run: {output:?}");
+    let reader = MemberReader::open(&member, ID).unwrap();
+    let view = reader.recover_pool(generation + 2).unwrap();
+    assert_eq!(view.stamp().generation.get(), generation + 2);
+    assert_eq!(view.read_volume_snapshot(VOL, id, 0, bytes.0.len()).unwrap(), bytes.0);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["instance"], status["instance"]);
+    assert_eq!(receipt["snapshot_id"], snapshot);
+    assert_eq!(receipt["captured_generation"], generation + 1);
+    assert_eq!(receipt["published_generation"], generation + 2);
+    assert_eq!(receipt["root_digest"], blake3::Hash::from_bytes(view.stamp().digest).to_hex().as_str());
+}
+
+#[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn live_block_snapshot_recovers_the_exact_capture_after_stdout_failure() {
     let delivery = [false, true].map(|json| {

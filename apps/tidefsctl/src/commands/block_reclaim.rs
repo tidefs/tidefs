@@ -475,3 +475,22 @@ pub(super) fn client(args: Args) -> io::Result<()> {
 
 #[path = "block_live_snapshot.rs"]
 pub(super) mod capture;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_record_needs_eof_within_the_read_budget() {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"done").unwrap();
+        let error = record::<4>(&reader, Duration::from_millis(100)).unwrap_err();
+        assert!(matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+            || error.to_string() == "reclaim control deadline", "{error}");
+
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"done").unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(record::<4>(&reader, TIMEOUT).unwrap(), *b"done");
+    }
+}
