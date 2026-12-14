@@ -6002,6 +6002,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact live filesystem and volume creation receipts.**
+Check the serving Pool, requested object, and mount or volume geometry in
+live creation JSON. Keep text, offline creation, and typed failures intact.
+
 **Live volume scrub JSON confirms the Pool UUID and requested volume.**
 The CLI checks the committed-volume scope and scan verdict before printing
 findings. A matching failed scan still reports its diagnostic. On a
