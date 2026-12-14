@@ -305,3 +305,53 @@ fn pool_import_reuse_requires_an_exact_receipt() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_export_requires_an_exact_completed_receipt() {
+    let identity = Some("requested Pool name and UUID");
+    let incomplete = Some("completed shutdown and export");
+    for json in [true, false] {
+        for (name, uuid, operation, requested, completed, reason) in [
+            ("other", EXACT, "export", true, true, identity),
+            ("exact", WRONG_UUID, "export", true, true, identity),
+            ("exact", EXACT, "status", true, true, incomplete),
+            ("exact", EXACT, "export", false, true, incomplete),
+            ("exact", EXACT, "export", true, false, incomplete),
+            ("exact", EXACT, "export", true, true, None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let response = LivePoolAdminResponse::ok_machine_json(json!({
+                "pool_name": name, "pool_uuid": uuid, "state": "Exported",
+                "operation": operation, "shutdown_requested": requested,
+                "shutdown_completed": completed, "owner_kind": "fuse", "pid": 4800,
+                "mountpoint": "/owner/mount", "backing_dir": "/owner/metadata",
+            }).to_string());
+            let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolExport,
+                LivePoolAdminOutput::MachineJson, response);
+            let output = run_command(root.path(), &["pool", "export", "exact"], json);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(output.status.code(), Some(if reason.is_none() { 0 } else { 2 }), "{output:?}");
+            if json {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(receipt["pool_uuid"], EXACT);
+                if let Some(reason) = reason {
+                    assert_eq!(receipt["ok"], false, "{receipt}");
+                    assert!(receipt.get("shutdown_completed").is_none(), "{receipt}");
+                    assert!(receipt["error"].as_str().unwrap().contains(reason), "{receipt}");
+                } else {
+                    assert_eq!(receipt["shutdown_completed"], true);
+                    assert_eq!(receipt["backing_dir"], "/owner/metadata");
+                }
+            } else if let Some(reason) = reason {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+            } else {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert_eq!(String::from_utf8(output.stdout).unwrap(),
+                    "pool exported: exact\n  owner:      fuse (pid 4800)\n  mountpoint: /owner/mount\n  action:     live owner shutdown and Pool export completed\n");
+            }
+        }
+    }
+}

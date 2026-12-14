@@ -1790,7 +1790,19 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     }
     let child = format!("{}/child", pool.name);
     json(ctl().args(["fs", "create", &child, "--no-mount"]));
-    pool.export();
+    let text = String::from_utf8(success(ctl().args(["pool", "export", &pool.name]).output().unwrap())).unwrap();
+    assert_eq!(text, format!(
+        "pool exported: {}\n  owner:      fuse (pid {pid})\n  mountpoint: \n  action:     live owner shutdown and Pool export completed\n",
+        pool.name,
+    ));
+    assert!(!claim.exists() && !manifest.exists());
+    let reopened = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    assert_eq!(reopened["pool_uuid"], uuid);
+    let exported = json(ctl().args(["pool", "export", &pool.name, "--devices"]).arg(&pool.member));
+    assert_eq!(exported["pool_name"], pool.name);
+    assert_eq!(exported["pool_uuid"], uuid);
+    assert_eq!(exported["shutdown_completed"], true);
+    assert!(!claim.exists() && !manifest.exists());
     let scan = json(ctl().args(["pool", "scan", "--devices"]).arg(&pool.member));
     assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED");
     assert!(!ctl().args(["pool", "status", &pool.name]).output().unwrap().status.success());
