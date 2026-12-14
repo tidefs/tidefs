@@ -10812,7 +10812,22 @@ impl PoolDatasetOwner {
         &mut self,
         name: impl AsRef<str>,
     ) -> Result<SnapshotRollbackReport> {
-        self.ensure_mutation_allowed("rollback mounted filesystem to snapshot")?;
+        const OPERATION: &str = "rollback mounted filesystem to snapshot";
+        self.ensure_mutation_allowed(OPERATION)?;
+        // A staged catalog edit cannot authorize replacing the selected root.
+        let catalog = self
+            .store
+            .committed_dataset_catalog()
+            .snapshot()
+            .ok_or(FileSystemError::CorruptState {
+                reason: "committed dataset catalog is unavailable",
+            })?;
+        if mounted_access_readonly_from_catalog(&catalog, self.mounted_dataset_path())? {
+            return Err(FileSystemError::Unsupported {
+                operation: OPERATION,
+                reason: "filesystem is read-only",
+            });
+        }
         let (snapshot, mut restored) = self.snapshot_rollback_state(name.as_ref())?;
         let previous_state = self.filesystem.state.clone();
         let allocator = allocator_from_committed_extents(&restored)?;
@@ -10844,7 +10859,7 @@ impl PoolDatasetOwner {
             snapshot_catalog_entries: restored.snapshots.len(),
             production_fsck_required: false,
         };
-        self.begin_mutation("rollback mounted filesystem to snapshot")?;
+        self.begin_mutation(OPERATION)?;
         self.snapshot_write_buffers_for_rollback();
         self.filesystem.inode_cache.borrow_mut().clear();
         self.filesystem
