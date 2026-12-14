@@ -3649,6 +3649,10 @@ TXG 41 evidence in either input order. If no selection succeeds, the section
 remains unavailable. Input-wide failures, including conflicting Pool UUIDs on
 one member, still make the scan unavailable. Paths and detailed errors stay redacted.
 
+**Taken — snajpagent ba0690, bound diagnostic system-area root tables.**
+Do not report a readable prefix of a declared root table whose extent does
+not fit the label and opened member. Keep valid sibling evidence.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
