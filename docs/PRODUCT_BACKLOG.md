@@ -49054,6 +49054,12 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
+**Taken — session 6952, compact clustered FUSE rename preflight.**
+Replace the full directory reply before a rename with a bounded answer
+from one verified namespace. Keep missing source, same-inode alias,
+occupied target, vacancy, and pending retry distinct. Compare the mounted
+wire cost and verify exact edit history and cold readback.
+
 **Clustered FUSE file attributes after leader loss.** A file `GETATTR`
 can now wait for a new leader after a connection refusal and two closed
 routes. In [three mounted trials](../validation/clustered-filesystem/README.md#stat-an-open-file-during-a-leader-election),
