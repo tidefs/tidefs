@@ -396,21 +396,26 @@ Proof. apply andb_false_r. Qed.
 
 Print Assumptions renamed_retained_member_denies_foreground_start.
 
-(* Explicit live routing checks names and declared layouts on the same
+(* Explicit live routing checks names, states, and declared layouts on the same
    reopened labels that establish member identity. *)
-Definition explicit_live_dispatch owner_reachable reopened_roster reopened_names reopened_layouts :=
-  owner_reachable && reopened_roster && reopened_names && reopened_layouts.
+Definition explicit_live_dispatch owner_reachable reopened_roster reopened_names reopened_states reopened_layouts :=
+  owner_reachable && reopened_roster && reopened_names && reopened_states && reopened_layouts.
 
-Theorem renamed_reopened_member_denies_explicit_live_dispatch layouts :
-  explicit_live_dispatch true true false layouts = false.
-Proof. destruct layouts; reflexivity. Qed.
+Theorem renamed_reopened_member_denies_explicit_live_dispatch states layouts :
+  explicit_live_dispatch true true false states layouts = false.
+Proof. destruct states, layouts; reflexivity. Qed.
 
 Theorem invalid_reopened_layout_denies_explicit_live_dispatch :
-  explicit_live_dispatch true true true false = false.
+  explicit_live_dispatch true true true true false = false.
 Proof. reflexivity. Qed.
+
+Theorem inadmissible_reopened_states_deny_explicit_live_dispatch layouts :
+  explicit_live_dispatch true true true false layouts = false.
+Proof. destruct layouts; reflexivity. Qed.
 
 Print Assumptions renamed_reopened_member_denies_explicit_live_dispatch.
 Print Assumptions invalid_reopened_layout_denies_explicit_live_dispatch.
+Print Assumptions inadmissible_reopened_states_deny_explicit_live_dispatch.
 
 (* Ordinary Linux imports that mount need a usable directory before taking
    custody and again before mounting. Headless imports need neither check. *)
