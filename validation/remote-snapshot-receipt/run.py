@@ -20,16 +20,18 @@ cli = args.cli.resolve(strict=True)
 node = args.storage_node.resolve(strict=True)
 work = args.artifacts.resolve()
 work.mkdir(mode=0o700)
-key = secrets.token_hex(32)
-env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=key)
+source_key = secrets.token_hex(32)
+receiver_key = secrets.token_hex(32)
+env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=source_key)
+receiver_env = dict(env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=receiver_key)
 name = f"send-{secrets.token_hex(6)}"
 member = work / "source.img"
 source = work / "source"
 payload = b"remote snapshot receipt witness\n" * 113
 
 
-def ctl(*argv, stdout=sp.PIPE):
-    return sp.run([cli, *argv], env=env, stdout=stdout, stderr=sp.PIPE, timeout=30)
+def ctl(*argv, stdout=sp.PIPE, environment=env):
+    return sp.run([cli, *argv], env=environment, stdout=stdout, stderr=sp.PIPE, timeout=30)
 
 
 def success(result):
@@ -51,7 +53,16 @@ def stop_node(process):
         process.wait()
 
 
-def push(case, full, overwrite=False):
+def provision(label, node_id):
+    credential = work / f"{label}.credential"
+    identity = work / f"{label}.identity"
+    success(ctl("cluster", "identity", "create", "--node-id", str(node_id),
+                "--credential", credential, "--public-identity", identity))
+    return credential, identity
+
+
+def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None,
+         stream_file=None):
     directory = work / case
     directory.mkdir()
     store = directory / "store"
@@ -65,9 +76,12 @@ def push(case, full, overwrite=False):
         address = f"127.0.0.1:{reserve.getsockname()[1]}"
     log = directory / "receiver.log"
     with log.open("wb") as diagnostics:
-        process = sp.Popen([node, "server", "--node-id", "2", "--bind", address,
-                            "--store", store, "--fs-root", received, "--root-auth-key", key],
-                           stdout=diagnostics, stderr=diagnostics, env=env)
+        launch = [node, "server", "--node-id", "2", "--bind", address,
+                  "--store", store, "--fs-root", received, "--root-auth-key", receiver_key]
+        if trust:
+            launch.extend(["--transport-node-credential", receiver_credential,
+                           "--transport-trusted-peer-identity", sender_identity])
+        process = sp.Popen(launch, stdout=diagnostics, stderr=diagnostics, env=receiver_env)
         try:
             deadline = time.monotonic() + 8
             while f"listening on {address}," not in log.read_text():
@@ -75,8 +89,17 @@ def push(case, full, overwrite=False):
                 time.sleep(0.03)
             request = ["snapshot", "send", name, "--format", "vfssend2", "--output", local,
                        "--target-addr", address, "--node-id", "1", "--server-node-id", "2",
+                       "--transport-node-credential", client or sender_credential,
+                       "--transport-trusted-peer-identity", pin or receiver_identity,
                        "--devices", member]
-            if full:
+            if stream_file is not None:
+                result = sp.run([node, "client", "--node-id", "1", "--server-node-id", "2",
+                                 "--connect", address,
+                                 "--transport-node-credential", sender_credential,
+                                 "--transport-trusted-peer-identity", pin or receiver_identity,
+                                 "receive", "--file", stream_file],
+                                capture_output=True, timeout=30)
+            elif full:
                 with open("/dev/full", "wb") as sink:
                     result = ctl(*request, stdout=sink)
             else:
@@ -87,16 +110,30 @@ def push(case, full, overwrite=False):
     if result.stdout is not None:
         (directory / "send.stdout").write_bytes(result.stdout)
 
+    if not trust or pin is not None or client is not None:
+        assert result.returncode == 1 and not result.stdout, (case, result.returncode, result.stderr)
+        assert b"handshake" in result.stderr, result.stderr
+        assert not received.exists() and not (directory / ".received.receive-staging").exists()
+        assert not local.exists()
+        print(f"{case}: refused without receiver or local publication", flush=True)
+        return None
+
     received_member = received / ".tidefs-devices" / "data0.img"
     assert received_member.is_file(), (result.returncode, result.stderr, log.read_text())
     mount = directory / "check"
     mount.mkdir()
     success(ctl("pool", "import", "tidefs", "--read-only", "--mountpoint", mount,
-                "--devices", received_member))
+                "--devices", received_member, environment=receiver_env))
     try:
         assert (mount / "file").read_bytes() == payload
     finally:
-        success(ctl("pool", "export", "tidefs", "--devices", received_member))
+        success(ctl("pool", "export", "tidefs", "--devices", received_member,
+                    environment=receiver_env))
+
+    if stream_file is not None:
+        assert b"destination_root_reauthentication: yes" in success(result), result
+        print(f"{case}: receiver reopened with exact payload and its own key", flush=True)
+        return None
 
     report = result.stderr if full else result.stdout
     assert result.returncode == int(full), (case, result.returncode, report)
@@ -125,8 +162,18 @@ finally:
     success(ctl("pool", "export", name, "--devices", member))
 
 before = digest(member)
+sender_credential, sender_identity = provision("sender", 1)
+receiver_credential, receiver_identity = provision("receiver", 2)
+other_sender_credential, _ = provision("other-sender", 1)
+_, other_receiver_identity = provision("other-receiver", 2)
+push("unprovisioned-receiver", trust=False)
+push("different-receiver-key-same-id", pin=other_receiver_identity)
+push("different-sender-key-same-id", client=other_sender_credential)
 normal = push("normal", full=False)
 assert normal.startswith(b"VFSSEND2") and payload in normal
+stream_file = work / "normal" / "copy.vfs2"
+push("file-receive-unprovisioned", trust=False, stream_file=stream_file)
+push("file-receive", stream_file=stream_file)
 assert push("full-stdout", full=True) == normal
 assert push("full-stdout-existing-copy", full=True, overwrite=True) == b"existing local copy"
 assert digest(member) == before

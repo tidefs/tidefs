@@ -1,19 +1,29 @@
 # Remote snapshot send confirmation
 
 Run this check on an isolated Linux guest with FUSE, `/dev/full`, and permission
-to mount and unmount test filesystems. Build `tidefsctl` with `block-volume` and
-`remote-snapshot`. Use `tidefs-storage-node` from the same revision.
+to mount and unmount test filesystems. Build `tidefsctl` with `block-volume`,
+`cluster`, and `remote-snapshot`. Use `tidefs-storage-node` from the same
+revision. `cluster` supplies the credential provisioning command; the
+receiver does not need to start a cluster lease.
 
 ```sh
 python3 validation/remote-snapshot-receipt/run.py \
   /path/to/tidefsctl /path/to/tidefs-storage-node /path/to/new-artifact-directory
 ```
 
-The test uses loopback and a disposable key. It sends a VFSSEND2 stream to a
-fresh receiver for each case and reopens the received filesystem to verify
-the exact file contents. With stdout redirected to `/dev/full`, the sender
+The test uses loopback, disposable transport credentials, and different root
+authentication keys at the source and receiver. It verifies refusal without
+publication when the receiver is unprovisioned or either endpoint presents
+the wrong key for the same node ID. With matching peer credentials, it sends
+a VFSSEND2 stream and reopens the received filesystem with the receiver's
+root key to verify exact file contents. It checks both `snapshot send` and
+`tidefs-storage-node client ... receive --file`. The storage-node client no
+longer takes a root key for `receive`: set the key at the receiver and pass
+the two transport credential flags before the `receive` subcommand.
+
+With stdout redirected to `/dev/full`, the snapshot sender
 must exit 1, report the receiver's acknowledgement on stderr, and still write
 the requested local copy. If the local file already exists, the sender must
 leave it unchanged and also report the copy error. The source member must be
-unchanged in all cases. This test does not qualify network security or recovery
-from an interrupted transfer.
+unchanged in all cases. This test does not qualify other transport carriers,
+credential rotation, or recovery from an interrupted transfer.
