@@ -1361,3 +1361,30 @@ administrative operations.
 | Installed CLI | `7bea910b4b2d9713f6dfd988cbe61c8265d753170ac8b5d03a5f3d8f9d36fd80` |
 | Packaged kernel | `9ed1256dc154bdec51d9f72f67e0a58ac463c1002cfe88697d7b4503f7cfafed` |
 | Offline install and local recovery log | `24812c28857dfdda85ab958c39051ca4beb20372df32011bbd2f7a4487599e07` |
+
+<a id="offline-verified-590993a58"></a>
+
+### Signed receiver and offline rollback on 590993a58
+
+On December 14, 2026, the disconnected receiver installed the published
+`tidefs/tidefs@590993a582eb9135213ca00b90f525f3f87f9b10` package and
+verified 28 closure paths on Linux 7.3.8. The verifier refused all eight
+malformed transfer cases. FUSE and ublk passed the paired guest-loss
+checks. Native VFS passed its recovery and handback checks; native block
+recovered all 2,048 blocks through mirrored checkpoint height growth.
+
+The installed CLI also passed offline filesystem rollback before and
+after publication, and after a successful operator reply. All three
+histories recovered exact live and retained sparse bytes, inode identity,
+and holes. The offline rollback used disposable loop devices on the QA
+host kernel; it is not a physical power-cut test. The installation used
+a QA key, not the release signer.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `e682922647f4c589a8e44ea9e6923f57e6e62b89646d75f6bb6dd5f0476e1f06` |
+| Installed CLI | `60262d3f9e8333db4c6aec2799d1bbab8b761c02a30833adbf14144bc509b4cb` |
+| Packaged kernel | `9ed1256dc154bdec51d9f72f67e0a58ac463c1002cfe88697d7b4503f7cfafed` |
+| Offline install and local recovery | `defd30f02e97ea2253fb50d175d4b88746093ebd83aa36af21893ac41d374126` |
+| Offline rollback and cut recovery | `6edb29682c284fd81fd81ea6346437a09f6a18237b6453e4eefa2cd86c9c06fd` |
+| Rocq and `rocqchk` | `7ee75c350aad0cb8fad679642cd5298d37db89e1865dcfbb3193a8966e7f1bdb` |

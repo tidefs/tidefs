@@ -3171,6 +3171,20 @@ four `FilesystemMount` properties for bounded re-observation, fresh
 inode state and quorum authorization. The model does not prove voter
 liveness or these timings. Trial log SHA-256: `569d19191d88564c3f5d0e2e24d8892cb8417fdd7e9d3323fb690e35ffb42e5b`.
 
+#### Signed `syncfs` lost-reply repeat on `590993a58`
+
+The [signed `tidefs/tidefs@590993a58` receiver](../offline-transfer/README.md#offline-verified-590993a58)
+passed separate overwrite and rename arms. Both kept the original file
+descriptor, retried `syncfs` without republishing the committed edit,
+refused minority access with `EIO`, and recovered exact state and
+committed handback after restarting all three voter processes in one
+Linux 7.3.8 guest. This repeats the process-loss check on the combined
+revision. It does not qualify separate failure domains or sustained
+performance.
+
+Log SHA-256:
+`4f9a014a604d45e07f6b566d79fb5d10085bd59391b8385d068bd3ed79a9ee0e`.
+
 ### Delayed observation reply
 
 On the [disconnected install of `tidefs/tidefs@adac07013`](../offline-transfer/README.md#offline-verified-adac07013),

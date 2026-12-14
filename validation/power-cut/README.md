@@ -814,6 +814,13 @@ write, and both final boots verified the extended prefix and exported
 without retrying it. Log SHA-256:
 `c512f0ad9995679b6e7ab7c3ff123ae48508321ae576e2b3f62b811bedaeda50`.
 
+The same signed install passed the separate first-inventory selection
+cut after 812 acknowledgements, with write 813 outstanding. Only
+member A had a successor selector. Cold recovery verified the exact
+prefix and the restored source, retained clone and saved file through
+rollback and export. Log SHA-256:
+`41fe9b5c92f8affe711f62ddb1ceae07ef6bd4e5d5c82e24bd77d9a019b5053d`.
+
 ###### Mounted continuation after a split retirement
 
 The signed `tidefs/tidefs@3c99cf487` binary continued from both earlier

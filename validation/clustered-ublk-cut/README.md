@@ -2455,6 +2455,18 @@ and do not reproduce the earlier `ENETUNREACH`.
 Route-control log SHA-256:
 `4221e0852e4742aafa7f506f5f8376f623408ba098b8488087fdc0769d0eecb5`.
 
+An isolated voter on the same CLI and kernel installed a 192 MiB seed
+in 0.69 s and a 1,536 MiB seed in 5.88 s, measured from the guest's
+install call and return markers. Both arms refused a wrong trusted
+report and an existing target. A new CLI invocation reopened each
+installed target and verified the same report. The member sizes alone
+do not reproduce the earlier timeout; concurrent provisioning and
+quorum formation were not exercised in this control.
+
+Single-voter log SHA-256:
+`4b16ca464876a054669e1c2096407c78466000d1f9e0c50f7182418b5abd343f`.
+
+
 #### Installed Linux comparison after a complete voter restart
 
 The runner from `tidefs/tidefs@65cd10345` used the installed Nix CLI from
