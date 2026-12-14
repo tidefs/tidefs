@@ -39974,6 +39974,11 @@ rose from 101 to 111 MiB of synced refill and matched unlink. Larger
 differences, deduplication, mirrors and named-filesystem deletion are not
 covered by this result.
 
+**Taken — session e384, preserve bounded rollback reclaim work on a complete mirror.**
+On the default filesystem of a raw two-member mirror, check that rollback
+selects its exact payload queue with the new root and keeps the predecessor
+queue on a refusal. Verify the retained snapshot after a reclaim attempt.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
