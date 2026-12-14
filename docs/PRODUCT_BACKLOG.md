@@ -17670,6 +17670,12 @@ matched the collecting encoder, including explicit header IDs. Same-mount
 publication, no-clobber, and out-of-space cleanup passed. Record planning
 still collects payloads. Offline VFSSEND2 and transport use their existing paths.
 
+**Taken — snajpagent a013, remove the encoded buffer from offline VFSSEND2 file sends.**
+Use the canonical VFSSEND2 frame writer for full and incremental
+`snapshot send --devices` file output after read-only inspection releases the
+Pool claim. Preserve exact owner routing, wire bytes, and no-clobber publication.
+Record planning and remote transport are unchanged.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
