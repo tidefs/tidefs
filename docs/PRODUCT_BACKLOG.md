@@ -3786,6 +3786,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, publish a full receive without replacing the destination.**
+Refuse an occupied destination, including a dangling symlink or an entry
+that appears just before publication. Keep the existing entry unchanged.
+
 **Snapshot receives share an exclusive guard on the destination parent.**
 Linux loopback verified that both remote protocols refuse while another process
 holds the guard, leave existing staging intact, and reopen the exact data after
