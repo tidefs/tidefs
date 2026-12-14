@@ -3436,22 +3436,30 @@ impl SharedPoolDatasetOwner {
         }
         let args = live_admin_args_to_json(&request.args);
         let output = live_admin_optional_arg(&args, "output").map(std::path::PathBuf::from);
+        let stdout_spool = request.output == LivePoolAdminOutput::SnapshotSpool;
         #[cfg(target_os = "linux")]
-        let spool = if request.output == LivePoolAdminOutput::SnapshotSpool {
-            let Some(path) = output.as_deref() else {
-                return Ok(live_admin_error(2, "snapshot extract: stdout spool requires an output path"));
-            };
+        let stage = if let Some(path) = output.as_deref() {
             // Opening a path or identifying its filesystem can invoke FUSE.
             // Check the actual staging file before borrowing the Pool.
-            match crate::StagedSnapshotOutput::new_live_stdout(path) {
-                Ok(stage) => Some((path, stage)),
-                Err(error) => return Ok(live_admin_error(1, format!("snapshot extract: create stdout spool: {error}"))),
+            let opened = if stdout_spool {
+                crate::StagedSnapshotOutput::new_live_stdout(path).map(|stage| (stage, false))
+            } else {
+                crate::StagedSnapshotOutput::new_live_file(path)
+            };
+            match opened {
+                Ok((stage, copy_from_host)) => Some((path, stage, copy_from_host)),
+                Err(error) => return Ok(live_admin_error(1, format!(
+                    "snapshot extract: failed to write output {}: {error}", path.display()
+                ))),
             }
         } else {
+            if stdout_spool {
+                return Ok(live_admin_error(2, "snapshot extract: stdout spool requires an output path"));
+            }
             None
         };
         #[cfg(not(target_os = "linux"))]
-        if request.output == LivePoolAdminOutput::SnapshotSpool {
+        if stdout_spool {
             return Ok(live_admin_error(1, "snapshot extract: stdout spooling requires Linux"));
         }
 
@@ -3492,18 +3500,43 @@ impl SharedPoolDatasetOwner {
                 ));
             }
         };
+        let report_file = |path: &std::path::Path, len: u64| {
+            if wants_json {
+                live_admin_ok_json(json!({
+                    "snapshot_name": name,
+                    "file_path": normalized_path,
+                    "output": path.display().to_string(),
+                    "bytes": len,
+                }))
+            } else {
+                live_admin_ok_text(format!(
+                    "wrote {} from snapshot '{name}' path '{normalized_path}' to {}",
+                    request.byte_units.display(len), path.display()
+                ))
+            }
+        };
         #[cfg(target_os = "linux")]
-        if let Some((path, mut stage)) = spool {
+        if let Some((path, mut stage, copy_from_host)) = stage {
             let result = fs.stage_snapshot_file_from_open_pool(name, &normalized_path, path, &mut stage);
             drop(fs);
-            if let Err(error) = result {
-                return Ok(live_admin_error(1, format!(
+            let layout = match result {
+                Ok(layout) => layout,
+                Err(error) => return Ok(live_admin_error(1, format!(
                     "snapshot extract: failed to stage '{normalized_path}' from snapshot '{name}': {error}"
-                )));
-            }
-            return Ok(match stage.finish(std::io::sink()) {
-                Ok(()) => LivePoolAdminResponse::ok_empty(),
-                Err(error) => live_admin_error(1, format!("snapshot extract: publish stdout spool: {error}")),
+                ))),
+            };
+            let len = layout.len();
+            let published = if copy_from_host {
+                stage.copy_to_file(path, layout)
+            } else {
+                stage.finish(std::io::sink())
+            };
+            return Ok(match published {
+                Ok(()) if stdout_spool => LivePoolAdminResponse::ok_empty(),
+                Ok(()) => report_file(path, len),
+                Err(error) => live_admin_error(1, format!(
+                    "snapshot extract: failed to write output {}: {error}", path.display()
+                )),
             });
         }
         let bytes = match fs.extract_snapshot_file_from_open_pool(name, &normalized_path) {
@@ -3519,6 +3552,7 @@ impl SharedPoolDatasetOwner {
         };
         drop(fs);
 
+        #[cfg(not(target_os = "linux"))]
         if let Some(output) = output {
             if let Err(err) = crate::write_new_snapshot_output(&output, &bytes) {
                 return Ok(live_admin_error(
@@ -3529,19 +3563,7 @@ impl SharedPoolDatasetOwner {
                     ),
                 ));
             }
-            if wants_json {
-                return Ok(live_admin_ok_json(json!({
-                    "snapshot_name": name,
-                    "file_path": normalized_path,
-                    "output": output.display().to_string(),
-                    "bytes": bytes.len(),
-                })));
-            }
-            return Ok(live_admin_ok_text(format!(
-                "wrote {} from snapshot '{name}' path '{normalized_path}' to {}",
-                request.byte_units.display(bytes.len() as u64),
-                output.display()
-            )));
+            return Ok(report_file(&output, bytes.len() as u64));
         }
 
         Ok(if wants_json {

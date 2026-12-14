@@ -12,7 +12,7 @@ use tidefs_types_vfs_core::{InodeId, NodeKind};
 
 use crate::error::FileSystemError;
 use crate::helpers::parse_absolute_path;
-use crate::records::ContentLayout;
+use crate::records::{ContentLayout, ContentManifestObject};
 use crate::recovery::{
     load_state_from_transaction_pool_for_dataset, root_commit_from_summary,
     scrub_pool_transaction_for_dataset,
@@ -55,6 +55,21 @@ pub fn write_new_snapshot_output(path: &Path, bytes: &[u8]) -> std::io::Result<(
 /// without publishing removes the temporary file and directory.
 pub struct StagedSnapshotOutput(SnapshotStage);
 
+pub(crate) enum StagedFileLayout {
+    Inline(u64),
+    Chunked(ContentManifestObject),
+}
+
+impl StagedFileLayout {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn len(&self) -> u64 {
+        match self {
+            Self::Inline(len) => *len,
+            Self::Chunked(manifest) => manifest.file_size,
+        }
+    }
+}
+
 enum SnapshotStage {
     File {
         file: tempfile::NamedTempFile,
@@ -73,10 +88,39 @@ impl StagedSnapshotOutput {
         let mut output = Self::new(Some(path))?;
         // Check the actual writer, not a path that may resolve differently.
         // Writes under the Pool borrow must not call back into FUSE.
-        if rustix::fs::fstatfs(output.file_mut())?.f_type as u32 == 0x6573_5546 {
+        if output.is_fuse()? {
             return Err(io::Error::other("live snapshot spool requires a non-FUSE temporary directory"));
         }
         Ok(output)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_fuse(&mut self) -> io::Result<bool> {
+        Ok(rustix::fs::fstatfs(self.file_mut())?.f_type as u32 == 0x6573_5546)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new_live_file(path: &Path) -> io::Result<(Self, bool)> {
+        use rustix::fs::{open, fstatfs, Mode, OFlags};
+
+        check_new_snapshot_output(path)?;
+        let parent = snapshot_output_parent(path);
+        let dir = open(parent, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        if fstatfs(&dir)?.f_type as u32 == 0x6573_5546 {
+            // Do not create a destination stage until the retained read succeeds.
+            let mut spool = Self::new(None)?;
+            if spool.is_fuse()? {
+                return Err(io::Error::other("live snapshot spool requires a non-FUSE temporary directory"));
+            }
+            return Ok((spool, true));
+        }
+        let mut output = Self::new(Some(path))?;
+        // A path may have moved after checking the parent. Check the actual
+        // writer before holding the Pool borrow, even on the direct path.
+        if output.is_fuse()? {
+            return Err(io::Error::other("output moved onto a FUSE filesystem; retry"));
+        }
+        Ok((output, false))
     }
 
     fn new(path: Option<&Path>) -> io::Result<Self> {
@@ -86,8 +130,7 @@ impl StagedSnapshotOutput {
             return Ok(Self(SnapshotStage::Stdout(tempfile::tempfile()?)));
         };
         check_new_snapshot_output(path)?;
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+        let parent = snapshot_output_parent(path);
         // Stage on the destination filesystem, with private directory access
         // but the same umask-filtered file mode as ordinary output creation.
         let mut builder = tempfile::Builder::new();
@@ -108,6 +151,48 @@ impl StagedSnapshotOutput {
             SnapshotStage::File { file, .. } => file.as_file_mut(),
             SnapshotStage::Stdout(file) => file,
         }
+    }
+
+    /// Copy the completed host spool only after dropping the Pool borrow.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn copy_to_file(mut self, path: &Path, layout: StagedFileLayout) -> io::Result<()> {
+        use std::io::Read;
+
+        let mut output = Self::new(Some(path))?;
+        let src = self.file_mut();
+        let dst = output.file_mut();
+        let mut copy_range = |offset, len| {
+            src.seek(SeekFrom::Start(offset))?;
+            dst.seek(SeekFrom::Start(offset))?;
+            if io::copy(&mut (&mut *src).take(len), dst)? != len {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short snapshot spool"));
+            }
+            Ok(())
+        };
+        // Use the authenticated layout, not the host filesystem's estimate
+        // of the temporary file's allocations. Combine adjacent chunks.
+        match &layout {
+            StagedFileLayout::Inline(len) => copy_range(0, *len)?,
+            StagedFileLayout::Chunked(manifest) => {
+                let mut start = 0;
+                let mut end = 0;
+                for chunk in manifest.chunks.iter().filter(|row| !row.is_hole()) {
+                    let offset = chunk.chunk_index * u64::from(manifest.chunk_size);
+                    if offset != end {
+                        if start != end {
+                            copy_range(start, end - start)?;
+                        }
+                        start = offset;
+                    }
+                    end = offset + u64::from(chunk.len);
+                }
+                if start != end {
+                    copy_range(start, end - start)?;
+                }
+            }
+        }
+        dst.set_len(layout.len())?;
+        output.finish(io::sink())
     }
 
     /// Once the source claim is released, publish a new file or copy the
@@ -132,6 +217,10 @@ impl StagedSnapshotOutput {
             }
         }
     }
+}
+
+fn snapshot_output_parent(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -236,7 +325,7 @@ impl LocalFileSystem {
     #[cfg(target_os = "linux")]
     pub(crate) fn stage_snapshot_file_from_open_pool(
         &mut self, snapshot: &str, path: &str, destination: &Path, output: &mut StagedSnapshotOutput,
-    ) -> Result<()> {
+    ) -> Result<StagedFileLayout> {
         self.with_snapshot_extract_state(snapshot, path, |fs, path| {
             fs.write_selected_snapshot_file(path, Some(destination), output)
         })
@@ -305,7 +394,7 @@ impl LocalFileSystem {
 
     fn write_selected_snapshot_file(
         &self, path: &str, destination: Option<&Path>, output: &mut StagedSnapshotOutput,
-    ) -> Result<()> {
+    ) -> Result<StagedFileLayout> {
         let inode = self.lookup(path)?;
         let record = self.inode(inode)?;
         match record.kind() {
@@ -324,8 +413,11 @@ impl LocalFileSystem {
             source,
         };
         let file = output.file_mut();
-        match layout {
-            ContentLayout::Inline(content) => file.write_all(&content.bytes).map_err(output_error)?,
+        let layout = match layout {
+            ContentLayout::Inline(content) => {
+                file.write_all(&content.bytes).map_err(output_error)?;
+                StagedFileLayout::Inline(content.bytes.len() as u64)
+            }
             ContentLayout::Chunked(manifest) => {
                 // read_layout checked the manifest's ordering, ranges and size.
                 // Omitted and explicit hole rows need no reads or writes.
@@ -347,9 +439,10 @@ impl LocalFileSystem {
                 if position < manifest.file_size {
                     file.set_len(manifest.file_size).map_err(output_error)?;
                 }
+                StagedFileLayout::Chunked(manifest)
             }
-        }
-        Ok(())
+        };
+        Ok(layout)
     }
 
     /// Authenticate one retained filesystem transaction without switching the

@@ -68,3 +68,18 @@ Theorem stdout_requires_complete_spool_and_released_owner staged released publis
   copy_spool staged released published reply = true ->
   staged = true /\ released = true /\ published = true /\ reply = true.
 Proof. destruct staged, released, published, reply; cbn; intuition discriminate. Qed.
+
+(* A destination that can call back into the owner receives data only from
+   the completed host stage, and publication still requires a vacant name. *)
+Definition copy_to_fuse (staged released : bool) := andb staged released.
+Definition publish_fuse_output (staged released copied vacant : bool) :=
+  andb (copy_to_fuse staged released) (andb copied vacant).
+
+Theorem fuse_output_refuses_while_source_is_borrowed staged copied vacant :
+  publish_fuse_output staged false copied vacant = false.
+Proof. destruct staged; reflexivity. Qed.
+
+Theorem fuse_output_requires_completed_copy_and_vacant_name staged released copied vacant :
+  publish_fuse_output staged released copied vacant = true ->
+  staged = true /\ released = true /\ copied = true /\ vacant = true.
+Proof. destruct staged, released, copied, vacant; cbn; intuition discriminate. Qed.
