@@ -5176,6 +5176,7 @@ mod tests {
                 b"filesystem-root",
             )
             .unwrap();
+        let pool_uuid = hex_uuid(&runtime.pool().pool_guid());
         let runtime = Arc::new(
             tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime),
         );
@@ -5199,7 +5200,14 @@ mod tests {
         property.command = LivePoolAdminCommand::PoolGet;
         property.args.0.remove("name");
         property.args.0.remove("type");
-        assert_eq!(standalone_block_admin_request(&property, &runtime).exit_code, 0);
+        let response = standalone_block_admin_request(&property, &runtime);
+        assert_eq!(response.exit_code, 0);
+        let LivePoolAdminResponseBody::MachineJson(value) = response.body else {
+            panic!("expected a Pool property response: {response:?}");
+        };
+        let value: serde_json::Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(value["pool_uuid"], pool_uuid);
+        assert_eq!(value["pool_name"], "tank");
 
         let mut filesystem_resize =
             LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetResize, "tank");

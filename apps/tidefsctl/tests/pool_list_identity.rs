@@ -820,6 +820,42 @@ fn pool_export_requires_an_exact_completed_receipt() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_get_json_requires_the_exact_pool_and_property() {
+    let property = "perf.write-workers";
+    for (uuid, name, selector, reported, valid) in [
+        (None, "exact", property, property, false),
+        (Some(WRONG_UUID), "exact", property, property, false),
+        (Some(EXACT), "other", property, property, false),
+        (Some(EXACT), "exact", property, "members.present", false),
+        (Some(EXACT), "exact", "all", property, false),
+        (Some(EXACT), "exact", property, property, true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut reply = json!({
+            "pool": "exact", "pool_name": "exact", "name": name, "type": "pool",
+            "ok": true, "operation": "get", "property": reported, "value": 2,
+        });
+        if let Some(uuid) = uuid {
+            reply["pool_uuid"] = json!(uuid);
+        }
+        let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolGet,
+            LivePoolAdminOutput::MachineJson, LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        let output = run_command(root.path(), &["pool", "get", "exact", selector], true);
+        server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 2 }), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if valid {
+            assert_eq!(report, reply);
+        } else {
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("value").is_none(), "{report}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_scrub_json_attributes_clean_and_failed_reports_to_the_exact_pool() {
     for exit in [0, 1] {
         for (name, uuid, legacy, exact) in [

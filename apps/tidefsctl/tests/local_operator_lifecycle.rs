@@ -15348,6 +15348,44 @@ fn live_dataset_commands_refuse_unused_supplied_devices() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn pool_get_json_identifies_live_and_exported_pools() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-identity");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let property = "perf.write-workers";
+    success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let check = |explicit: bool| {
+        for selector in [property, "all"] {
+            let mut command = ctl();
+            command.args(["pool", "get", &pool.name, selector]);
+            if explicit {
+                command.arg("--devices").arg(&pool.member);
+            }
+            let report = json(&mut command);
+            assert_eq!(report["pool_uuid"], uuid, "{report}");
+            for name in ["pool", "pool_name", "name"] {
+                assert_eq!(report[name], pool.name, "{report}");
+            }
+            if selector == "all" {
+                assert!(report["items"].as_array().unwrap().iter().any(|row| row["property"] == property), "{report}");
+            } else {
+                assert_eq!(report["property"], property, "{report}");
+                assert_eq!(report["value"], 2, "{report}");
+            }
+        }
+    };
+    check(true);
+    let import = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    assert_eq!(import["pool_uuid"], uuid, "{import}");
+    check(false);
+    check(true);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn live_pool_properties_refuse_unused_supplied_devices() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-property-roster");
