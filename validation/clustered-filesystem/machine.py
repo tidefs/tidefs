@@ -387,6 +387,11 @@ class Machines:
     def heard(self, slot, marker):
         return any(marker in line for line in self.messages.get(slot, ()))
 
+    def status(self, marker):
+        prefix = f'FS-STATUS-{marker} '
+        return next(json.loads(line.removeprefix(prefix)) for line in self.messages[5]
+                    if line.startswith(prefix))
+
     def member_reads(self, slot):
         return [int(line.split()[-1]) for line in self.messages[slot]
                 if line.startswith('FS-MEMBER-READ-SECTORS ')]
@@ -897,6 +902,33 @@ def workload(opts):
         mode = 'lost-replay' if combined else 'lost' if opts.reply_cut else 'first'
         m.start(4, 'consumer', mode)
         m.wait('FUSE descriptor open', lambda: m.heard(4, 'FS-READY-WRITE'))
+        if opts.passive_status:
+            m.start(5, 'status', 'status')
+            m.wait('passive status and denied scope', lambda: m.heard(5, 'FS-STATUS-DENIED '))
+            held = m.status('HELD')
+            require(held['status'] == 'confirmed' and held['source'] == 'quorum'
+                    and held['pool_id'] == POOL and held['dataset_id'] == FS
+                    and held['applied_index'] > 0 and held['voter_slot'] == leader
+                    and held['grants'] == [{'holder': 'aa' * 16, 'incarnation': 1, 'serial': 1,
+                                            'mode': 'write', 'recall_requested': False}]
+                    and held == m.status('REPEAT'), 'passive status changed the exact live reservation')
+            denied = m.status('DENIED')
+            require(denied['status'] == 'unknown' and 'grants' not in denied,
+                    'the wrong scope received a reservation view')
+            for i in VOTERS:
+                if i != leader:
+                    m.stop(i, cut=True)
+            m.send(5, 'UNKNOWN')
+            m.wait('minority status explicitly unknown', lambda: m.heard(5, 'FS-STATUS-UNKNOWN '))
+            unknown = m.status('UNKNOWN')
+            require(unknown['status'] == 'unknown' and 'grants' not in unknown
+                    and 'applied_index' not in unknown,
+                    'minority was reported as an empty or confirmed view')
+            for i in VOTERS:
+                if i != leader:
+                    m.start(i, 'status-rejoin')
+            m.wait('voters return after the passive status cut', lambda: m.quorum(VOTERS), 45)
+
         if opts.measure_raw_frontier:
             samples = {i: len(m.member_reads(i)) for i in VOTERS}
             m.wait('idle raw counters', lambda: all(len(m.member_reads(i)) > samples[i] for i in VOTERS))
@@ -1020,13 +1052,22 @@ def workload(opts):
             print(f'cold pair {others} returned the grant without leader {leader}', flush=True)
             m.start(leader, 'cold')
             m.wait('all three original voters', lambda: m.quorum(VOTERS), 45)
-        m.start(5, 'replacement', 'replacement')
+        if opts.passive_status:
+            m.send(5, 'EMPTY')
+            m.wait('confirmed empty after return', lambda: m.heard(5, 'FS-STATUS-EMPTY '))
+            empty = m.status('EMPTY')
+            require(empty['status'] == 'confirmed' and empty['source'] == 'quorum'
+                    and empty['grants'] == [] and empty['applied_index'] > held['applied_index'],
+                    'old reservation did not clear on committed handback')
+            m.send(5, 'MOUNT')
+        else:
+            m.start(5, 'replacement', 'replacement')
         m.wait('replacement readback and committed return', lambda: 5 not in m.active)
         require(m.heard(5, 'FS-REPLACEMENT-EXACT'), 'replacement marker missing')
         for slot in VOTERS:
             m.stop(slot, cut=True)
         expected = (8 + opts.replay_cut + retry_cuts(opts) + opts.split_replay_cut
-                    + combined + rotated + 3 * opts.holder_return_cut)
+                    + combined + rotated + 3 * opts.holder_return_cut + 2 * opts.passive_status)
         require(len(m.boots) == expected, f'wrong independent boot count: {len(m.boots)}')
     if opts.repair_full_window or opts.reuse_cut:
         after = member.read_bytes()
@@ -1065,6 +1106,8 @@ def main():
                    help='choose the interrupted follower; elect a different leader first if needed')
     p.add_argument('--raw-members', action='store_true',
                    help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
+    p.add_argument('--passive-status', action='store_true',
+                   help='inspect the live, minority and returned views before mounting as that same writer')
     p.add_argument('--holder-return-cut', action='store_true',
                    help="kill the unmounted holder before delivering its return and recover its checkpoint")
     p.add_argument('--provision-stdout-full', action='store_true',
@@ -1121,6 +1164,8 @@ def main():
         p.error('--repair-full-window sets its own compact raw-member size and requires --replay-cut')
     if args.abandoned_frame and not args.replay_cut:
         p.error('--abandoned-frame requires --replay-cut')
+    if args.passive_status and (args.reply_cut or args.replay_cut or args.minority or args.holder_return_cut):
+        p.error('--passive-status requires its own cut scenario')
     if args.holder_return_cut and (args.reply_cut or args.replay_cut or args.minority):
         p.error('--holder-return-cut requires its own cut scenario')
     if args.provision_stdout_full and not args.raw_members:

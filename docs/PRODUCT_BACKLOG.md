@@ -55505,12 +55505,28 @@ focused canonical frame and voter tests passed.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
 - Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
 
-**Taken — session nine, inspect clustered filesystem reservations without acquiring.**
-The installed blocked-mount probe recorded `Busy` and could not reuse that
-attempt after the old grant returned. Allow an enrolled writer to inspect
-quorum-confirmed reservations without activating, allocating, or recalling
-anything. Verify that the same identity can mount after handback and that a
-minority reports unknown, not empty.
+**Fixed — inspect clustered filesystem reservations without acquiring.**
+`cluster filesystem-status` uses an enrolled writer credential and a fresh
+leader barrier. It does not activate the holder, consume an acquisition
+attempt, or request recall. The mount refusal diagnostic uses the same
+projection. Upgrade the filesystem voters and CLI together.
+
+[The installed raw-member VM gate](../validation/clustered-filesystem/README.md#inspect-clustered-filesystem-reservations)
+on Linux `7.0.0-44-generic` observed exact grant 1 twice at index 2, rejected
+a mismatched holder ID, and reported unknown with only one voter alive.
+After committed handback it confirmed the empty table at index 7. The same
+inspecting identity then mounted, read the renamed file, and returned its
+own grant. A full stdout returned a local error. Ordinary and interrupted
+holder-return controls passed, and all three members reopened with exactly
+one committed edit in each case. The Rocq suite checked fresh, enrolled
+scope and unchanged reservations. This is VM evidence, not release or
+hardware qualification.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Baseline VM (no standalone status) | `702bcc99d6c3fe593b61752af6035c7c7dd7ca161b130e757f2f17928e1bdae2` |
+| Installed CLI | `1b3f0f7a817d7799a720953b000a3923a0366ca1d7eeb6fd798bb38c544aa096` |
+| Status, ordinary and interrupted return runs | `d37df1de1d5ceaa81605c28d997a625aec2c7c13a7f9f6591c2507c1bf3b3c95` |
 
 **Fixed — recover a drained clustered filesystem writer return.**
 The old CLI lost its return authority if the holder died after unmount but

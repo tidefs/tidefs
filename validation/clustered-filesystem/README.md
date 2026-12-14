@@ -1052,6 +1052,22 @@ completed enrollment but cannot print its receipt, keep the same device and
 journal and verify them with the same operands without `--create`. Neither
 receipt confirms quorum or starts a voter.
 
+## Inspect clustered filesystem reservations
+
+Run `tidefsctl cluster filesystem-status` with the original pool, filesystem,
+holder, and voter service flags from `filesystem-mount`. Use an enrolled
+writer's certificate and key. Omit the mountpoint, `--state-dir`, and
+`--handoff-timeout`; add `--json` for machine-readable output. This command
+neither activates the writer nor consumes its first acquisition attempt.
+
+Exit `0` reports the reservations at a quorum-confirmed applied index. A
+confirmed empty list means no committed grants at that index. Exit `2`
+reports an unknown view, for example when only a minority is reachable;
+it does not report an empty list. Exit `1` reports a local error, including
+failure to write the report. Status does not fence a holder, confirm a
+return, or authorize a mount. Upgrade the filesystem voters and CLI
+together to use this status operation.
+
 ## Recover a drained filesystem writer return
 
 If handback stopped after local drain, use the original holder's private
@@ -1089,6 +1105,12 @@ writes and check that the resulting device cannot be selected as a seed.
 Add `--provision-stdout-full` with `--raw-members` to lose both provisioning
 receipts on the first voter, verify the existing member and journal, and
 boot the clustered FUSE workload with them.
+Add `--passive-status` to verify the exact live grant without holder state,
+then leave one voter and check that status reports unknown. After handback,
+check the confirmed empty view. The same inspecting identity then mounts,
+reads the expected bytes, and returns its grant. The test also checks that
+incorrect identity and a full stdout do not produce a usable report.
+
 Add `--holder-return-cut` to withhold the first return TLS connection,
 kill the unmounted holder, and show that a distinct holder still cannot
 mount. Then kill the elected voter. The original holder boots with its

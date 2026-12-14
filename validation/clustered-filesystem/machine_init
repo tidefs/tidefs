@@ -87,17 +87,48 @@ if [ "$slot" -le 3 ]; then
 fi
 case "$mode" in
     first|lost|lost-replay|recover-return) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
-    replacement) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+    replacement|status) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
     blocked) who=3; id=cccccccccccccccccccccccccccccccc ;;
     *) fail 'invalid holder mode' ;;
 esac
 holder_state=/state/holder
 if [ "$mode" = blocked ]; then holder_state=/run/blocked-holder; fi
-set -- "$@" --holder-id "$id" --holder-incarnation 1 --state-dir "$holder_state" \
+set -- "$@" --holder-id "$id" --holder-incarnation 1 \
     --holder-certificate "/cert/w$who.der" --holder-key "/cert/w$who.key" \
     --service-address 192.0.2.1:17660 192.0.2.2:17660 192.0.2.3:17660 \
     --service-name s1 s2 s3 --service-incarnation 1 1 1 \
     --service-certificate /cert/s1.der /cert/s2.der /cert/s3.der
+if [ "$mode" = status ]; then
+    [ ! -e "$holder_state" ] || fail 'status started with holder state'
+    held=$(tidefsctl cluster filesystem-status "$@" --json) || fail 'status of the live writer'
+    echo "FS-STATUS-HELD $held"
+    code=0
+    error=$(tidefsctl cluster filesystem-status "$@" --json 2>&1 >/dev/full) || code=$?
+    [ "$code" = 1 ] || fail 'full stdout did not refuse status delivery'
+    case "$error" in *'could not deliver filesystem reservation status to stdout'*) ;; *) fail "$error" ;; esac
+    repeat=$(tidefsctl cluster filesystem-status "$@" --json) || fail 'repeat live status'
+    echo "FS-STATUS-REPEAT $repeat"
+    code=0
+    denied=$(set -- "$@"; n=$#; while [ "$n" -gt 0 ]; do
+        item=$1; shift; n=$((n - 1))
+        if [ "$item" = "$id" ]; then item=dddddddddddddddddddddddddddddddd; fi
+        set -- "$@" "$item"
+    done; tidefsctl cluster filesystem-status "$@" --json) || code=$?
+    [ "$code" = 2 ] || fail 'status accepted a holder ID not bound to the leaf'
+    echo "FS-STATUS-DENIED $denied"
+    read -r command && [ "$command" = UNKNOWN ] || fail 'expected the minority probe'
+    code=0
+    unknown=$(tidefsctl cluster filesystem-status "$@" --json) || code=$?
+    [ "$code" = 2 ] || fail 'minority did not report unknown'
+    echo "FS-STATUS-UNKNOWN $unknown"
+    read -r command && [ "$command" = EMPTY ] || fail 'expected the exact empty probe'
+    empty=$(tidefsctl cluster filesystem-status "$@" --json) || fail 'status after handback'
+    echo "FS-STATUS-EMPTY $empty"
+    read -r command && [ "$command" = MOUNT ] || fail 'expected successor mount'
+    [ ! -e "$holder_state" ] || fail 'status created holder state'
+    mode=replacement
+fi
+set -- "$@" --state-dir "$holder_state"
 if [ "$mode" = recover-return ]; then
     set -- "$@" --grant
     # The first holder is the only one to have been granted access. The
