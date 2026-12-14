@@ -4063,10 +4063,13 @@ In Linux QA, an injected export-label failure left both mirror members
 and the already committed hold and file bytes survived reopen. Mounted and
 persistent carrier export custody are unchanged.
 
-**Taken — snajpagent 841f, manual bookmarks on the live FUSE root.**
-Wire the advertised create and delete commands to the live root catalog.
-Refuse ambiguous Pool names, preserve explicitly selected members, and
-check read-only and exported controls.
+**Create and delete bookmarks through the live FUSE root owner.** The owner
+publishes each edit before acknowledging it. With two same-name Pools
+mounted, name-only edits refused without changing either inventory; explicit
+members selected the intended Pool. After export, its bookmark still showed
+the exact source. A single writable root accepted name-only create and delete;
+read-only and imported-but-unmounted roots refused. The exported bookmark
+lifecycle still passed.
 
 **Offline bookmark edits retain the admitted entry identity.** Creation
 checks the source and deletion checks the bookmark again after writable
