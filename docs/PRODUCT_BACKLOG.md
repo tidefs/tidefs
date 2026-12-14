@@ -49911,6 +49911,11 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
+**Taken — session 6952, clustered FUSE rename preflight at leader loss.**
+Stop the current leader after the kernel sends `RENAME`. Check the first
+call on the verified rename path and the exact edit history. Change only
+the read-only preflight if the cut reproduces a failure there.
+
 **Compact clustered FUSE rename preflight.** The voter returns both
 inode IDs from one verified namespace instead of sending the directory.
 The [mounted checks](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open)
