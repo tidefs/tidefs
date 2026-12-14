@@ -4190,9 +4190,12 @@ verified JSON diagnostics for the bad extent and a corrupt layout checksum,
 unchanged member bytes, and no mountpoint or claim. An intact member still
 mounted. The child's checks on opened members are unchanged.
 
-**Taken — snajpagent bb61, validate foreground import layouts before runtime setup.**
-Apply the existing selected-layout and committed-root extent checks before
-creating foreground runtime state. Keep opened-member checks unchanged.
+**Foreground Pool import checks selected layouts before runtime setup.** On
+Linux, an out-of-range committed root previously reached startup and acquired
+an import claim before the Store rejected it. Foreground import now reports
+the affected member before creating runtime state or taking the claim. The
+regression covers read-only and writable imports and verifies that the member
+image is unchanged. Opened-member checks and degraded mirror rebuild still work.
 
 **Fresh background Pool import reports conflicting lifecycle records before launch.**
 On Linux, two mirror members with conflicting lifecycle sequences and no
