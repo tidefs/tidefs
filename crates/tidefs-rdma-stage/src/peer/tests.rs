@@ -333,7 +333,7 @@ fn full_endpoint_budget_does_not_mask_frame_refusals() {
     let (rows, [(source, _, a), (_, _, b), (foreign, _, _)]) = readers(dir.path(), &map);
     let pair = rows.read_pair(a, b).unwrap();
     let mut ports: Vec<_> = (0..16)
-        .map(|_| crate::native::Native::try_for_peer().unwrap().unwrap())
+        .map(|_| crate::native::Native::try_default_peer().unwrap().unwrap())
         .collect();
     let gids = [ports[0].route().gid; 2];
     let open = |h, ord| Endpoint::open(h, &pair, Role::Source, gids, &map, ord);
@@ -452,7 +452,7 @@ fn exercise(native: bool, post_fault: Option<bool>) {
         {
             // Single-host device qualification only. Discover the local GID
             // independently, never adopt it from the peer's socket bytes.
-            let gid = crate::native::Native::try_for_peer()
+            let gid = crate::native::Native::try_default_peer()
                 .unwrap()
                 .expect("active native Ethernet provider required (no fallback)")
                 .route()

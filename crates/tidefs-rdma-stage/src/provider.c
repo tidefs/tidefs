@@ -14,6 +14,7 @@ struct stage {
     struct ibv_mr *mr;
     struct ibv_port_attr port;
     union ibv_gid gid;
+    uint8_t gid_index;
     uint8_t bytes[4096];
 };
 // Only invoked on an idle endpoint with no posted WR. Any failed teardown
@@ -27,7 +28,22 @@ int tds_close(struct stage *s) {
     free(s);
     return 0;
 }
-int tds_open(struct stage **out, int *retained) {
+static int select_gid(struct stage *s, const uint8_t *expected) {
+    if (!expected) return ibv_query_gid(s->ctx, 1, 0, &s->gid) ? EIO : 0;
+    if (s->port.link_layer != IBV_LINK_LAYER_ETHERNET) return EOPNOTSUPP;
+    // The address vector can represent only an eight-bit local index.
+    for (int i = 0; i < s->port.gid_tbl_len && i <= UINT8_MAX; ++i) {
+        union ibv_gid candidate;
+        if (!ibv_query_gid(s->ctx, 1, i, &candidate) &&
+            !memcmp(candidate.raw, expected, sizeof(candidate.raw))) {
+            s->gid = candidate;
+            s->gid_index = (uint8_t)i;
+            return 0;
+        }
+    }
+    return EADDRNOTAVAIL;
+}
+int tds_open(struct stage **out, int *retained, const uint8_t *gid) {
     int n = 0, error = EIO;
     *out = NULL;
     *retained = 0;
@@ -39,7 +55,9 @@ int tds_open(struct stage **out, int *retained) {
     s->ctx = ibv_open_device(list[0]);
     ibv_free_device_list(list);
     if (!s->ctx || ibv_query_port(s->ctx, 1, &s->port) || s->port.state != IBV_PORT_ACTIVE) goto fail;
-    if (ibv_query_gid(s->ctx, 1, 0, &s->gid)) goto fail;
+    error = select_gid(s, gid);
+    if (error) goto fail;
+    error = EIO;
     if (!(s->pd = ibv_alloc_pd(s->ctx))) goto fail;
     // Capture the registration failure before dismantling the idle endpoint.
     // Some providers need not set errno; do not report an earlier call's error.
@@ -79,6 +97,7 @@ static int route(struct stage *s, const union ibv_gid *gid, uint16_t lid,
     a.ah_attr.port_num = 1; a.ah_attr.dlid = lid;
     if (s->port.link_layer != IBV_LINK_LAYER_INFINIBAND) {
         a.ah_attr.is_global = 1; a.ah_attr.grh.dgid = *gid;
+        a.ah_attr.grh.sgid_index = s->gid_index;
         a.ah_attr.grh.hop_limit = 1;
     }
     int rc = ibv_modify_qp(s->qp, &a, IBV_QP_STATE|IBV_QP_AV|IBV_QP_PATH_MTU|IBV_QP_DEST_QPN|IBV_QP_RQ_PSN|IBV_QP_MAX_DEST_RD_ATOMIC|IBV_QP_MIN_RNR_TIMER);
@@ -102,9 +121,12 @@ int tds_pair(struct stage *s, struct stage *peer) {
                  s->qp->qp_num & 0xffffff, s->port.active_mtu < peer->port.active_mtu ? s->port.active_mtu : peer->port.active_mtu, NULL);
 }
 int tds_peer(struct stage *s, const uint8_t remote[16], uint32_t qpn, uint32_t rx_psn, uint32_t tx_psn, int *retry_init) {
-    union ibv_gid gid;
+    union ibv_gid gid, local;
     if (retry_init) *retry_init = 0;
     if (s->port.link_layer != IBV_LINK_LAYER_ETHERNET || !qpn || qpn > 0xffffff || rx_psn > 0xffffff || tx_psn > 0xffffff) return EINVAL;
+    // Refuse a route whose slot no longer has the GID we advertised.
+    if (ibv_query_gid(s->ctx, 1, s->gid_index, &local) ||
+        memcmp(local.raw, s->gid.raw, sizeof(local.raw))) return EADDRNOTAVAIL;
     memcpy(gid.raw, remote, sizeof(gid.raw));
     return route(s, &gid, 0, qpn, rx_psn, tx_psn, IBV_MTU_256, retry_init);
 }

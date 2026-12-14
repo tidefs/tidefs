@@ -9,7 +9,7 @@ use std::{
 // The C ABI always copies exactly 4096 bytes; fail compilation on a format change.
 const _: () = assert!(FRAME_BYTES == 4096);
 unsafe extern "C" {
-    fn tds_open(out: *mut *mut c_void, retained: *mut c_int) -> c_int;
+    fn tds_open(out: *mut *mut c_void, retained: *mut c_int, gid: *const u8) -> c_int;
     fn tds_pair(s: *mut c_void, b: *mut c_void) -> c_int;
     fn tds_close(s: *mut c_void) -> c_int;
     fn tds_gid(s: *mut c_void, gid: *mut u8) -> c_int;
@@ -32,7 +32,7 @@ pub(super) struct Native {
 }
 impl Native {
     // None is reserved for refusal by our own counter, before entering verbs.
-    fn try_open() -> io::Result<Option<Self>> {
+    fn try_open(gid: Option<&[u8; 16]>) -> io::Result<Option<Self>> {
         if ENDPOINTS
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 16).then_some(n + 1)
@@ -43,8 +43,10 @@ impl Native {
         }
         let mut p = ptr::null_mut();
         let mut retained = 0;
-        // SAFETY: two initialized, writable outputs; C owns the allocation on success.
-        let e = unsafe { tds_open(&mut p, &mut retained) };
+        // SAFETY: two initialized writable outputs and either a readable
+        // 16-byte GID or null for a local pair. C retains no Rust pointers.
+        let e =
+            unsafe { tds_open(&mut p, &mut retained, gid.map_or(ptr::null(), |g| g.as_ptr())) };
         if e != 0 {
             if retained == 0 {
                 ENDPOINTS.fetch_sub(1, Ordering::Relaxed);
@@ -61,8 +63,8 @@ impl Native {
 impl Lane<'_> {
     /// Two local endpoints on the first adapter, port 1, GID index 0. No TCP fallback.
     pub fn local_pair() -> io::Result<(Self, Self)> {
-        let a = Native::try_open()?.ok_or(io::ErrorKind::WouldBlock)?;
-        let b = Native::try_open()?.ok_or(io::ErrorKind::WouldBlock)?;
+        let a = Native::try_open(None)?.ok_or(io::ErrorKind::WouldBlock)?;
+        let b = Native::try_open(None)?.ok_or(io::ErrorKind::WouldBlock)?;
         for (s, t) in [(&a, &b), (&b, &a)] {
             // SAFETY: both allocated, distinct and idle; no WR can exist during setup.
             let e = unsafe { tds_pair(s.raw.as_ptr(), t.raw.as_ptr()) };
@@ -138,9 +140,18 @@ impl Drop for Native {
 }
 
 impl Native {
-    pub(super) fn try_for_peer() -> io::Result<Option<Self>> {
+    pub(super) fn try_for_peer(expected_gid: &[u8; 16]) -> io::Result<Option<Self>> {
+        Self::try_open_peer(Some(expected_gid))
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_default_peer() -> io::Result<Option<Self>> {
+        Self::try_open_peer(None)
+    }
+
+    fn try_open_peer(gid: Option<&[u8; 16]>) -> io::Result<Option<Self>> {
         use ring::rand::{SecureRandom, SystemRandom};
-        let Some(mut raw) = Self::try_open()? else {
+        let Some(mut raw) = Self::try_open(gid)? else {
             return Ok(None);
         };
         let mut gid = [0u8; 16];

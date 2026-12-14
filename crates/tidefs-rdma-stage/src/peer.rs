@@ -436,7 +436,7 @@ impl<'a> Endpoint<'a> {
         ordinal: u64,
     ) -> io::Result<Self> {
         Ok(Self(Setup::new(
-            crate::native::Native::try_for_peer,
+            || crate::native::Native::try_for_peer(&gids[0]),
             h,
             pair,
             role,

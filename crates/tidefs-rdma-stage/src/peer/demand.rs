@@ -133,7 +133,7 @@ impl<'a> DemandEndpoint<'a, '_> {
             Role::Sink => self.pair.sink(),
         };
         Setup::with_frame(
-            crate::native::Native::try_for_peer,
+            || crate::native::Native::try_for_peer(&self.gids[0]),
             self.holder,
             self.pair,
             role,

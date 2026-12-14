@@ -65,3 +65,28 @@ Qed.
 Print Assumptions route_retry_requires_idle_and_live.
 Print Assumptions no_receive_without_a_connected_route.
 Print Assumptions send_at_most_once_after_post.
+
+(* A slot is local to the selected port and must fit the address vector.
+   A selected slot is not authority: the pair and bound still gate posting. *)
+Definition gid_at (table : list (option nat)) index :=
+  match nth_error table index with Some slot => slot | None => None end.
+Definition gid_slot_matches table expected index :=
+  (index <? 256) &&
+  match gid_at table index with Some gid => gid =? expected | None => false end.
+Definition peer_can_connect pair_live transcript_live expected chosen before now :=
+  pair_live && transcript_live && gid_slot_matches before expected chosen &&
+  gid_slot_matches now expected chosen.
+
+Theorem peer_connect_requires_exact_local_gid pair_live transcript_live expected chosen before now :
+  peer_can_connect pair_live transcript_live expected chosen before now = true ->
+  pair_live = true /\ transcript_live = true /\ chosen < 256 /\
+  gid_at before chosen = Some expected /\ gid_at now chosen = Some expected.
+Proof.
+  unfold peer_can_connect. repeat rewrite andb_true_iff.
+  intros [[[P T] O] N]. unfold gid_slot_matches in O, N.
+  apply andb_true_iff in O as [I O]. apply andb_true_iff in N as [_ N].
+  destruct (gid_at before chosen), (gid_at now chosen); try discriminate.
+  apply Nat.ltb_lt in I. apply Nat.eqb_eq in O, N. now subst.
+Qed.
+
+Print Assumptions peer_connect_requires_exact_local_gid.
