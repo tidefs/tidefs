@@ -3710,9 +3710,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve live owner routing refusals when stdout fails.**
-For unavailable or ambiguous owners, keep the full JSON refusal on stderr
-if stdout fails. Leave owner selection, dispatch and ordinary output unchanged.
+**Live owner routing preserves JSON refusals when stdout fails.**
+Linux verified that an unavailable or ambiguous owner still yields exit
+status 1 and the full refusal on stderr, including both Pool IDs when a name
+is ambiguous. The measured member and import claim contents did not change.
 
 **Local device refusals preserve their reason when JSON stdout fails.**
 The CLI keeps the refusal exit status and reports the original reason on
