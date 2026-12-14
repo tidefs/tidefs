@@ -4,12 +4,14 @@ use super::{decode_pool_root, encode_pool_root, next_generation, semantic_root_k
     CanonicalPoolRoot, DatasetId, DatasetRootKind, DatasetRootRef,
     IngestStartupRootIdentity, ObjectKey, Pool, PoolRuntimeError, ReplacementReadCredit, Result};
 use tidefs_local_object_store::pool::{IngestDependencyIdentity, IngestInstalledPrepare};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP3";
 const TERMINAL_MAGIC: &[u8; 8] = b"TFSIFRZ2";
 // The pair is inspection evidence, not an ordinary selectable composition.
 const PREPARED_MAGIC: &[u8; 8] = b"TFSICMP1";
+// Parent receipt, dataset, stream/head identity, and three charged ranges.
+const COMPLETION_PREFIX_BYTES: usize = 8 + 32 + 16 + 5 * 8 + 32 + 6 * 8;
 const MAX_DEPENDENCIES: usize = 64;
 const MAPPING_ROW_BYTES: usize = 88;
 const STREAM_ROW_BYTES: usize = MAPPING_ROW_BYTES + 8;
@@ -174,25 +176,6 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
         .ok_or_else(invalid)?;
     // The dependency reads all share the fixed budget. No map rows come from the envelope.
     let mut budget = DEPENDENCY_READ_CREDIT;
-    let mut supplied = None;
-    if let Some((metadata, window, birth, reference, dependency, plan, extra)) = completion {
-        if reference.semantic_generation <= base.semantic_generation || !(1..=8192).contains(&dependency.payload_len)
-            || dependency.payload_birth >= dependency.receipt_birth || dependency.receipt_birth >= root_birth
-            || birth <= receipt_birth
-        {
-            return Err(invalid());
-        }
-        let expected = encode_completion(&root, member, birth, reference, identity.receipt_digest())?;
-        let installed = pool.verify_ingest_startup_assignment(identity, &IngestInstalledPrepare {
-            parent_inventory: inventory, hold: start..end, landing: landing_start..landing_end, metadata, window,
-            root_birth: birth, receipt_birth: birth.checked_add(1).ok_or_else(invalid)?, root: &expected, receipt_plan: plan,
-        })?;
-        let checked = pool.read_ingest_startup_dependency(&dependency, &mut budget)?;
-        if blake3::hash(&checked.0).as_bytes() != &reference.digest { return Err(invalid()); }
-        supplied = Some((installed, reference, dependency, checked, extra));
-    } else {
-        pool.verify_ingest_startup_landing(inventory, start..end, landing_start..landing_end)?;
-    }
     let bytes = pool.read_ingest_startup_head(&head, &mut budget)?;
     let invalid = || PoolRuntimeError::CorruptRoot("invalid closed ingest terminal record");
     if !bytes.starts_with(TERMINAL_MAGIC) {
@@ -218,7 +201,7 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
     {
         return Err(invalid());
     }
-    let mut ordered = (graph && supplied.as_ref().is_some_and(|s| s.0)).then(|| Vec::with_capacity(count));
+    let mut ordered = (graph && completion.is_some()).then(|| Vec::with_capacity(count));
     let mut mapped_bytes = 0_u64;
     let mut dependencies = Vec::with_capacity(count);
     for _ in 0..count {
@@ -251,11 +234,36 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
         return Err(invalid());
     }
     dependencies.dedup();
+    let invalid = || PoolRuntimeError::CorruptRoot("invalid closed ingest inspection envelope");
+    let mut supplied = None;
+    if let Some((metadata, window, birth, reference, dependency, plan, extra)) = completion {
+        if reference.semantic_generation <= base.semantic_generation || !(1..=8192).contains(&dependency.payload_len)
+            || dependency.payload_birth >= dependency.receipt_birth || dependency.receipt_birth >= root_birth
+            || birth <= receipt_birth
+        {
+            return Err(invalid());
+        }
+        let hold = start..end;
+        let landing = landing_start..landing_end;
+        let expected = encode_completion(&root, birth, reference, identity.receipt_digest(), &ClosedThrough {
+            stream, head, logical_len: target.logical_len, ranges: [&hold, &landing, &metadata],
+        })?;
+        let installed = pool.verify_ingest_startup_assignment(identity, &IngestInstalledPrepare {
+            parent_inventory: inventory, hold, landing, metadata, window,
+            root_birth: birth, receipt_birth: birth.checked_add(1).ok_or_else(invalid)?, root: &expected, receipt_plan: plan,
+        })?;
+        let checked = pool.read_ingest_startup_dependency(&dependency, &mut budget)?;
+        if blake3::hash(&checked.0).as_bytes() != &reference.digest { return Err(invalid()); }
+        if !installed { ordered = None; }
+        supplied = Some((reference, dependency, checked, extra));
+    } else {
+        pool.verify_ingest_startup_landing(inventory, start..end, landing_start..landing_end)?;
+    }
     let mut checked = BTreeMap::new();
     pool.visit_ingest_startup_dependencies(&dependencies, &mut budget, |key, bytes, generation| {
         if ordered.is_some() { checked.insert(key, (bytes, generation)); }
     })?;
-    let reader = if let Some((_, successor, typed, body, extra)) = supplied {
+    let reader = if let Some((successor, typed, body, extra)) = supplied {
         let mut declared: BTreeMap<_, _> = dependencies.into_iter().map(|dep| (dep.key, dep)).collect();
         for dep in extra.into_iter().chain([typed]) {
             if declared.insert(dep.key, dep).is_some_and(|prior| prior != dep) { return Err(invalid()); }
@@ -270,15 +278,34 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
     Ok((root, reader))
 }
 
+struct ClosedThrough<'a> {
+    stream: u64,
+    head: IngestDependencyIdentity,
+    logical_len: u64,
+    // Keep the hold, landing and I1 metadata charged. The new append
+    // window is not a retired range. Store checks the exact geometry.
+    ranges: [&'a Range<u64>; 3],
+}
+
 fn encode_completion(
-    root: &CanonicalPoolRoot, member: [u8; 16], birth: u64, reference: DatasetRootRef, parent: [u8; 32],
+    root: &CanonicalPoolRoot, birth: u64, reference: DatasetRootRef, parent: [u8; 32], closed: &ClosedThrough<'_>,
 ) -> Result<Vec<u8>> {
     let mut next = root.clone();
     next.generation = next_generation(root.generation)?;
     next.dataset_roots.insert(reference.dataset_id, reference);
-    next.member_next_records.insert(member, birth);
+    next.member_next_records.insert(closed.head.member, birth);
     let mut bytes = PREPARED_MAGIC.to_vec();
     bytes.extend_from_slice(&parent);
+    bytes.extend_from_slice(reference.dataset_id.as_bytes());
+    for value in [closed.stream, closed.head.payload_len, closed.head.payload_birth, closed.head.receipt_birth, closed.logical_len] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&closed.head.receipt_digest);
+    for range in closed.ranges {
+        bytes.extend_from_slice(&range.start.to_le_bytes());
+        bytes.extend_from_slice(&range.end.to_le_bytes());
+    }
+    debug_assert_eq!(bytes.len(), COMPLETION_PREFIX_BYTES);
     bytes.extend_from_slice(&encode_pool_root(&next));
     Ok(bytes)
 }
@@ -647,7 +674,7 @@ mod tests {
         next.generation += 1;
         next.dataset_roots.insert(dataset, reference);
         next.member_next_records.insert(member, 1);
-        let plan = owner.pool.ingest_receipt_plan_for_test(40 + encode_pool_root(&next).len()).unwrap();
+        let plan = owner.pool.ingest_receipt_plan_for_test(COMPLETION_PREFIX_BYTES + encode_pool_root(&next).len()).unwrap();
         let frozen_birth = owner.pool.raw_member_next_records()[&member];
         let birth = frozen_birth + 2;
         let metadata_start = landing.end;
@@ -703,13 +730,19 @@ mod tests {
         assert_eq!(result, None);
         assert_eq!(image(), before);
 
-        next.member_next_records.insert(member, birth);
-        let mut prepared = b"TFSICMP1".to_vec();
-        prepared.extend_from_slice(&selected.receipt_digest());
-        prepared.extend_from_slice(&encode_pool_root(&next));
+        let metadata = metadata_start..metadata_end;
+        let prepared = encode_completion(&composition, birth, reference, selected.receipt_digest(), &ClosedThrough {
+            stream: 25,
+            head: IngestDependencyIdentity {
+                pool: pool_id, member, topology, key: head.0, payload_len: head.1,
+                payload_birth: head.2, receipt_birth: head.3, receipt_digest: head.4,
+            },
+            logical_len: target.logical_len,
+            ranges: [&hold, &landing, &metadata],
+        }).unwrap();
         let wire = owner.pool.ingest_bind_receipt_for_test(&prepared, &plan).unwrap();
         owner.pool.raw_primary_store_mut().install_held_ingest_candidate_for_test(&IngestInstalledPrepare {
-            parent_inventory: inventory, hold, landing: landing.clone(), metadata: metadata_start..metadata_end,
+            parent_inventory: inventory, hold, landing: landing.clone(), metadata,
             window, root_birth: birth, receipt_birth: birth + 1, root: &prepared, receipt_plan: &plan,
         }, &wire).unwrap();
         drop(owner);

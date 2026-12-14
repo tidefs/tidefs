@@ -921,6 +921,40 @@ Definition same_head a b :=
 Definition release_finishing expected closed completion_exact settled ended :=
   same_head expected closed && completion_exact && settled && ended.
 
+(* Charges have fixed roles, not just a total width. *)
+Record retained_charge := Charge {
+  held_range : nat * nat;
+  landing_range : nat * nat;
+  inventory_range : nat * nat
+}.
+
+Definition same_range (a b : nat * nat) :=
+  (fst a =? fst b) && (snd a =? snd b).
+
+Lemma same_range_exact a b : same_range a b = true -> a = b.
+Proof.
+  destruct a, b. unfold same_range; simpl.
+  rewrite andb_true_iff, !Nat.eqb_eq. intros [-> ->]. reflexivity.
+Qed.
+
+Definition prepared_matches expected closed charged observed :=
+  same_head expected closed &&
+  same_range (held_range charged) (held_range observed) &&
+  same_range (landing_range charged) (landing_range observed) &&
+  same_range (inventory_range charged) (inventory_range observed).
+
+Theorem prepared_matches_the_exact_head_and_charged_ranges expected closed charged observed :
+  prepared_matches expected closed charged observed = true ->
+  expected = closed /\ charged = observed.
+Proof.
+  destruct expected, closed, charged, observed. unfold prepared_matches, same_head; cbn.
+  rewrite !andb_true_iff, !Nat.eqb_eq.
+  intros [[[[[[B T] F] L] H] S] I]. apply same_range_exact in H, S, I.
+  now subst.
+Qed.
+
+Print Assumptions prepared_matches_the_exact_head_and_charged_ranges.
+
 Theorem release_requires_exact_closed_head expected closed exact settled ended :
   release_finishing expected closed exact settled ended = true ->
   expected = closed /\ exact = true /\ settled = true /\ ended = true.

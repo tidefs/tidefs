@@ -1272,8 +1272,10 @@ predecessor. A conflicting or partial receipt choice goes through cold
 classification, not another witness write based on cached coverage.
 
 The successor must carry exact whole-stream retirement and retained-range
-charges in the selected composition. The installed inspection pair today
-does not carry them. It is not a selectable successor. The owner must also
+charges in the selected composition. The installed inspection pair now
+checks a record for the exact closed head and its assigned ranges. It is
+not a selectable successor and does not establish physical reclaim or
+reply eligibility. The owner must also
 fund the remaining selector writes, bytes and barriers, and preserve the
 nonoverlapping ranges reserved for retirement. Take the remaining credit
 from the selected assignment, not from spare capacity discovered after the
@@ -1446,6 +1448,15 @@ the next open. Do not try this for a prefix with an uncovered suffix.
    do not admit a second protected stream until the first workspace can
    safely be reused. If cleanup cannot fit, refuse the protected mode
    rather than drain on borrowed capacity.
+
+The read-only `TFSICMP1` check reconstructs the prepared bytes from the
+verified predecessor receipt and terminal. The closure names the dataset,
+stream, exact terminal body and receipt births, receipt digest and whole
+logical length. It carries the exact hold, landing and installed inventory
+ranges, not their aggregate size. The ordinary append window is not a
+retired range. These are assignment charges, not the full physical-reclaim
+plan: the check does not identify a dead log inventory, reserve `I2`
+scratch, or free any range. The existing selector still chooses `R0`.
 
 `RecoveredIngestDrain.WholeStreamRetirement` models the distinction:
 matching closure with settled selectors and ended custody permits
