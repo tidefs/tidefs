@@ -591,6 +591,34 @@ whether a stale retirement can affect the new birth.
 | Cut and cold recovery | `bff9da4bbcae414e75d3d3eb2a9953eaf280d787f69b31abd9c14bcee9aa08c2` |
 | Read-only page and receipt inspection | `b661ee519d0a79a30cba2cd0c366cec2c26bc1e82685929558ac7ab428b3f165` |
 
+###### Signed first inventory cut in both member orders
+
+On the exact QA-signed `tidefs/tidefs@fab4ade97` installation, both
+fresh 64 MiB mirrors stopped after one member synced and read back its
+first inventory selector, before its mate and the peer selected it.
+The read-only inspector used copies taken before cold recovery. It
+verified the selected inventory and the full surviving page and receipt
+for each split pair.
+
+| First member | Selectors on A | Selectors on B | Acknowledged / issued | Exact split reclaim pages |
+| --- | --- | --- | --- | --- |
+| A | 2/3 | 2/2 | 796 / 797 | 1,402 |
+| B | 2/2 | 2/3 | 808 / 809 | 1,488 |
+
+Each cold boot verified the exact acknowledged FUSE and ublk prefix,
+the one in-flight operation's allowed outcome, the retained file and
+volume clone, and volume rollback. This qualifies both orientations of
+the first cut, not a second cut while recreating a specific page or a
+reservation held from the first retirement through recreation.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed manifest | `d5b71a9ef08c2b2461f54c1e9e385a0526a1e5916db4362c378e76d1dd8a2ed1` |
+| A-first cut and cold recovery | `d04c4ab2267f0549df2670041e4b764839e87ce8bfca45ac76537bf980a8f61f` |
+| A-first stopped-pair inspection | `cac7fca850524ceebc52d15476f6f45039bbc856e768dc701099f86312789b1e` |
+| B-first cut and cold recovery | `cfe41a95bf908366a57f516cc1dfc981ba1cc1e329f67619fd50617ceb8ce57c` |
+| B-first stopped-pair inspection | `752709d418a94811b69336ffe41426deba949ec74485fca2f5eb2e296915da16` |
+
 A separate Pool probe at `tidefs/tidefs@31c72e5b6` reopened fresh writable
 copies of the stopped images for each attempt. A normal Pool barrier
 repaired A's selector mate without retiring the pair on B. The strict

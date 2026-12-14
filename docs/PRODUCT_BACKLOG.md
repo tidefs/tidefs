@@ -1074,10 +1074,11 @@ evidence that it used combined file preparation.
      private 24 KiB deficit is not yet a proven capacity limit.
   5. **Recurring page:** [resolve a split retirement](design/foreground-storage-redesign.md#reuse-an-immutable-page-after-a-split-retirement)
      before publishing the same page again. Extend the [mirror inventory
-     cut](../validation/power-cut/README.md#physical-reuse-after-mounted-named-volume-release)
-     to prove one selected omission and the exact peer receipt, not just
-     different selector numbers. Repeat with the members reversed. Request
-     the same queue page, cut during recreation, then try the old retirement
+     cut](../validation/power-cut/README.md#signed-first-inventory-cut-in-both-member-orders)
+     on the signed `fab4ade97` receiver proved the selected omission and
+     exact peer receipt in both member orders. Both cuts recovered the
+     mounted acknowledged prefix. Next request the same queue page, cut
+     during recreation, then try the old retirement
      after a fresh receipt has been selected and released. Compare with a
      quiet peer before either omission. No missing live receipt, stale
      deletion or lost grant is acceptable. Keep the healthy and rebuilt
@@ -1102,9 +1103,9 @@ evidence that it used combined file preparation.
      readers still refuse incomplete pairs. The exact landed `fab4ade97`
      package passed the original replay and both fresh member orders,
      including a clean export and a second cold read without replay.
-     **Taken — session four, recurring mirror reclaim page:** cut the
-     mounted carrier after an exact selected omission and again during
-     recreation, in both member orders. Keep funding from the first
+     **Taken — session four, recurring mirror reclaim page:** use the
+     authenticated stopped pairs to cut the same mounted queue page
+     during recreation in both member orders. Keep funding from the first
      retirement through retry and check that stale retirement cannot
      consume the new birth after its subsequent release. The fresh
      ordinary prepare cuts do not cover those conditions, selected-debt
