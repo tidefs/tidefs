@@ -50,3 +50,21 @@ Proof. induction rows as [|r xs IH];simpl;[tauto|]. destruct r;cbn;
  intros [H|H];try discriminate;try reflexivity;now rewrite IH. Qed.
 Lemma stable_failure first xs : inventory (observed first (Some first) None::xs)=None.
 Proof. unfold observed,retired,retirement;now rewrite N.eqb_refl. Qed.
+
+(* An empty inventory still has a message to write. A completed scan does
+   not make a failed or partially delivered stdout report successful. *)
+Definition report_completed rows written flushed :=
+  match inventory rows with
+  | Some _ => written && flushed
+  | None => false
+  end.
+
+Theorem report_success_requires_scan_and_delivery rows written flushed :
+  report_completed rows written flushed = true ->
+  (exists disks, inventory rows = Some disks) /\ written = true /\ flushed = true.
+Proof.
+  unfold report_completed. destruct (inventory rows) as [disks|]; [|discriminate].
+  rewrite andb_true_iff. intros [W F]. split; [now exists disks|auto].
+Qed.
+
+Print Assumptions report_success_requires_scan_and_delivery.

@@ -1182,25 +1182,30 @@ fn detach_at_control(device_id: u32, control_path: &Path) -> Result<(), String> 
 // ── List ──────────────────────────────────────────────────────────────
 
 fn handle_list() -> Result<(), String> {
+    use std::io::{self, Write};
+
     let capacities = enumerate_device_capacities()
         .map_err(|error| format!("enumerate ublk devices: {error}"))?;
-    if capacities.is_empty() {
-        println!("No ublk block devices found.");
-        return Ok(());
-    }
-    for capacity in capacities {
-        let path = ublk_block_device_path(capacity.dev_id);
-        let bytes = capacity.total_bytes();
-        if let Ok(bytes) = u64::try_from(bytes) {
-            println!("{}  size={}", path.display(), crate::output::bytes(bytes));
-        } else if crate::output::units() == tidefs_vfs_engine::ByteUnits::Raw {
-            println!("{}  size={bytes}", path.display());
-        } else {
-            // The common formatter takes u64. Retain the exact size rather than truncating it.
-            println!("{}  size={bytes} B", path.display());
+    let delivery = (|| {
+        let mut stdout = io::stdout().lock();
+        if capacities.is_empty() {
+            writeln!(stdout, "No ublk block devices found.")?;
         }
-    }
-    Ok(())
+        for capacity in capacities {
+            let path = ublk_block_device_path(capacity.dev_id);
+            let bytes = capacity.total_bytes();
+            if let Ok(bytes) = u64::try_from(bytes) {
+                writeln!(stdout, "{}  size={}", path.display(), crate::output::bytes(bytes))?;
+            } else if crate::output::units() == tidefs_vfs_engine::ByteUnits::Raw {
+                writeln!(stdout, "{}  size={bytes}", path.display())?;
+            } else {
+                // The common formatter takes u64. Retain the exact size rather than truncating it.
+                writeln!(stdout, "{}  size={bytes} B", path.display())?;
+            }
+        }
+        stdout.flush()
+    })();
+    delivery.map_err(|error| format!("write ublk inventory to stdout: {error}"))
 }
 
 #[cfg(test)]
