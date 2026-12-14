@@ -9,6 +9,7 @@
 #[cfg(feature = "remote-snapshot")]
 use std::net::SocketAddr;
 use std::ops::ControlFlow;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -1456,7 +1457,6 @@ fn scrub_exported_volume_snapshot(runtime: &PoolRuntime, target: &str) -> Result
 }
 
 fn handle_scrub(args: SnapshotScrubArgs) {
-    use std::io::{self, Write};
     use tidefs_dataset_lifecycle::DatasetType;
 
     let SnapshotScrubArgs { target, devices, json } = args;
@@ -2283,7 +2283,7 @@ fn handle_list(args: SnapshotListArgs) {
                 RecoveryPolicy::ReadOnly,
             );
             list_filesystem_pool_snapshots(&fs)
-                .unwrap_or_else(|error| volume_snapshot_exit("list", error, args.json))
+                .unwrap_or_else(|error| exit_offline_snapshot_list_error(error, args.json))
         };
     inventory.filesystems.sort_by(|a, b| {
         a.created_at_generation
@@ -2291,11 +2291,14 @@ fn handle_list(args: SnapshotListArgs) {
             .then_with(|| a.name.cmp(&b.name))
     });
     if args.json {
-        println!("{}", tidefs_local_filesystem::snapshot_inventory_json(
+        let report = tidefs_local_filesystem::snapshot_inventory_json(
             &inventory.pool_name, inventory.pool_uuid, &inventory.filesystems, &inventory.volumes,
-        ));
+        );
+        write_offline_snapshot_list_stdout(None, |out| writeln!(out, "{report}"));
     } else {
-        print_snapshot_list(inventory.filesystems, inventory.volumes);
+        write_offline_snapshot_list_stdout(None, |out| {
+            write_snapshot_list(out, &inventory.filesystems, &inventory.volumes)
+        });
     }
 }
 
@@ -2325,7 +2328,7 @@ fn list_exported_pool_snapshots(
     use tidefs_pool_import::ImportError;
 
     let config = read_snapshot_pool_config(pool, devices)
-        .unwrap_or_else(|error| volume_snapshot_exit("list", error, json));
+        .unwrap_or_else(|error| exit_offline_snapshot_list_error(error, json));
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "snapshot",
         "list",
@@ -2336,7 +2339,7 @@ fn list_exported_pool_snapshots(
         LivePoolAdminArgs::default(),
     );
     let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
-        .unwrap_or_else(|error| volume_snapshot_exit("list", error, json));
+        .unwrap_or_else(|error| exit_offline_snapshot_list_error(error, json));
     let options = StoreOptions::default();
     let inspect = |read_only: Pool| -> Result<SnapshotInventory, String> {
         if read_only.config().name != pool {
@@ -2396,7 +2399,7 @@ fn list_exported_pool_snapshots(
     );
     match inspected {
         Ok(snapshots) => snapshots,
-        Err(ImportError::Inspection { msg }) => volume_snapshot_exit("list", msg, json),
+        Err(ImportError::Inspection { msg }) => exit_offline_snapshot_list_error(msg, json),
         Err(ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
                 "snapshot",
@@ -2407,8 +2410,7 @@ fn list_exported_pool_snapshots(
                 LivePoolAdminArgs::default(),
             )
         }
-        Err(error) => volume_snapshot_exit(
-            "list",
+        Err(error) => exit_offline_snapshot_list_error(
             format!("offline Pool inspection refused: {error}"),
             json,
         ),
@@ -2426,19 +2428,47 @@ fn list_filesystem_pool_snapshots(
     Ok(inventory)
 }
 
-fn print_snapshot_list(
-    filesystem_snapshots: Vec<SnapshotDescriptor>,
-    volume_snapshots: Vec<VolumeSnapshotSummary>,
-) {
+fn write_snapshot_list(
+    out: &mut impl Write,
+    filesystem_snapshots: &[SnapshotDescriptor],
+    volume_snapshots: &[VolumeSnapshotSummary],
+) -> io::Result<()> {
     if filesystem_snapshots.is_empty() && volume_snapshots.is_empty() {
-        println!("no snapshots");
-        return;
+        return writeln!(out, "no snapshots");
     }
     for descriptor in filesystem_snapshots {
-        println!("{}", snapshot_descriptor_line(&descriptor));
+        writeln!(out, "{}", snapshot_descriptor_line(descriptor))?;
     }
     for summary in volume_snapshots {
-        println!("{}", volume_snapshot_line(&summary));
+        writeln!(out, "{}", volume_snapshot_line(summary))?;
+    }
+    Ok(())
+}
+
+fn exit_offline_snapshot_list_error(reason: String, json: bool) -> ! {
+    if !json {
+        volume_snapshot_exit("list", reason, false);
+    }
+    let report = serde_json::json!({"ok": false, "operation": "list", "error": reason});
+    write_offline_snapshot_list_stdout(Some(&reason), |out| writeln!(out, "{report}"));
+    process::exit(1);
+}
+
+fn write_offline_snapshot_list_stdout(
+    refusal: Option<&str>,
+    write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
+) {
+    let output = {
+        let mut stdout = io::stdout().lock();
+        write(&mut stdout).and_then(|()| stdout.flush())
+    };
+    if let Err(error) = output {
+        let mut stderr = io::stderr().lock();
+        if let Some(reason) = refusal {
+            let _ = writeln!(stderr, "tidefsctl snapshot list: {reason}");
+        }
+        let _ = writeln!(stderr, "tidefsctl snapshot list: failed to write stdout: {error}");
+        process::exit(1);
     }
 }
 
@@ -3446,7 +3476,6 @@ fn handle_extract(args: SnapshotExtractArgs) {
 fn extract_live_snapshot_stdout(
     pool: &str, snapshot: (&'static str, LivePoolAdminArg), file_path: String,
 ) -> Result<(), String> {
-    use std::io::{self, Write};
     use std::os::unix::fs::PermissionsExt;
 
     let parent = std::env::temp_dir();
