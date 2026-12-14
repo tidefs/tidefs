@@ -53587,11 +53587,18 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: replace a named owner on a running reference board.**
-Extend the private management path to install a successor after confirmed
-retirement and clean handback. Require the exact prior attachment and
-preserve the other guest function. Cover a refused replacement and an
-ambiguous reply without clearing the durable owner history.
+**Taken — FPGA gateware maintainer: recover an unresolved SUME admission.**
+After a lost admission reply, fence the prior board and DMA before cold
+recovery. Reopen only the exact retired sessions and confirmed Pool roots
+through the serial management path. Verify guest data, durable handback and
+refusal of stale approvals on both functions.
+
+[Live replacement over SUME management](../gateware/frame/README.md#provision-sume-from-named-storage-owners)
+requires the old owner's durable report and the same enrolled attachment.
+Linux wrote through each sibling while the other was retired, then reprobed
+and read back both replacements. A different Pool was refused without
+issuing a board command. A lost reply after block admission left the new
+block session and the still-live file session unresolved.
 
 [SUME provisioning](../gateware/frame/README.md#provision-sume-from-named-storage-owners)
 now carries both named-owner grants to the board management application.
