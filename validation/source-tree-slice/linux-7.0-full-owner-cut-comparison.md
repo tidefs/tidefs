@@ -270,3 +270,53 @@ prefix diagnostics, not acceptance measurements or a full-archive claim.
 | Counters-only run log | `b24ef9f36b2cad097da9ff10c978ab0695f96759c3ec606117fcb3427881d75a` |
 | Callback trace run log | `77f2a8e7da4831117cfff80cedc53a73f993fa46010f2794602c0605d0ab8e33` |
 | TideFS readback trace events | `22658faa7d3c55bdd2b107d4464ea8da4abcb838e52fdecdfae7d7ce12ab2588` |
+
+### Repeat with counters on the full tree
+
+The full Linux 7.0 archive passed again on `7d4224525789`. Both writable
+reopens matched all 99,132 paths and inode-stat fields, including 85 link
+targets, and all 1,568,394,719 file bytes on each pass. The TideFS checker
+killed the exact owner immediately after acknowledged file and directory
+syncs and observed exit 137 before the write guest was killed. Both fresh
+verification guests completed and exported. This is an owner-loss test,
+not a physical power-loss test.
+
+This repeat sampled the live owner's cache and guest block counters at
+mount readiness and on either side of each byte pass. It did not trace
+individual FUSE requests or alter the write or cut path. Unlike the prefix,
+**both full-tree passes read the carrier** on both filesystems. TideFS
+recorded no payload-cache hits in either pass. The second pass filled and
+evicted 91,997 entries and 928,903,032 payload bytes, with 1,041,658 charged
+bytes retained at the start and end. The direct-manifest cache recorded no
+hits, misses, or fills in either pass. A warm traversal does not imply
+that either filesystem serves this archive from memory alone.
+
+| Phase or counter | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Extract (s) | 560.643811 | 24.245881 |
+| File sync (s) | 94.814816 | 4.283749 |
+| Directory sync (s) | 3.358860 | 0.268970 |
+| Through final sync (s) | 658.817487 | 28.798600 |
+| Fresh import to ready (s) | 70.50 | 3.42 |
+| First list / `lstat` (s) | 24.104596 / 20.062212 | 26.841749 / 8.465206 |
+| First byte pass (s) | 109.917311 | 352.319537 |
+| Second list / `lstat` (s) | 23.811259 / 19.881660 | 19.028979 / 3.583792 |
+| Second byte pass (s) | 115.749860 | 102.764095 |
+| Carrier reads, first / second byte pass | 29,642 / 28,493 | 97,164 / 96,662 |
+| 512-byte sectors read, first / second | 3,849,296 / 3,537,232 | 3,253,725 / 3,251,841 |
+| Aggregate guest read time, first / second (s) | 14.550 / 17.269 | 194.679 / 47.870 |
+
+These are completed I/Os and aggregate times reported by the whole
+virtual carrier. They do not measure nonoverlapping application waits
+or physical-media time. The OpenZFS cold byte pass took 103.15 s in the
+earlier full pair on the same TideFS revision and 352.32 s here. This
+spread prevents a read-performance acceptance claim. Time through the
+last acknowledgement is still 22.9 times the paired OpenZFS time, and
+TideFS again recorded 94,281 guest-carrier flushes during extraction
+(OpenZFS: 90). Neither cache diagnosis nor the noisy cold result qualifies
+performance parity. The 600-second limit applies to extraction alone.
+
+| Diagnostic input or result | SHA-256 |
+| --- | --- |
+| Paired run log | `47c568efe8bf1e465e21b4e2d3060d2d2f14d2258f8a98864a2147dbf2a62a8d` |
+| Paired probe/write/verify initramfs | `55c8da33067d664c3aa038b2898474ffc84f24deb8ea3194bc847eab491575cc` |

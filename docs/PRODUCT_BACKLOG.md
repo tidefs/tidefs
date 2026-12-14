@@ -18009,8 +18009,10 @@ TideFS served exact bytes on both passes after the owner cut. The
 show no guest-carrier reads in either byte pass and no retained payload
 hits on the second pass. Less than a quarter of that warm pass fell inside
 recorded daemon callbacks. Keep the existing coherence and cache credit
-rules while separating the remaining cost. Full-tree counter sampling
-remains a separate check.
+rules while separating the remaining cost. The [full-tree counter repeat](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#repeat-with-counters-on-the-full-tree)
+also passed exact recovery. Both backends still read the carrier on the
+second byte pass, with no TideFS payload-cache hits. The full write path
+still took 22.9 times the paired OpenZFS time through the last sync.
 
 **Measured — member waits inside ordinary archive closes.**
 On a pinned 8,192-file prefix, [member syncs inside completed `FLUSH` callbacks](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-member-waits-inside-close)
