@@ -3579,10 +3579,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve live filesystem mount and unmount outcomes on stdout failure.**
-Check stdout after a verified JSON receipt or owner refusal. Preserve the
-filesystem identity and confirmed result or refusal on stderr. Do not change
-mount admission, carrier lifetimes, or text output.
+**Live filesystem mount and unmount preserve their outcomes when JSON output fails.**
+If stdout fails, the CLI exits with an error and reports the filesystem and
+confirmed result or original owner refusal on stderr. Linux QA verified that
+mount and unmount still took effect, that a busy refusal left the filesystem
+mounted, and that read-only remount recovered the file. Text output and mount
+lifetimes are unchanged.
 
 **Offline Pool export preserves its outcome when JSON output fails.**
 If stdout fails, `pool export --json --devices ...` exits with an error and
