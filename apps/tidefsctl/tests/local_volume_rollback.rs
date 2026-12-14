@@ -120,6 +120,47 @@ fn offline_snapshot_setup_failure_does_not_leave_an_import_claim() {
     assert_eq!(result["value"], 8 << 20);
 }
 
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires a standalone-capable Linux ublk host and writable TideFS runtime directories"]
+fn standalone_block_attach_setup_failure_leaves_no_custody() {
+    tidefs_block_volume_adapter_daemon::ublk_control_open::check_standalone_export_host()
+        .expect("standalone ublk preflight");
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-attach-setup", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let created = json(ctl().args([
+        "pool", "create", &pool, "--file-devices", "--no-mount", "--devices",
+    ]).args(&members));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let startup = Path::new("/run/tidefs/pools").join(uuid).join("ublk-disk");
+    let volume = format!("{pool}/vol");
+    success(ctl().args(["volume", "create", &volume, "--size", "8MiB", "--devices"])
+        .args(&members).output().unwrap());
+    assert!(!claim.exists() && !startup.exists());
+
+    let blocked = work.path().join("not-a-directory");
+    File::create(&blocked).unwrap();
+    assert_no_member_writes(&members, || {
+        let output = ctl().args(["block", "attach", &volume, "--devices"]).args(&members)
+            .env("TMPDIR", &blocked).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("tidefsctl block attach: cannot create offline pool metadata dir"), "{diagnostic}");
+    });
+    assert!(
+        !claim.exists() && !startup.exists(),
+        "metadata setup left an import claim ({}) or a ublk startup record ({})",
+        claim.exists(), startup.exists(),
+    );
+    let status = json(ctl().args(["pool", "status", &pool, "--devices"]).args(&members));
+    assert_eq!(status["state"], "EXPORTED");
+}
+
 #[test]
 fn offline_filesystem_hold_setup_failure_does_not_leave_an_import_claim() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
