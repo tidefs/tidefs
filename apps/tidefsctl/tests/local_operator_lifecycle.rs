@@ -3874,9 +3874,37 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
         let before = digest();
         let list = || {
             let mut command = ctl();
-            command.args(["snapshot", "list", &pool.name, "--devices"]).args(&members);
+            command.env("TMPDIR", work.path())
+                .args(["snapshot", "list", &pool.name, "--devices"]).args(&members);
             command
         };
+        // A regular file cannot act as TMPDIR, even when the CLI runs as root.
+        let blocked = work.path().join(format!("{suffix}-blocked"));
+        File::create_new(&blocked).unwrap();
+        let expected_path = blocked.join("tidefs-offline-pools").join(&uuid);
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        for machine in [true, false] {
+            let refused = list().env("TMPDIR", &blocked).args(machine.then_some("--json"))
+                .output().unwrap();
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            let error = if machine {
+                assert!(refused.stderr.is_empty(), "{refused:?}");
+                let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["operation"], "list", "{report}");
+                assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(refused.stdout.is_empty(), "{refused:?}");
+                let text = String::from_utf8(refused.stderr).unwrap();
+                assert!(text.starts_with("tidefsctl snapshot list: "), "{text}");
+                text
+            };
+            assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+            assert!(error.contains(expected_path.to_str().unwrap()), "{error}");
+            assert!(!claim.exists(), "{error}");
+        }
+        assert_eq!(digest(), before);
         let text = String::from_utf8(success(list().output().unwrap())).unwrap();
         assert!(text.contains("volume snapshot 'vol@vol-saved'"), "{text}");
         assert_eq!(text.contains("snapshot entry 'fs-saved'"), mixed, "{text}");
