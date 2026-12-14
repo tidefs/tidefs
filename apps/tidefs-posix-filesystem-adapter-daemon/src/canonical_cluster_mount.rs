@@ -111,7 +111,25 @@ impl DirectoryCaptures {
     }
 }
 
-impl Adapter<'_, '_> {
+impl<'q, 'h> Adapter<'q, 'h> {
+    fn new(
+        queue: &'q mut FilesystemQueue<'h>,
+        runtime: &'q tokio::runtime::Runtime,
+        report: &'q mut QuorumMountReport,
+        owner: (u32, u32),
+    ) -> Self {
+        Self {
+            queue,
+            runtime,
+            report,
+            owner,
+            handles: BTreeMap::new(),
+            directories: DirectoryCaptures::default(),
+            last: 0,
+            atomic_trunc: false,
+        }
+    }
+
     fn lookup_file(&mut self, name: &OsStr) -> Result<Option<NamedFile>, i32> {
         if name.len() > MAX_NAME_BYTES {
             return Err(libc::ENAMETOOLONG);
@@ -782,19 +800,15 @@ pub fn run_quorum_mount(
     runtime
         .block_on(queue.check_mounted_view())
         .map_err(|_| io::Error::from_raw_os_error(libc::EIO))?;
-    let adapter = Adapter {
+    let adapter = Adapter::new(
         queue,
-        report,
         runtime,
-        owner: (
+        report,
+        (
             rustix::process::geteuid().as_raw(),
             rustix::process::getegid().as_raw(),
         ),
-        handles: BTreeMap::new(),
-        directories: DirectoryCaptures::default(),
-        last: 0,
-        atomic_trunc: false,
-    };
+    );
     fuser::mount2(
         adapter,
         path,
@@ -808,6 +822,22 @@ pub fn run_quorum_mount(
             MountOption::FSName("tidefs-cluster".into()),
         ],
     )
+}
+
+/// Dispatch the same canonical filesystem operations over guest FUSE frames.
+/// The caller owns transport publication, admission and verified handback.
+pub fn serve_quorum_guest<T>(
+    queue: &mut FilesystemQueue<'_>,
+    runtime: &tokio::runtime::Runtime,
+    report: &mut QuorumMountReport,
+    owner: (u32, u32),
+    serve: impl FnOnce(&mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>) -> io::Result<T>,
+) -> io::Result<T> {
+    *report = QuorumMountReport::default();
+    runtime.block_on(queue.check_mounted_view())?;
+    let adapter = Adapter::new(queue, runtime, report, owner);
+    let mut guest = fuser::GuestSession::new(adapter, owner.0, owner.1, 128 * 1024);
+    serve(&mut |frame, priority, capacity| guest.dispatch(frame, priority, capacity))
 }
 
 #[cfg(test)]
