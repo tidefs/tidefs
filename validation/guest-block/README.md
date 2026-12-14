@@ -152,9 +152,12 @@ reuse while carrying a packed row, not publication of a new packed row.
 --state-dir PATH --socket PATH` uses the same public deployment as the
 voters and managed Linux ublk writer. Use a fresh absolute vhost-user-blk
 socket in an owner-only directory. The holder does not open member media.
-One Linux VMM may connect;
-the guest disk handles aligned 4 KiB data requests and flushes. The
-supervisor must fence the old VMM and all other consumers before writing
+The CLI reserves the socket before starting the holder. A socket pathname
+does not mean the backend is ready: wait for the CLI's `writer serving`
+message before starting the VMM. One Linux VMM may connect; the guest disk
+handles aligned 4 KiB data requests and flushes.
+
+The supervisor must fence the old VMM and all other consumers before writing
 the printed `quiesced ...` line to the holder's stdin. A dropped socket,
 queue reset, or driver unbind is not a sufficient fence. If a write is
 unresolved or the fence is not confirmed, the CLI does not return the grant.
@@ -168,8 +171,19 @@ namespace. Build the initrd from this checkout with `mkinitrd.sh` and a matching
 static BusyBox. The fixture checks direct writes and real guest flushes on
 both sides of a leader process kill, driver rebind, exact blocks and a hole
 in a fresh VMM, and committed grant return. `--no-confirm` instead checks
-that a second holder is refused with no socket. This does not substitute for
-cross-kernel voter cuts, clustered guest performance, or in-flight QMP reset.
+that a second holder is refused and removes its reservation. This does not
+substitute for cross-kernel voter cuts, clustered guest performance, or
+in-flight QMP reset.
+
+### Refuse a guest socket before acquiring a writer grant
+
+Run `cluster.py` with `--socket-refusal`. After a guest writes and flushes
+both pages and the writer returns its grant, a third identity supplies a
+pathname that Linux cannot bind as a Unix socket. The runner checks that
+the failure leaves no activation marker and does not change the confirmed
+quorum index, grants, or ticket. A fresh guest reads both exact pages and
+the hole, then the holder returns its grant. On x86-64, set
+`TIDEFS_TEST_GUEST_ARCH=x86_64` and use an x86-64 kernel and matching BusyBox.
 
 ### Independent voter kernels and minority refusal
 
