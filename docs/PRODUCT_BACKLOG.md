@@ -19219,6 +19219,10 @@ scripts now check the claim message separately from the actual mount;
 their guest shell syntax was checked, not the full VM suites. Custody,
 background import, and mount readiness are unchanged.
 
+**Taken — snajpagent bb61, describe headless Pool import startup without a mount path.**
+When import uses `--no-mount`, its startup log should say that no filesystem
+will be mounted. Keep the claim line and mounted startup message unchanged.
+
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
 and placement all consume one strict Pool read. Keep chunk receipt checks,
