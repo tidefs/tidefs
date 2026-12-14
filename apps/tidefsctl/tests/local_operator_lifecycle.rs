@@ -2919,6 +2919,8 @@ fn live_import_keeps_explicit_member_paths_off_the_owner_request() {
     let uuid = owner["pool_uuid"].as_str().unwrap();
     let alias = work.path().join(OsStr::from_bytes(b"selected-\xff.img"));
     symlink(&pool.member, &alias).unwrap();
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let lost = import(&alias).arg("--json").stdout(Stdio::from(full)).output().unwrap();
     let reused = json(&mut import(&alias));
     let blank = work.path().join(OsStr::from_bytes(b"selected-\xfe.img"));
     File::create(&blank).unwrap().set_len(fs::metadata(&pool.member).unwrap().len()).unwrap();
@@ -2947,6 +2949,12 @@ fn live_import_keeps_explicit_member_paths_off_the_owner_request() {
     assert_eq!(reused["pid"], owner["pid"]);
     assert_eq!(reused["pool_uuid"], uuid);
     assert_eq!(reused["already_owned"], true);
+    let stderr = String::from_utf8_lossy(&lost.stderr);
+    assert_eq!(lost.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("failed to write live Pool import JSON to stdout:"), "{stderr}");
+    assert!(stderr.contains(&format!("Pool '{}' ({uuid}): already imported; reused", pool.name)), "{stderr}");
+    assert!(stderr.contains(&format!("owner (pid {})", reused["pid"])), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert!(refused.stderr.is_empty(), "{refused:?}");
     let report: Value = serde_json::from_slice(&refused.stdout).unwrap();

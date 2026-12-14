@@ -2395,6 +2395,35 @@ fn check_status_identity(surface: &str, command: LivePoolAdminCommand) {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_import_reuse_preserves_outcome_when_stdout_fails() {
+    let active = json!({
+        "pool_name": "exact", "pool_uuid": EXACT, "state": "Active", "operation": "import",
+        "already_owned": true, "owner_kind": "headless", "pid": 4800, "read_only": false,
+        "mountpoint": null,
+    });
+    let refusal = "existing owner does not match the requested mode";
+    for (response, outcome) in [
+        (LivePoolAdminResponse::ok_machine_json(active.to_string()),
+            "already imported; reused \"headless\" owner (pid 4800), read-write, mountpoint \"not mounted\""),
+        (LivePoolAdminResponse::error(2, refusal), refusal),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolImport,
+            LivePoolAdminOutput::MachineJson, response);
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        let output = inventory_command(root.path(), &["pool", "import", "exact", "--no-mount"], true)
+            .stdout(Stdio::from(full)).output().unwrap();
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live Pool import JSON to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("Pool 'exact' ({EXACT}): {outcome}")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_import_reuse_requires_an_exact_receipt() {
     for json in [true, false] {
         for (name, uuid, operation, reason) in [
