@@ -74,3 +74,43 @@ target. The check added no syncs and did not run inside any timed phase.
 
 This qualifies the checker on the prefix. It does not extend the earlier
 full-run stat result or establish performance parity.
+
+## Full inode check at the 600-second extraction cutoff
+
+On December 14, 2026, the [archive runner](README.md#repeat-the-full-archive-owner-and-guest-cut)
+completed both arms using default TideFS FUSE at `tidefs/tidefs@90c29775`
+and OpenZFS 2.2.2 (`2.2.2-0ubuntu9.5`). Both matched the full archive
+before the last sync and on both passes after the actual TideFS owner
+kill and both guest cuts. TideFS met the extraction cutoff but took
+25.7 times as long through the final sync. This is one matched pair.
+
+| Phase | TideFS (s) | OpenZFS (s) |
+| --- | ---: | ---: |
+| Extract | 590.69 | 21.82 |
+| Explicit file sync | 109.14 | 5.26 |
+| Explicit directory sync | 4.28 | 0.31 |
+| Extract through final sync | 704.12 | 27.39 |
+| First list / `lstat` / read | 25.50 / 20.16 / 115.29 | 27.14 / 7.02 / 105.71 |
+| Second list / `lstat` / read | 23.68 / 20.13 / 121.98 | 14.06 / 3.33 / 101.86 |
+
+Every read pass matched all 99,132 paths, types, modes, sizes, 85 symlink
+targets, and 1,568,394,719 file bytes. The separate inode checker found
+zero mtime, uid, gid, or link-count mismatches before sync or on either
+reopened pass. The runner cut at 92,939 file and 6,109 directory syncs,
+including the mount root. It observed TideFS owner exit 137, then reaped
+the TideFS and OpenZFS write guests 36.7 and 33.2 ms after their respective
+serial cut markers. Both reopened writable and exported after verification.
+The cut does not simulate physical power loss.
+
+The Linux version, image layout, QEMU cache policy, and OpenZFS
+`sync=standard` settings matched the earlier full run. Each backend
+received a fresh 12 GiB raw backing image on the same host. The extra
+inode checks were outside the timed phases. OpenZFS still has different
+ordinary-close semantics. The runner's zero exit reports archive and
+crash correctness, not a comparison of the elapsed times.
+
+| Exact input or result | SHA-256 |
+| --- | --- |
+| Installed TideFS CLI | `8389023e6c7b06873d56ccf5d4461cf565d214857dc8bb9e8128a1687732c486` |
+| Full inode stat oracle | `d81892e9727c7b562e77df4b442bdc2738ca246af38e7529be69a7e325155cd6` |
+| Full matched run log | `1862db505658836a900be9e16d6658dbdeafc59c5011606c2854b723cfac724f` |
