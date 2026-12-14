@@ -583,6 +583,27 @@ fn block_guest_reserves_its_socket_before_writable_pool_activation() {
     fs::set_permissions(&sockets, fs::Permissions::from_mode(0o700)).unwrap();
     let socket = sockets.join("guest.sock");
     let trace = work.path().join("guest.trace");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
+    let metadata = blocked.join("tidefs-offline-pools").join(&uuid);
+    let refusal = ctl()
+        .args(["block", "guest", &target, "--devices"])
+        .arg(&pool.member)
+        .arg("--socket")
+        .arg(&socket)
+        .env("TMPDIR", &blocked)
+        .output()
+        .unwrap();
+    assert_eq!(refusal.status.code(), Some(1), "{refusal:?}");
+    assert!(refusal.stdout.is_empty(), "{refusal:?}");
+    let error = String::from_utf8_lossy(&refusal.stderr);
+    let prefix = format!("tidefsctl block guest: cannot create offline pool metadata dir {}: ", metadata.display());
+    assert!(error.starts_with(&prefix), "{refusal:?}");
+    assert!(!socket.exists());
+    assert_eq!(state(), before);
+    assert!(!claim.exists(), "metadata refusal retained the import claim: {}", claim.display());
     let mut child = Command::new("strace")
         .args([
             "--kill-on-exit",
@@ -600,6 +621,7 @@ fn block_guest_reserves_its_socket_before_writable_pool_activation() {
         .arg("--socket")
         .arg(&socket)
         .env(KEY, "42".repeat(32))
+        .env("TMPDIR", work.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -649,8 +671,6 @@ fn block_guest_reserves_its_socket_before_writable_pool_activation() {
         "late socket refusal changed the Pool member"
     );
     assert!(socket.exists(), "refusal removed the other listener's name");
-    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
-    let claim = Path::new("/run/tidefs/import").join(uuid);
     assert!(!claim.exists(), "refusal retained the import claim");
 
     fs::remove_file(&socket).unwrap();
@@ -660,6 +680,7 @@ fn block_guest_reserves_its_socket_before_writable_pool_activation() {
             .arg(&pool.member)
             .arg("--socket")
             .arg(&socket)
+            .env("TMPDIR", work.path())
             .spawn()
             .unwrap(),
     );
