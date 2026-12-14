@@ -655,7 +655,8 @@ class Lab:
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
-                                    'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
+                                    'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'read-source-name',
+                                    'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-late-host-refusal',
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
@@ -3075,6 +3076,28 @@ def run(opts, tmp, expiry_window):
                     lab.spawn(s, 'reopen')
         lab.wait('recovered quorum', lambda: leader() and all(
             lab.has(s, 'holder service on') for s in votes if not (opts.source_pipe_full and s == source)), 120)
+        if opts.reader_source_name:
+            lab.wait('source grant before the reader name check',
+                     lambda: lab.has(source, 'cluster frame source: grant '), 60)
+            before = lab.traffic.copy()
+            lab.spawn(6, 'read-source-name', source)
+            lab.wait('device exposure or refusal before reader admission',
+                     lambda: lab.has(6, 'CUT-READER-SOURCE-NAME-DEVICE') or
+                             lab.has(6, 'CUT-READER-SOURCE-NAME-REFUSED'), 90, holders=(6,))
+            require(not lab.has(6, 'CUT-READER-SOURCE-NAME-DEVICE'),
+                    'incorrect source name exposed a ublk device')
+            require(not any(lab.traffic[s, 6] > before[s, 6] or lab.traffic[6, s] > before[6, s]
+                            for s in votes) and not lab.roce,
+                    'name refusal reached quorum or frame transport')
+            with lab.vm[6].stdin as commands:
+                commands.write(b'RETRY-SOURCE-NAME\n')
+            lab.wait('exact read with corrected source name and same holder state',
+                     lambda: 6 not in lab.vm, 120, holders=(6,))
+            require(lab.has(6, 'CUT-READER-SOURCE-NAME-RECOVERED') and
+                    lab.roce[source, 6] > 0 and lab.roce[6, source] > 0,
+                    'corrected reader did not verify both blocks and return')
+            print('PASS: source-name mismatch refused before a reader grant; corrected reader exact over RXE', flush=True)
+            return
         if opts.reader_host_refusal:
             lab.spawn(6, 'read-host-refusal', source)
             lab.wait('unsuitable reader host refusal', lambda: 6 not in lab.vm, 90, holders=(6,))
@@ -4143,6 +4166,8 @@ def main():
                         help='check the managed RAM slot while the recalled Linux opener is still live')
     parser.add_argument('--idle-reader-return', action='store_true',
                         help='start a reader without a paired source grant; check return and a distinct writer')
+    parser.add_argument('--reader-source-name', action='store_true',
+                        help='refuse a wrong source name, then read with the corrected route')
     parser.add_argument('--reader-host-refusal', action='store_true',
                         help='refuse a noncharacter ublk control path before contacting voters')
     parser.add_argument('--late-reader-host-refusal', action='store_true',
@@ -4429,7 +4454,8 @@ def main():
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--source-route-expiry requires the isolated two-block RXE fixture')
     for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full',
-                     'source_pre_tls_pair_cut', 'source_port_busy', 'source_state_missing', 'source_client_only'):
+                     'source_pre_tls_pair_cut', 'source_port_busy', 'source_state_missing',
+                     'source_client_only', 'reader_source_name'):
         if getattr(opts, recovery):
             conflicting = {name for name, value in vars(opts).items()
                            if type(value) is bool and value and name != recovery}

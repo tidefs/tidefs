@@ -7494,10 +7494,22 @@ does not identify the cause of the uncut signed restart failure.
 | Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
 | Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
-**Taken — session nine, reader source-name preflight.**
-Check whether a wrong frame-source name can acquire a reader grant and expose
-a Linux device before TLS rejects the peer. Refuse it before local or quorum
-admission while preserving the configured holder pair and corrected retry.
+**Fixed — a wrong frame-source name is refused before reader attachment.**
+The prior CLI exposed a Linux ublk device with a source name that did not
+match the enrolled leaf. In the [installed test](../validation/clustered-ublk-cut/README.md#wrong-source-name-in-the-reader-route),
+the candidate refused before contacting voters, creating holder state, or
+opening a device. Correcting only the name in the same Linux guest and holder
+state allowed exact reads of both blocks through ublk and software RXE, then
+returned the reader grant. The regular two-block restart passed separately.
+Rocq checks that a mismatched name cannot project a reader and that a valid
+name does not bypass the grant requirement. The live TLS check is unchanged;
+this does not diagnose the signed cold TLS EOF.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `31ca6457d4ae5dbeb52c57c910936be0c7879d3e07af7ab0816eb2f53aacf05b` |
+| Prior CLI console archive | `e0f1fec64f53047564e176a54dbdd497aa9eba98213686cf2861e0b31761f407` |
+| Candidate console and switch archive | `5bf6417b1897342e82e8e58bfadd42cd0ef6f367d13723da38a27245ecbb0cfe` |
 
 **Fixed — a client-only frame-source certificate cannot start the source.**
 In the [installed test](../validation/clustered-ublk-cut/README.md#client-only-certificate-in-the-frame-source-route),

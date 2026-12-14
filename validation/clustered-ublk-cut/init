@@ -1233,7 +1233,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1433,6 +1433,53 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         # SIGKILL can leave the old socket inode on the surviving state disk.
         [ "$(socket_identity)" = "$original_socket" ] && [ ! -e /dev/ublkb0 ] ||
             fail 'ticket recovery changed the socket or exposed a block device'
+        poweroff -f
+        exit 0
+    fi
+    if [ "$mode" = read-source-name ]; then
+        route=/reader-$source.json
+        busybox cp "$route" /correct-source.json || fail 'save valid reader route'
+        busybox sed 's/"source_name": "r1"/"source_name": "wrong-frame-name"/' /correct-source.json >"$route"
+        grep -Fq 'wrong-frame-name' "$route" || fail 'did not change only the source name'
+        reader "$reader_2_holder" 2 /state/private "$source" >/holder.log 2>&1 &
+        pid=$!
+        i=0
+        while kill -0 "$pid" && [ ! -b /dev/ublkb0 ]; do
+            i=$((i+1)); [ "$i" -lt 400 ] || { cat /holder.log; fail 'reader admission timed out'; }
+            sleep 0.1
+        done
+        if [ -b /dev/ublkb0 ]; then
+            cat /holder.log
+            echo 'CUT-READER-SOURCE-NAME-DEVICE'
+            poweroff -f
+            exit 0
+        fi
+        status=0
+        wait "$pid" || status=$?
+        cat /holder.log
+        [ "$status" = 1 ] && grep -Fq 'frame source certificate for wrong-frame-name:' /holder.log ||
+            fail 'missing pre-grant source name refusal'
+        [ -z "$(ls -A /state/private)" ] && [ -z "$(ls /sys/class/ublk-char)" ] ||
+            fail 'name refusal left reader state or an allocated device'
+        echo 'CUT-READER-SOURCE-NAME-REFUSED'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = RETRY-SOURCE-NAME ] || fail 'missing retry command'
+        cat /correct-source.json >"$route" || fail 'restore source name'
+        reader "$reader_2_holder" 2 /state/private "$source" >/holder.log 2>&1 &
+        pid=$!
+        i=0
+        until grep -Fq 'managed block endpoint serving' /holder.log; do
+            i=$((i+1))
+            kill -0 "$pid" && [ "$i" -lt 400 ] || { cat /holder.log; fail 'corrected reader not ready'; }
+            sleep 0.1
+        done
+        for block in 1 2; do
+            consumer direct-one /dev/ublkb0 "$block" || { cat /holder.log; fail 'exact corrected read'; }
+        done
+        kill -TERM "$pid" && wait "$pid" || { cat /holder.log; fail 'corrected reader failed to drain'; }
+        cat /holder.log
+        check_reader_return
+        [ ! -e "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'corrected reader left a socket or device'
+        echo 'CUT-READER-SOURCE-NAME-RECOVERED'
         poweroff -f
         exit 0
     fi

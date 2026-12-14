@@ -165,6 +165,12 @@ authenticate as a holder and serve TLS to readers. `volume-voter --check`
 and voter startup reject a configured source leaf that lacks TLS server
 authentication. A sink can still use a client-only holder leaf.
 
+`block attach-reader` checks that the `source_name` in the reader route
+matches the enrolled source certificate before contacting voters or
+creating a device. If this check fails, correct the reader route to match
+the enrolled certificate and retry with the same holder state. The live
+TLS handshake still verifies the peer.
+
 The `frame-source-return` profile is for recovery only. If the optional
 source route is invalid, you can reopen the voter without
 `--frame-source-config`. This does not release a source grant.

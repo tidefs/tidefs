@@ -154,6 +154,15 @@ listeners or reserving a source grant. Without the route, the voter must
 reopen and a fresh ublk writer must read the two exact blocks, sync a third,
 read all three, and return its grant.
 
+### Wrong source name in the reader route
+
+Run with `--rxe-root RXE_TREE --reader-source-name --blocks 2 --member-mib 192`.
+With a live source grant, the runner changes only the reader route's
+`source_name`. The reader must refuse without contacting voters or the
+source, opening a device, or creating holder state. The same guest and
+holder then retry with the correct name, read both exact blocks through
+Linux ublk and software RXE, and return the reader grant.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the
