@@ -136,6 +136,7 @@
             '';
           });
           workspaceBins = [
+            "tidefs-card-owner"
             "tidefs-block-volume-adapter-daemon"
             "tidefs-virtiofs-worker"
             "tidefs-posix-filesystem-adapter-daemon"
@@ -219,7 +220,7 @@
             };
             cargoBuildFlags = [
               "--workspace"
-              "--features" "tidefs-guest-ring/canonical-lookup,tidefs-local-filesystem/full,tidefs-posix-filesystem-adapter-daemon/full,tidefs-validation/full,tidefsctl/full"
+              "--features" "tidefs-card-peer/named-pool,tidefs-guest-ring/canonical-lookup,tidefs-local-filesystem/full,tidefs-posix-filesystem-adapter-daemon/full,tidefs-validation/full,tidefsctl/full"
             ];
             workspaceBins = workspaceBins;
           };

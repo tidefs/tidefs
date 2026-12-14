@@ -153,12 +153,13 @@ profile="$install_dir/profile"
 nx profile list --offline --profile "$profile" --json > "$evidence/receiver-profile.json"
 cli=$(readlink -e "$profile/bin/tidefsctl")
 worker=$(readlink -e "$profile/bin/tidefs-virtiofs-worker")
+card_owner=$(readlink -e "$profile/bin/tidefs-card-owner")
 kernel=$(readlink -e "$profile/bzImage")
 release=$(python3 -IB "$here/kernel-release.py" "$kernel")
 module_dir="lib/modules/$release/extra"
 vfs=$(readlink -e "$profile/$module_dir/tidefs_posix_vfs.ko")
 block=$(readlink -e "$profile/$module_dir/tidefs_block_kmod.ko")
-sha256sum "$cli" "$worker" "$vfs" "$block" "$kernel" "$busybox" > "$evidence/receiver-runtime.sha256"
+sha256sum "$cli" "$worker" "$card_owner" "$vfs" "$block" "$kernel" "$busybox" > "$evidence/receiver-runtime.sha256"
 printf 'verified closure paths: %s\n' "${#closure[@]}"
 cd "$src"
 base="$scratch/transfer-cases"

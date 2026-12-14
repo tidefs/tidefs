@@ -11,8 +11,8 @@ need QEMU, access to the build host, or a signing key.
    through a trusted channel independent of the bundle. Enroll the key in
    an OpenSSH allowed-signers file under your control, using principal
    `tidefs-release` and namespace `tidefs-offline-v1`. Use a trusted checkout
-   for this installer. Do not take the installer, key, or expected revision
-   from the bundle.
+   of the expected revision for this installer. Do not take the installer,
+   key, or expected revision from the bundle.
 2. Receive the publisher's five files in one directory: `manifest`,
    `manifest.sig`, `output-paths.txt`, `closure.json`, and
    `transfer.nix-export.zst`.
@@ -29,7 +29,11 @@ need QEMU, access to the build host, or a signing key.
    the [project README](../../README.md#install-the-pilot-package). For the
    native modules, use the packaged `profile/bzImage` kernel. Keep the
    install directory in place and use a separate directory for each revision.
-   The `revision` file records the exact installed Git revision.
+   The `revision` file records the exact installed Git revision. The
+   profile also includes `bin/tidefs-card-owner`, which the
+   [local card manager](../../gateware/frame/README.md#restart-the-local-manager)
+   starts with inherited Ethernet and control descriptors. Do not launch
+   it as a CLI command. Its presence does not qualify a physical card.
 
 The installer rejects an unauthenticated bundle before import. If a later
 check fails, the requested `profile` is not published; already imported
