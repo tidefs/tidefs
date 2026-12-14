@@ -4206,6 +4206,11 @@ bookmark creation and deletion, and nonempty prune now refuse without writing
 the member. Inventory, hold inspection, and no-op prune remain available.
 Clearing the property enabled release and prune again. Live routing is unchanged.
 
+**Taken — session e384, refuse ordinary volume rollback on read-only sources.**
+Use the committed source volume's effective `access.readonly` in both offline
+preflight and the shared runtime rollback planner. Snapshot creation, deletion,
+and the separate clustered rollback path are unchanged.
+
 **A failed final offline snapshot export releases the ordinary claim.**
 In Linux QA, an injected export-label failure left both mirror members
 `ACTIVE` and the command reported a failed export. Its claim was removed,
