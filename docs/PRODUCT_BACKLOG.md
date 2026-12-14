@@ -23383,6 +23383,13 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
+**Taken — session nine, honor `O_NOATIME` on local Linux FUSE `strictatime` reads.**
+The installed Linux trace returned exact bytes yet advanced an explicit atime
+on an evicted read with `O_NOATIME`, including after setting it with
+`F_SETFL`. Honor the flag on the read request without altering cached-read
+policy, mapping visibility, or other carriers. Confirm that clearing it
+restores normal read-driven updates with writeback on and off.
+
 **Open — kernel-only reads can leave `strictatime` unchanged on Linux FUSE.**
 On both builds above, a warmed `pread` on a read-write descriptor and a
 read of a warm shared mapping returned exact bytes without `FUSE_READ` and
