@@ -1579,6 +1579,64 @@ fn failed_live_status_cannot_print_status_facts() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_pool_check_json_preserves_outcome_when_stdout_fails() {
+    let findings = |pass| json!({
+        "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "scope": "filesystem-dataset", "state_source": "live-owner", "pass": pass,
+    });
+    let repair = |outcome, completed| json!({
+        "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "state_source": "live-owner", "outcome": outcome,
+        "pass": completed, "repair_completed": completed,
+        "refusal": {"message": "no repair needed"},
+        "failure": {"message": "could not reconcile repair"},
+    });
+    for (operation, request, report, code, outcome) in [
+        ("integrity-check", LivePoolAdminCommand::PoolIntegrityCheck, Some(findings(true)), 0, "live integrity check passed"),
+        ("integrity-check", LivePoolAdminCommand::PoolIntegrityCheck, Some(findings(false)), 2, "live integrity check reported issues"),
+        ("integrity-check", LivePoolAdminCommand::PoolIntegrityCheck, None, 2, "owner declined request"),
+        ("repair", LivePoolAdminCommand::PoolRepair, Some(repair("completed", true)), 0, "live repair completed"),
+        ("repair", LivePoolAdminCommand::PoolRepair, Some(repair("refused", false)), 2, "live repair refused: no repair needed"),
+        ("repair", LivePoolAdminCommand::PoolRepair, Some(repair("incomplete", false)), 2, "live repair incomplete: could not reconcile repair"),
+        ("repair", LivePoolAdminCommand::PoolRepair, None, 2, "owner declined request"),
+    ] {
+        let response = || match &report {
+            Some(value) => LivePoolAdminResponse::command_report_machine_json(code, value.to_string()),
+            None => LivePoolAdminResponse::error(code, "owner declined request"),
+        };
+        let args = ["pool", operation, "exact"];
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, request,
+            LivePoolAdminOutput::MachineJson, response());
+        let output = run_command(root.path(), &args, true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if let Some(expected) = &report {
+            assert_eq!(&printed, expected);
+        } else {
+            assert_eq!(printed["error"], outcome, "{printed}");
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, request,
+            LivePoolAdminOutput::MachineJson, response());
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        let output = inventory_command(root.path(), &args, true)
+            .stdout(Stdio::from(full))
+            .output().unwrap();
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains(&format!("tidefsctl pool {operation}: failed to write live {operation} JSON to stdout:")), "{stderr}");
+        assert!(stderr.contains(outcome), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_integrity_json_checks_failed_findings_before_printing() {
     let findings = json!({
         "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
