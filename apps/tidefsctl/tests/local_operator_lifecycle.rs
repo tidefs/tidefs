@@ -16131,16 +16131,29 @@ fn mounted_closed_unlink_and_last_close_have_distinct_orphan_lifetimes() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_mirror_last_close_clears_the_orphan_receipt() {
-    check_mounted_mirror_orphan_cleanup(false);
+    check_mounted_mirror_orphan_cleanup(MirrorOrphanExit::Close);
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_mirror_recovers_the_orphan_after_owner_loss() {
-    check_mounted_mirror_orphan_cleanup(true);
+    check_mounted_mirror_orphan_cleanup(MirrorOrphanExit::OwnerLoss);
 }
 
-fn check_mounted_mirror_orphan_cleanup(kill_owner: bool) {
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_mirror_rollback_retires_the_discarded_orphan_receipt() {
+    check_mounted_mirror_orphan_cleanup(MirrorOrphanExit::Rollback);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MirrorOrphanExit {
+    Close,
+    OwnerLoss,
+    Rollback,
+}
+
+fn check_mounted_mirror_orphan_cleanup(exit: MirrorOrphanExit) {
     use std::io::Read;
     use std::os::unix::process::ExitStatusExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
@@ -16171,6 +16184,15 @@ fn check_mounted_mirror_orphan_cleanup(kill_owner: bool) {
     let keep = pool.mount.join("keep");
     fs::write(&keep, b"unrelated mounted data").unwrap();
     File::open(&keep).unwrap().sync_all().unwrap();
+    let target = format!("{}@before", pool.name);
+    if exit == MirrorOrphanExit::Rollback {
+        success(
+            ctl()
+                .args(["snapshot", "create", &target])
+                .output()
+                .unwrap(),
+        );
+    }
     let victim = pool.mount.join("victim");
     fs::write(&victim, b"still read through the handle").unwrap();
     let mut handle = File::open(&victim).unwrap();
@@ -16197,7 +16219,15 @@ fn check_mounted_mirror_orphan_cleanup(kill_owner: bool) {
         .unwrap()
     };
     let key = tidefs_local_filesystem::orphan_index_object_key();
-    if kill_owner {
+    if exit == MirrorOrphanExit::Rollback {
+        success(
+            ctl()
+                .args(["snapshot", "rollback", &target])
+                .output()
+                .unwrap(),
+        );
+    }
+    if exit != MirrorOrphanExit::Close {
         let mut owner = pool.child.take().unwrap();
         owner.kill().unwrap();
         assert_eq!(owner.wait().unwrap().signal(), Some(libc::SIGKILL));
@@ -16205,31 +16235,35 @@ fn check_mounted_mirror_orphan_cleanup(kill_owner: bool) {
         drop(root);
         success(Command::new("umount").arg(&pool.mount).output().unwrap());
 
-        let interrupted = open_cold();
-        assert_eq!(
-            interrupted.stats().inode_count,
-            3,
-            "the cut must leave the orphan selected"
-        );
-        let (marker, receipt) = interrupted
-            .pool_runtime()
-            .pool()
-            .get_with_current_receipt(DeviceIoClass::Data, key)
-            .unwrap()
-            .unwrap();
-        assert_eq!(receipt.targets.len(), 2);
-        assert_eq!(u32::from_le_bytes(marker[..4].try_into().unwrap()), 1);
-        drop(interrupted);
+        if exit == MirrorOrphanExit::OwnerLoss {
+            let interrupted = open_cold();
+            assert_eq!(
+                interrupted.stats().inode_count,
+                3,
+                "the cut must leave the orphan selected"
+            );
+            let (marker, receipt) = interrupted
+                .pool_runtime()
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, key)
+                .unwrap()
+                .unwrap();
+            assert_eq!(receipt.targets.len(), 2);
+            assert_eq!(u32::from_le_bytes(marker[..4].try_into().unwrap()), 1);
+            drop(interrupted);
 
-        pool.mount_again_on(&[], &[&secondary]);
-        assert_eq!(fs::read(&keep).unwrap(), b"unrelated mounted data");
-        assert!(!victim.exists());
+            pool.mount_again_on(&[], &[&secondary]);
+            assert_eq!(fs::read(&keep).unwrap(), b"unrelated mounted data");
+            assert!(!victim.exists());
+        }
     } else {
         drop(handle);
         root.sync_all().unwrap();
         drop(root);
     }
-    pool.export();
+    if exit != MirrorOrphanExit::Rollback {
+        pool.export();
+    }
 
     let cold = open_cold();
     let raw = cold.pool_runtime().pool();
@@ -16243,7 +16277,7 @@ fn check_mounted_mirror_orphan_cleanup(kill_owner: bool) {
         raw.placement_receipt_for_key(DeviceIoClass::Data, key)
             .unwrap()
             .is_none(),
-        "cleanup left a current orphan marker receipt on the mirror (owner loss: {kill_owner})"
+        "cleanup left a current orphan marker receipt on the mirror ({exit:?})"
     );
 }
 
