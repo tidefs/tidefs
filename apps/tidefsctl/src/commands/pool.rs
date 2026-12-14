@@ -209,8 +209,8 @@ pub enum PoolCommand {
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
 
-        /// Mount the root filesystem at this path; omit to use a private runtime directory
-        #[arg(long, requires = "devices")]
+        /// Mount the root filesystem at this path (requires --devices)
+        #[arg(long)]
         mountpoint: Option<PathBuf>,
 
         /// Keep the imported owner live without mounting filesystems
@@ -1162,12 +1162,17 @@ fn handle_pool_import(
     json: bool,
 ) {
     let _guard = super::authz::require_local_only("pool import");
-    let conflicting_mount_options = no_mount && mountpoint.is_some();
-    let mount_options_error = "--no-mount and --mountpoint cannot be used together";
+    let mount_options_error = if no_mount && mountpoint.is_some() {
+        Some("--no-mount and --mountpoint cannot be used together")
+    } else if mountpoint.is_some() && devices.as_ref().is_none_or(Vec::is_empty) {
+        Some("--mountpoint requires --devices")
+    } else {
+        None
+    };
 
     if matches!(owner, ImportOwner::Kernel) {
-        let result = if conflicting_mount_options {
-            Err(std::io::Error::other(mount_options_error))
+        let result = if let Some(error) = mount_options_error {
+            Err(std::io::Error::other(error))
         } else if read_only && range_writes {
             Err(std::io::Error::other(super::kernel_pool::CONFLICTING_ACCESS_FLAGS))
         } else if no_mount && (read_only || range_writes) && !foreground && !exit_on_unmount && !rebuild_only
@@ -1202,8 +1207,8 @@ fn handle_pool_import(
 
     let refuse = |error: &str| -> ! { exit_pool_import_error(&pool_name, json, None, error) };
 
-    if conflicting_mount_options {
-        refuse(mount_options_error);
+    if let Some(error) = mount_options_error {
+        refuse(error);
     }
     if range_writes {
         refuse("--range-writes requires --owner kernel");

@@ -50,20 +50,25 @@ Proof. now destruct owner, mounted. Qed.
 
 Inductive ImportMode := WithMount | WithoutMount.
 
-(* An explicit mountpoint cannot describe a headless import. Refusal has no
-   import mode to pass to discovery or owner routing. *)
-Definition requested_import_mode (no_mount explicit_mountpoint : bool) : option ImportMode :=
-  match no_mount, explicit_mountpoint with
-  | true, true => None
-  | true, false => Some WithoutMount
-  | false, _ => Some WithMount
+(* An explicit mountpoint needs explicit members and cannot describe a
+   headless import. Refusal has no mode to pass to discovery or routing. *)
+Definition requested_import_mode (no_mount explicit_mountpoint devices : bool) : option ImportMode :=
+  match no_mount, explicit_mountpoint, devices with
+  | true, true, _ | _, true, false => None
+  | true, false, _ => Some WithoutMount
+  | false, _, _ => Some WithMount
   end.
 
-Theorem conflicting_import_mount_options_have_no_route :
-  requested_import_mode true true = None.
-Proof. reflexivity. Qed.
+Theorem conflicting_import_mount_options_have_no_route devices :
+  requested_import_mode true true devices = None.
+Proof. now destruct devices. Qed.
+
+Theorem import_mountpoint_without_devices_has_no_route no_mount :
+  requested_import_mode no_mount true false = None.
+Proof. now destruct no_mount. Qed.
 
 Print Assumptions conflicting_import_mount_options_have_no_route.
+Print Assumptions import_mountpoint_without_devices_has_no_route.
 
 (* Owner readiness is mandatory in both modes. Headless import must neither
    require a FUSE mount nor report one. *)
