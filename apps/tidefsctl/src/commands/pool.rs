@@ -1396,7 +1396,15 @@ fn exit_pool_import_error(pool: &str, json: bool, pool_uuid: Option<&str>, error
         if let Some(uuid) = pool_uuid {
             report["pool_uuid"] = uuid.into();
         }
-        println!("{report}");
+        let output = {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+        };
+        if let Err(output_error) = output {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "tidefsctl pool import: {error}");
+            let _ = writeln!(stderr, "tidefsctl pool import: failed to write JSON refusal to stdout: {output_error}");
+        }
     } else {
         eprintln!("tidefsctl pool import: {error}");
     }

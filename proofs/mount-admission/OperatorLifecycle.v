@@ -779,6 +779,20 @@ Proof. destruct exact_members, name_matches; cbn; intuition discriminate. Qed.
 
 Print Assumptions import_refusal_identity_requires_confirmed_selection.
 
+(* A local JSON refusal leaves stderr alone if stdout accepted the report.
+   A failed write or flush sends the original reason to stderr. *)
+Definition import_refusal_stderr {Reason : Type} (reason : Reason)
+    written flushed :=
+  if written && flushed then None else Some reason.
+
+Theorem import_refusal_output_failure_keeps_reason {Reason : Type}
+    (reason : Reason) written flushed :
+  import_refusal_stderr reason written flushed = Some reason <->
+  written = false \/ flushed = false.
+Proof. destruct written, flushed; cbn; intuition discriminate. Qed.
+
+Print Assumptions import_refusal_output_failure_keeps_reason.
+
 (* There is no bounded verifier route. Presence of a parsed limit alone
    refuses, independently of whether it resolves to an integer byte count. *)
 Definition integrity_check_full_scope records bytes := negb (records || bytes).
