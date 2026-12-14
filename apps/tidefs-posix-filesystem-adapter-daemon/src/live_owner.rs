@@ -1883,11 +1883,19 @@ fn dispatch_request(
                 if let Some(response) = read_only_pool_repair_gate(&request, manifest) {
                     return response;
                 }
-                if !manifest.rebuild_only && !primary.is_visible_for_report() {
-                    return LivePoolAdminResponse::error(
-                        1,
-                        format!("{operation} requires a visible direct filesystem mount"),
-                    );
+                if !manifest.rebuild_only {
+                    if !primary.is_visible_for_report() {
+                        return LivePoolAdminResponse::error(
+                            1,
+                            format!("{operation} requires a visible direct filesystem mount"),
+                        );
+                    }
+                    if let Err(error) = mounts.close_result() {
+                        return LivePoolAdminResponse::error(
+                            1,
+                            format!("{operation} requires all filesystems to close cleanly: {error}"),
+                        );
+                    }
                 }
             }
             Some(mounts)
