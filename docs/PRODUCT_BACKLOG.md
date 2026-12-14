@@ -18002,6 +18002,11 @@ publishing the output. The same-mount extract and no-clobber retry finish,
 and both the retained output and the changed live file survive read-only
 reopen after sync and export. Snapshot send and offline export are unchanged.
 
+**Taken — snajpagent 1c37, live snapshot extraction below a parent cover.**
+Require the Linux source filesystem to remain visible before live extraction
+publishes output. Check refusal without creating a file, then remove the
+cover and verify the saved bytes. Offline extraction is unchanged.
+
 **Snapshot extract refuses occupied output before contacting the live owner.**
 Linux tests verify that an existing file or dangling symlink is refused even
 when the Pool is exported. Stdout extraction and fresh same-mount output
