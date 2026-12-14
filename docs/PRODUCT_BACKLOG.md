@@ -54598,6 +54598,10 @@ passed both arms and exact handback. The fixture establishes all three
 journal baselines before arming the cut; it does not relax either
 post-cut comparison or change the mounted protocol.
 
+**Taken — session 6952, verify the Linux per-write append boundary.**
+Compare a write with `RWF_APPEND` on an ordinary descriptor against the
+same positional write at EOF. Check what Linux forwards to FUSE.
+
 **Clustered FUSE append refusal.** On Linux, the mounted overwrite
 fixture verified that `O_APPEND` open and a write after setting
 `O_APPEND` on a live descriptor both return `EOPNOTSUPP`. Adding
