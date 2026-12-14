@@ -45172,11 +45172,12 @@ of OpenZFS median throughput at 2.27× p95 latency. OpenZFS exceeded the
 noise limit; this run cannot establish the isolated change's performance
 impact and does not qualify timed xfstests.
 
-**Taken — detach the deepest standalone serial mirror FLUSH map walk (snajpagent).**
-Reuse the mounted two-path verifier for two bottom nodes needing ten
-descendants. On Linux, compare sibling progress during the second
-node read and after a short peer read. Keep the existing serial permit,
-wide-walk fallback, and joint FLUSH rules.
+**The deepest standalone serial mirror FLUSH verifies both paths off-lock.**
+At the 1 EiB split, a sibling write synced during the held second
+bottom-node read; the matched baseline waited. A short peer read still
+fell back to guarded verification, and both volumes reopened exactly.
+The serial permit still covers preparation. Three-path walks and ready
+pairs keep their existing limits.
 
 **Standalone serial mirror FLUSH verifies bounded predecessor maps outside the Pool lock.**
 On Linux, a sibling write synced during the held second bottom-node read

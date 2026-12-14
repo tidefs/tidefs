@@ -282,8 +282,9 @@ shapes. If state is already uncertain, require quiescence/reopen; do not attempt
 a live fallback that retries or runs the same mutation twice.
 
 For standalone FLUSH on a complete raw mirror, pin both member
-windows under the owner, then read each predecessor root and up to eight
-touched descendants without it. Select each child only from verified parent
+windows under the owner, then read each predecessor root and its touched
+descendants without it. A ready pair keeps eight descendants per map. A
+serial FLUSH can read ten for up to two paths, or eight for wider walks. Select each child only from verified parent
 bytes. At each node the two receipt copies must agree, and both payloads
 must match the digest in the committed graph. Recheck both physical births
 under the selecting owner. If a pin or verification fails, use the existing

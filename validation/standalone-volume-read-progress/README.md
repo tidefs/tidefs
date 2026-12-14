@@ -336,6 +336,13 @@ replace `--hold-volume-map --write-sibling` with `--hold-serial-pack
 comparison, check that the primary FLUSH doesn't publish or reply early
 and that both volumes and the adjacent holes reopen exactly.
 
+For the deepest serial mirror comparison, use `--flush-map-level 5
+--flush-pair-boundary top` with the same direct map hold. The eight-node
+baseline waits; the ten-node candidate must let the sibling sync during
+the second bottom-node read. Repeat with `--short-mirror-map` to check
+fallback and exact reopen. `--flush-pair success --pair-mirror` still
+requires one selecting generation on both members.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to
