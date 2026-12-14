@@ -98,6 +98,8 @@ pub enum RootLocatorError {
     },
     /// Checked records at the highest transaction name different root objects.
     ConflictingRoots { commit_group: u64 },
+    /// Two selected member handles cover overlapping bytes on one backing.
+    OverlappingMemberRanges,
     /// I/O error.
     Io {
         device_path: std::path::PathBuf,
@@ -134,6 +136,7 @@ impl std::fmt::Display for RootLocatorError {
             Self::ConflictingRoots { commit_group } => {
                 write!(f, "conflicting root objects at commit group {commit_group}")
             }
+            Self::OverlappingMemberRanges => f.write_str("overlapping Pool member media ranges"),
         }
     }
 }

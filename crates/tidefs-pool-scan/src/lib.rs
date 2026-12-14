@@ -1451,6 +1451,24 @@ impl DiagnosticPoolSelection {
     /// Locate segment-format root evidence on the retained selected members.
     /// This does not open a Store or grant import custody.
     pub fn segment_root(&mut self) -> Result<Option<CommittedRoot>, RootLocatorError> {
+        #[cfg(target_os = "linux")]
+        if self.members.len() > 1 {
+            // Device numbers alone do not distinguish overlapping loop windows.
+            let mut ranges = Vec::with_capacity(self.members.len());
+            for (path, file, _) in &mut self.members {
+                let range = file.seek(SeekFrom::End(0))
+                    .and_then(|capacity| linux_member_range(file, capacity))
+                    .map_err(|error| RootLocatorError::Io {
+                        device_path: path.clone(),
+                        msg: format!("cannot verify diagnostic member geometry: {error}"),
+                    })?;
+                ranges.push(range);
+            }
+            ranges.sort_unstable();
+            if ranges.windows(2).any(|pair| pair[0].0 == pair[1].0 && pair[1].1 < pair[0].2) {
+                return Err(RootLocatorError::OverlappingMemberRanges);
+            }
+        }
         let mut latest = committed_root::LatestRoot::default();
         for (path, file, label) in &mut self.members {
             // A damaged member does not suppress independently checked evidence.

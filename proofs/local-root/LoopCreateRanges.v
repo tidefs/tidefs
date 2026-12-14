@@ -55,6 +55,27 @@ Proof. reflexivity. Qed.
 Print Assumptions one_loop_preserves_order.
 Print Assumptions admission_excludes_overlap.
 
+(* Label evidence remains reportable, but a segment root is not reported
+   from overlapping retained ranges. This uses the same backing coordinates
+   and sorted-order assumption as the member admission check. *)
+Definition diagnostic_segment_root {Root : Type} same_backing first_end second_start
+    (checked_root : option Root) :=
+  if admitted same_backing first_end second_start then checked_root else None.
+
+Theorem reported_segment_root_excludes_overlap {Root : Type} a_off a_start a_size b_off b_start
+    checked (root : Root) :
+  diagnostic_segment_root true (backing_end a_off a_start a_size)
+    (backing_start b_off b_start) checked = Some root ->
+  before (backing_end a_off a_start a_size) (backing_start b_off b_start).
+Proof.
+  unfold diagnostic_segment_root.
+  destruct (admitted true (backing_end a_off a_start a_size)
+    (backing_start b_off b_start)) eqn:E; [| discriminate].
+  intros _. now apply admission_excludes_overlap in E.
+Qed.
+
+Print Assumptions reported_segment_root_excludes_overlap.
+
 (* Before durable lifecycle evidence or initialization, check the candidate
    against every present member, including the predecessor being replaced.
    During exact resume the runtime may already hold the candidate; check all
