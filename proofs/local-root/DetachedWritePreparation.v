@@ -1347,16 +1347,6 @@ Proof.
     repeat split; try assumption; try (intros ->; simpl in Bound; now apply Nat.leb_le in Bound); auto.
 Qed.
 
-(* With one partial boundary, only that chunk needs a payload.
-   Two distinct partial boundaries are not covered by this plan. *)
-Definition one_mirrored_range_boundary start_partial end_partial first last :=
-  (start_partial || end_partial) &&
-  (negb (start_partial && end_partial) || (first =? last)).
-
-Theorem one_mirrored_range_boundary_refuses_two first last :
-  first <> last -> one_mirrored_range_boundary true true first last = false.
-Proof. cbn. now apply Nat.eqb_neq. Qed.
-
 Theorem mirrored_range_boundary_matches_guarded
     old captured start len i clean current verified birth :
   clean && current && verified && birth = true ->
@@ -1368,6 +1358,32 @@ Proof.
   destruct Live as [[[_ _] Read] Birth].
   unfold partial_chunk_byte.
   destruct ((start <=? i) && (i <? start + len)); [reflexivity|now apply Exact].
+Qed.
+
+(* A two-boundary edit consumes the observations as a pair. An absent,
+   unreadable, or stale required row invalidates the entire preparation. *)
+Definition mirrored_range_pair_ok clean current left_read right_read left_birth right_birth :=
+  clean && current && live_predecessor_pair left_read right_read left_birth right_birth.
+
+Theorem mirrored_range_pair_refuses_incomplete clean current lr rr lb rb :
+  lr = false \/ rr = false \/ lb = false \/ rb = false ->
+  mirrored_range_pair_ok clean current lr rr lb rb = false.
+Proof. destruct clean, current, lr, rr, lb, rb; cbn; intuition discriminate. Qed.
+
+Theorem mirrored_range_pair_matches_guarded
+    split i left right captured_left captured_right start len clean current lr rr lb rb :
+  mirrored_range_pair_ok clean current lr rr lb rb = true ->
+  (lr = true -> lb = true -> captured_left i = left i) ->
+  (rr = true -> rb = true -> captured_right i = right i) ->
+  partial_chunk_byte (fun j => if j <? split then captured_left j else captured_right j)
+    (fun _ => 0) start len i =
+  partial_chunk_byte (fun j => if j <? split then left j else right j)
+    (fun _ => 0) start len i.
+Proof.
+  unfold mirrored_range_pair_ok. rewrite andb_true_iff.
+  intros [_ Ready] Left Right.
+  exact (two_predecessor_overwrite_matches_guarded split i left right captured_left captured_right
+    (fun _ => 0) start len lr rr lb rb Ready Left Right).
 Qed.
 
 (* Same-size writeback may still allocate a hole. The ready bytes carry no

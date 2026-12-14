@@ -3765,12 +3765,6 @@ impl SharedPoolDatasetOwner {
         let Some((record, whole_chunks)) = geometry else { return (owner, None, None); };
         let reader = owner.mounted_content_reader();
         let Some(read) = reader.prepare_initial_patch_manifest(&record).ok().flatten() else {
-            if !whole_chunks && !matches!(
-                punch_boundary_indices(offset, length.min(record.size - offset), record.size, u64::from(content_chunk_size())),
-                Some([Some(_), None]),
-            ) {
-                return (owner, None, None);
-            }
             let Some(read) = reader.prepare_mirror_write_manifest(&record).ok().flatten() else {
                 return (owner, None, None);
             };
@@ -3785,11 +3779,11 @@ impl SharedPoolDatasetOwner {
                     return None;
                 }
                 let live = owner.inode(inode).ok()?;
-                owner.mounted_content_reader().capture_mirror_range_boundary(&live, retained, offset, length)
+                owner.mounted_content_reader().capture_mirror_range_boundaries(&live, retained, offset, length)
             });
             let Some(plan) = plan else { return (owner, None, None); };
             drop(owner);
-            let edges = plan.read_mirror_range_boundary(inode);
+            let edges = plan.read(inode);
             // The mutation rechecks the live manifest, geometry, and both
             // boundary births. An absent edge requires ordinary admission.
             return (self.lock_selected(), retained.filter(|_| edges.is_some()), edges);
