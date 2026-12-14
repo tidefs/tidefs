@@ -24,6 +24,86 @@ use replay_roster::{digest, fixture, uuid_hex, AMBIGUOUS, CAPACITY};
 const NAME: &str = "replay-roster";
 
 #[test]
+fn pool_scan_selects_each_pool_roster_independently() {
+    use tidefs_types_pool_label_core::{PoolLabelV1, PoolState, POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE};
+
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member");
+    let other = work.path().join("other");
+    let blank = work.path().join("blank");
+    for path in [&member, &other, &blank] {
+        File::create(path).unwrap().set_len(CAPACITY).unwrap();
+    }
+    let write = |path: &Path, label: PoolLabelV1, offset| {
+        let roster = [label.device_guid];
+        let layout = [0; POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
+        let label = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), None).unwrap();
+        let mut wire = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, Some(&layout), Some(&roster), None, &mut wire).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        file.write_all_at(&wire, offset).unwrap();
+        file.sync_all().unwrap();
+    };
+    let mut label = PoolLabelV1::new([1; 16], [2; 16], "selected-pool");
+    label.device_count = 1;
+    label.device_capacity_bytes = CAPACITY;
+    label.topology_generation = 7;
+    label.pool_state = PoolState::Exported;
+    write(&member, label.clone(), 0);
+    label.topology_generation = 8;
+    label.pool_state = PoolState::Active;
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    write(&member, label.clone(), backup);
+
+    let mut sibling = PoolLabelV1::new([3; 16], [4; 16], "independent-pool");
+    sibling.device_count = 1;
+    sibling.device_capacity_bytes = CAPACITY;
+    sibling.pool_state = PoolState::Exported;
+    write(&other, sibling, 0);
+    let scan = |paths: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "scan", "--json", "--devices"])
+            .args(paths)
+            .output()
+            .unwrap()
+    };
+    let rows = |paths: &[&Path]| {
+        let output = scan(paths);
+        assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["devices"]
+            .as_array().unwrap().clone()
+    };
+    let alone = rows(&[&member]);
+    assert_eq!(alone[0]["pool_state"], "ACTIVE");
+    assert_eq!(alone[0]["topology_generation"], 8);
+    for paths in [[member.as_path(), &blank, &other], [other.as_path(), &blank, &member]] {
+        let report = rows(&paths);
+        assert_eq!(report.len(), paths.len());
+        for (row, path) in report.iter().zip(paths) {
+            assert_eq!(row["device_path"], path.to_str().unwrap());
+            if path == member {
+                assert_eq!(*row, alone[0], "unrelated Pool changed the selected label");
+            } else if path == blank {
+                assert_eq!(row["label_status"], "no label");
+            } else {
+                assert_eq!(row["pool_name"], "independent-pool");
+                assert_eq!(row["pool_state"], "EXPORTED");
+            }
+        }
+    }
+
+    label.pool_guid = [5; 16];
+    write(&member, label, backup);
+    let refused = scan(&[&other, &member]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(report.get("devices").is_none(), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains("redundant labels disagree on Pool identity"), "{error}");
+    assert!(error.contains(member.to_str().unwrap()), "{error}");
+}
+
+#[test]
 fn pool_scan_refusal_identifies_exact_paths() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 

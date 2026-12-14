@@ -3762,9 +3762,12 @@ previously available TXG 41 and verified the label-only result in both member
 orders for unsupported bits in each feature word and for disagreement on a
 supported bit. `pool scan` and ordinary import are unchanged.
 
-**Taken — snajpagent ba0690, select independent Pool rosters in explicit `pool scan`.**
-Do not let an unrelated Pool change the selected lifecycle or topology in
-label inventory. Keep exact input order and existing import admission.
+**Explicit `pool scan` selects each Pool roster independently.** An unrelated
+Pool no longer makes inventory fall back from the selected `ACTIVE` label to
+an older `EXPORTED` copy. Linux checks confirmed the same selected row in both
+input orders, a blank member still listed in place, and refusal when one
+member's checked labels disagreed on its Pool UUID. The command still reports
+discovery labels, not import authority. Import admission is unchanged.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
