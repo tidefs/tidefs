@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Local tests of the compact-write runner, without FUSE or Pool media."""
 
+import fcntl
 import os
 import pathlib
 import runpy
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -97,6 +99,49 @@ class PeerWidthReceiptTest(unittest.TestCase):
             for rows in ([stale, survivor], [survivor, fresh], [fresh, survivor, stale]):
                 with self.subTest(held=held, rows=rows), self.assertRaises((AssertionError, ValueError)):
                     check(rows, ids, held, 43, 42)
+
+
+class BrokerDirectoryTest(unittest.TestCase):
+    def test_namespace_lock_survives_socket_unlink(self):
+        # Short path for AF_UNIX on both local and disposable test hosts.
+        with tempfile.TemporaryDirectory(dir='/tmp', prefix='tidefs-name-') as name:
+            path = pathlib.Path(name) / 'write.sock'
+            contender = """
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(7)
+"""
+
+            def attempt():
+                return sp.run([sys.executable, '-c', contender, name], capture_output=True, timeout=3)
+
+            directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as client:
+                    first.settimeout(3)
+                    client.settimeout(3)
+                    first.bind(str(path))
+                    first.listen()
+                    client.connect(str(path))
+                    accepted, _ = first.accept()
+                    with accepted:
+                        accepted.settimeout(3)
+                        path.unlink()
+                        self.assertFalse(path.exists())
+                        # The accepted channel is still usable even without
+                        # the name. A cooperating broker still cannot lock the directory.
+                        client.sendall(b'X')
+                        self.assertEqual(accepted.recv(1), b'X')
+                        child = attempt()
+                        self.assertEqual((child.returncode, child.stderr), (7, b''))
+            finally:
+                os.close(directory)
+            child = attempt()
+            self.assertEqual((child.returncode, child.stderr), (0, b''))
 
 
 if __name__ == '__main__':

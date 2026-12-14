@@ -518,6 +518,21 @@ def check_restart_receipts(rows, ids, held, new_pid, peer_pid):
     check_width_receipt(second, ids[1 - held], peer_pid, 1, 3, 2, 1)
 
 
+def assert_write_broker_excluded(case, endpoint, held):
+    trace = case.path / "excluded.rows"
+    env = dict(os.environ, TIDEFS_COMPACT_QA_WRITE_TRACE=str(trace))
+    env.pop("TIDEFS_COMPACT_QA_HOLD_UNREAD", None)
+    diagnostic = b"compact WRITE broker already owns this socket directory"
+    for options in (("write-protected", 5, case.ids[held][0], case.ids[1 - held][0]), ("write", 2)):
+        command, *args = options
+        start = os.fstat(case.log.fileno()).st_size
+        contender = case.launch("tidefs-compact-qa-media", command, case.sockets, case.locks, *args, env=env)
+        assert contender.wait(timeout=4) != 0
+        observed = os.pread(case.log.fileno(), 4096, start)
+        assert diagnostic in observed, observed
+        assert not endpoint.exists() and not trace.exists()
+
+
 def queued_offer_restart(case, held):
     peer = 1 - held
     unread = case.path / "unread"
@@ -552,16 +567,20 @@ def queued_offer_restart(case, held):
     assert (case.path / "write.rows").stat().st_size == 0
     for grain in (3, 4):
         case.grain(held, grain, 0)
-    case.check_alpha(peer, ord("A"), selected=False)
 
-    assert old_broker.poll() is None
-    old_broker.kill()
-    assert old_broker.wait(timeout=4) == -signal.SIGKILL
-    # The dead listener left a name, not a live service. Remove only
-    # that socket in this case's private test directory after joining it.
+    # Deliberately remove the name in this isolated case while the old
+    # dispatcher still holds the unread connection. Neither variant may
+    # treat the absent pathname as permission to open a second broker.
     endpoint = case.sockets / "arena-write.sock"
     assert endpoint.is_socket()
     endpoint.unlink()
+    assert_write_broker_excluded(case, endpoint, held)
+    case.mount(held, valid=False, separate=True, refusal=b"still has delegated member I/O in flight")
+    assert record_identity() == old_record and case.choices(held) == old
+    case.check_alpha(peer, ord("A"), selected=False)
+    assert old_broker.poll() is None
+    old_broker.kill()
+    assert old_broker.wait(timeout=4) == -signal.SIGKILL
     broker = case.lane("write", held_pool=held, protected=True, trace_file="replacement.rows")
     assert broker.poll() is None
     assert (case.path / "write.rows").stat().st_size == 0

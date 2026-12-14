@@ -204,13 +204,18 @@ Use `compact-write.py --queued-offer-restart` to park the protected
 WRITE broker after it observes a readable mount connection and before
 it receives the packet. Kill that mount owner. A replacement must
 refuse to take the exact old import record while the queue survives.
-Kill the old broker to discard its queue, then start a replacement.
-The old trace must remain empty and the abandoned body must not reach
-the member. Check an exact WRITE from a fresh owner in the new epoch,
+Unlink only this fixture's WRITE socket name and verify that both compact
+WRITE variants still refuse to start because the old broker holds the
+socket directory lock. Kill the old broker to discard its queue, then
+start a replacement. The old trace must remain empty and the abandoned
+body must not reach the member. Check an exact WRITE from a fresh owner in the new epoch,
 then a WRITE from the still-mounted peer in its original epoch. Keep
 READ live throughout, swap the Pool roles, and verify both cold views.
 This fixture tests restart of the experimental broker and does not
-exercise startup grant registration or power loss.
+exercise startup grant registration or power loss. Keep the private
+socket directory itself stable for the whole run. The directory lock
+coordinates compact QA WRITE brokers sharing that inode; it does not
+replace the import-record custody check.
 
 Run `python3 prepaid-transport.py --disposable-host <exact-hostname>`
 on the disposable Linux guest to check buffer lifetime independently of
