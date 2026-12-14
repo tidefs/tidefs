@@ -285,9 +285,8 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	if (rc <= 0)
 		goto unlock;
 	grow = iocb->ki_pos == i_size_read(inode);
-	if ((grow && full_sync) ||
-	    (!grow && (rc != len || len > 4096 ||
-		       !(iocb->ki_flags & (IOCB_DSYNC | IOCB_SYNC))))) {
+	if (!grow && (rc != len || len > 4096 ||
+		      !(iocb->ki_flags & (IOCB_DSYNC | IOCB_SYNC)))) {
 		rc = -EOPNOTSUPP;
 		goto unlock;
 	}
@@ -304,6 +303,9 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	mutex_lock(&view->io);
 	now = ktime_get_real_ns();
 	if (grow) {
+		/* This path already selects and re-admits the full root,
+		 * including inode size and times, for every successful write.
+		 */
 		rc = tidefs_ordinary_grow(view->state, inode->i_ino, iocb->ki_pos, bytes, len, now, &attr);
 		if (!rc) {
 			i_size_write(inode, attr.size);
