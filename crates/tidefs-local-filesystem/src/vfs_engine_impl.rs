@@ -806,10 +806,7 @@ impl VfsLocalFileSystem {
                 should_bump_ctime = true;
             }
         }
-        // Advance ctime via a fresh tick when any metadata field changed
-        // but the caller did not supply an explicit ctime value. This
-        // preserves the explicit-value path for atime while still
-        // ensuring ctime advances per POSIX semantics.
+        // An explicit ctime overrides the automatic update.
         if should_bump_ctime && attr.valid & FATTR_CTIME == 0 {
             let next_ctime = now_ns.max(updated.posix_time.ctime_ns.saturating_add(1));
             if updated.posix_time.ctime_ns != next_ctime {
@@ -23084,7 +23081,7 @@ mod tests {
         let mut set = SetAttr::new();
         set.valid = FATTR_MODE;
         set.mode = 0o751;
-        let _updated = engine.setattr(attr.inode_id, &set, None, &ctx()).unwrap();
+        let updated = engine.setattr(attr.inode_id, &set, None, &ctx()).unwrap();
 
         let acl_raw = engine
             .getxattr(attr.inode_id, b"system.posix_acl_access", &ctx())
@@ -23096,6 +23093,19 @@ mod tests {
         assert_eq!(decoded[0].perm, 7); // user_obj
         assert_eq!(decoded[1].perm, 5); // group_obj
         assert_eq!(decoded[2].perm, 1); // other
+
+        let same = engine.setattr(attr.inode_id, &set, None, &ctx()).unwrap();
+        assert!(same.posix.ctime_ns > updated.posix.ctime_ns);
+        assert_eq!(same.posix.mode, updated.posix.mode);
+        assert_eq!(
+            engine.getxattr(attr.inode_id, b"system.posix_acl_access", &ctx()).unwrap(),
+            acl_raw
+        );
+
+        set.valid |= FATTR_CTIME;
+        set.ctime_ns = 1_000_000_000;
+        let explicit = engine.setattr(attr.inode_id, &set, None, &ctx()).unwrap();
+        assert_eq!(explicit.posix.ctime_ns, set.ctime_ns);
     }
 
     #[test]
