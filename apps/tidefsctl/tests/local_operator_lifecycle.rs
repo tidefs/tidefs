@@ -344,6 +344,101 @@ fn filesystem_guest_checks_local_identity_before_receiving_handoff() {
 #[cfg(feature = "block-volume")]
 #[test]
 #[ignore = "requires strace and writable TideFS runtime directories"]
+fn block_guest_refuses_a_same_uuid_member_renamed_before_custody() {
+    use std::os::unix::fs::{FileExt, PermissionsExt};
+    use std::os::unix::net::UnixListener;
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
+        POOL_LABEL_SIZE,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "guest-name");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let target = format!("{}/guest", pool.name);
+    success(ctl().args(["volume", "create", &target, "--size", "8MiB", "--devices"])
+        .arg(&pool.member).output().unwrap());
+
+    let replacement = work.path().join("renamed.img");
+    let original = work.path().join("original.img");
+    fs::hard_link(&pool.member, &original).unwrap();
+    fs::copy(&pool.member, &replacement).unwrap();
+    let file = File::options().read(true).write(true).open(&replacement).unwrap();
+    let other = "renamed-guest-pool";
+    let mut bytes = vec![0; POOL_LABEL_SIZE];
+    let mut renamed = vec![0; POOL_LABEL_SIZE];
+    for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+        file.read_exact_at(&mut bytes, offset).unwrap();
+        let mut label = decode_label(&bytes).unwrap();
+        let layout = decode_device_layout_v1_bytes(&bytes).unwrap();
+        let roster = decode_topology_roster_v1(&bytes).unwrap().map(|roster| {
+            (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
+        });
+        let lifecycle = decode_pool_lifecycle_v1(&bytes).unwrap();
+        label.pool_name.fill(0);
+        label.pool_name[..other.len()].copy_from_slice(other.as_bytes());
+        label.pool_name_len = other.len() as u16;
+        let sealed = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+        encode_label_with_all_extensions(&sealed, layout.as_ref(), roster.as_deref(), lifecycle, &mut renamed).unwrap();
+        file.write_all_at(&renamed, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let original_digest = digest(&original);
+    let replacement_digest = digest(&replacement);
+
+    let sockets = work.path().join("sockets");
+    fs::create_dir(&sockets).unwrap();
+    fs::set_permissions(&sockets, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = sockets.join("guest.sock");
+    let trace = work.path().join("guest-name.trace");
+    // Let both discovery scans and the agreement read see the original.
+    // Delay the agreement descriptor's close, then substitute before the
+    // retained read/write open. Occupy the socket late so a regressed guest
+    // reports reservation, rather than hanging in accept or modifying media.
+    let mut child = Command::new("timeout")
+        .args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"])
+        .arg(&pool.member)
+        .args(["-e", "trace=openat,read,close", "-e", "inject=close:delay_enter=2s:when=3", "-o"])
+        .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["block", "guest", &target, "--devices"]).arg(&pool.member)
+        .arg("--socket").arg(&socket).env(KEY, "42".repeat(32))
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let full_label = format!(", {POOL_LABEL_SIZE}) = {POOL_LABEL_SIZE}");
+    while !fs::read_to_string(&trace).is_ok_and(|log| {
+        // Discovery reads each copy in header and extension chunks. The first
+        // full-label read is the agreement descriptor whose close is delayed.
+        log.lines().any(|row| row.contains("read(") && row.contains(&full_label))
+    }) {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            panic!("guest did not read the original agreement label: {:?}; trace: {}",
+                child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let collision = UnixListener::bind(&socket).unwrap();
+    fs::rename(&replacement, &pool.member).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let reason = String::from_utf8_lossy(&output.stderr);
+    let expected = format!("opened member {} belongs to Pool {other:?}, not {:?}", pool.member.display(), pool.name);
+    assert!(reason.contains(&expected), "{output:?}");
+    assert!(!claim.exists(), "name refusal left the import claim: {output:?}");
+    assert!(socket.exists(), "name refusal removed the other listener");
+    assert_eq!(digest(&original), original_digest);
+    assert_eq!(digest(&pool.member), replacement_digest);
+    drop(collision);
+}
+
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires strace and writable TideFS runtime directories"]
 fn block_guest_reserves_its_socket_before_writable_pool_activation() {
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
