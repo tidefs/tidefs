@@ -17,6 +17,21 @@ Theorem clean_export_requires_the_same_drained_record exact holders :
   may_export exact holders = true -> exact = true /\ holders = 0.
 Proof. unfold may_export. rewrite andb_true_iff, Nat.eqb_eq. auto. Qed.
 
+(* Refusal before activation can release the exact drained claim. Once
+   activation starts, a refusal alone does not establish unchanged media. *)
+Definition may_release_refused_import activation_started exact holders :=
+  negb activation_started && may_export exact holders.
+
+Theorem refused_import_release_requires_preflight_and_custody started exact holders :
+  may_release_refused_import started exact holders = true <->
+  started = false /\ exact = true /\ holders = 0.
+Proof.
+  unfold may_release_refused_import, may_export.
+  now rewrite !andb_true_iff, negb_true_iff, Nat.eqb_eq.
+Qed.
+
+Print Assumptions refused_import_release_requires_preflight_and_custody.
+
 Theorem releasing_one_provider_cannot_rearm_takeover eligible remaining :
   remaining <> 0 -> may_replace eligible remaining = false.
 Proof. destruct remaining; [contradiction | intros _; apply no_takeover_with_live_provider]. Qed.

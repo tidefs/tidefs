@@ -3393,18 +3393,11 @@ impl PoolImport {
         if let Err(error) = self.verify_superblock_for_admission(admission, require_pool_name) {
             // No labels changed. A takeover claim still protects Linux
             // carrier custody, even if the successor cannot open the Pool.
-            if release_on_refusal {
-                let directory = self
-                    .lock_path
-                    .parent()
-                    .expect("import lock path has a parent");
-                if let Err(release) = release_import_lock(directory, &self.pool_config.pool_uuid, &record) {
-                    return Err(ImportError::Assembly {
-                        msg: format!("{error}; release refused import claim: {release}"),
-                    });
-                }
-            }
-            return Err(error);
+            return Err(if release_on_refusal {
+                self.release_refused_import(&record, error)
+            } else {
+                error
+            });
         }
         if !read_only && !defer_label_activation {
             self.activate_pool_labels()?;
@@ -3414,41 +3407,11 @@ impl PoolImport {
         Ok((self.stats.clone(), record))
     }
 
-    /// Import the pool read/write.  This is the primary entry point.
+    /// Import the pool read/write and activate the admitted labels.
     pub fn import(&mut self) -> Result<PoolImportStats, ImportError> {
-        let start = Instant::now();
-        self.read_only = false;
-
-        // 1. Admit the opened media before taking ownership.
-        self.open_devices(false)?;
-
-        // 2. Acquire import mutex.
-        self.acquire_import_lock()?;
-
-        // 3. Verify superblock consistency.
-        self.verify_superblock()?;
-
-        // 3b. Recover committed root from commit-record region.
-        self.recover_committed_root()?;
-        self.stats.committed_root_epoch = self.recovered_root.as_ref().map(|r| r.epoch_number);
-        // 4. Replay intent log.
-        self.replay_intent_log()?;
-
-        // 5. Mount namespace (dataset catalog).
-        self.mount_namespace()?;
-
-        // 6. Activate pool.
-        self.activate_pool()?;
-
-        self.stats.import_time_ms = start.elapsed().as_millis() as u64;
-
-        // 7. Check for in-progress device removal.
-        self.detect_in_progress_removal();
-        Ok(self.stats.clone())
+        self.import_with_access(false)
     }
 
-    /// Import the pool read-only: open devices read-only, skip intent log
-    /// replay, mount datasets read-only, do not activate.
     /// Check the pool configuration for an in-progress device removal.
     fn detect_in_progress_removal(&mut self) {
         let indices = self.pool_config.removing_device_ids();
@@ -3457,31 +3420,52 @@ impl PoolImport {
         }
     }
 
+    /// Import the pool read-only without intent log replay or label activation.
     pub fn import_readonly(&mut self) -> Result<PoolImportStats, ImportError> {
+        self.import_with_access(true)
+    }
+
+    fn import_with_access(&mut self, read_only: bool) -> Result<PoolImportStats, ImportError> {
         let start = Instant::now();
-        self.read_only = true;
-        self.stats.read_only = true;
-
-        // 1. Admit the opened media without activating their labels.
-        self.open_devices(true)?;
-
-        // 2. Acquire import mutex.
-        self.acquire_import_lock()?;
-
-        // 3. Verify superblock consistency.
-        self.verify_superblock()?;
-
-        // 3b. Recover committed root (read-only -- verification only).
-        self.recover_committed_root()?;
-        self.stats.committed_root_epoch = self.recovered_root.as_ref().map(|r| r.epoch_number);
-        // 4. Skip intent log replay for read-only import.
-        // 5. Mount namespace read-only.
-        self.mount_namespace_readonly()?;
-
-        // 6. Do NOT activate pool for read-only import.
-
+        self.read_only = read_only;
+        self.stats.read_only = read_only;
+        self.open_devices(read_only)?;
+        let record = self.acquire_import_lock()?;
+        let preflight = (|| {
+            self.verify_superblock()?;
+            self.recover_committed_root()?;
+            self.stats.committed_root_epoch = self.recovered_root.as_ref().map(|r| r.epoch_number);
+            if read_only {
+                self.mount_namespace_readonly()
+            } else {
+                self.replay_intent_log()?;
+                self.mount_namespace()
+            }
+        })();
+        if let Err(error) = preflight {
+            return Err(self.release_refused_import(&record, error));
+        }
+        if !read_only {
+            // After the first possible member write, a failed activation
+            // cannot be treated as a preflight refusal.
+            self.activate_pool()?;
+            self.detect_in_progress_removal();
+        }
         self.stats.import_time_ms = start.elapsed().as_millis() as u64;
         Ok(self.stats.clone())
+    }
+
+    fn release_refused_import(&self, record: &File, error: ImportError) -> ImportError {
+        let directory = self
+            .lock_path
+            .parent()
+            .expect("import lock path has a parent");
+        match release_import_lock(directory, &self.pool_config.pool_uuid, record) {
+            Ok(()) => error,
+            Err(release) => ImportError::Assembly {
+                msg: format!("{error}; release refused import claim: {release}"),
+            },
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3493,13 +3477,12 @@ impl PoolImport {
     /// Uses a lock file at `lock_path`.  If the file already exists and
     /// cannot be opened exclusively, another importer has claimed this
     /// pool.
-    fn acquire_import_lock(&self) -> Result<(), ImportError> {
+    fn acquire_import_lock(&self) -> Result<File, ImportError> {
         acquire_import_lock(
             &self.lock_path,
             self.pool_config.pool_uuid,
             ImportClaim::Ordinary,
         )
-        .map(drop)
     }
 
     // ------------------------------------------------------------------
