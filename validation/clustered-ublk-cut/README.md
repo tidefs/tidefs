@@ -2806,3 +2806,37 @@ intent, and authenticated journal binding. The installed CLI came from
 | SIGKILL summary | `e5e38852abb99bede4c445955943587bec2ad5eb033bccaf6ddedba5c7c67125` |
 | Rocq audit | `b0682dd8dfe272169841a8b25b499d1bb5953556b98f47c9380f1e911ac222e9` |
 | Focused Linux tests | `11ff7e43f45a0cbaf650a383040968083694804168a622ef3473ddc3366825d4` |
+
+## Share ordered disk credit across reader nodes
+
+Use `experiment/off-node-disk-credit` at `tidefs/tidefs@9da0f92ab` with the
+same CLI as the preceding replay trial. Run `--off-node-disk-credit 1` and
+`--off-node-disk-credit 2` with `--rxe-root`, `--blocks 3`, and the matching
+quota modules. The deployment disables RAM retention and gives the same
+authenticated dataset one or two 64 KiB disk allowances. Each reader has
+its own Linux kernel, virtio-blk device, ext4 project and group quotas,
+and 32-page node policy. Each guest can independently hold an extent.
+
+| Cluster allowances | First reader's repeated 4 KiB read | Concurrent reader's repeated 4 KiB read |
+| --- | --- | --- |
+| One | 16 device sectors, no RXE payload | No device sectors, exact bytes over RXE |
+| Two | 16 device sectors, no RXE payload | 16 device sectors, no RXE payload |
+
+With one allowance, the contender stayed at its disk quota baseline and
+held no node page range. With two, each guest held 16 pages in its own
+policy. Cutting the independent voter kernel did not change either live
+reader's route. All successful probes returned exact data and received a
+fresh voter response. The existing denied reader did not change routes
+when the first reader returned. A fresh grant on the second node could
+then allocate, fill over RXE, and hit disk; all surviving reader and source
+grants returned through quorum. Reader cleanup restored both quotas and
+released the page range before poweroff.
+
+This test uses independent guest kernels on one QA host. It does not
+exercise voter membership replacement, physical NVMe, or competitive
+performance. No runtime or formal model changed.
+
+| Cluster allowances | Summary log SHA-256 |
+| --- | --- |
+| One | `de8aef4cd6c885ccb38993b9199c7cc7f67edcfacdecd71f50d4315609787d10` |
+| Two | `02921e890358a9099a0e4ed779614dea30eb7a254bef531bb4aa29c941a62f26` |
