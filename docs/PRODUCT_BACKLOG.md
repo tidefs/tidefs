@@ -3532,10 +3532,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, truthful destroy refusal for a headless live Pool.**
-Keep live-owner destruction fail-closed, but distinguish a `--no-mount`
-import from a mounted owner. Verify that neither mode requests shutdown or
-changes labels.
+**Linux Pool destroy refusals distinguish headless and mounted imports.**
+A live Pool still refuses destruction. Its JSON and text now distinguish
+an import with no filesystem mounted from one with only a child mounted.
+An unavailable mount registry is reported as unknown. Linux QA verified
+that neither refusal stopped the owner, released its claim, or wrote to
+the member.
 
 **Linux live filesystem mount and unmount JSON identify the selected Pool.**
 The CLI checks the Pool name, UUID, operation, and filesystem before printing
