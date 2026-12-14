@@ -6,8 +6,8 @@ use crate::ordinary::{
 };
 use kernel::{error::code, prelude::*};
 
-const MAX_BYTES: usize = 4096;
-pub(super) const MAX_RANGES: usize = 32;
+const MAX_BYTES: usize = wire::ORDINARY_SYNC_RANGE_BYTES;
+pub(super) const MAX_RANGES: usize = wire::ORDINARY_SYNC_RANGE_ENTRIES;
 
 pub(super) struct Writer {
     cursor: RawAppend,

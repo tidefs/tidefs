@@ -46,6 +46,10 @@ pub(crate) fn intent_data_name(entry: u64) -> [u8; 59] {
 }
 
 pub(crate) const SYNC_RANGE_INTENT_BYTES: usize = 101;
+// Bounds of the ordinary native in-place overwrite lane, not the general
+// userspace intent log or part of the serialized format.
+pub(crate) const ORDINARY_SYNC_RANGE_BYTES: usize = 4096;
+pub(crate) const ORDINARY_SYNC_RANGE_ENTRIES: usize = 32;
 pub(crate) const INTENT_KIND_OFFSET: usize = 52;
 
 pub(crate) struct SyncRangeIntent {

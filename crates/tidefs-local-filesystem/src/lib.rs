@@ -2497,6 +2497,9 @@ pub struct FilesystemDatasetEngine {
     /// tidefs-queue-root: local_fs.write_buffers
     /// admission: LocalAdmissionPermit  service_curve: filesystem-owned bounded work
     write_buffers: BTreeMap<InodeId, WriteBuffer>,
+    // Cold, validated read-only intent projection. Never part of writeback,
+    // replay retirement, a content version, or filesystem accounting.
+    read_only_overwrites: BTreeMap<InodeId, WriteBuffer>,
     /// Pool-readable inode record from before the first currently buffered
     /// write for each inode. `state.inodes` owns the live dirty metadata and
     /// content version observed by stat/readers; this map keeps content reads
@@ -3054,7 +3057,9 @@ impl SharedPoolDatasetOwner {
 
     fn member_read_record(owner: &PoolDatasetOwner, inode: InodeId) -> Result<Option<InodeRecord>> {
         let record = owner.inode(inode)?;
-        Ok((Self::plain_member_file(owner, &record) && !owner.filesystem.write_buffers.contains_key(&inode))
+        Ok((Self::plain_member_file(owner, &record)
+            && !owner.filesystem.write_buffers.contains_key(&inode)
+            && !owner.filesystem.read_only_overwrites.contains_key(&inode))
             .then_some(record))
     }
 
@@ -3083,7 +3088,9 @@ impl SharedPoolDatasetOwner {
         let owner = self.borrow();
         // The installed inode may still describe a predecessor after an
         // uncertain publication. Reopen, not a new handle, restores authority.
-        if owner.store.publication_requires_reopen() {
+        if owner.store.publication_requires_reopen()
+            || owner.filesystem.read_only_overwrites.contains_key(&inode)
+        {
             return;
         }
         {
@@ -4994,19 +5001,50 @@ impl PoolDatasetOwner {
         &self.filesystem.mounted_dataset_path
     }
 
-    /// Admit a mounted read-only view that can serve only committed content.
-    /// Call while holding the selected owner, before exposing the carrier.
-    /// Offline committed-root inspection does not use this gate.
-    pub fn require_empty_read_only_mount_intent_prefix(&self) -> Result<()> {
+    /// Admit the exact selected prefix before exposing a read-only FUSE mount.
+    /// Offline committed-root inspection deliberately does not call this.
+    pub fn observe_read_only_mounted_intents(&mut self) -> Result<()> {
         // Assembly decoded every entry selected by the raw head or failed
         // the open. Do not equate an unreadable prefix with an empty one.
-        if !self.filesystem.intent_log.is_empty() {
+        if self.filesystem.intent_log.is_empty() {
+            return Ok(());
+        }
+        // Never install a projection over a live writer's speculative state.
+        // A read-only child of a writable Pool has its own recovery policy.
+        if self.filesystem.recovery_policy.allows_any_mutation() {
             return Err(FileSystemError::Unsupported {
-                operation: "mount committed-only read-only filesystem",
+                operation: "observe mounted read-only intent prefix",
                 reason: "selected filesystem intents require recovery before a read-only mount",
             });
         }
+        let root = self.selected_current_root_summary()?;
+        let anchor = IntentLogRootAnchor::from_committed_root_summary(&root);
+        let projection = intent_log::read_only_overwrite_projection(
+            &self.filesystem.intent_log,
+            &self.filesystem.state,
+            self.store.pool(),
+            &anchor,
+            |record, offset, length| self.range_in_materialized_content(record, offset, length),
+        )?;
+        self.filesystem.read_only_overwrites = projection;
         Ok(())
+    }
+
+    fn range_in_materialized_content(&self, record: &InodeRecord, offset: u64, length: usize) -> Result<bool> {
+        let Some(end) = offset.checked_add(length as u64).filter(|end| *end <= record.size) else {
+            return Ok(false);
+        };
+        let layout = self.read_committed_content_layout(record.inode_id, record)?;
+        match layout {
+            ContentLayout::Inline(inline) => Ok(end <= inline.bytes.len() as u64),
+            ContentLayout::Chunked(manifest) => {
+                let size = u64::from(manifest.chunk_size); // validated by the content reader
+                let index = offset / size;
+                Ok(find_chunk_in_manifest(&manifest, index).is_some_and(|chunk| {
+                    !chunk.is_hole() && end - index * size <= u64::from(chunk.len)
+                }))
+            }
+        }
     }
 
     /// Resolve whether the selected dataset's canonical property ancestry
@@ -7639,6 +7677,7 @@ impl PoolDatasetOwner {
             lock_tracker: RefCell::new(LockTracker::new()),
             dataset_mount_id,
             write_buffers: BTreeMap::new(),
+            read_only_overwrites: BTreeMap::new(),
             buffered_write_base_records: BTreeMap::new(),
             authenticated_content_allocation_cache: AuthenticatedContentAllocationCache::default(),
             write_buffer_config: WriteBufferConfig::default(),
@@ -12280,6 +12319,7 @@ impl PoolDatasetOwner {
         let record = self.inode(inode)?;
         if !self.store.pool().is_read_only() || record.kind() != NodeKind::File
             || self.has_buffered_file_state(inode)
+            || self.filesystem.read_only_overwrites.contains_key(&inode)
             || self.filesystem.state.corrupted_inodes.contains(&inode)
             || length == 0 || offset >= record.size
             || (offset == 0 && length as u64 >= record.size)
@@ -20331,7 +20371,11 @@ impl PoolDatasetOwner {
         }
 
         let content_reader = self.mounted_content_reader();
-        content_reader.read_all(inode_id, record)
+        let mut bytes = content_reader.read_all(inode_id, record)?;
+        if let Some(projection) = self.filesystem.read_only_overwrites.get(&inode_id) {
+            projection.overlay_range(0, &mut bytes);
+        }
+        Ok(bytes)
     }
 
     fn read_content_range(
@@ -20350,7 +20394,11 @@ impl PoolDatasetOwner {
             return Err(FileSystemError::CorruptContent { inode_id });
         }
 
-        self.read_committed_content_range(inode_id, record, offset, length)
+        let mut bytes = self.read_committed_content_range(inode_id, record, offset, length)?;
+        if let Some(projection) = self.filesystem.read_only_overwrites.get(&inode_id) {
+            projection.overlay_range(offset, &mut bytes);
+        }
+        Ok(bytes)
     }
 
     fn read_committed_content_range(

@@ -759,12 +759,12 @@ impl SecondaryFilesystemMount {
         };
         let mount = (|| {
             let (id, read_only, sync) = {
-                let fs = selected.borrow();
+                let mut fs = selected.borrow_mut();
                 let read_only = requested_read_only
                     || manifest.read_only
                     || fs.mounted_access_readonly().map_err(|e| e.to_string())?;
                 if read_only {
-                    fs.require_empty_read_only_mount_intent_prefix().map_err(|e| e.to_string())?;
+                    fs.observe_read_only_mounted_intents().map_err(|e| e.to_string())?;
                 }
                 (
                     fs.mounted_dataset_id(),

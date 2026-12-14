@@ -3479,6 +3479,60 @@ fn validated_pool_replay_payload(
     Ok(payload)
 }
 
+pub(crate) fn read_only_overwrite_projection(
+    log: &IntentLog,
+    state: &crate::FileSystemState,
+    pool: &Pool,
+    committed_base: &IntentLogRootAnchor,
+    mut allocated: impl FnMut(&InodeRecord, u64, usize) -> Result<bool>,
+) -> Result<BTreeMap<InodeId, crate::write_buffer::WriteBuffer>> {
+    use crate::root_authentication_wire::{ORDINARY_SYNC_RANGE_BYTES, ORDINARY_SYNC_RANGE_ENTRIES};
+    use crate::write_buffer::{WriteBuffer, WriteBufferConfig};
+
+    let unsupported = || FileSystemError::Unsupported {
+        operation: "observe mounted read-only intent prefix",
+        reason: "selected filesystem intents require recovery before a read-only mount",
+    };
+    if log.entries.len() > ORDINARY_SYNC_RANGE_ENTRIES || log.pending_flush_count() != 0 {
+        return Err(unsupported());
+    }
+    let target = state.inodes.values().map(|inode| inode.data_version)
+        .max().unwrap_or(0).max(committed_base.generation)
+        .checked_add(1).ok_or_else(unsupported)?;
+    for entry in &log.entries {
+        match &entry.entry_kind {
+            IntentLogEntryKind::SyncWriteRange { data_version, length, .. }
+                if &entry.root_anchor == committed_base
+                    && *data_version == target
+                    && (1..=ORDINARY_SYNC_RANGE_BYTES as u64).contains(length)
+                    && entry.timestamp_ns <= i64::MAX as u64 => {}
+            // In particular, do not treat an older root's log as covered
+            // based on generation alone. Require writable recovery for it.
+            _ => return Err(unsupported()),
+        }
+    }
+    let selected: Vec<_> = log.entries.iter().collect();
+    plan_pool_replay(&selected, state, committed_base)?;
+
+    let mut projection = BTreeMap::new();
+    for entry in selected {
+        let IntentLogEntryKind::SyncWriteRange { inode_id, offset, length, payload_digest, .. }
+            = &entry.entry_kind else { return Err(unsupported()); };
+        let record = &state.inodes[inode_id]; // checked by the shared replay planner
+        if record.kind() != NodeKind::File || record.mode & 0o6000 != 0
+            || state.corrupted_inodes.contains(inode_id)
+            || !allocated(record, *offset, *length as usize)?
+        {
+            return Err(unsupported());
+        }
+        let data = validated_pool_replay_payload(pool, entry, *offset, *length, *payload_digest, log.keyspace)?;
+        projection.entry(*inode_id)
+            .or_insert_with(|| WriteBuffer::new(WriteBufferConfig::default()))
+            .ingest(&data, *offset);
+    }
+    Ok(projection)
+}
+
 /// Replay mounted intents newer than the selected committed root. Content is
 /// read only through current Pool authority and every replacement chunk is
 /// written with a placement receipt.
