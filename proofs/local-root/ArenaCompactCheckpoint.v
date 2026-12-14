@@ -217,3 +217,45 @@ Proof. unfold pair_can_select. now rewrite !andb_true_iff; tauto. Qed.
 
 Print Assumptions no_pair_selection_if_either_body_fails.
 Print Assumptions pair_selection_requires_one_terminal_and_both_bodies.
+
+(* Each admission consumes its bodies' serials and one root serial from
+   one frontier. Skipping a pre-I/O refusal leaves a harmless gap. *)
+Definition reserved_root (frontier width : nat) := frontier + width + 1.
+
+Theorem next_flight_starts_after_predecessor_root frontier width :
+  frontier < reserved_root frontier width /\
+  reserved_root frontier width < S (reserved_root frontier width).
+Proof. unfold reserved_root. lia. Qed.
+
+Definition may_issue_head fenced publisher_idle (flights : list (nat * bool)) :=
+  if fenced || negb publisher_idle then None else
+  match flights with (id, true) :: _ => Some id | _ => None end.
+
+Theorem ready_tail_does_not_overtake fenced idle head tail rest :
+  may_issue_head fenced idle ((head, false) :: (tail, true) :: rest) = None.
+Proof. unfold may_issue_head. now destruct (fenced || negb idle). Qed.
+
+Theorem only_idle_unfenced_head_may_issue fenced idle flights id :
+  may_issue_head fenced idle flights = Some id ->
+  fenced = false /\ idle = true /\ exists rest, flights = (id, true) :: rest.
+Proof.
+  unfold may_issue_head. destruct fenced, idle; simpl; try discriminate.
+  destruct flights as [|[head ready] rest]; try discriminate.
+  destruct ready; try discriminate. intros H. inversion H. eauto.
+Qed.
+
+Definition free_for_next (reserved : list nat) grain :=
+  negb (existsb (Nat.eqb grain) reserved).
+
+Theorem pending_body_grain_is_not_a_free_destination reserved grain :
+  In grain reserved -> free_for_next reserved grain = false.
+Proof.
+  intros H. unfold free_for_next. assert (existsb (Nat.eqb grain) reserved = true) as E.
+  { apply existsb_exists. exists grain. now rewrite Nat.eqb_refl. }
+  now rewrite E.
+Qed.
+
+Print Assumptions next_flight_starts_after_predecessor_root.
+Print Assumptions ready_tail_does_not_overtake.
+Print Assumptions only_idle_unfenced_head_may_issue.
+Print Assumptions pending_body_grain_is_not_a_free_destination.

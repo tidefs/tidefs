@@ -283,4 +283,6 @@ pub use mount_read::{parse_id, serve_lane, MountedRead, ReadResult, Reader};
 #[cfg(feature = "compact-arena-qa")]
 mod mount_write;
 #[cfg(feature = "compact-arena-qa")]
-pub use mount_write::{Completed, MountedWrite, Publication, WriteResult};
+pub use mount_write::{
+    Completed, MountedWrite, Placement, Publication, WriteResult, MAX_WRITE_FLIGHTS,
+};

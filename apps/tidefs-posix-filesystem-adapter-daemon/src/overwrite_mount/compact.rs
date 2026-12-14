@@ -8,7 +8,7 @@ use fuser::{
 };
 use rustix::event::{poll, PollFd, PollFlags};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ffi::OsStr,
     io,
     os::fd::BorrowedFd,
@@ -20,7 +20,8 @@ use tidefs_canonical_frame::{
     DatasetId,
 };
 use tidefs_pool_import::overwrite_arena::compact_qa::{
-    Completed, MountedRead, MountedWrite, Publication, ReadResult, Reader, WriteResult,
+    Completed, MountedRead, MountedWrite, Placement, Publication, ReadResult, Reader, WriteResult,
+    MAX_WRITE_FLIGHTS,
 };
 
 const ROOT: u64 = 1;
@@ -39,8 +40,14 @@ struct WriteJob {
     ino: u64,
     count: u32,
     reply: ReplyWrite,
-    body: Option<MountedWrite>,
+    phase: WritePhase,
     sync: Option<ReplyEmpty>,
+}
+
+enum WritePhase {
+    Body(MountedWrite),
+    Ready(Placement),
+    Publishing,
 }
 
 struct Mount {
@@ -50,7 +57,8 @@ struct Mount {
     next: u64,
     reads: [Option<Job>; 2],
     fenced: bool,
-    write: Option<WriteJob>,
+    writes: VecDeque<WriteJob>,
+    write_limit: usize,
     control: Option<Control<Publication, io::Result<Completed>>>,
 }
 
@@ -100,7 +108,7 @@ impl Mount {
             reply.error(libc::EBADF);
             return;
         }
-        if let Some(write) = self.write.as_mut().filter(|job| job.ino == ino) {
+        if let Some(write) = self.writes.iter_mut().find(|job| job.ino == ino) {
             if write.sync.is_none() {
                 write.sync = Some(reply);
             } else {
@@ -111,8 +119,7 @@ impl Mount {
         }
     }
 
-    fn reply_write(&mut self, error: Option<i32>) {
-        let job = self.write.take().expect("active compact write");
+    fn settle_write(job: WriteJob, error: Option<i32>) {
         if let Some(errno) = error {
             job.reply.error(errno);
             if let Some(sync) = job.sync {
@@ -126,75 +133,102 @@ impl Mount {
         }
     }
 
-    fn poll_write(&mut self, publication_ready: bool) {
-        if publication_ready {
-            let control = self.control.as_mut().expect("active compact publisher");
-            let result = control
-                .collect()
-                .and_then(|result| result)
-                .and_then(|done| {
+    fn fence(&mut self) {
+        self.fenced = true;
+        for job in self.writes.drain(..) {
+            Self::settle_write(job, Some(libc::EIO));
+        }
+    }
+
+    fn poll_writes(&mut self, publication_ready: bool) -> io::Result<()> {
+        let mut i = 0;
+        while i < self.writes.len() {
+            let WritePhase::Body(body) = &self.writes[i].phase else {
+                i += 1;
+                continue;
+            };
+            match body.poll()? {
+                None => {}
+                Some(WriteResult::Ready(placement)) => {
+                    self.writes[i].phase = WritePhase::Ready(placement)
+                }
+                Some(WriteResult::Busy) => {
                     self.reader
                         .as_mut()
-                        .expect("active compact owner")
-                        .collect_publication(done)
-                });
-            if let Err(error) = result {
-                eprintln!("compact WRITE selection: {error}");
-                self.fenced = true;
-            }
-            self.reply_write(self.fenced.then_some(libc::EIO));
-            return;
-        }
-        let Some(body) = self.write.as_ref().and_then(|job| job.body.as_ref()) else {
-            return;
-        };
-        let result = body.poll();
-        if matches!(result, Ok(None)) {
-            return;
-        }
-        let owner = self.reader.as_mut().expect("active compact owner");
-        match result {
-            Ok(Some(WriteResult::Busy)) if !self.fenced => {
-                owner.cancel_busy();
-                self.reply_write(Some(libc::EAGAIN));
-                return;
-            }
-            Ok(Some(WriteResult::Ready(placed))) if !self.fenced => {
-                match owner.begin_publication(placed).and_then(|work| {
-                    self.control
-                        .as_ref()
-                        .expect("active compact publisher")
-                        .submit(work)
-                }) {
-                    Ok(()) => {
-                        self.write
-                            .as_mut()
-                            .expect("active compact write")
-                            .body
-                            .take();
-                        return;
-                    }
-                    Err(error) => eprintln!("compact WRITE preparation: {error}"),
+                        .expect("compact owner")
+                        .cancel_busy(body.order())?;
+                    Self::settle_write(
+                        self.writes.remove(i).expect("settled flight"),
+                        Some(libc::EAGAIN),
+                    );
+                    continue;
                 }
+                Some(WriteResult::Failed) => return Err(io::Error::other("compact body failed")),
             }
-            Err(error) => eprintln!("compact WRITE terminal uncertain: {error}"),
-            _ => {}
+            i += 1;
         }
-        self.fenced = true;
-        self.reply_write(Some(libc::EIO));
+        if publication_ready {
+            let result = self
+                .control
+                .as_mut()
+                .expect("compact publisher")
+                .collect()?;
+            if self.fenced {
+                return Ok(());
+            }
+            let done = result?;
+            if !self
+                .writes
+                .front()
+                .is_some_and(|job| matches!(job.phase, WritePhase::Publishing))
+            {
+                return Err(io::Error::other(
+                    "compact completion has no publishing flight",
+                ));
+            }
+            self.reader
+                .as_mut()
+                .expect("compact owner")
+                .collect_publication(done)?;
+            Self::settle_write(self.writes.pop_front().expect("settled publication"), None);
+        }
+        if let Some(job) = self
+            .writes
+            .front_mut()
+            .filter(|job| matches!(job.phase, WritePhase::Ready(_)))
+        {
+            let WritePhase::Ready(placement) =
+                std::mem::replace(&mut job.phase, WritePhase::Publishing)
+            else {
+                unreachable!()
+            };
+            let work = self
+                .reader
+                .as_mut()
+                .expect("compact owner")
+                .begin_publication(placement)?;
+            self.control
+                .as_ref()
+                .expect("compact publisher")
+                .submit(work)?;
+        }
+        Ok(())
     }
 
     fn wait(&mut self, kernel: BorrowedFd<'_>) -> io::Result<()> {
         loop {
             let (kernel_ready, publication_ready) = {
-                let mut events = Vec::with_capacity(3 + self.reads.len());
+                let mut events = Vec::with_capacity(2 + MAX_WRITE_FLIGHTS + self.reads.len());
                 events.push(PollFd::new(&kernel, PollFlags::IN));
                 if let Some(control) = &self.control {
                     events.push(PollFd::new(&control.ready, PollFlags::IN));
                 }
-                if let Some(body) = self.write.as_ref().and_then(|job| job.body.as_ref()) {
-                    events.push(PollFd::from_borrowed_fd(body.readiness(), PollFlags::IN));
-                }
+                events.extend(self.writes.iter().filter_map(|job| match &job.phase {
+                    WritePhase::Body(body) => {
+                        Some(PollFd::from_borrowed_fd(body.readiness(), PollFlags::IN))
+                    }
+                    _ => None,
+                }));
                 events.extend(
                     self.reads
                         .iter()
@@ -210,7 +244,6 @@ impl Mount {
                     Err(error) => return Err(error.into()),
                 }
             };
-            self.poll_write(publication_ready);
             for slot in &mut self.reads {
                 let Some(job) = slot.as_ref() else {
                     continue;
@@ -240,6 +273,13 @@ impl Mount {
                     }
                 }
             }
+            if self.fenced {
+                self.fence();
+            }
+            if let Err(error) = self.poll_writes(publication_ready) {
+                eprintln!("compact WRITE completion: {error}");
+                self.fence();
+            }
             if kernel_ready {
                 return Ok(());
             }
@@ -260,11 +300,11 @@ impl Filesystem for Mount {
         let Some(reader) = self.reader.take() else {
             return Ok(());
         };
-        let in_flight = self.write.is_some() || self.reads.iter().any(Option::is_some);
+        let in_flight = !self.writes.is_empty() || self.reads.iter().any(Option::is_some);
         if let Some(control) = self.control.as_mut() {
             control.stop().map_err(|_| libc::EIO)?;
         }
-        self.write.take();
+        self.writes.clear();
         self.reads.fill_with(|| None);
         if in_flight || self.fenced {
             return Err(libc::EIO);
@@ -397,7 +437,7 @@ impl Filesystem for Mount {
             reply.error(libc::EBADF);
             return;
         }
-        if self.write.as_ref().is_some_and(|job| job.ino == ino) {
+        if self.writes.iter().any(|job| job.ino == ino) {
             reply.error(libc::EAGAIN);
             return;
         }
@@ -481,7 +521,10 @@ impl Filesystem for Mount {
             reply.error(libc::EOPNOTSUPP);
             return;
         }
-        if self.write.is_some() || self.reads.iter().flatten().any(|job| job.ino == ino) {
+        if self.writes.len() >= self.write_limit
+            || self.writes.iter().any(|job| job.ino == ino)
+            || self.reads.iter().flatten().any(|job| job.ino == ino)
+        {
             reply.error(libc::EAGAIN);
             return;
         }
@@ -496,17 +539,20 @@ impl Filesystem for Mount {
             .expect("active compact mount")
             .submit_write(&self.sockets, mapping, data)
         {
-            Ok(Some(body)) => {
-                self.write = Some(WriteJob {
-                    ino,
-                    count: count as u32,
-                    reply,
-                    body: Some(body),
-                    sync: None,
-                })
-            }
+            Ok(Some(body)) => self.writes.push_back(WriteJob {
+                ino,
+                count: count as u32,
+                reply,
+                phase: WritePhase::Body(body),
+                sync: None,
+            }),
             Ok(None) => reply.error(libc::EAGAIN),
-            Err(error) => reply.error(error.raw_os_error().unwrap_or(libc::EIO)),
+            Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => reply.error(libc::ENOSPC),
+            Err(error) => {
+                eprintln!("compact WRITE submission: {error}");
+                self.fence();
+                reply.error(libc::EIO);
+            }
         }
     }
 
@@ -534,6 +580,7 @@ pub fn run(
     dataset: DatasetId,
     key: &[u8; 32],
     writable: bool,
+    overlap: bool,
 ) -> Result<(), String> {
     if !name.starts_with("compact-qa-")
         || !target.is_absolute()
@@ -562,7 +609,8 @@ pub fn run(
         next: 0,
         reads: [None, None],
         fenced: false,
-        write: None,
+        writes: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
+        write_limit: if overlap { MAX_WRITE_FLIGHTS } else { 1 },
         control,
     };
     let options = [

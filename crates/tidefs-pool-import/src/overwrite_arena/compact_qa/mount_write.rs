@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One in-flight overwrite, from the shared WRITE lane to the Pool publisher.
+//! Disjoint body flights with one ordered Pool publisher.
 use super::{mount_read::Reader, *};
 use host::{Lane, Pending, Status, Ticket};
-use std::os::fd::BorrowedFd;
+use std::{collections::VecDeque, os::fd::BorrowedFd};
 use tidefs_canonical_frame::overwrite_arena::compact::{
     Allocation, Edit, Frame, Locator, Replace, CHECKPOINT_PAGES,
 };
@@ -16,18 +16,32 @@ impl Births {
     }
 }
 
+pub const MAX_WRITE_FLIGHTS: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Reservation {
+    births: Births,
+    mapping: usize,
+    root_sequence: u64,
+}
+
+impl Reservation {
+    fn inode(self) -> usize {
+        usize::from(self.mapping == 2)
+    }
+}
+
 pub(super) struct Writer {
     head: Choice,
     view: Retained,
-    staged: Option<Births>,
-    sequence: u64,
+    pending: VecDeque<Reservation>,
+    frontier: u64,
     publisher: Option<Publisher>,
 }
 
 pub struct MountedWrite {
     pending: Pending,
-    placed: Births,
-    mapping: usize,
+    grant: Reservation,
     custody: File,
 }
 
@@ -38,12 +52,15 @@ pub enum WriteResult {
 }
 
 pub struct Placement {
-    placed: Births,
-    mapping: usize,
+    grant: Reservation,
     custody: File,
 }
 
 impl MountedWrite {
+    pub fn order(&self) -> u64 {
+        self.grant.root_sequence
+    }
+
     pub fn readiness(&self) -> BorrowedFd<'_> {
         self.pending.readiness()
     }
@@ -54,8 +71,7 @@ impl MountedWrite {
             Some(Status::Busy) => Some(WriteResult::Busy),
             Some(Status::Failed(_)) => Some(WriteResult::Failed),
             Some(Status::Done) => Some(WriteResult::Ready(Placement {
-                placed: self.placed,
-                mapping: self.mapping,
+                grant: self.grant,
                 custody: self.custody.try_clone()?,
             })),
         })
@@ -71,7 +87,7 @@ pub struct Publication {
     next: Choice,
     state: State,
     view: Retained,
-    new: Births,
+    grant: Reservation,
     pages: Pages,
 }
 
@@ -84,7 +100,7 @@ pub struct Completed {
     publisher: Publisher,
     next: Choice,
     state: State,
-    new: Births,
+    grant: Reservation,
     _custody: File,
 }
 
@@ -114,8 +130,8 @@ impl Reader {
             writer: Some(Writer {
                 head,
                 view,
-                staged: None,
-                sequence: head.root.sequence,
+                pending: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
+                frontier: head.root.sequence,
                 publisher: Some(publisher),
             }),
         })
@@ -138,14 +154,24 @@ impl Reader {
             len if mapping == 0 && len == 2 * grain_bytes => 2,
             _ => return Err(io::Error::other("compact write shape")),
         };
-        if w.staged.is_some() || w.publisher.is_none() {
+        if w.pending.len() >= MAX_WRITE_FLIGHTS
+            || w.pending
+                .iter()
+                .any(|grant| grant.inode() == usize::from(mapping == 2))
+        {
             return Ok(None);
         }
         let mut free = self.live.allocations[..self.member.geometry.grains() as usize]
             .iter()
             .enumerate()
-            .filter(|(_, row)| **row == Allocation::default());
-        let mut sequence = w.sequence;
+            .filter(|(grain, row)| {
+                **row == Allocation::default()
+                    && !w
+                        .pending
+                        .iter()
+                        .any(|grant| grant.births.iter().any(|loc| loc.grain == *grain as u64))
+            });
+        let mut sequence = w.frontier;
         let mut admit = |body: &[u8]| -> io::Result<Locator> {
             let (grain, _) = free.next().ok_or_else(|| {
                 io::Error::from_raw_os_error(rustix::io::Errno::NOSPC.raw_os_error())
@@ -163,7 +189,15 @@ impl Reader {
         let (left, right) = bytes.split_at(grain_bytes);
         let first = admit(left)?;
         let second = (width == 2).then(|| admit(right)).transpose()?;
-        let placed = Births(first, second);
+        // Number the root at admission, before granting the next job's births.
+        let root_sequence = sequence
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("compact sequence exhausted"))?;
+        let grant = Reservation {
+            births: Births(first, second),
+            mapping,
+            root_sequence,
+        };
         let custody = self
             .member
             .guard(FlockOperation::NonBlockingLockShared)
@@ -175,7 +209,6 @@ impl Reader {
             grain: loc.grain,
             digest: loc.digest,
         };
-        w.sequence = sequence;
         let pending = if let Some(second) = second {
             let body = host::pair_buffer([left, right])?;
             host::submit_pair(
@@ -196,21 +229,29 @@ impl Reader {
                 &body,
             )?
         };
-        w.staged = Some(placed);
+        w.frontier = root_sequence;
+        w.pending.push_back(grant);
         Ok(Some(MountedWrite {
             pending,
-            placed,
-            mapping,
+            grant,
             custody,
         }))
     }
 
-    pub fn cancel_busy(&mut self) {
-        self.writer
-            .as_mut()
-            .expect("writable compact claim")
-            .staged
-            .take();
+    /// Only a Busy receipt, sent before the worker touches any grain, can
+    /// release a posted reservation without selection or fencing.
+    pub fn cancel_busy(&mut self, order: u64) -> io::Result<()> {
+        let w = self.writer.as_mut().expect("writable compact claim");
+        let index = w
+            .pending
+            .iter()
+            .position(|grant| grant.root_sequence == order)
+            .ok_or_else(|| io::Error::other("unknown refused compact write"))?;
+        if index == 0 && w.publisher.is_none() {
+            return Err(io::Error::other("publisher owns this compact write"));
+        }
+        w.pending.remove(index);
+        Ok(())
     }
 
     /// The mount refuses an edit while that inode has any READ, then blocks
@@ -221,7 +262,7 @@ impl Reader {
             .writer
             .as_mut()
             .ok_or_else(|| io::Error::other("not a writable compact claim"))?;
-        if w.staged != Some(placed.placed) {
+        if w.pending.front() != Some(&placed.grant) {
             return Err(io::Error::other("different compact placement"));
         }
         let publisher = w
@@ -244,10 +285,7 @@ impl Reader {
         } else {
             w.head.root.slot + 1
         };
-        let sequence = w
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("compact sequence exhausted"))?;
+        let sequence = placed.grant.root_sequence;
         let generation = w
             .head
             .generation
@@ -277,18 +315,19 @@ impl Reader {
                 sequence: a.sequence,
                 digest: [0; 32],
             });
+        let grant = placed.grant;
         let edit = Edit {
-            first: placed.mapping as u64,
-            old_inode: self.live.inodes[usize::from(placed.mapping == 2)],
+            first: grant.mapping as u64,
+            old_inode: self.live.inodes[grant.inode()],
             changed_ns: generation,
             replace: std::array::from_fn(|i| {
-                [Some(placed.placed.0), placed.placed.1][i].map(|new| Replace {
-                    old: self.live.mappings[placed.mapping + i],
+                [Some(grant.births.0), grant.births.1][i].map(|new| Replace {
+                    old: self.live.mappings[grant.mapping + i],
                     new,
                 })
             }),
             reclaim: std::array::from_fn(|i| {
-                if i == 0 || placed.placed.1.is_some() {
+                if i == 0 || grant.births.1.is_some() {
                     reclaim.next()
                 } else {
                     None
@@ -316,7 +355,6 @@ impl Reader {
             Pages::Edit(frame)
         };
         let source = self.member.file.try_clone()?;
-        w.sequence = sequence;
         Ok(Publication {
             publisher: w.publisher.take().expect("unique compact publisher"),
             source,
@@ -326,7 +364,7 @@ impl Reader {
             next,
             state,
             view: w.view,
-            new: placed.placed,
+            grant,
             pages,
         })
     }
@@ -334,14 +372,14 @@ impl Reader {
     pub fn collect_publication(&mut self, done: Completed) -> io::Result<()> {
         let w = self.writer.as_mut().expect("writable compact claim");
         if w.publisher.is_some()
-            || w.staged != Some(done.new)
-            || w.sequence != done.next.root.sequence
+            || w.pending.front() != Some(&done.grant)
+            || done.grant.root_sequence != done.next.root.sequence
             || w.head.generation.checked_add(1) != Some(done.next.generation)
         {
             return Err(io::Error::other("unexpected compact publication result"));
         }
         w.publisher = Some(done.publisher);
-        w.staged = None;
+        w.pending.pop_front();
         w.head = done.next;
         self.live = done.state;
         Ok(())
@@ -370,7 +408,7 @@ impl Publication {
                     return Err(SelectorError::UnverifiedClosure);
                 }
                 let mut body = vec![0; GRAIN_BYTES as usize];
-                for locator in self.new.iter() {
+                for locator in self.grant.births.iter() {
                     self.source.read_exact_at(
                         &mut body,
                         self.geometry
@@ -388,7 +426,7 @@ impl Publication {
             publisher: self.publisher,
             next: self.next,
             state: self.state,
-            new: self.new,
+            grant: self.grant,
             _custody: self._custody,
         })
     }
