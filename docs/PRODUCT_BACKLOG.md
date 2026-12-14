@@ -4736,6 +4736,12 @@ The live owner refuses if the root or a child filesystem is mounted, without
 unmounting either. After the last unmount, both forms return the same owner
 with no filesystem mountpoint. Remounting still recovers the written data.
 
+**Taken — snajpagent 065d, require completed close for local `--no-mount` reuse.**
+Refuse to report a headless Pool while its owner still holds a finished
+but unclosed FUSE carrier, or after a carrier close failed. Preserve the
+existing clean explicit detach and reuse path. Verify the decision through
+a live Linux owner without changing Pool destroy or ordinary status.
+
 **Foreground Pool import checks mountpoint encoding before discovery.**
 On Linux, foreground import previously attempted to open a member before
 rejecting an unrepresentable mountpoint. Foreground and background now share
