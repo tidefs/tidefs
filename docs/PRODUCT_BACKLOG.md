@@ -5379,6 +5379,11 @@ none changed member bytes or modification time or created an envelope.
 A valid exported Pool reopened with the same UUID. Provisioning and
 post-creation mount reports are unchanged.
 
+**Taken — snajpagent bb61, preserve ordinary Pool creation refusals on stdout failure.**
+When the shared `pool create --json` refusal cannot be delivered, report the
+original reason and the output error on stderr. Post-creation mount reports
+and canonical creation are unchanged.
+
 **Ordinary Pool creation reports missing or malformed authentication keys in JSON.**
 On Linux, `pool create --json` previously printed the key refusal only on
 stderr. Automatic mounting and encrypted `--no-mount` creation now return
