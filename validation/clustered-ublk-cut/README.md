@@ -1025,6 +1025,28 @@ These are single-host guest tests, not physical RDMA acceptance.
 | Source witness cut | `2b93f823ee99862eaaa74e4f596a3d0b6543ab640eb6ff6b187e4481e943f83a` | `745440b769870254f9f7dd25d2b2201b8b02da18dfcddc992505b7fe60697642` |
 | Warm reader witness cut | `d30b9dcfe62c8d96dc6e7780e479b523e30475c75db058be6ec46170e665400f` | `5561333d67deb36243a6822c31f961f0430a1cb8ca02331b34cc62bff8757e17` |
 
+#### Signed repeat on the shipped overwrite revision
+
+The [disconnected install](../offline-transfer/README.md#offline-verified-333038d3e)
+from `tidefs/tidefs@333038d3e8d5162ffca43102ba0fdc1f38df0b32` passed
+both cuts on the packaged Linux 7.3.8 guests. After all voters restarted,
+the source arm cut voter 1 before RXE and voter 3 reached a fresh majority.
+The original direct read returned both exact blocks in 6.831 seconds;
+RoCEv2 packets crossed between guest kernels and the source returned its
+grant at committed index 13.
+
+The warm arm refused warm and cold reads in minority, then recovered on
+the same descriptor after the intended witness stream was withheld.
+The source returned its grant at index 12, the original reader drained,
+and a new writer synced and read back a third exact block. Neither arm
+qualifies uncontrolled TLS EOF, source Raft rejoin, promoted consensus
+renewal, or physical RDMA.
+
+| Test | Log SHA-256 | Switch trace SHA-256 |
+| --- | --- | --- |
+| Source witness cut | `455f843aaf2f12cb99827f6abeb45a3e9ba7dca4d8c5d24937995bc80c6bb9b0` | `6af7cadad583c6885b8df5de8daba94f15e76d2a346bf594b9a7c74b914a7e57` |
+| Warm reader witness cut | `9e9fc53d9c1a5080c42eb23d2cdbfff10c1c745d0766f232a465641843ab2c39` | `ab2991bb4077d4586df50913b17f952583e309f784792db4da0962b3915876e4` |
+
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
 metadata on the voter, holder, and RDMA frame control ports. The trace lists
 host monotonic nanoseconds, source and destination slot and port, TCP sequence and
