@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     os::unix::{
-        fs::MetadataExt,
+        fs::{FileTypeExt, MetadataExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -76,8 +76,7 @@ pub fn serve_readonly_with_pack(
     .map_err(io::Error::other)?;
     let disk = ReadOnlyExport::from_member(reader, dataset, expectation, false)
         .map_err(io::Error::other)?;
-    let listener = UnixListener::bind(socket)?;
-    let _cleanup = Cleanup(socket);
+    let (listener, _cleanup) = reserve_socket(socket)?;
     accept(listener, Disk::Pinned(disk))
 }
 /// Reserve a fresh name only after storage admission, before takeover can modify the member.
@@ -122,14 +121,16 @@ pub fn serve_writable_with_file_port(
         })
     })
 }
-type SocketReservation<'a> = (UnixListener, Cleanup<'a>);
-fn reserve_socket(socket: &Path) -> Result<SocketReservation<'_>> {
-    Ok((UnixListener::bind(socket)?, Cleanup(socket)))
+type SocketReservation = (UnixListener, Cleanup);
+fn reserve_socket(socket: &Path) -> Result<SocketReservation> {
+    let listener = UnixListener::bind(socket)?;
+    let identity = socket_identity(socket)?;
+    Ok((listener, Cleanup { path: socket.to_owned(), identity }))
 }
-fn serve_writer<'a>(
-    socket: &'a Path,
+fn serve_writer(
+    socket: &Path,
     open: impl FnOnce() -> std::result::Result<
-        (StableExport, SocketReservation<'a>),
+        (StableExport, SocketReservation),
         tidefs_local_member::Error,
     >,
 ) -> Result<()> {
@@ -149,37 +150,22 @@ pub fn check_writer_socket(socket: PathBuf) -> Result<PathBuf> {
     }
 }
 
-/// Serve a single external stable writer, which accepts exactly one aligned
-/// 4 KiB block per data operation. Return only after dropping the peer socket,
-/// queue binding and shared mapping; that is not proof of guest cache fencing.
-/// The trusted caller owns the backend's authority before binding and after
-/// disconnect. `stop` does not cancel admitted I/O or permit grant release.
-pub fn serve_block_writer(
-    socket: &Path,
-    id: ([u8; 16], DatasetId),
-    bytes: u64,
-    io: &mut dyn StableIo,
-    stop: &AtomicBool,
-) -> Result<()> {
-    validate_mediated_capacity(bytes)?;
-    ReservedBlockSocket::bind(socket)?.serve(id, bytes, true, io, stop)
-}
-
 /// Exclusively bound private socket for one mediated volume session.
 /// Connections may queue, but no requests are accepted until `serve`.
 #[derive(Debug)]
-pub struct ReservedBlockSocket<'a>(SocketReservation<'a>);
+pub struct ReservedBlockSocket(SocketReservation);
 
-impl<'a> ReservedBlockSocket<'a> {
+impl ReservedBlockSocket {
     /// Bind a fresh socket name in an operator-owned private directory.
-    pub fn bind(socket: &'a Path) -> Result<Self> {
+    pub fn bind(socket: &Path) -> Result<Self> {
         require(socket.is_absolute(), "expected an absolute socket path")?;
         private_dir(socket)?;
         Ok(Self(reserve_socket(socket)?))
     }
 
     /// Serve one pinned backend with a fixed access mode. The caller must
-    /// hold storage custody until this method returns.
+    /// hold storage custody until this method returns. Disconnect drops the
+    /// mapping but does not prove that the guest's consumers are fenced.
     pub fn serve(
         self,
         id: ([u8; 16], DatasetId),
@@ -238,10 +224,20 @@ fn poll_retry(fds: &mut [PollFd<'_>], timeout: Option<&rustix::time::Timespec>) 
     }
 }
 #[derive(Debug)]
-struct Cleanup<'a>(&'a Path);
-impl Drop for Cleanup<'_> {
+struct Cleanup {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+fn socket_identity(path: &Path) -> Result<(u64, u64)> {
+    let m = fs::symlink_metadata(path)?;
+    require(m.file_type().is_socket(), "expected a socket reservation")?;
+    Ok((m.dev(), m.ino()))
+}
+impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0);
+        if socket_identity(&self.path).is_ok_and(|id| id == self.identity) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 fn private_dir(socket: &Path) -> Result<()> {

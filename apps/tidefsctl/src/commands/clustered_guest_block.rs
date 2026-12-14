@@ -3,7 +3,6 @@ use rustix::event::{poll, PollFd, PollFlags};
 use std::{
     io::{self, Write},
     num::NonZeroU64 as Nz,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -18,7 +17,7 @@ fn invalid(message: &'static str) -> io::Error {
 const WAIT: Duration = Duration::from_secs(24);
 use tidefs_block_volume_adapter_daemon::delegated_device::observe_writer_recall;
 use tidefs_delegation_rpc::{GrantOffer, VOLUME_BLOCK_BYTES as BLOCK};
-use tidefs_guest_block::{serve_block_writer, StableIo};
+use tidefs_guest_block::{ReservedBlockSocket, StableIo};
 use tidefs_local_member::DatasetId;
 use tidefs_pool_log::write_rpc::BlockQueue;
 
@@ -60,7 +59,7 @@ impl StableIo for GuestQueue<'_> {
 }
 
 pub(super) fn run(
-    socket: PathBuf,
+    socket: ReservedBlockSocket,
     c: &Client,
     h: &Holder,
     o: GrantOffer,
@@ -78,10 +77,10 @@ pub(super) fn run(
     let (scope, _) = h.principal();
     eprintln!("cluster guest block: writer serving; voter={first}");
     observe_writer_recall(c, h, o, first, shutdown, |stop| {
-        serve_block_writer(
-            &socket,
+        socket.serve(
             (scope.pool, DatasetId(scope.dataset)),
             c.volume_bytes(),
+            true,
             &mut guest,
             &stop,
         )

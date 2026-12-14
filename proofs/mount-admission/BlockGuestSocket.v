@@ -42,3 +42,24 @@ Print Assumptions collision_refuses_writer.
 Print Assumptions guest_service_requires_reservation_and_backend.
 Print Assumptions renamed_held_pool_refuses_guest_before_reservation.
 Print Assumptions guest_service_requires_held_pool_identity.
+
+(* A clustered guest reserves its actual listener before activating its
+   holder. Reserving the listener does not authorize accepting requests. *)
+Definition clustered_guest_start (reserved granted fenced : bool) :=
+  (reserved, reserved && granted, reserved && granted && fenced).
+
+Theorem failed_guest_bind_spends_no_activation_or_grant granted fenced :
+  clustered_guest_start false granted fenced = (false, false, false).
+Proof. reflexivity. Qed.
+
+Theorem reserved_guest_socket_does_not_authorize_serving fenced :
+  clustered_guest_start true false fenced = (true, false, false).
+Proof. reflexivity. Qed.
+
+Theorem guest_return_still_requires_fencing :
+  clustered_guest_start true true false = (true, true, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_guest_bind_spends_no_activation_or_grant.
+Print Assumptions reserved_guest_socket_does_not_authorize_serving.
+Print Assumptions guest_return_still_requires_fencing.

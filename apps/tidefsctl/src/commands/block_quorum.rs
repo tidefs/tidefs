@@ -55,7 +55,7 @@ pub(super) fn attach_guest(writer: HolderArgs) -> Result<(), String> {
         writer,
         None,
         "cluster guest block",
-        tidefs_guest_block::check_writer_socket,
+        |socket| tidefs_guest_block::ReservedBlockSocket::bind(&socket),
         |endpoint, client, holder, offer, id, shutdown| {
             super::clustered_guest::run(endpoint, client, holder, offer, id, shutdown)
                 .map_err(ManagedStop::Unconfirmed)
