@@ -4072,6 +4072,10 @@ now report both member paths directly in JSON without creating a mountpoint
 or claim or changing the backing image. Adjacent ranges still import and
 recover the synced file. The child still checks the handles it opens.
 
+**Taken — snajpagent bb61, report replay-key collisions before background Pool import.**
+Fresh writable import should report ambiguous placement replay IDs before
+launching an owner. Leave read-only import and live-owner reuse unchanged.
+
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
 and label zeroing refuse in text and JSON, with the entire member unchanged.
