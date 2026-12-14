@@ -22,7 +22,10 @@ use tidefs_canonical_frame::{
 };
 use tidefs_local_member::overwrite_selector::{Error as SelectorError, Selector};
 
-use tidefs_canonical_frame::overwrite_arena::{compact::BANK_PAGES, ArenaRef};
+use tidefs_canonical_frame::overwrite_arena::{
+    compact::{Frame, BANK_PAGES, CHECKPOINT_PAGES},
+    ArenaRef,
+};
 use tidefs_local_member::overwrite_selector::Publisher;
 
 const MAGIC: &[u8; 8] = b"TIDQACP1";
@@ -207,13 +210,20 @@ impl Member {
 
     #[cfg(test)]
     fn begin_epoch(&mut self, user_key: &[u8; 32]) -> Result<Choice> {
-        self.acquire_epoch(user_key).map(|(choice, _, _, _)| choice)
+        self.acquire_epoch(user_key)
+            .map(|(choice, _, _, _, _)| choice)
     }
 
     fn acquire_epoch(
         &mut self,
         user_key: &[u8; 32],
-    ) -> Result<(Choice, Publisher, State, Retained)> {
+    ) -> Result<(
+        Choice,
+        Publisher,
+        State,
+        Retained,
+        Box<[Frame; CHECKPOINT_PAGES]>,
+    )> {
         if self.attempted {
             return Err(refusal("compact epoch handoff already attempted"));
         }
@@ -260,10 +270,11 @@ impl Member {
                 digest: [0; 32],
             },
         };
-        let frames = self
-            .format
-            .encode_checkpoint(next, &state, view)
-            .map_err(|e| refusal(format!("compact handoff encoding: {e:?}")))?;
+        let frames = Box::new(
+            self.format
+                .encode_checkpoint(next, &state, view)
+                .map_err(|e| refusal(format!("compact handoff encoding: {e:?}")))?,
+        );
         next.root = self.format.reference(next.root, &frames[0]);
         for (page, frame) in frames.iter().enumerate() {
             let offset =
@@ -279,7 +290,7 @@ impl Member {
                 Ok(())
             })
             .map_err(context)?;
-        Ok((next, publisher, state, view))
+        Ok((next, publisher, state, view, frames))
     }
 
     fn finish(self) -> Result<()> {

@@ -4,7 +4,7 @@ use super::{mount_read::Reader, *};
 use host::{Lane, Pending, Status, Ticket};
 use std::{collections::VecDeque, os::fd::BorrowedFd};
 use tidefs_canonical_frame::overwrite_arena::compact::{
-    Allocation, Edit, Frame, Locator, Replace, CHECKPOINT_PAGES,
+    Allocation, Edit, Frame, Locator, Replace, CHECKPOINT_PAGES, DELTAS,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,8 @@ pub(super) struct Writer {
     pending: VecDeque<Reservation>,
     frontier: u64,
     publisher: Option<Publisher>,
+    closure: Option<Closure>,
+    replay_verification: bool,
 }
 
 pub struct MountedWrite {
@@ -88,18 +90,66 @@ pub struct Publication {
     state: State,
     view: Retained,
     grant: Reservation,
-    pages: Pages,
+    closure: Closure,
+    checkpoint: bool,
+    replay_verification: bool,
 }
 
-enum Pages {
-    Edit(Box<Frame>),
-    Checkpoint(Box<[Frame; CHECKPOINT_PAGES]>),
+// Only the ordered publisher owns this bounded transcript while a turn is
+// in flight. Its base came from the verified epoch handoff or a collected
+// fold. Every delta was encoded from the already checked edit for its turn.
+struct Closure {
+    bank: u64,
+    base: Box<[Frame; CHECKPOINT_PAGES]>,
+    deltas: Vec<Box<Frame>>,
+    retained: Box<Frame>,
+}
+
+impl Closure {
+    fn expect(file: &File, slot: u64, wanted: &Frame) -> std::result::Result<(), SelectorError> {
+        let mut observed = [0; FRAME_BYTES];
+        file.read_exact_at(
+            &mut observed,
+            Geometry::page_offset(slot).ok_or(SelectorError::UnverifiedClosure)?,
+        )?;
+        if observed != *wanted {
+            return Err(SelectorError::UnverifiedClosure);
+        }
+        Ok(())
+    }
+
+    fn verify(
+        &self,
+        file: &File,
+        next: Choice,
+        retained_slot: u64,
+    ) -> std::result::Result<(), SelectorError> {
+        let depth = self.deltas.len();
+        let tip = if depth == 0 {
+            self.bank
+        } else {
+            self.bank + CHECKPOINT_PAGES as u64 + depth as u64 - 1
+        };
+        if depth > DELTAS || next.root.slot != tip {
+            return Err(SelectorError::UnverifiedClosure);
+        }
+        // Match the cold replay's read order and coverage, without reparsing
+        // the pages, rebuilding intermediate states or sorting their births.
+        for (i, frame) in self.deltas.iter().enumerate().rev() {
+            Self::expect(file, self.bank + CHECKPOINT_PAGES as u64 + i as u64, frame)?;
+        }
+        for (i, frame) in self.base.iter().enumerate() {
+            Self::expect(file, self.bank + i as u64, frame)?;
+        }
+        Self::expect(file, retained_slot, &self.retained)
+    }
 }
 
 pub struct Completed {
     publisher: Publisher,
     next: Choice,
     state: State,
+    closure: Closure,
     grant: Reservation,
     _custody: File,
 }
@@ -128,7 +178,23 @@ impl Reader {
             return Err(refusal("compact dataset differs from requested ID"));
         }
         // If handoff fails after starting, leave the claim for fenced reopen.
-        let (head, publisher, live, view) = member.acquire_epoch(key)?;
+        let (head, publisher, live, view, base) = member.acquire_epoch(key)?;
+        let mut retained = Box::new([0; FRAME_BYTES]);
+        let reference = member
+            .format
+            .encode_view(view, live.view, &mut retained)
+            .map_err(|e| refusal(format!("compact retained encoding: {e:?}")))?;
+        if reference != live.view {
+            return Err(refusal(
+                "compact retained encoding differs from selected reference",
+            ));
+        }
+        let closure = Closure {
+            bank: head.root.slot,
+            base,
+            deltas: Vec::with_capacity(DELTAS),
+            retained,
+        };
         Ok(Self {
             member,
             live,
@@ -139,6 +205,9 @@ impl Reader {
                 pending: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
                 frontier: head.root.sequence,
                 publisher: Some(publisher),
+                closure: Some(closure),
+                replay_verification: std::env::var_os("TIDEFS_COMPACT_QA_REPLAY_PUBLICATION")
+                    .is_some(),
             }),
         })
     }
@@ -345,22 +414,28 @@ impl Reader {
         let state = format
             .apply(next, w.head.root, &self.live, w.view, edit)
             .map_err(encode_error)?;
-        let pages = if checkpoint {
+        let source = self.member.file.try_clone()?;
+        let closure = w.closure.as_mut().expect("unique compact closure");
+        if checkpoint {
             let frames = Box::new(
                 format
                     .encode_checkpoint(next, &state, w.view)
                     .map_err(encode_error)?,
             );
             next.root = format.reference(next.root, &frames[0]);
-            Pages::Checkpoint(frames)
+            closure.bank = slot;
+            closure.base = frames;
+            closure.deltas.clear();
         } else {
             let mut frame = Box::new([0; FRAME_BYTES]);
             next.root = format
                 .encode_delta(next, w.head.root, edit, &mut frame)
                 .map_err(encode_error)?;
-            Pages::Edit(frame)
-        };
-        let source = self.member.file.try_clone()?;
+            if closure.deltas.len() >= DELTAS {
+                return Err(io::Error::other("compact closure is full"));
+            }
+            closure.deltas.push(frame);
+        }
         Ok(Publication {
             publisher: w.publisher.take().expect("unique compact publisher"),
             source,
@@ -371,13 +446,16 @@ impl Reader {
             state,
             view: w.view,
             grant,
-            pages,
+            closure: w.closure.take().expect("unique compact closure"),
+            checkpoint,
+            replay_verification: w.replay_verification,
         })
     }
 
     pub fn collect_publication(&mut self, done: Completed) -> io::Result<()> {
         let w = self.writer.as_mut().expect("writable compact claim");
         if w.publisher.is_some()
+            || w.closure.is_some()
             || w.pending.front() != Some(&done.grant)
             || done.grant.root_sequence != done.next.root.sequence
             || w.head.generation.checked_add(1) != Some(done.next.generation)
@@ -385,6 +463,7 @@ impl Reader {
             return Err(io::Error::other("unexpected compact publication result"));
         }
         w.publisher = Some(done.publisher);
+        w.closure = Some(done.closure);
         w.pending.pop_front();
         w.head = done.next;
         self.live = done.state;
@@ -394,9 +473,10 @@ impl Reader {
 
 impl Publication {
     pub fn run(mut self) -> io::Result<Completed> {
-        let frames: &[Frame] = match &self.pages {
-            Pages::Edit(frame) => std::slice::from_ref(frame),
-            Pages::Checkpoint(frames) => frames.as_ref(),
+        let frames: &[Frame] = if self.checkpoint {
+            self.closure.base.as_ref()
+        } else {
+            std::slice::from_ref(self.closure.deltas.last().expect("staged delta"))
         };
         for (i, frame) in frames.iter().enumerate() {
             self.source.write_all_at(
@@ -407,11 +487,15 @@ impl Publication {
         }
         self.publisher
             .publish(self.next, |candidate| {
-                // Replay only the bounded metadata prefix, not old file bodies.
-                if Member::verify_metadata(&self.source, self.format, candidate)?
-                    != (self.state.clone(), self.view)
-                {
-                    return Err(SelectorError::UnverifiedClosure);
+                if self.replay_verification {
+                    if Member::verify_metadata(&self.source, self.format, candidate)?
+                        != (self.state.clone(), self.view)
+                    {
+                        return Err(SelectorError::UnverifiedClosure);
+                    }
+                } else {
+                    self.closure
+                        .verify(&self.source, candidate, self.state.view.slot)?;
                 }
                 let mut body = vec![0; GRAIN_BYTES as usize];
                 for locator in self.grant.births.iter() {
@@ -432,6 +516,7 @@ impl Publication {
             publisher: self.publisher,
             next: self.next,
             state: self.state,
+            closure: self.closure,
             grant: self.grant,
             _custody: self._custody,
         })

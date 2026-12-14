@@ -283,3 +283,36 @@ Qed.
 
 Print Assumptions full_read_host_refuses_despite_local_credit.
 Print Assumptions release_other_read_restores_credit.
+
+(* The retained transcript contains exactly the pages in the selected
+   closure. Exact equality reuses the authenticated parser result; any
+   change in a covered page prevents reusing that result. *)
+Section ExactReadback.
+Context {Page View : Type}.
+Variable equal_page : Page -> Page -> bool.
+Hypothesis equality_exact : forall a b, equal_page a b = true <-> a = b.
+
+Fixpoint exact_pages (expected actual : list Page) : bool :=
+  match expected, actual with
+  | [], [] => true
+  | a :: xs, b :: ys => equal_page a b && exact_pages xs ys
+  | _, _ => false
+  end.
+
+Theorem exact_pages_sound expected actual :
+  exact_pages expected actual = true <-> expected = actual.
+Proof.
+  revert actual. induction expected as [|a xs IH]; intros [|b ys]; simpl;
+    try (split; congruence).
+  rewrite andb_true_iff, equality_exact, IH. intuition congruence.
+Qed.
+
+Theorem equal_readback_reuses_exact_parser (decode : list Page -> option View)
+    expected actual view :
+  decode expected = Some view -> exact_pages expected actual = true ->
+  decode actual = Some view.
+Proof. intros H E. apply exact_pages_sound in E. congruence. Qed.
+End ExactReadback.
+
+Print Assumptions exact_pages_sound.
+Print Assumptions equal_readback_reuses_exact_parser.
