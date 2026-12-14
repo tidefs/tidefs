@@ -766,14 +766,32 @@ FLR, fenced old DMA and drained that MAC. The broker sends `D` to that
 owner only after a positive retirement. Require a clean report and exit
 from each manager separately; serial success alone does not prove a clean
 Pool export. Losing a reply is not permission to retry, reset or release
-mappings. Leave the unresolved history for explicit recovery. A new serial
-application session provisions a cold board; it does not implement live
-owner rebind over serial.
+mappings. Leave the unresolved history for explicit recovery. Restarting
+the broker or application does not reattach to an already-running board.
 
-`linux/check.sh --provision --wide-ddr` runs the host broker over a private
-PTY against the freestanding command handler in the LiteX/Linux carrier.
-It checks both real owners, guest readback and the retirement failure path.
-It does not run the RISC-V binary or physical UART on a card.
+For live replacement, give the broker `--replacement-fd` with a connected,
+private Unix `SOCK_SEQPACKET` descriptor. Keep the affected guest function
+excluded through the following exchange; the other function can keep
+serving I/O:
+
+1. After FLR, DMA fencing and MAC drain, send `rB` or `rF`. The reply
+   echoes the request and appends the manager's 64-byte durable handback
+   report. Verify the manager's separate report and successful exit.
+2. Start a successor with the same enrolled attachment history. Send
+   `aB` or `aF` with its private grant stream in a single `SCM_RIGHTS`
+   message. The broker checks the attachment identity, next session and
+   generation against the old owner's durable report. An `xB` or `xF`
+   means the grant was rejected without sending a command to the board.
+3. Wait for the echoed admission request and the successor's 8-byte
+   little-endian session number. Only then let the guest reprobe the PCI
+   transport. An absent reply is not a rejection; treat the grant as
+   unresolved. Do not retry it or release its DMA mappings.
+
+`linux/check.sh --provision --wide-ddr` tests cold provisioning, readback
+and lost retirement replies. `linux/check.sh --replace --wide-ddr` tests
+live replacement and continued sibling I/O with real named owners and
+Linux. Both use a private PTY and the freestanding serial handler in the
+LiteX carrier. Neither runs the RISC-V binary or physical UART on a card.
 
 ### Provision the card from LiteX
 

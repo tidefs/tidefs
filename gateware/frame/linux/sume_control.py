@@ -3,6 +3,7 @@
 """Private host supervisor for the SUME management application."""
 
 import argparse
+import array
 import fcntl
 import json
 import os
@@ -15,11 +16,11 @@ import time
 import zlib
 from pathlib import Path
 
-from manager import receive
+from manager import REPORT, receive
 
 
 MAGIC = b'TFS1'
-BOOT, RETIRE_BLOCK, RETIRE_FILE = 1, 2, 3
+BOOT, RETIRE_BLOCK, RETIRE_FILE, REBIND_BLOCK, REBIND_FILE = 1, 2, 3, 4, 5
 GRANT = 77
 
 
@@ -78,29 +79,112 @@ def exchange(fd, op, payload=b'', timeout=5):
         raise ValueError(f'board command failed (status {reply[13]})')
 
 
-def serve(fd, mapping, owners, fences):
+def attachment(owner):
+    owner.settimeout(120)
+    grant = receive(owner, GRANT)
+    owner.sendall(b'I')
+    identity = receive(owner, 32)
+    return grant, identity
+
+
+def supervisor_request(control):
+    # Always take custody of received descriptors, including on refusal.
+    raw, cmsgs, flags, _ = control.recvmsg(2, socket.CMSG_SPACE(8), socket.MSG_CMSG_CLOEXEC)
+    fds = array.array('i')
+    try:
+        for level, kind, value in cmsgs:
+            if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                fds.frombytes(value[:len(value) // fds.itemsize * fds.itemsize])
+        if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(raw) != 2 or raw[1] not in b'BF':
+            raise ValueError('bad replacement request')
+        if raw[0] == ord('r') and not fds:
+            return raw, None
+        if raw[0] == ord('a') and len(fds) == 1:
+            successor = socket.socket(fileno=fds[0])
+            fds.pop()
+            if successor.type != socket.SOCK_STREAM or successor.family != socket.AF_UNIX:
+                successor.close()
+                raise ValueError('bad successor stream')
+            return raw, successor
+        raise ValueError('bad replacement request')
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def serve(fd, mapping, owners, fences, control=None):
     if len(mapping) != 128:
         raise ValueError('invalid board map length')
-    # Ownership stays with the managers. The host never sends D on an
-    # incomplete grant, a board disconnect, or a failed command.
-    for owner in owners:
-        owner.settimeout(120)
-    grants = [receive(owner, GRANT) for owner in owners]
-    exchange(fd, BOOT, mapping + b''.join(grants))
-    del grants
-    live = dict(zip(b'BF', owners, strict=True))
-    while live:
-        readers, _, _ = select.select([fences, *live.values()], [], [])
-        if any(owner in readers for owner in live.values()):
-            raise EOFError('storage owner disconnected before retirement')
-        token = os.read(fences, 1)
-        if not token or token[0] not in live:
-            raise ValueError('missing or invalid platform fence')
-        owner = live.pop(token[0])
-        exchange(fd, RETIRE_BLOCK if token == b'B' else RETIRE_FILE)
-        owner.sendall(b'D')
-        if owner.recv(1):
-            raise ValueError('unexpected data after retirement')
+    # Keep only public identity, session and generation off the board.
+    live, retired = {}, {}
+    boot = []
+    for key, owner in zip(b'BF', owners, strict=True):
+        if control is None:
+            owner.settimeout(120)
+            grant, identity = receive(owner, GRANT), None
+        else:
+            grant, identity = attachment(owner)
+        live[key] = owner, identity, grant[37:45], grant[:8]
+        boot.append(grant)
+    exchange(fd, BOOT, mapping + b''.join(boot))
+    del boot, grant
+    successors = []
+    try:
+        while live or retired:
+            readers, _, _ = select.select([fences, *(entry[0] for entry in live.values()),
+                                            *([control] if control is not None else [])], [], [])
+            if any(entry[0] in readers for entry in live.values()):
+                raise EOFError('storage owner disconnected before retirement')
+            if control is not None and control in readers:
+                request, successor = supervisor_request(control)
+                key = request[1]
+                if successor is not None:
+                    successors.append(successor)
+                    if key not in retired:
+                        raise ValueError('replacement before clean retirement')
+                    identity, prior, closed = retired[key]
+                    grant, incoming = attachment(successor)
+                    new, = struct.unpack_from('<Q', grant, 37)
+                    if (identity != incoming or new != int.from_bytes(prior, 'little') + 1
+                            or int.from_bytes(grant[:8], 'little') < closed):
+                        # No serial command was issued. Refuse this grant without
+                        # changing the retired record or disturbing the sibling.
+                        successors.remove(successor)
+                        successor.close()
+                        del grant
+                        control.sendall(bytes((ord('x'), key)))
+                        continue
+                    exchange(fd, REBIND_BLOCK if key == ord('B') else REBIND_FILE, prior + grant)
+                    live[key] = successor, identity, grant[37:45], grant[:8]
+                    del grant, retired[key]
+                    control.sendall(request + struct.pack('<Q', new))
+                    continue
+                replacing = True
+            else:
+                request = os.read(fences, 1)
+                if not request:
+                    raise EOFError('platform did not retire all attachments')
+                key, replacing = request[0], False
+            if key not in live:
+                raise ValueError('missing or invalid platform fence')
+            owner, identity, session, opened = live.pop(key)
+            exchange(fd, RETIRE_BLOCK if key == ord('B') else RETIRE_FILE)
+            owner.sendall(b'C' if replacing else b'D')
+            receipt = receive(owner, REPORT.size) if replacing else None
+            if owner.recv(1):
+                raise ValueError('unexpected data after retirement')
+            if replacing:
+                given, first, closed, *_ = REPORT.unpack(receipt)
+                if struct.pack('<QQ', given, first) != session + opened or closed < first:
+                    raise ValueError('wrong durable handback')
+                retired[key] = identity, session, closed
+                control.sendall(request + receipt)
+            if owner in successors:
+                successors.remove(owner)
+                owner.close()
+    finally:
+        for successor in successors:
+            successor.close()
 
 
 def open_serial(path):
@@ -127,6 +211,7 @@ def main():
     parser.add_argument('map', type=Path, help='platform DMA, MAC and mount-tag JSON (no keys)')
     parser.add_argument('block_owner', type=int, help='inherited manager-side grant stream for block')
     parser.add_argument('file_owner', type=int, help='inherited manager-side grant stream for file')
+    parser.add_argument('--replacement-fd', type=int, help='private supervisor Unix seqpacket FD')
     args = parser.parse_args()
     try:
         if min(args.block_owner, args.file_owner) < 3 or args.block_owner == args.file_owner:
@@ -135,7 +220,15 @@ def main():
         serial = open_serial(args.serial)
         try:
             with socket.socket(fileno=args.block_owner) as block, socket.socket(fileno=args.file_owner) as files:
-                serve(serial, mapping, (block, files), 0)
+                if args.replacement_fd is None:
+                    serve(serial, mapping, (block, files), 0)
+                else:
+                    if args.replacement_fd < 3 or args.replacement_fd in (args.block_owner, args.file_owner):
+                        raise ValueError('expected a distinct replacement descriptor')
+                    with socket.socket(fileno=args.replacement_fd) as control:
+                        if control.family != socket.AF_UNIX or control.type != socket.SOCK_SEQPACKET:
+                            raise ValueError('expected a local replacement control socket')
+                        serve(serial, mapping, (block, files), 0, control)
         finally:
             os.close(serial)
     except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error) as error:

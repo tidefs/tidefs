@@ -116,10 +116,19 @@ def serve(peer, path, board, setup, selection, root):
                     raise ValueError('regressed opening pin')
                 save(fd, identity, session, opened, True)
                 board.sendall(ready + struct.pack('<Q', session) + key)
-                readable, _, _ = select.select([board, control], [], [])
-                if control in readable:
-                    raise OSError('storage owner stopped before drain')
-                if board.recv(1) != b'D':
+                identity_sent = False
+                while True:
+                    readable, _, _ = select.select([board, control], [], [])
+                    if control in readable:
+                        raise OSError('storage owner stopped before drain')
+                    action = board.recv(1)
+                    if action != b'I':
+                        break
+                    if identity_sent:
+                        raise OSError('duplicate attachment identity request')
+                    board.sendall(hashlib.sha256(identity).digest())
+                    identity_sent = True
+                if action != b'D' and not (identity_sent and action == b'C'):
                     control.close()
                     if child.wait(timeout=120) == 0:
                         raise OSError('worker accepted missing drain')
@@ -130,7 +139,7 @@ def serve(peer, path, board, setup, selection, root):
                 if child.wait(timeout=120) or control.recv(1) or closed < opened:
                     raise OSError('invalid owner return')
                 save(fd, identity, session, closed, False)
-                return struct.pack('<QQ', session, opened) + result
+                return struct.pack('<QQ', session, opened) + result, action == b'C'
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -148,6 +157,10 @@ if __name__ == '__main__':
                 raise ValueError('invalid selection length')
             selection = json.loads(receive(setup, size))
             root = receive(setup, 32) if 'Filesystem' in selection['export'] else b''
-            setup.sendall(serve(sys.argv[1], Path(sys.argv[2]), board, setup, selection, root))
+            report, confirm = serve(sys.argv[1], Path(sys.argv[2]), board, setup, selection, root)
+            if confirm:
+                # The durable write and lock release precede this receipt.
+                board.sendall(report)
+            setup.sendall(report)
     except (OSError, EOFError, ValueError, sp.TimeoutExpired) as error:
         raise SystemExit(f'card manager: {error}') from None

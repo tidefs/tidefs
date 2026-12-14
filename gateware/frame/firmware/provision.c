@@ -3,7 +3,8 @@
 
 // Header: TFS1, 8-byte opaque request tag, opcode. Payload and reply use
 // an IEEE CRC-32 (little-endian). No command is issued on a partial frame.
-enum { HEADER = 13, MAP = 128, GRANT = 77, BOOT = 1, RETIRE_BLOCK = 2, RETIRE_FILE = 3 };
+enum { HEADER = 13, MAP = 128, GRANT = 77, BOOT = 1,
+       RETIRE_BLOCK = 2, RETIRE_FILE = 3, REBIND_BLOCK = 4, REBIND_FILE = 5 };
 
 static uint32_t crc32(const uint8_t *p, unsigned n)
 {
@@ -46,42 +47,82 @@ static struct tidefs_port port(const uint8_t **raw)
     return result;
 }
 
+static void clear(void *buffer, unsigned size)
+{
+    volatile uint8_t *p = buffer;
+    while (size--) *p++ = 0;
+}
+
+void tidefs_provision_forget(struct tidefs_provision *p)
+{
+    clear(p->active, sizeof p->active);
+    p->booted = p->retired[0] = p->retired[1] = false;
+}
+
+static void grant(struct tidefs_grant *g, const uint8_t **raw)
+{
+    uint8_t *bytes = (uint8_t *)g;
+    for (unsigned i = 0; i < sizeof *g; ++i) bytes[i] = *(*raw)++;
+}
+
 bool tidefs_provision_once(struct tidefs_provision *p)
 {
     uint8_t frame[HEADER + MAP + 2*GRANT + 4];
     if (!take(p, frame, HEADER) || frame[0] != 'T' || frame[1] != 'F' ||
-        frame[2] != 'S' || frame[3] != '1') return false;
+        frame[2] != 'S' || frame[3] != '1') goto stop;
     unsigned op = frame[12], size = HEADER;
+    bool files = op == RETIRE_FILE || op == REBIND_FILE;
+    bool rebind = op == REBIND_BLOCK || op == REBIND_FILE;
     if (op == BOOT && !p->booted)
         size += MAP + 2*GRANT;
-    else if (!p->booted || (op != RETIRE_BLOCK && op != RETIRE_FILE) || p->retired[op == RETIRE_FILE])
-        return false;
-    if (!take(p, frame + HEADER, size + 4 - HEADER)) return false;
+    else if (!p->booted)
+        goto stop;
+    else if (rebind && p->retired[files])
+        size += 8 + GRANT;
+    else if ((op != RETIRE_BLOCK && op != RETIRE_FILE) || p->retired[files])
+        goto stop;
+    if (!take(p, frame + HEADER, size + 4 - HEADER)) goto stop;
     const uint8_t *checksum = frame + size;
-    if (crc32(frame, size) != le(&checksum, 4)) return false;
+    if (crc32(frame, size) != le(&checksum, 4)) goto stop;
 
+    const uint8_t *raw = frame + HEADER;
     enum tidefs_result rc;
     if (op == BOOT) {
-        const uint8_t *raw = frame + HEADER;
         struct tidefs_map map;
         map.region = le(&raw, 4);
         map.block = port(&raw);
         map.file = port(&raw);
         for (unsigned i = 0; i < sizeof map.tag; ++i) map.tag[i] = *raw++;
-        struct tidefs_grant grants[2];
-        uint8_t *bytes = (uint8_t *)grants;
-        for (unsigned i = 0; i < sizeof grants; ++i) bytes[i] = *raw++;
-        rc = tidefs_boot(p->bus, &map, grants, grants + 1);
+        grant(&p->active[0], &raw);
+        grant(&p->active[1], &raw);
+        rc = tidefs_boot(p->bus, &map, p->active, p->active + 1);
         p->booted = rc == TIDEFS_ACK;
-        for (unsigned i = 0; i < sizeof grants; ++i) ((volatile uint8_t *)grants)[i] = 0;
+    } else if (rebind) {
+        struct tidefs_grant next, *prior = &p->active[files];
+        const uint8_t *session = prior->session;
+        uint64_t expected = le(&raw, 8);
+        grant(&next, &raw);
+        rc = expected == le(&session, 8) ? tidefs_rebind(p->bus, files, prior, &next) : TIDEFS_BAD_GRANT;
+        if (rc == TIDEFS_ACK) {
+            *prior = next;
+            p->retired[files] = false;
+        }
+        clear(&next, sizeof next);
     } else {
-        bool files = op == RETIRE_FILE;
         rc = tidefs_retire(p->bus, files, 4096);
         p->retired[files] = rc == TIDEFS_ACK;
     }
-    for (unsigned i = HEADER; i < size; ++i) ((volatile uint8_t *)frame)[i] = 0;
+    clear(frame + HEADER, size + 4 - HEADER);
     frame[HEADER] = rc;
     uint32_t crc = crc32(frame, HEADER + 1);
     for (unsigned i = 0; i < 4; ++i) frame[HEADER + 1 + i] = crc >> (8*i);
-    return p->reply(p->context, frame, HEADER + 5) && rc == TIDEFS_ACK;
+    if (p->reply(p->context, frame, HEADER + 5) && rc == TIDEFS_ACK) return true;
+    // Keep the observed boot/retirement flags for the caller, but never
+    // leave prior keys available after the command connection stops.
+    clear(p->active, sizeof p->active);
+    return false;
+stop:
+    clear(frame, sizeof frame);
+    clear(p->active, sizeof p->active);
+    return false;
 }

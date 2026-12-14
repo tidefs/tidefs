@@ -16,8 +16,10 @@ struct tidefs_provision {
     int (*read_byte)(void *);
     bool (*reply)(void *, const uint8_t *, unsigned);
     bool booted, retired[2];
+    struct tidefs_grant active[2];
 };
 bool tidefs_provision_once(struct tidefs_provision *);
+void tidefs_provision_forget(struct tidefs_provision *);
 
 #ifdef __cplusplus
 }

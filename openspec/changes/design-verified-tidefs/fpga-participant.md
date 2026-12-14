@@ -240,6 +240,17 @@ owner `D`; a clean storage result also requires the manager's own report.
 Preserve the other link through individual retirement. The firmware and
 controller do not treat serial disconnect as a fence or a clean export.
 
+For live replacement, the old manager returns a durable receipt that the
+broker checks against the session and generation it sent at admission.
+Accept a new private stream only for that retired function, with the same
+enrolled attachment identity, the next session and a generation no older
+than the reported handback. In firmware, compare the command's prior
+session with the cached grant before calling the shared rebind driver;
+never accept the caller's claimed prior key. Keep the old DMA and guest
+access fenced until admission is acknowledged. A wrong successor that
+never reached the card and a serial timeout after installation are
+separate outcomes. Only the former permits another successor offer.
+
 ### Recover one storage attachment
 
 At `tidefs/tidefs@941eea7fb`, a fenced link needs a cold reset to
