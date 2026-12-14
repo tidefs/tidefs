@@ -190,6 +190,18 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions path_defrag_delivery_failure_preserves_report.
 
+(* Direct status is a read. Its text header and body are one report: the
+   CLI returns success only if both writes and the final flush succeed. *)
+Definition live_status_text_delivered header body flushed :=
+  header && body && flushed.
+
+Theorem live_status_text_requires_complete_delivery header body flushed :
+  live_status_text_delivered header body flushed = true <->
+  header = true /\ body = true /\ flushed = true.
+Proof. unfold live_status_text_delivered. rewrite !andb_true_iff. tauto. Qed.
+
+Print Assumptions live_status_text_requires_complete_delivery.
+
 (* Offline export can verify labels without releasing custody. Delivery
    failure must not turn that result into a complete export. *)
 Inductive OfflineExportOutcome := LabelsAndClaimComplete | LabelsOnly | ExportFailed.

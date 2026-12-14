@@ -1751,8 +1751,19 @@ fn print_live_owner_response(
                 .ok_or_else(|| live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "live status reply is missing its human report",
                 )))?;
-            print_live_owner_status_classification(route);
-            println!("{text}");
+            let delivery = (|| {
+                let mut stdout = io::stdout().lock();
+                for line in live_owner_status_human_lines(route) {
+                    writeln!(stdout, "{line}")?;
+                }
+                writeln!(stdout, "{text}")?;
+                stdout.flush()
+            })();
+            if let Err(error) = delivery {
+                let _ = writeln!(io::stderr().lock(),
+                    "tidefsctl {} status: failed to write live status text to stdout: {error}", route.command);
+                return Ok(1);
+            }
         }
         return Ok(exit_code);
     }
