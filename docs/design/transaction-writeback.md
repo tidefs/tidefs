@@ -236,6 +236,15 @@ to the original owner, member and attempt before running tail and witness
 readback. Neither a syscall completion nor a timeout can release custody or
 authorize root selection on its own.
 
+An [owned-barrier probe](../../validation/mounted-successor-ingress/README.md#bind-the-member-result-to-one-attempt)
+passed a duplicate of the admitted member descriptor to a worker while
+keeping the checkpoint at its owner. Without the attempt check, a success
+from a different member moved both selector copies even though that
+worker had never synced the staged member. The local probe joins the
+worker. A shared service must carry exact owner and attempt identity
+across the process boundary and preserve custody on timeout or lost
+transport until the previous operation is terminal.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

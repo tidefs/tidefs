@@ -423,3 +423,31 @@ barrier. This experiment targets the separate checkpoint preparation barrier.
 | Mounted smoke experiment (`experiment/receipt-witness-cut`) | `7d6883bd5e647d57fb79a54a40dab880087add77` |
 | Linux mounted smoke executable | `cd27a3fec3a23f0fb2e7e6258aac59ecfe7b42427935c4841576adf312de02a7` |
 | Mounted smoke tests | `b706b3a30ccf30498e49ec29da48770984b642c1cdd82bb7cf6e5a2c12253bf2` |
+
+## Bind the member result to one attempt
+
+A test worker takes an owned duplicate of the admitted member descriptor.
+The Pool owner keeps the staged prefix and witness. The worker's result
+can reach tail and witness verification only if it matches the original
+attempt. The test pauses before `fdatasync`: a separate read-only open
+returns the exact predecessor before the worker is released.
+
+Both singleton routes passed five cases on disposable Linux members:
+healthy sync, injected `EIO`, witness damage after sync, a successful sync
+on a different descriptor, and a lost return after the worker finished.
+In the last four cases, the Pool fenced mutations and a read-only reopen
+returned the exact predecessor. Removing the attempt check made the
+serial route accept the other descriptor's success and move both normal
+selector copies. Readback on its own did not reject that result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/receipt-witness-cut`) | `66132ecfc28077f707543ceed763922dd961e512` |
+| Linux store executable | `cad24069aa8de9e0dc16e5534f700fb12d342c1ef11e516875e25da29241f003` |
+| Three ten-case runs and five receipt tests | `dbf2ec39384c010b2ecebf2ed42d8fed0c43dcd435c529897eaae6eaffad64d8` |
+| Control with the attempt check removed | `09fa407ffe8826c3ea8c2348ff9d35ace69e25e0c35055dd01ea486440db21d0` |
+
+The local test joins a scoped worker. It does not hand the descriptor to
+another process, prove that a live worker can be revoked, or return the
+native FUSE receiver to dispatch while media work is pending. The
+production path still runs inline.
