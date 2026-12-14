@@ -989,13 +989,16 @@ evidence that it used combined file preparation.
      On copies of these images, immutable publication refuses the missing
      receipt; the mutable put installs a fresh receipt without finishing
      the split first. Do not treat the latter as a retry path.
-     **Taken — session four, recurring mirror reclaim page:** reproduce
-     the split inventory cut on the mounted raw mirror, then request the
-     same immutable page key. Check both member orders, exact peer receipt,
-     and refusal of the old retirement after recreation. Keep existing
-     strict reads, inventory format, and grant scheduling. This does not
-     cover selected-debt layout, mapped singleton pages, or the early
-     file-grant inventory turn.
+     `c0e48f723` blocks the ordinary put as well. `c90b84609` finishes a
+     verified old peer inventory before the mounted queue publisher can
+     recreate the page. A cold replay of the captured disks verified the
+     new page and unchanged filesystem root.
+     **Taken — session four, recurring mirror reclaim page:** cut again
+     during peer selection and during recreation. Verify both member
+     orders, preservation of existing grants from the first retirement,
+     and refusal of stale retirement after the new page is released.
+     This does not cover selected-debt layout, mapped singleton pages,
+     or the early file-grant inventory turn.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into

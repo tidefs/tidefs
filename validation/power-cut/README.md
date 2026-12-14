@@ -604,6 +604,34 @@ was a Pool-level probe on mounted-cut media, not a second VM cut or a
 successful mounted queue publication. Probe log SHA-256:
 `ace85ebc370e3d49448b2d5f08305176ba7fe47f2e5f539b6f81a2d2251946cb`.
 
+From `tidefs/tidefs@c0e48f723`, the ordinary put also refuses this
+split before appending. The strict read still refuses a missing target.
+
+The peer-completion change in `tidefs/tidefs@c90b84609` verifies the
+selected omission against the surviving full receipt and payload. The
+queue publisher checks the current selected graph and holds, then quotes
+a successor window that preserves existing append promises before Pool
+selects the peer inventory. Only then can dependency staging recreate
+the page. It does not prune unrelated nomination history.
+
+On writable copies of the stopped images, ordinary inventory planning
+could not retire just the one page. With an explicit successor-space
+requirement, it could. Pool refused a 60 MiB requirement without moving
+either append frontier or removing the peer receipt. It finished with an
+8 MiB requirement. After a cold open, strict read verified absence;
+immutable staging allocated a newer receipt, and Pool refused to apply
+the previous retirement to it. A separate PoolRuntime run used the real
+queue publisher to request the same page. After a cold open, the new
+receipt and selected index matched, and the filesystem root was unchanged.
+The focused regression covers both member orders on regular-file raw
+members. Neither test cuts the running carrier a second time or proves
+space was reserved from the first omission through both cuts.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Peer completion and reopen | `68b0bd02253361c282828f52917840375fe93157b840c093292db3addab65b1c` |
+| PoolRuntime publication and cold reopen | `3ec889c77b3ca03e2b0295d5bbf55c46d33f2f57207b7e5f84b0ad44efcec1e3` |
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`
