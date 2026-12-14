@@ -2295,6 +2295,20 @@ not explain the earlier intermittent pathname-open failure.
 | Without the lookup report | `bf949830aa9b62ca0fcbd4217445493ca39912abe2475d1b0f13133d95bbe03c` |
 | With the lookup report | `d312199dde45502fe0340bac86e1d40f9329da55f93cd12475bf4f0a79091e40` |
 
+In a separate trial, the fixture damaged an unrelated file's payload
+on all three disposable members while holding a kernel `LOOKUP` for
+a missing name. With all voters running and the recorded votes and
+commit positions unchanged, the kernel received `EIO`, not `ENOENT`.
+The holder reported `UnexpectedEof` after unmount. After the fixture
+restored the original bytes, the same lookup returned `ENOENT` in the
+same term, and both files read back exactly. All three journals recorded
+the grant return and no filesystem edit. The test verifies lookup
+refusal and recovery after restoration, not automatic repair.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Damaged sibling and exact restoration | `b3f76d9bf51c52a0ea3e8fd3473c60f6d2aba3bd5fc8688c29d9cf20eec96e11` |
+
 ### List a retained directory during a leader election
 
 Run `--mounted --directory-election`. Open the root directory before

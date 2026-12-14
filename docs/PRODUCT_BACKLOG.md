@@ -53969,15 +53969,13 @@ showed the deliberate minority refusal and a successful first reopen
 after the journals agreed on the new term. The earlier post-quorum
 `EIO` did not recur; its cause remains open.
 
-**Taken — session 6952, verify clustered FUSE LOOKUP refuses damaged sibling data.**
-Hold a kernel lookup, damage an unrelated payload on disposable members,
-and verify that `ENOENT` requires a verified view after restoration.
-
 **Clustered FUSE lookup diagnostics.** The
 [report after unmount](../validation/clustered-filesystem/README.md#identify-the-first-failed-name-lookup)
 identifies the first failed `LOOKUP` without including the filename.
-The minority still returns `EIO`. A verified missing name returns
-`ENOENT` and does not produce a diagnostic.
+The minority still returns `EIO`. A separate mounted test also returned
+`EIO` for a missing name while an unrelated payload was damaged on all
+three members. After restoring the bytes, the same lookup returned
+`ENOENT` without an election or edit.
 
 **Clustered FUSE inode observation diagnostics.** The
 [stopped holder report](../validation/clustered-filesystem/README.md#identify-the-first-failed-file-inode-check)
