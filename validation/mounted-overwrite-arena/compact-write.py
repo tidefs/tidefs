@@ -35,11 +35,12 @@ except OSError as e:
 
 
 class Case:
-    def __init__(self, path, bins, shim, wire, pair, overlap=False, write_trace=False, writeback=False):
+    def __init__(self, path, bins, shim, wire, pair, overlap=False, write_trace=False, writeback=False, group=False):
         self.path, self.bins, self.shim, self.wire, self.pair = path, bins, shim, wire, pair
         self.overlap = overlap
         self.write_trace = write_trace
         self.writeback = writeback
+        self.group = group
         self.sockets, self.locks = [path / name for name in ("sockets", "locks")]
         for directory in (self.sockets, self.locks):
             directory.mkdir(mode=0o700)
@@ -66,9 +67,9 @@ class Case:
     def lane(self, lane, hold=False, stage=None, hint_error=False):
         # The first writable epoch leaves grain 3 as the first free row.
         gate = (*self.ids[0][:2], 3, self.path) if hold else ()
-        cap = 1 if self.pair and not self.overlap and lane == "write" else 2
+        cap = 1 if self.pair and not (self.overlap or self.group) and lane == "write" else 2
         env = self.cut_env(0, stage) if stage else None
-        if lane == "write" and self.write_trace:
+        if lane == "write" and (self.write_trace or self.group):
             env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(self.path / "write.rows"),
                        TIDEFS_COMPACT_QA_ADMISSION_TRACE="1")
         if lane == "write" and self.writeback:
@@ -98,7 +99,9 @@ class Case:
             preload = env.get("LD_PRELOAD")
             env["LD_PRELOAD"] = f"{preload}:{self.wire}" if preload else str(self.wire)
             env["TIDEFS_ARENA_QA_WRITE_FLAGS"] = str(self.path / f"wire-{idx}")
-        flags = (("--write-overlap" if self.overlap else "--write"),) if writable else ()
+        if writable and self.group:
+            env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_CHECKPOINT_GROUP="1")
+        flags = (("--write-overlap" if self.overlap or self.group else "--write"),) if writable else ()
         proc = self.launch("tidefs-compact-qa-mount", self.members[idx], target,
                            self.locks, self.sockets, f"compact-qa-{idx}", *self.ids[idx],
                            *flags, key=True, env=env)
@@ -624,6 +627,107 @@ def writeback_hint(case, fail):
     case.stop(0, owner)
     print(f"PASS writeback {'EIO still requires normal sync' if fail else 'cannot authorize selection'}", flush=True)
 
+
+def checkpoint_group(case, stage):
+    case.lane("read")
+    case.lane("write", hold=True)
+    cut_stage = {
+        "damage": "before-witness",
+        "single": "before-witness",
+        "selected-damage": "normal-stable",
+        "reuse": "normal-stable",
+    }.get(stage, stage)
+    owner = case.mount(0, cut=cut_stage, generation=4)
+    old = case.choices(0)
+    (case.path / "arm").touch()
+    alpha = case.alpha(0, ord("X"))
+    until(lambda: (case.path / "started").exists(), "missing first placement gate")
+    beta = None
+    if stage != "single":
+        beta = case.write(0, "beta", ord("Y"))
+        broker = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+        rows = case.path / "write.rows"
+        until(lambda: rows.stat().st_size == broker["BROKER"].size, "tail did not finish before head")
+        row, = broker["broker_rows"](rows)
+        assert row[:3] == (*map(bytes.fromhex, case.ids[0][:2]), owner.pid)
+        assert (row[6], row[7], row[13]) == (5, 1, 1), row
+        assert beta.poll() is None
+        assert case.choices(0) == old
+        case.grain(0, 5, ord("Y"))
+    (case.path / "release").touch()
+    until(lambda: (case.path / "cut-ready").exists(), f"missing group {stage} cut")
+    assert alpha.poll() is None and (beta is None or beta.poll() is None)
+    case.grain(0, 3, ord("X"))
+    case.grain(0, 4, ord("X") + 32)
+    case.check_wire(0, [2 * GRAIN] if beta is None else [2 * GRAIN, GRAIN])
+    first, second, witness = before = case.choices(0)
+    if cut_stage == "before-witness":
+        assert before == old
+    else:
+        assert struct.unpack_from("<QQQQ", witness, 40) == (4, 0, 2, 5)
+        if stage in ("witness", "witness-sync"):
+            assert (first, second) == tuple(old[:2])
+        elif stage == "one-normal":
+            assert first == witness and second == old[1]
+        else:
+            assert before == [witness] * 3
+    if stage == "damage":
+        helpers["mutate"](case.members[0], DATA + 5 * GRAIN)
+        (case.path / "cut-release").touch()
+        fails(alpha, errno.EIO)
+        fails(beta, errno.EIO)
+        assert case.choices(0)[:2] == old[:2]
+        case.stop(0, owner, clean=False)
+    elif stage in ("witness-sync", "normal-sync"):
+        (case.path / "cut-fail").touch()
+        (case.path / "cut-release").touch()
+        fails(alpha, errno.EIO)
+        fails(beta, errno.EIO)
+        assert case.choices(0) == before
+        case.stop(0, owner, clean=False)
+    elif stage in ("normal-stable", "single", "selected-damage", "reuse"):
+        (case.path / "cut-release").touch()
+        exact(alpha, b"")
+        if beta is None:
+            assert case.head(0) == (4, 15, 2, 3)
+        else:
+            exact(beta, b"")
+            assert case.head(0) == (4, 0, 2, 5)
+        if stage == "reuse":
+            (case.path / "arm").unlink()
+            for i, byte in enumerate(b"LMNOPQRST", start=1):
+                exact(case.alpha(0, byte), b"")
+                n = i % 8
+                bank = 11 * ((i // 8) % 2)
+                assert case.head(0) == (4 + i, bank + (n + 3 if n else 0), 2, 5 + 3 * i)
+            case.stop(0, owner)
+        else:
+            case.kill(0, owner)
+        if stage == "selected-damage":
+            helpers["mutate"](case.members[0], DATA + 5 * GRAIN)
+            case.mount(0, writable=False, valid=False)
+            case.mount(0, valid=False)
+            assert case.choices(0) == before
+            helpers["mutate"](case.members[0], DATA + 5 * GRAIN)
+    else:
+        case.kill(0, owner)
+        for writer in (alpha, beta):
+            writer.communicate(timeout=4)
+            assert writer.returncode != 0
+    owner = case.mount(0, writable=False)
+    # For normal-sync EIO the kernel keeps both newly written normals.
+    # This process-cut result says nothing about which bytes survive power loss.
+    committed = stage in ("one-normal", "normal-stable", "normal-sync", "selected-damage", "reuse")
+    alpha_new = committed or stage == "single"
+    byte = ord("T") if stage == "reuse" else ord("X" if alpha_new else "A")
+    case.check_alpha(0, byte, selected=alpha_new)
+    exact(case.read(0, "beta"), (b"Y" if committed else b"C") * GRAIN)
+    for i, orig in enumerate(b"ABC"):
+        case.grain(0, i, orig)
+    case.stop(0, owner)
+    print(f"PASS checkpoint group {stage}: exact ordered recovery", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
@@ -634,14 +738,17 @@ def main():
     parser.add_argument("--closure", action="store_true", help="damage old and new metadata before selection")
     parser.add_argument("--write-trace", action="store_true", help="validate broker rows with the held pair fixture")
     parser.add_argument("--writeback", action="store_true", help="exercise advisory staged-body writeback")
+    parser.add_argument("--group", action="store_true", help="exercise one checkpoint for two ready writes")
     args = parser.parse_args()
+    if args.group and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback)):
+        parser.error("--group selects its own cases")
     if args.writeback and any((args.overlap, args.authority, args.closure, args.write_trace)):
         parser.error("--writeback selects its own cases")
     if args.write_trace and any((args.overlap, args.authority, args.closure)):
         parser.error("--write-trace runs only the pair progress fixture")
     if sum((args.overlap, args.authority, args.closure)) > 1:
         parser.error("--authority, --closure and --overlap select different runs")
-    if args.overlap or args.authority or args.closure or args.write_trace or args.writeback:
+    if args.overlap or args.authority or args.closure or args.write_trace or args.writeback or args.group:
         args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
@@ -665,12 +772,17 @@ def main():
             entries = ("progress", "stale-import-owner")
         if args.writeback:
             entries = ("hint-before-witness", "hint-error", "short-second", "staged-damage", "witness", "one-normal")
+        if args.group:
+            entries = ("single", "before-witness", "witness", "one-normal", "normal-stable", "damage",
+                       "witness-sync", "normal-sync", "selected-damage", "reuse")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
-            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap, args.write_trace, args.writeback)
+            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap, args.write_trace, args.writeback, args.group)
             try:
-                if args.closure:
+                if args.group:
+                    checkpoint_group(case, entry)
+                elif args.closure:
                     damage_metadata(case, entry)
                 elif args.authority:
                     if entry.endswith("-sync"):
