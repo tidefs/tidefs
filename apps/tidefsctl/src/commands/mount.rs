@@ -6,6 +6,7 @@
 //! adapter daemon so the operator can go from mkfs to mounted filesystem
 //! in a single command.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
 
@@ -1069,20 +1070,36 @@ fn start_userspace(
         mount_options.push("rebuild-only".to_string());
     }
 
+    // Progress is not readiness. A broken stream must not interrupt startup
+    // or strand a claim or lease acquired between these messages.
+    let mut progress_failed = false;
+    let mut progress = |line: std::fmt::Arguments<'_>| {
+        if progress_failed {
+            return;
+        }
+        let delivery = {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{line}").and_then(|()| stdout.flush())
+        };
+        if let Err(error) = delivery {
+            progress_failed = true;
+            let _ = writeln!(io::stderr().lock(), "tidefsctl {operation}: failed to write startup progress to stdout: {error}");
+        }
+    };
     if mount {
-        println!("mounting pool at {}", mountpoint.display());
+        progress(format_args!("mounting pool at {}", mountpoint.display()));
     } else {
-        println!("preparing Pool owner without mounting a filesystem");
+        progress(format_args!("preparing Pool owner without mounting a filesystem"));
     }
     if !mount_options.is_empty() {
-        println!("  options: {}", mount_options.join(","));
+        progress(format_args!("  options: {}", mount_options.join(",")));
     }
     // Cluster label validation and lease acquisition.
     #[cfg(feature = "cluster")]
     let mut mount_authority = if args.cluster {
         match validate_cluster_pool_labels(&backing_dir, &args.devices) {
             Ok(()) => {
-                println!("cluster: pool labels confirmed CLUSTER_POOL_INCOMPAT");
+                progress(format_args!("cluster: pool labels confirmed CLUSTER_POOL_INCOMPAT"));
             }
             Err(msg) => {
                 eprintln!("tidefsctl {operation}: cluster label validation failed: {msg}");
@@ -1157,13 +1174,13 @@ fn start_userspace(
                 process::exit(1);
             });
 
-        println!(
+        progress(format_args!(
             "cluster: owner node {} requesting Pool lease from authority node {} at {} for pool {:02x?}...",
             owner_node_id,
             authority_node_id,
             authority_addr,
             &pool_guid[..4]
-        );
+        ));
 
         let addr: SocketAddr = authority_addr.parse().unwrap_or_else(|error| {
             eprintln!(
@@ -1227,7 +1244,7 @@ fn start_userspace(
             process::exit(1);
         }
 
-        println!(
+        progress(format_args!(
             "cluster: lease granted (node={}, epoch={}, lease_id={}, local_valid_for_ms={})",
             token.node_id,
             token.epoch.0,
@@ -1236,7 +1253,7 @@ fn start_userspace(
                 .cluster_lease_remaining()
                 .unwrap_or_default()
                 .as_millis()
-        );
+        ));
 
         // Validate cluster ownership via import_pool_clustered.
         let device_paths: Vec<std::path::PathBuf> = args
@@ -1250,11 +1267,11 @@ fn start_userspace(
             authority.cluster_lease_valid_until(),
         ) {
             Ok(candidate) => {
-                println!(
+                progress(format_args!(
                     "cluster: pool import authorized (pool={}, devices={})",
                     candidate.pool_name,
                     candidate.devices.len()
-                );
+                ));
             }
             Err(error) => {
                 let release_error = authority.release_unmounted().err();
@@ -1307,19 +1324,19 @@ fn start_userspace(
     let imported = import_owner.imported();
     let cfg = &imported.config;
     let stats = &imported.stats;
-    println!("pool \"{}\": import claim acquired; starting owner", cfg.pool_name);
-    println!("  pool uuid:   {}", hex_uuid(&cfg.pool_uuid));
-    println!("  admitted label state: {}", cfg.state);
-    println!("  devices:     {}", cfg.device_count);
-    println!("  admission time: {} ms", stats.import_time_ms);
+    progress(format_args!("pool \"{}\": import claim acquired; starting owner", cfg.pool_name));
+    progress(format_args!("  pool uuid:   {}", hex_uuid(&cfg.pool_uuid)));
+    progress(format_args!("  admitted label state: {}", cfg.state));
+    progress(format_args!("  devices:     {}", cfg.device_count));
+    progress(format_args!("  admission time: {} ms", stats.import_time_ms));
     if stats.encrypted {
-        println!("  encrypted:   yes");
+        progress(format_args!("  encrypted:   yes"));
         if let Some(ref fp) = stats.key_fingerprint {
-            println!("  key fp:      {fp}");
+            progress(format_args!("  key fp:      {fp}"));
         }
     }
     if stats.read_only {
-        println!("  read-only:   yes");
+        progress(format_args!("  read-only:   yes"));
     }
 
     let config = tidefs_posix_filesystem_adapter_daemon::MountConfig {

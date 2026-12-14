@@ -2550,3 +2550,19 @@ Theorem offline_strategy_stdout_failure_keeps_edit_report {Report : Type}
 Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions offline_strategy_stdout_failure_keeps_edit_report.
+
+(* Startup progress is not a readiness receipt. The open claim reaches the
+   owner regardless of delivery; only startup can establish readiness. *)
+Definition foreground_import_progress (admitted started delivered : bool) :=
+  (admitted, admitted && started, negb delivered).
+
+Theorem foreground_progress_failure_preserves_custody_and_readiness admitted started :
+  foreground_import_progress admitted started false = (admitted, admitted && started, true).
+Proof. reflexivity. Qed.
+
+Theorem foreground_progress_cannot_announce_readiness admitted delivered :
+  foreground_import_progress admitted false delivered = (admitted, false, negb delivered).
+Proof. now destruct admitted. Qed.
+
+Print Assumptions foreground_progress_failure_preserves_custody_and_readiness.
+Print Assumptions foreground_progress_cannot_announce_readiness.
