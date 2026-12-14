@@ -46,6 +46,7 @@ pub struct MountedWrite {
     pending: Pending,
     grant: Reservation,
     custody: File,
+    prepared: [u64; 3],
 }
 
 pub enum WriteResult {
@@ -60,6 +61,20 @@ pub struct Placement {
 }
 
 impl MountedWrite {
+    /// First serial, birth, grain, and preparation boundaries for diagnostics.
+    pub fn trace_fields(&self) -> [u64; 7] {
+        let first = self.grant.births.0;
+        [
+            first.sequence,
+            first.epoch,
+            first.sequence,
+            first.grain,
+            self.prepared[0],
+            self.prepared[1],
+            self.prepared[2],
+        ]
+    }
+
     pub fn order(&self) -> u64 {
         self.grant.root_sequence
     }
@@ -220,6 +235,7 @@ impl Reader {
         sockets: &Path,
         mapping: usize,
         bytes: &[u8],
+        traced: bool,
     ) -> io::Result<Option<MountedWrite>> {
         let w = self
             .writer
@@ -275,6 +291,7 @@ impl Reader {
             mapping,
             root_sequence,
         };
+        let reserved = host::write_trace_now(traced);
         let custody = self
             .member
             .guard(FlockOperation::NonBlockingLockShared)
@@ -286,8 +303,13 @@ impl Reader {
             grain: loc.grain,
             digest: loc.digest,
         };
+        let body = if second.is_some() {
+            host::pair_buffer([left, right])?
+        } else {
+            host::buffer(Some(left))?
+        };
+        let send = host::write_trace_now(traced);
         let pending = if let Some(second) = second {
-            let body = host::pair_buffer([left, right])?;
             host::submit_pair(
                 sockets,
                 [ticket(first), ticket(second)],
@@ -296,7 +318,6 @@ impl Reader {
                 &body,
             )?
         } else {
-            let body = host::buffer(Some(left))?;
             host::submit(
                 sockets,
                 Lane::Write,
@@ -306,12 +327,14 @@ impl Reader {
                 &body,
             )?
         };
+        let posted = host::write_trace_now(traced);
         w.frontier = root_sequence;
         w.pending.push_back(grant);
         Ok(Some(MountedWrite {
             pending,
             grant,
             custody,
+            prepared: [reserved, send, posted],
         }))
     }
 

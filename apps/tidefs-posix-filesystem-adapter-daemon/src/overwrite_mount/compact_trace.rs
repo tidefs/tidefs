@@ -21,9 +21,10 @@ pub(super) struct Timing {
     pub(super) ready: u64,
     pub(super) eligible: u64,
     pub(super) dispatch: u64,
+    pub(super) host: [u64; 7],
 }
 
-pub(super) type Row = [u64; 8];
+pub(super) type Row = [u64; 16];
 
 impl Timing {
     pub(super) fn row(&self, generation: u64, ino: u64, len: u32) -> Row {
@@ -36,6 +37,14 @@ impl Timing {
             self.eligible,
             self.dispatch,
             now_if(true),
+            u64::from(std::process::id()),
+            self.host[0],
+            self.host[1],
+            self.host[2],
+            self.host[3],
+            self.host[4],
+            self.host[5],
+            self.host[6],
         ]
     }
 }
@@ -51,7 +60,7 @@ impl Trace {
     }
 
     pub(super) fn record(&mut self, row: Row) {
-        let mut bytes = [0; 64];
+        let mut bytes = [0; 128];
         for (dst, n) in bytes.chunks_exact_mut(8).zip(row) {
             dst.copy_from_slice(&n.to_le_bytes());
         }

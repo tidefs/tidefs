@@ -562,15 +562,22 @@ impl Filesystem for Mount {
             .reader
             .as_mut()
             .expect("active compact mount")
-            .submit_write(&self.sockets, mapping, data)
+            .submit_write(&self.sockets, mapping, data, self.trace.is_some())
         {
             Ok(Some(body)) => self.writes.push_back(WriteJob {
                 ino,
                 count: count as u32,
                 reply,
+                timing: if self.trace.is_some() {
+                    Timing {
+                        host: body.trace_fields(),
+                        ..timing
+                    }
+                } else {
+                    timing
+                },
                 phase: WritePhase::Body(body),
                 sync: None,
-                timing,
             }),
             Ok(None) => reply.error(libc::EAGAIN),
             Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => reply.error(libc::ENOSPC),

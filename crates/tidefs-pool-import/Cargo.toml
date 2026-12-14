@@ -16,7 +16,7 @@ dataset mount readiness, and pool activation. Phase 3 of pool import/export.
 """
 
 [features]
-compact-arena-qa = []
+compact-arena-qa = ["rustix/time"]
 
 [[bin]]
 name = "tidefs-compact-qa-media"

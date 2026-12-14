@@ -4,6 +4,10 @@
 
 mod io_grain;
 mod service;
+#[cfg(feature = "compact-arena-qa")]
+mod timing;
+#[cfg(feature = "compact-arena-qa")]
+pub(super) use timing::now_if as write_trace_now;
 
 #[cfg(test)]
 pub(super) fn serve_test_lane(directory: &Path, locks: &Path, stalled: [u8; 16], gate: &Path) -> io::Result<()> {
@@ -39,7 +43,8 @@ pub(super) fn serve_compact_test_lane(directory: &Path, locks: &Path, gate: &Pat
 
 #[cfg(feature = "compact-arena-qa")]
 pub(super) fn serve_compact_lane(directory: &Path, locks: &Path, lane: Lane, workers: usize, cap: usize, gates: &[(Identity, u64, &Path)]) -> io::Result<()> {
-    service::serve_with(directory, locks, lane, workers, cap, |lane, work, member, body, bytes| {
+    let trace = if lane == Lane::Write { timing::Trace::open()? } else { None };
+    service::serve_inner(directory, locks, lane, workers, cap, trace, |lane, work, member, body, bytes| {
         let member = io_grain::reopen_request(lane, member)?;
         let (_, geometry) = super::compact_qa::inspect_stamp(&member, work.first.identity)?;
         if let Some((_, _, gate)) = gates.iter().find(|(id, grain, _)| *id == work.first.identity && *grain == work.first.grain) {

@@ -20,9 +20,20 @@ struct Job {
     member: File,
     _custody: File,
     body: File,
+    #[cfg(feature = "compact-arena-qa")]
+    traced: bool,
 }
 
-struct Active { socket: OwnedFd, pool: [u8; 16], grains: usize }
+struct Active { socket: OwnedFd, pool: [u8; 16], grains: usize,
+    #[cfg(feature = "compact-arena-qa")]
+    timing: Option<super::timing::Row>,
+}
+
+struct Completion {
+    result: io::Result<()>,
+    #[cfg(feature = "compact-arena-qa")]
+    worker: [u64; 2],
+}
 
 #[derive(Default)]
 struct Credit { jobs: usize, grains: usize }
@@ -59,11 +70,11 @@ fn custody(locks: &Path, pid: Pid, ticket: Ticket, supplied: &File) -> io::Resul
     Ok(current)
 }
 
-fn reply(socket: OwnedFd, status: u8, errno: i32) {
+fn reply(socket: OwnedFd, status: u8, errno: i32) -> bool {
     let mut bytes = [0; RESPONSE];
     bytes[0] = status;
     bytes[4..].copy_from_slice(&errno.to_le_bytes());
-    let _ = send(socket, &bytes, SendFlags::NOSIGNAL | SendFlags::DONTWAIT);
+    send(socket, &bytes, SendFlags::NOSIGNAL | SendFlags::DONTWAIT) == Ok(RESPONSE)
 }
 
 /// The configured number of workers is also the total lane slot count.
@@ -75,6 +86,17 @@ pub fn serve(directory: &Path, locks: &Path, lane: Lane, workers: usize, per_poo
 
 pub(super) fn serve_with(
     directory: &Path, locks: &Path, lane: Lane, workers: usize, per_pool: usize,
+    execute: impl Fn(Lane, Work, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
+) -> io::Result<()> {
+    serve_inner(directory, locks, lane, workers, per_pool,
+        #[cfg(feature = "compact-arena-qa")]
+        None,
+        execute)
+}
+
+pub(super) fn serve_inner(
+    directory: &Path, locks: &Path, lane: Lane, workers: usize, per_pool: usize,
+    #[cfg(feature = "compact-arena-qa")] trace: Option<super::timing::Trace>,
     execute: impl Fn(Lane, Work, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
     private_directory(directory)?;
@@ -92,7 +114,7 @@ pub(super) fn serve_with(
     wake_send.set_nonblocking(true)?;
     let (issue, queue) = mpsc::sync_channel::<(usize, Job)>(workers);
     let queue = Mutex::new(queue);
-    let (complete, results) = mpsc::sync_channel::<(usize, io::Result<()>)>(workers);
+    let (complete, results) = mpsc::sync_channel::<(usize, Completion)>(workers);
     let mut active: Vec<Option<Active>> = (0..workers).map(|_| None).collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -105,15 +127,24 @@ pub(super) fn serve_with(
                 loop {
                     let item = queue.lock().expect("arena queue lock").recv();
                     let Ok((slot, job)) = item else { return; };
+                    #[cfg(feature = "compact-arena-qa")]
+                    let begin = super::timing::now_if(job.traced);
                     let result = execute(lane, job.work, &job.member, &job.body, &mut bytes);
+                    let done = Completion { result,
+                        #[cfg(feature = "compact-arena-qa")]
+                        worker: [begin, super::timing::now_if(job.traced)],
+                    };
                     drop(job);
-                    if complete.send((slot, result)).is_err() { return; }
+                    if complete.send((slot, done)).is_err() { return; }
                     let _ = wake_send.send(&[1]);
                 }
             });
         }
         drop(complete);
-        let result = dispatch(&listener, &wake_receive, locks, lane, per_pool, &issue, &results, &mut active);
+        let result = dispatch(&listener, &wake_receive, locks, lane, per_pool, &issue, &results, &mut active,
+            #[cfg(feature = "compact-arena-qa")]
+            trace,
+        );
         drop(issue);
         drop(results);
         result
@@ -121,8 +152,9 @@ pub(super) fn serve_with(
 }
 
 fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, per_pool: usize,
-    issue: &mpsc::SyncSender<(usize, Job)>, results: &mpsc::Receiver<(usize, io::Result<()>)>,
+    issue: &mpsc::SyncSender<(usize, Job)>, results: &mpsc::Receiver<(usize, Completion)>,
     active: &mut [Option<Active>],
+    #[cfg(feature = "compact-arena-qa")] mut trace: Option<super::timing::Trace>,
 ) -> io::Result<()> {
     let tick = Timespec { tv_sec: 1, tv_nsec: 0 };
     let mut arrivals = Vec::<Arrival>::with_capacity(HANDSHAKES);
@@ -151,9 +183,16 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             used.release(done.grains);
             host.release(done.grains);
             if used.jobs == 0 { per_pool_use.remove(&done.pool); }
-            match result {
-                Ok(()) => reply(done.socket, 1, 0),
-                Err(error) => reply(done.socket, 3, error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error())),
+            let (status, errno) = match result.result {
+                Ok(()) => (1, 0),
+                Err(error) => (3, error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error())),
+            };
+            #[cfg(feature = "compact-arena-qa")]
+            let response = super::timing::now_if(done.timing.is_some());
+            let _sent = reply(done.socket, status, errno);
+            #[cfg(feature = "compact-arena-qa")]
+            if let (Some(row), Some(trace)) = (done.timing, &mut trace) {
+                trace.record(row, result.worker, response, if _sent { status } else { 0 });
             }
         }
         let now = Instant::now();
@@ -164,18 +203,35 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
                 continue;
             }
             let arrival = arrivals.swap_remove(index);
+            #[cfg(feature = "compact-arena-qa")]
+            let receive_at = super::timing::now_if(trace.is_some());
             let Ok((work, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
             let pool = work.first.identity.pool;
             let Ok(custody) = custody(locks, arrival.pid, work.first, &record) else { continue; };
             let grains = work.grains();
             if !host.fits(grains, active.len(), extra)
                 || !per_pool_use.get(&pool).is_none_or(|used| used.fits(grains, per_pool, extra))
-            { reply(arrival.socket, 2, 0); continue; }
+            {
+                #[cfg(feature = "compact-arena-qa")]
+                let response = super::timing::now_if(trace.is_some());
+                let _sent = reply(arrival.socket, 2, 0);
+                #[cfg(feature = "compact-arena-qa")]
+                if let Some(trace) = &mut trace {
+                    trace.record(super::timing::Row::new(arrival.pid, work, receive_at, 0), [0; 2], response, if _sent { 2 } else { 0 });
+                }
+                continue;
+            }
             let slot = active.iter().position(Option::is_none).expect("charged host job slot");
             host.charge(grains);
             per_pool_use.entry(pool).or_default().charge(grains);
-            active[slot] = Some(Active { socket: arrival.socket, pool, grains });
-            issue.try_send((slot, Job { work, member, _custody: custody, body }))
+            active[slot] = Some(Active { socket: arrival.socket, pool, grains,
+                #[cfg(feature = "compact-arena-qa")]
+                timing: trace.as_ref().map(|_| super::timing::Row::new(arrival.pid, work, receive_at, super::timing::now_if(true))),
+            });
+            issue.try_send((slot, Job { work, member, _custody: custody, body,
+                #[cfg(feature = "compact-arena-qa")]
+                traced: trace.is_some(),
+            }))
                 .map_err(|_| io::Error::other("arena lane lost a reserved worker slot"))?;
         }
         if ready {
