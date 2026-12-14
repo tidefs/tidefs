@@ -380,6 +380,19 @@ Inductive StartupStep : DiskRecord -> DiskRecord -> Prop :=
   | retire_and_rearm old next : StartupStep (Pending old) (Pending next)
   | publish_started token disk : StartupStep (Pending token) (Published disk).
 
+(* Once the initial live route and host preflight have passed, metadata
+   preparation gates all standalone custody changes, including retiring
+   a slot for a predecessor. The gate grants no authority on its own. *)
+Definition after_metadata_setup (prepared : bool)
+    (before next : PoolCustody * DiskRecord * SlotObservation) :=
+  if prepared then next else before.
+
+Theorem failed_metadata_setup_preserves_custody before next :
+  after_metadata_setup false before next = before.
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_metadata_setup_preserves_custody.
+
 (* The standalone directory lock serializes this decision with other
    standalone attaches. A pending token without a carrier claim cannot
    have allocated. A published record can outlive successful deletion

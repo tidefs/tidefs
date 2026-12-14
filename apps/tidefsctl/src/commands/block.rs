@@ -781,6 +781,8 @@ fn handle_attach(
     // writable recovery. Forwarded requests use the live owner's carrier.
     tidefs_block_volume_adapter_daemon::ublk_control_open::check_standalone_export_host()
         .map_err(|error| error.to_string())?;
+    // A setup refusal must not change a startup record, a slot, or a Pool claim.
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let lock_dir = PathBuf::from("/run/tidefs/import");
     let runtime_dir = PathBuf::from("/run/tidefs/pools").join(hex_uuid(&config.pool_uuid));
     let standalone_owner =
@@ -886,7 +888,6 @@ fn handle_attach(
         predecessor,
     )
     .map_err(|error| format!("import Pool: {error}"))?;
-    let metadata_dir = super::offline_pool::metadata_dir("block", "attach", &config.pool_uuid);
     let store_options = tidefs_local_object_store::StoreOptions::default();
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
     // Resolve access under the import claim without another member path
