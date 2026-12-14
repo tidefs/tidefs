@@ -3575,6 +3575,10 @@ An unavailable mount registry is reported as unknown. Linux QA verified
 that neither refusal stopped the owner, released its claim, or wrote to
 the member.
 
+**Taken — snajpagent deeb, keep live mount and unmount errors diagnostic.**
+Validate typed errors on the userspace JSON path without publishing mount
+receipts on failure. Preserve text and successful mount and unmount output.
+
 **Linux live filesystem mount and unmount JSON identify the selected Pool.**
 The CLI checks the Pool name, UUID, operation, and filesystem before printing
 a success receipt. For mount, it also checks the returned path and access
