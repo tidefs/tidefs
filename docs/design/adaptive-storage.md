@@ -719,7 +719,7 @@ sharing any evidence across them.
 
 ### Read cold framing in bounded dense windows
 
-**Trial, not a change to the acknowledgement or recovery floor.** The
+**Trial result: keep the 16 KiB window.** The
 ordinary writable singleton mount first scans for its access probe, then
 scans with writable custody. Each Store scan follows physical offsets in an
 admitted span. It selects and checks headers, sequence, epoch, footer and
@@ -756,6 +756,31 @@ Cover large, separated frames, span boundaries, damaged framing and exact
 read errors. Count independent views, read requests and bytes; reject if
 readiness does not improve repeatably or the large-frame control regresses.
 No extraction or OpenZFS gain follows from improving this scan.
+
+The paired trial widened misses from 16 to 64 KiB after eight consecutive
+checked frames of at most 4 KiB. It compared two optimized builds based on
+`tidefs/tidefs@61accf37` in base/trial/trial/base/base/trial order. Each
+ordinary writable mount started in a fresh Linux guest from an exact clone
+of the same raw carrier. The writer had synced each file and directory
+before the owner was killed, then the virtual machine was killed.
+
+| Result | Base | Trial |
+| --- | ---: | ---: |
+| First mount ready, seconds, all arms | 12.40, 11.75, 11.23 | 11.45, 11.52, 11.44 |
+| Median time through first verified readback, seconds | 60.58 | 60.83 |
+| Read requests completed by the guest block device before readiness | 4,305 | 4,240–4,244 |
+| 512-byte sectors read by that device before readiness | 752,824 | 753,392–753,872 |
+
+Both passes in all six runs matched all 34,582 paths and metadata, eight
+symlink targets, and 239,782,833 bytes in 32,768 files. All six exported
+cleanly. The last pair was slower to reach readiness with the wider window,
+and the trial did not improve median time through the first readback. The
+block counts are not positioned-read counts. This trial failed the readiness
+and readback gate, so no additional large-frame timing or damaged-media
+qualification accompanied it. No runtime change landed.
+
+Paired run log SHA-256:
+`98cdbb7b94a1bc2b1720211bfb0b902960b3c9349375fc9a7b8cbbe4de8ac2e6`.
 
 ### Read nearby receipts together without skipping a slot
 
