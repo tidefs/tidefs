@@ -308,6 +308,20 @@ after owner loss in the same boot; attach the original volume first with its
 members, then attach the other volumes by name and reopen their new devices.
 An already-open descriptor on an old sibling disk does not follow the volume.
 
+If a snapshot capture on a canonical ublk writer times out, check the
+snapshot on the same attachment before retrying. Use the snapshot ID,
+job socket, and attachment instance from the capture command:
+
+```sh
+tidefsctl block snapshot-status "$snapshot" --socket "$socket" --instance "$instance" --json
+```
+
+The report says whether the snapshot is present at the observed root and
+gives its captured generation when present. It does not rerun the capture
+or identify which request created the snapshot. If the owner is still busy,
+retry the status check, not the capture. If the original attachment is gone
+or fenced, use offline snapshot inspection once the member is detached.
+
 On a writable single raw member, the original standalone ublk attachment
 can select a directory and move raw allocations to a sealed local pack
 without closing the block device. Use an existing, absolute directory that
