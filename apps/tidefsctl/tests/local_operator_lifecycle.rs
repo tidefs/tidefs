@@ -1663,6 +1663,14 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
         }
     };
     check_scrub();
+    let defrag = |target: &str| ctl().args(["dataset", "defrag", target]).output().unwrap();
+    let check_defrag = || {
+        for target in [&pool.name, &child] {
+            let report = String::from_utf8(success(defrag(target))).unwrap();
+            assert!(report.starts_with(&format!("dataset defrag: {target}\n")), "{report}");
+        }
+    };
+    check_defrag();
 
     let check = |visible: bool| {
         let report = ready_pool_status(&pool.name);
@@ -1704,6 +1712,16 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     let volume_report = json(&mut scrub(&volume_snapshot));
     assert_eq!(volume_report["scope"], "retained-volume-snapshot", "{volume_report}");
     assert_eq!(volume_report["pass"], true, "{volume_report}");
+    for (target, reason) in [
+        (pool.name.as_str(), "is not mounted"),
+        (child.as_str(), "is not mounted"),
+        (volume.as_str(), "is not a filesystem"),
+    ] {
+        let output = defrag(target);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+    }
     let refused = import().arg("--json").output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "import reused a root hidden by an ancestor: {refused:?}");
     assert!(refused.stderr.is_empty(), "{refused:?}");
@@ -1718,6 +1736,7 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     drop(cover);
     check(true);
     check_scrub();
+    check_defrag();
     let reused = json(&mut import());
     assert_eq!(reused["already_owned"], true, "{reused}");
     assert_eq!(reused["pid"], imported["pid"], "{reused}");
