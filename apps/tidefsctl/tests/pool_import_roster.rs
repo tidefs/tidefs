@@ -1110,6 +1110,113 @@ fn offline_snapshot_list_reports_both_errors_without_inventory() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_snapshot_inspection_preserves_both_failures() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let name = "snapshot-inspection-release";
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("fixture-root"), std::slice::from_ref(&member), name,
+        PoolRedundancyPolicy::default(), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    filesystem.create_snapshot("saved").unwrap();
+    filesystem.hold_snapshot("saved").unwrap();
+    filesystem.close_mounted().unwrap();
+
+    let library = import_claim_unlink_fault(work.path());
+    let before = digest(&member);
+    let target = format!("{name}@saved");
+    for (operation, inspection_error) in [
+        ("holds", "root authentication"),
+        ("get", "unknown property"),
+        ("scrub", "root authentication"),
+    ] {
+        for (fail_inspection, fail_release) in [(true, false), (true, true), (false, true), (false, false)] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            let key = if fail_inspection && operation != "get" { "43" } else { "42" };
+            command.env("TMPDIR", work.path()).env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", key.repeat(32));
+            command.args(["snapshot", operation]);
+            match operation {
+                "holds" => command.args([name, "saved"]),
+                "get" => {
+                    let property = if fail_inspection { "missing.property" } else { "identity.guid" };
+                    command.args([target.as_str(), property, "--json"])
+                }
+                "scrub" => command.args([target.as_str(), "--json"]),
+                _ => unreachable!(),
+            };
+            command.arg("--devices").arg(&member);
+            if fail_release {
+                command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+            }
+            let output = command.output().unwrap();
+            if fail_release {
+                assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+                fs::remove_file(&claim).unwrap();
+            } else {
+                assert!(!claim.exists());
+            }
+            let failed = fail_inspection || fail_release;
+            assert_eq!(output.status.code(), Some(i32::from(failed)), "{operation}: {output:?}");
+            let error = match operation {
+                "holds" if failed => {
+                    assert!(output.stdout.is_empty(), "{output:?}");
+                    String::from_utf8(output.stderr).unwrap()
+                }
+                "holds" => {
+                    assert_eq!(output.stdout, b"snapshot hold 'saved' kind=snapshot holds=1\n");
+                    continue;
+                }
+                operation => {
+                    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+                        .unwrap_or_else(|_| panic!("{operation}: {output:?}"));
+                    if operation == "get" {
+                        assert_eq!(report["ok"], !failed, "{report}");
+                        if !failed {
+                            assert_eq!(report["pool_uuid"], uuid, "{report}");
+                            continue;
+                        }
+                        assert_eq!(report.as_object().unwrap().len(), 3, "{report}");
+                        report["error"].as_str().unwrap().to_owned()
+                    } else {
+                        assert_eq!(report["pass"], !failed, "{report}");
+                        assert_eq!(report["snapshot"], target, "{report}");
+                        if !fail_release {
+                            assert_eq!(report["pool_uuid"], created["pool_guid"], "{report}");
+                            assert_eq!(report["scope"], "retained-filesystem-snapshot", "{report}");
+                        } else {
+                            assert!(report.get("pool_uuid").is_none(), "{report}");
+                            assert!(report.get("scope").is_none(), "{report}");
+                        }
+                        if !failed {
+                            assert!(report["source_transaction_id"].is_u64(), "{report}");
+                            continue;
+                        }
+                        assert!(report.get("source_transaction_id").is_none(), "{report}");
+                        report["scan_error"].as_str().unwrap().to_owned()
+                    }
+                }
+            };
+            assert_eq!(error.contains(inspection_error), fail_inspection, "{operation}: {error}");
+            assert_eq!(error.contains("release import lock"), fail_release, "{operation}: {error}");
+        }
+    }
+    assert_eq!(digest(&member), before);
+}
+
+#[test]
 fn offline_pool_property_setup_refusals_use_the_requested_format() {
     let work = tempfile::tempdir().unwrap();
     let (members, _, pool) = fixture(work.path(), false);
