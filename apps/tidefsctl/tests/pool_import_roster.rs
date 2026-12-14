@@ -1540,7 +1540,7 @@ fn offline_snapshot_list_reports_both_errors_without_inventory() {
 }
 
 #[test]
-#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+#[ignore = "requires an isolated Linux guest with cc, /dev/full, and a writable /run/tidefs"]
 fn offline_snapshot_inspection_preserves_both_failures() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -1644,21 +1644,38 @@ fn offline_snapshot_inspection_preserves_both_failures() {
         }
     }
 
-    for (key, scan_failed) in [("42", false), ("43", true)] {
-        let full = File::options().write(true).open("/dev/full").unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-            .env("TMPDIR", work.path())
-            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", key.repeat(32))
-            .args(["snapshot", "scrub", &target, "--json", "--devices"])
-            .arg(&member)
-            .stdout(Stdio::from(full))
-            .output().unwrap();
+    for (key, fail_release) in [("42", false), ("43", false), ("43", true)] {
+        let scrub = |full_stdout: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.env("TMPDIR", work.path())
+                .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", key.repeat(32))
+                .args(["snapshot", "scrub", &target, "--json", "--devices"]).arg(&member);
+            if fail_release {
+                command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+            }
+            if full_stdout {
+                command.stdout(File::options().write(true).open("/dev/full").unwrap());
+            }
+            let output = command.output().unwrap();
+            if fail_release {
+                assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+                fs::remove_file(&claim).unwrap();
+            }
+            assert!(!claim.exists());
+            assert_eq!(digest(&member), before);
+            output
+        };
+        let normal = scrub(false);
+        let failed = key == "43" || fail_release;
+        assert_eq!(normal.status.code(), Some(i32::from(failed)), "{normal:?}");
+        let report: serde_json::Value = serde_json::from_slice(&normal.stdout).unwrap();
+        assert_eq!(report["pass"], !failed, "{report}");
+        let output = scrub(true);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(stderr.contains("failed to write JSON report to stdout:"), "{stderr}");
         assert!(!stderr.contains("panicked"), "{stderr}");
-        assert_eq!(stderr.contains("root authentication"), scan_failed, "{stderr}");
-        assert!(!claim.exists());
+        assert!(output.stderr.ends_with(&normal.stdout), "offline scrub lost the original JSON: {stderr}");
     }
 
     let text_scrub = |key: &str| {
