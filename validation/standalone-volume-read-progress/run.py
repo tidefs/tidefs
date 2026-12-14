@@ -655,6 +655,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 size = bottom_flush_width * PAIR_BOUNDARIES["outer" if level == 2 else "branch"]
             if pair_boundary and volume == "primary":
                 size = max(size, pair_boundary + 2 * ALLOCATION + BLOCK)
+            if pair_map_split and volume == 'primary':
+                size = max(size, pair_map_split + ALLOCATION + BLOCK)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
         # With the normal edit in branch zero, four 64 GiB branches need ten
@@ -1343,7 +1345,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
                 return
             print(f'all {len(volumes)} named volumes reopened byte-exact', flush=True)
-            steps = 2 if pair_refused_reads else 1
+            steps = expected_generations or (2 if pair_refused_reads else 1)
             assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
             return
 
@@ -2204,9 +2206,9 @@ if __name__ == "__main__":
                             help='count exact healthy-side map reads after clean pair refusal')
         parser.add_argument('--pair-refused-leader', action='store_true',
                             help='damage the leader instead and count follower map reads')
-        parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3, 4), default=0,
-                            help='seed the pair with two to five map levels; a map hold targets the bottom node')
-        parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
+        parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3, 4, 5), default=0,
+                            help='seed the pair with two to six map levels; a map hold targets the bottom node')
+        parser.add_argument('--pair-map-split', choices=FLUSH_BOUNDARIES,
                             help='stage a second primary edit on a distinct bottom path')
         parser.add_argument('--packed-pair-owner', choices=('relock', 'keep', 'late-pack'),
                             help='check early packing and owner handoff for a ready FLUSH pair')
@@ -2224,8 +2226,11 @@ if __name__ == "__main__":
                        and not (args.flush_primary or args.edit_primary))
         if args.first_follower_during_sync and not (args.encode_during_sync and args.first_flush_pair):
             parser.error('--first-follower-during-sync needs --encode-during-sync --first-flush-pair')
-        if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair):
-            parser.error('--pair-map-split needs a populated pair with --pair-map-level 3 or 4')
+        if args.pair_map_split and (args.pair_map_level not in (3, 4, 5) or args.first_flush_pair):
+            parser.error('--pair-map-split needs a populated pair with --pair-map-level 3, 4 or 5')
+        deep_pair = args.pair_map_split == 'top'
+        if deep_pair and (args.pair_map_level != 5 or not args.pair_mirror):
+            parser.error('--pair-map-split top needs --pair-map-level 5 --pair-mirror')
         if args.pair_map_level and not args.flush_pair:
             parser.error('--pair-map-level needs --flush-pair')
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
@@ -2389,8 +2394,11 @@ if __name__ == "__main__":
         if args.short_map_occupied and (not args.short_flush_map or args.flush_pair or args.pack_during_sync
                                         or args.wide_flush_map or args.unseeded_primary or not args.write_sibling):
             parser.error('--short-map-occupied requires the singleton short-map probe with --write-sibling')
-        if bool(args.expect_generations) != bool(args.wide_flush_map and args.flush_pair):
-            parser.error('--expect-generations is required only with --wide-flush-map --flush-pair')
+        if deep_pair and args.expect_generations:
+            if args.flush_pair != 'success' or args.expect_generations != 2 or args.hold_pair_map:
+                parser.error('the serial top-split baseline needs --flush-pair success without a map hold')
+        elif bool(args.expect_generations) != bool(args.wide_flush_map and args.flush_pair):
+            parser.error('--expect-generations is required with --wide-flush-map --flush-pair')
         if args.wide_flush_map and args.flush_pair and (args.flush_pair != 'success' or args.first_flush_pair
                                                        or args.hold_pair_encoding or args.hold_pair_map
                                                        or args.pair_map_level or args.pair_map_split):
@@ -2482,6 +2490,6 @@ if __name__ == "__main__":
             args.interior_read or args.edit_map_level or args.flush_map_level or cross_leaf_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
-            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
+            FLUSH_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
             args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole, args.late_clean_flush, args.reserved_history_fault, args.foreground_history_fault)
