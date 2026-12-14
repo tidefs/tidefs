@@ -5504,6 +5504,11 @@ exceeding the predeclared 5% bound in both batches. Neither batch qualifies,
 and no samples were removed. Keep named manual pruning off the release path
 until a matched low-contention comparison passes.
 
+**Taken — snajpagent 841f, ungrouped manual prune completion report.**
+When a snapshot deletion is durably selected but releasing its reclaim
+pins fails, report that deletion as completed and stop further mutations
+until reopen. Keep the existing selection, recovery and scheduled policy.
+
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
 fail. Linux syscall tracing now shows no member writes on missing and
