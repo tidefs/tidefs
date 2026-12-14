@@ -5442,10 +5442,10 @@ later healthy owner. It now checks the opened file, reports the invalid
 record, and keeps the healthy Pool row. A real headless owner still passed
 inventory and export.
 
-**Taken — snajpagent deeb, complete live owner response framing.**
-Require the daemon's newline terminator before treating a live reply as
-complete. Exercise a closed reply with valid JSON but no newline in
-aggregate Pool inventory, alongside a healthy owner.
+**Live owner responses require a complete newline-delimited frame.**
+The old `pool list` accepted valid JSON followed by EOF as a successful reply.
+It now reports the incomplete response and retains rows from verified owners.
+A real headless import, inventory, and export still completed.
 
 **Aggregate inventory stops waiting for a stalled connected owner.**
 The old `pool list` stalled on a partial reply and never queried a later
