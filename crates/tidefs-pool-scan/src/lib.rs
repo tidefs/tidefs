@@ -2280,19 +2280,26 @@ pub fn linux_btrfs_block_nodes(
     Ok(Some(nodes))
 }
 
-/// Find the external journal or log on the mounted ext4 or XFS filesystem
-/// of this file or directory. The caller must keep the block graph stable.
+/// Verify the mounted ext4 or XFS filesystem of this file or directory and
+/// find its external journal or log, if any. Refuse other filesystems: their
+/// `st_dev` alone does not establish a complete roster. Direct Btrfs is
+/// probed separately. The caller must keep the block graph stable.
 #[cfg(target_os = "linux")]
 pub fn linux_pack_external_log_block_node(
     file: impl std::os::fd::AsFd,
 ) -> std::io::Result<Option<PathBuf>> {
     const EXT4_SUPER_MAGIC: u32 = 0xef53;
     const XFS_SUPER_MAGIC: u32 = 0x58465342;
-    let require_log = match rustix::fs::fstatfs(&file)?.f_type as u32 {
-        EXT4_SUPER_MAGIC => false,
-        XFS_SUPER_MAGIC if xfs_has_external_log(&file)? => true,
-        _ => return Ok(None),
-    };
+    let kind = rustix::fs::fstatfs(&file)?.f_type as u32;
+    if !include!("named_pack_known_filesystem.inc") {
+        return Err(std::io::Error::other(
+            "cannot verify pack backing filesystem dependencies",
+        ));
+    }
+    let require_log = kind == XFS_SUPER_MAGIC;
+    if require_log && !xfs_has_external_log(&file)? {
+        return Ok(None);
+    }
     let observed = linux_mounted_other_block_node(file)?;
     if include!("named_pack_external_log_required.inc") {
         return Err(std::io::Error::other("XFS external log device was not observed"));

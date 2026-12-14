@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool Arith.PeanoNat.
+From Stdlib Require Import List Bool Arith.PeanoNat NArith.
 Import ListNotations.
 
 Section Retirement.
@@ -811,6 +811,18 @@ Qed.
 
 Redirect "named-pack-loop-source" Eval vm_compute in "block_path(source).map(|data| (data, journal))"%string.
 Print Assumptions completed_loop_edges_charge_observed_source.
+
+(* The fallback roster starts only on a filesystem whose extra block
+   devices the held-descriptor probe knows how to check. *)
+Definition pack_known_filesystem kind :=
+  N.eqb kind 0xef53%N || N.eqb kind 0x58465342%N.
+
+Theorem completed_fallback_filesystem_is_known kind :
+  pack_known_filesystem kind = true -> kind = 0xef53%N \/ kind = 0x58465342%N.
+Proof. unfold pack_known_filesystem; rewrite Bool.orb_true_iff, !N.eqb_eq; auto. Qed.
+
+Redirect "named-pack-known-filesystem" Eval vm_compute in "matches!(kind, EXT4_SUPER_MAGIC | XFS_SUPER_MAGIC)"%string.
+Print Assumptions completed_fallback_filesystem_is_known.
 
 (* Geometry that reports an external log cannot supply a complete
    dependency roster until the mounted log has been observed. *)
