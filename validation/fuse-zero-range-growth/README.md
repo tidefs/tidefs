@@ -65,6 +65,11 @@ destination keeps its original size, bytes, and reservations. A successful
 retry must extend the file, release only the copied allocation, and survive
 clean reopen. This check does not interrupt root publication.
 
+Use `--partial-copy-atime` on strict-atime Linux FUSE to verify source atime
+for partial data and hole copies with and without `O_NOATIME` at open.
+The fixture also checks that EOF copies leave atime unchanged and verifies
+exact atime after `fsync` and clean reopen.
+
 Use `--unlinked-hole-copy` to copy a hole through an open source descriptor
 after unlinking the source and giving its name to a different file. Check
 the retained source bytes, the replacement file, and the destination's

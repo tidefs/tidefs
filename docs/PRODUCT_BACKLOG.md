@@ -28186,10 +28186,14 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
-**Taken — snajpagent a013, source atime on partial mounted copies.**
-Compare `copy_file_range` through a source opened with `O_NOATIME` with ext4.
-Check sparse and materialized partial ranges and keep whole-file clone
-placement and barriers out of scope.
+**Partial mounted copies honor source `O_NOATIME` at open.**
+On strict-atime Linux FUSE, partial `copy_file_range` previously advanced
+source atime for descriptors opened with `O_NOATIME`. The
+[mounted fixture](../validation/fuse-zero-range-growth/) matched ext4 on
+Linux `6.8.0-147-generic`: ordinary data and hole copies advanced atime,
+`O_NOATIME` copies preserved it, and EOF copies left it unchanged. Exact
+source atime survived `fsync` and clean reopen. FUSE's copy request does
+not carry later `F_SETFL` changes. Whole-file clone admission is unchanged.
 
 **A partial hole copy also follows an open unlinked destination.**
 After the destination name was reused, the Linux FUSE baseline charged the
