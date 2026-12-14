@@ -41,8 +41,10 @@ Section RecordDigests.
   Proof. now rewrite shared_prefix_keeps_both_digests. Qed.
 End RecordDigests.
 
-(* Framing supplies exactly the reserved suffix, not the four shard fields.
-   The existing header and digest checks and native shard policy are inputs. *)
+(* The userspace Store and native admission both check the entire suffix
+   after the two digests. The common framing decoder checks the last 28
+   bytes and the callers check the first four. Exact field positions and
+   BLAKE3 are outside this model. *)
 Definition padding_zero := forallb (Nat.eqb 0).
 Definition ordinary_frame (padding : list nat) (digest_checks : bool) :=
   padding_zero padding && digest_checks.
@@ -65,11 +67,11 @@ Proof.
   induction n; simpl; auto.
 Qed.
 
-Theorem native_frame_keeps_its_shard_policy padding shard_fields_ok digest_checks :
-  shard_fields_ok && ordinary_frame padding digest_checks =
-    (shard_fields_ok && padding_zero padding) && digest_checks.
-Proof. unfold ordinary_frame; now rewrite Bool.andb_assoc. Qed.
+Theorem whole_suffix_matches_native_acceptance old_fields padding checks :
+  ordinary_frame (old_fields ++ padding) checks =
+  (padding_zero old_fields && padding_zero padding) && checks.
+Proof. unfold ordinary_frame, padding_zero. now rewrite forallb_app. Qed.
 
 Print Assumptions ordinary_frame_accepts_only_zero_padding.
 Print Assumptions ordinary_frame_preserves_checks_on_zero_padding.
-Print Assumptions native_frame_keeps_its_shard_policy.
+Print Assumptions whole_suffix_matches_native_acceptance.

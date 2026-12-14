@@ -156,10 +156,6 @@ impl IntentLog {
             digest_suite: TRAILER_DIGEST_SUITE_ID,
             payload_digest,
             record_digest: payload_digest,
-            shard_count: 0,
-            shard_index: 0,
-            ec_k: 0,
-            ec_m: 0,
         };
         let trailer_bytes = crate::encode_integrity_trailer_v2(&trailer);
 

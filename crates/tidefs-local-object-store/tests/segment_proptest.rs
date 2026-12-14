@@ -67,24 +67,17 @@ proptest! {
         digest_suite in Just(1u16),   // BLAKE3-256 suite ID
         payload_digest_bytes in arb_digest_bytes(),
         record_digest_bytes in arb_digest_bytes(),
-        shard_count in any::<u8>(),
-        shard_index in any::<u8>(),
-        ec_k in any::<u8>(),
-        ec_m in any::<u8>(),
     ) {
         let trailer = IntegrityTrailerV2 {
             format_version,
             digest_suite,
             payload_digest: make_digest(payload_digest_bytes),
             record_digest: make_digest(record_digest_bytes),
-            shard_count,
-            shard_index,
-            ec_k,
-            ec_m,
         };
 
         let encoded = encode_integrity_trailer_v2(&trailer);
         assert_eq!(encoded.len(), INTEGRITY_TRAILER_V2_LEN);
+        assert_eq!(encoded[80..], [0; 32]);
 
         let decoded = decode_integrity_trailer_v2(&encoded)
             .expect("decode of freshly-encoded trailer");
@@ -93,10 +86,6 @@ proptest! {
         assert_eq!(decoded.digest_suite, trailer.digest_suite);
         assert_eq!(decoded.payload_digest, trailer.payload_digest);
         assert_eq!(decoded.record_digest, trailer.record_digest);
-        assert_eq!(decoded.shard_count, trailer.shard_count);
-        assert_eq!(decoded.shard_index, trailer.shard_index);
-        assert_eq!(decoded.ec_k, trailer.ec_k);
-        assert_eq!(decoded.ec_m, trailer.ec_m);
     }
 }
 
@@ -149,10 +138,6 @@ fn trailer_magic_corruption_is_detected() {
         digest_suite: 1,
         payload_digest: make_digest([0xAA; 32]),
         record_digest: make_digest([0xBB; 32]),
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     };
 
     let mut encoded = encode_integrity_trailer_v2(&trailer);
@@ -180,10 +165,6 @@ fn trailer_digest_suite_corruption_is_detected() {
         digest_suite: 1,
         payload_digest: make_digest([0xAA; 32]),
         record_digest: make_digest([0xBB; 32]),
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     };
 
     let mut encoded = encode_integrity_trailer_v2(&trailer);
@@ -201,10 +182,6 @@ fn trailer_length_corruption_is_detected() {
         digest_suite: 1,
         payload_digest: make_digest([0xAA; 32]),
         record_digest: make_digest([0xBB; 32]),
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     };
 
     let mut encoded = encode_integrity_trailer_v2(&trailer);
@@ -225,10 +202,6 @@ fn trailer_payload_digest_corruption_preserves_decode_but_value_differs() {
         digest_suite: 1,
         payload_digest: make_digest(payload_bytes),
         record_digest: make_digest([0xBB; 32]),
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     };
 
     let mut encoded = encode_integrity_trailer_v2(&trailer);
@@ -251,14 +224,10 @@ fn trailer_reserved_bytes_corruption_is_detected() {
         digest_suite: 1,
         payload_digest: make_digest([0xAA; 32]),
         record_digest: make_digest([0xBB; 32]),
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     };
 
     let encoded = encode_integrity_trailer_v2(&trailer);
-    for offset in (14..16).chain(84..INTEGRITY_TRAILER_V2_LEN) {
+    for offset in (14..16).chain(80..INTEGRITY_TRAILER_V2_LEN) {
         let mut damaged = encoded;
         damaged[offset] = 1;
         assert!(
@@ -345,10 +314,6 @@ fn fuzz_trailer_corrupted_length_no_panic() {
         digest_suite: 1,
         payload_digest: make_digest([0x00; 32]),
         record_digest: make_digest([0x00; 32]),
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     };
     let mut encoded = encode_integrity_trailer_v2(&trailer);
     // Corrupt the declared length to u16::MAX
@@ -532,10 +497,6 @@ fn trailer_encoded_starts_with_magic() {
         digest_suite: 1,
         payload_digest: make_digest([0x00; 32]),
         record_digest: make_digest([0x00; 32]),
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     };
     let encoded = encode_integrity_trailer_v2(&trailer);
     assert_eq!(&encoded[0..8], IntegrityTrailerV2::MAGIC.as_slice());

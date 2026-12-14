@@ -14,13 +14,14 @@ unshare --mount --propagation private sh -ec '
 
 The fixture syncs a file and an unrelated guard on a new loop member,
 exports it, and verifies both files in a fresh read-only mount. It changes
-only the last byte of the file chunk's integrity trailer padding, leaving
-both digests and the file payload alone. The read-only import or exact file
-read must refuse the damaged frame. After restoring that byte, a fresh
-read-only mount must return both complete files. Whole-member hashes check
-that none of the read-only attempts writes to the member.
+byte 80 of the file chunk's integrity trailer, leaving both digests and
+the file payload alone. Use `--byte 111` to test the last reserved byte.
+The read-only import or exact file read must refuse the damaged frame.
+After restoring that byte, a fresh read-only mount must return both
+complete files. Whole-member hashes check that none of the read-only
+attempts writes to the member.
 
 `--expect accepted` reproduces the old behavior; it is not acceptance for
 a new build. This test exercises the FUSE path, not native Kbuild or power
-loss. The native reader already rejected nonzero padding. Its separate
-restriction on shard fields remains in force.
+loss. The native reader already refused nonzero bytes at these offsets;
+the userspace Store now also refuses them.

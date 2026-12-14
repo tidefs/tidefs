@@ -37317,15 +37317,20 @@ more tightly helps only if admission leaves the gained space usable for
 the next turn. Comparative evidence:
 `f0376a1f935fde376555f05fd11bc673251e6919c99ecae9ecdf06d0b02a41c3`.
 
-**Taken — session three, use one policy for the whole record trailer suffix.**
-Userspace accepts nonzero bytes 80–83 of the ordinary integrity trailer
-that native admission rejects. Audit the producers: EC placement labels
-live in Pool placement receipts, not in this trailer. If no active
-writer uses the fields, make the shared decoder reject them and remove
-the unused fields from the producers without moving either digest.
-Compare the same altered byte on the previous and candidate builds on
-real Strict and Writeback FUSE imports, including exact restoration.
-This does not change allocation or address the named-write timing gap.
+**Landed — refuse nonzero bytes throughout the ordinary trailer suffix.**
+Userspace now rejects bytes 80–83 when nonzero, as native admission
+already did. No writer populated them: EC placement labels are in Pool
+receipts. The valid wire image, digests and native sources are unchanged.
+On Linux 7.0.0-44, the `f233b91ec` control served the altered frame at
+byte 80 in both FUSE profiles. The same build with only the userspace
+patch refused each of bytes 80–83 and 111 on separate Strict and
+Writeback imports. Restoring each byte recovered the exact file and guard;
+whole-member hashes stayed unchanged across read-only attempts. The
+11 focused tests and checked zero-suffix model passed. This does not
+qualify a new native build, change allocation, or close the named write
+performance gap. Control CLI: `c8414d1de401e6e8becec9e7de29c1412d2332ac2cdd306251370978ee56d488`.
+Candidate CLI: `7aec748338e056b2f279c59465dd839ce994719e210e64b723f89d2f5cf68d93`.
+Logs: `9020d01083ca0fd8d7fc2115a197e1a1226f2c237cd93a7372b783d7f4b1d5f7`.
 
 **Landed — refuse nonzero ordinary integrity-trailer padding.**
 The shared decoder checks bytes 84–111 before accepting a frame. Both

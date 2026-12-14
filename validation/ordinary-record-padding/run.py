@@ -18,7 +18,7 @@ DATA = MARKER + hashlib.shake_256(MARKER).digest((128 << 10) - len(MARKER))
 GUARD = b'independent committed file'
 
 
-def padding_offset(loop):
+def padding_offset(loop, byte):
     with open(loop, 'rb', buffering=0) as member:
         raw = member.read()
     at = raw.find(MARKER)
@@ -34,7 +34,7 @@ def padding_offset(loop):
     assert raw[trailer:trailer + 8] == b'VLOSINT4'
     assert struct.unpack_from('<H', raw, trailer + 12)[0] == 112
     assert raw[trailer + 80:trailer + 112] == bytes(32)
-    return trailer + 111
+    return trailer + byte
 
 
 def sync(path):
@@ -61,7 +61,7 @@ def member_hash(loop):
         return hashlib.file_digest(member, 'sha256').hexdigest()
 
 
-def test(cli, scratch, profile, expected):
+def test(cli, scratch, profile, expected, byte):
     case = Path(tempfile.mkdtemp(prefix=f'trailer-{profile}-', dir=scratch))
     mount = case / 'mnt'
     mount.mkdir()
@@ -120,7 +120,7 @@ def test(cli, scratch, profile, expected):
         assert target.read_bytes() == DATA and guard.read_bytes() == GUARD
         export()
         assert member_hash(loop) == original, 'clean read-only import changed the member'
-        at = padding_offset(loop)
+        at = padding_offset(loop, byte)
         set_byte(loop, at, b'\x00', b'\x01')
         damaged = member_hash(loop)
         assert original != damaged
@@ -169,8 +169,11 @@ def main():
     parser.add_argument('scratch', type=Path)
     parser.add_argument('profile', choices=('strict', 'writeback'))
     parser.add_argument('--expect', choices=('refused', 'accepted'), default='refused')
+    parser.add_argument('--byte', type=int, choices=range(80, 112), default=80,
+                        metavar='80..111', help='reserved trailer byte to change (default 80)')
     args = parser.parse_args()
-    test(args.tidefsctl.resolve(strict=True), args.scratch.resolve(strict=True), args.profile, args.expect)
+    test(args.tidefsctl.resolve(strict=True), args.scratch.resolve(strict=True),
+         args.profile, args.expect, args.byte)
 
 
 if __name__ == '__main__':

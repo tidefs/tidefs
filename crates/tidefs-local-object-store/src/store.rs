@@ -11552,10 +11552,6 @@ impl LocalObjectStore {
                 digest_suite: 1, // BLAKE3-256
                 payload_digest,
                 record_digest: payload_digest,
-                shard_count: 0,
-                shard_index: 0,
-                ec_k: 0,
-                ec_m: 0,
             };
             let trailer_bytes = crate::encode_integrity_trailer_v2(&trailer);
 
@@ -14981,7 +14977,7 @@ pub(crate) fn read_u64(src: &[u8]) -> u64 {
 /// keeps the public API anchored in storage concepts instead of abbreviated
 /// internal locator names while still re-exporting the exact implemented types.
 // =============================================================================
-// IntegrityTrailerV2 — 112-byte production integrity trailer with EC shard fields
+// IntegrityTrailerV2 — 112-byte production integrity trailer
 // =============================================================================
 ///
 /// Layout:
@@ -14994,11 +14990,7 @@ pub(crate) fn read_u64(src: &[u8]) -> u64 {
 /// 14      2     reserved       (0)
 /// 16      32    payload_digest ([u8; 32] BLAKE3-256)
 /// 48      32    record_digest  ([u8; 32] BLAKE3-256)
-/// 80      1     shard_count    (for EC, 0 = not sharded)
-/// 81      1     shard_index    (0-based within shard group)
-/// 82      1     ec_k           (data shards in group)
-/// 83      1     ec_m           (parity shards in group)
-/// 84      28    reserved       (zero fill)
+/// 80      32    reserved       (zero fill; EC placement is in Pool receipts)
 /// Total: 112 bytes
 /// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord, Hash)]
@@ -15007,10 +14999,6 @@ pub struct IntegrityTrailerV2 {
     pub digest_suite: u16,
     pub payload_digest: ProductionIntegrityDigest,
     pub record_digest: ProductionIntegrityDigest,
-    pub shard_count: u8,
-    pub shard_index: u8,
-    pub ec_k: u8,
-    pub ec_m: u8,
 }
 
 impl IntegrityTrailerV2 {
@@ -15025,10 +15013,10 @@ pub fn encode_integrity_trailer_v2(trailer: &IntegrityTrailerV2) -> [u8; INTEGRI
         digest_suite: trailer.digest_suite,
         payload_digest: trailer.payload_digest.as_bytes32(),
         record_digest: trailer.record_digest.as_bytes32(),
-        shard_count: trailer.shard_count,
-        shard_index: trailer.shard_index,
-        ec_k: trailer.ec_k,
-        ec_m: trailer.ec_m,
+        shard_count: 0,
+        shard_index: 0,
+        ec_k: 0,
+        ec_m: 0,
     })
 }
 
@@ -15038,11 +15026,17 @@ pub fn decode_integrity_trailer_v2(
 ) -> Result<IntegrityTrailerV2> {
     let t = record_wire::decode_trailer(src)
         .map_err(|(offset, reason)| StoreError::CorruptHeader { segment_id: 0, offset, reason })?;
+    if [t.shard_count, t.shard_index, t.ec_k, t.ec_m] != [0; 4] {
+        return Err(StoreError::CorruptHeader {
+            segment_id: 0,
+            offset: 80,
+            reason: "production integrity trailer padding is not zero",
+        });
+    }
     Ok(IntegrityTrailerV2 {
         format_version: t.format_version, digest_suite: t.digest_suite,
         payload_digest: ProductionIntegrityDigest::from_bytes32(t.payload_digest),
         record_digest: ProductionIntegrityDigest::from_bytes32(t.record_digest),
-        shard_count: t.shard_count, shard_index: t.shard_index, ec_k: t.ec_k, ec_m: t.ec_m,
     })
 }
 
@@ -15059,10 +15053,6 @@ pub(crate) fn build_integrity_trailer_v2(
         digest_suite: INTEGRITY_TRAILER_V2_DIGEST_SUITE_ID,
         payload_digest: digests.payload_digest,
         record_digest: digests.record_digest,
-        shard_count: 0,
-        shard_index: 0,
-        ec_k: 0,
-        ec_m: 0,
     }
 }
 

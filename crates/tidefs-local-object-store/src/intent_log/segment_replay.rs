@@ -361,10 +361,6 @@ mod tests {
             digest_suite: 1,
             payload_digest,
             record_digest: payload_digest,
-            shard_count: 0,
-            shard_index: 0,
-            ec_k: 0,
-            ec_m: 0,
         };
         let trailer_bytes = crate::encode_integrity_trailer_v2(&trailer);
 
