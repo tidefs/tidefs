@@ -3716,6 +3716,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve live dataset destroy text confirmations when stdout fails.**
+Keep the owner's confirmation on stderr after a live filesystem or volume
+is destroyed. Leave owner admission, JSON responses, and offline paths unchanged.
+
 **Cached-owner and ACTIVE-label refusals survive JSON stdout failure.**
 Linux verified that both refusals still exit 1 and write the original JSON to
 stderr. The CLI did not modify the member or acquire an import claim. Owner
