@@ -3690,9 +3690,13 @@ Linux invocations each preserved their own Pool evidence at the path reported
 on stderr. `diag --json` still writes to stdout. Directory-entry persistence
 across power loss is not claimed.
 
-**Taken — snajpagent ba0690, refuse conflicting diagnostic roots at the highest TXG.**
-Do not report a selected root when verified records at that TXG name different
-root objects. Preserve matching root copies and a later unambiguous commit.
+**Segment-format diagnostics withhold a conflicting highest root TXG.**
+When checked system-area or footer records name different root objects at
+the highest TXG, `diag --devices` reports label-only evidence rather than
+selecting a record by traversal order or falling back to an older root.
+Linux checks covered both member orders, matching roots at different
+locations, and a later unambiguous TXG. Ordinary Store composition evidence
+continues to use the selected receipt, not this segment-format scan.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

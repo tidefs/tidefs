@@ -75,6 +75,65 @@ fn diag(members: &[&Path]) -> Value {
 }
 
 #[test]
+fn offline_pool_evidence_requires_root_agreement_at_the_latest_txg() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("root-agreement-first");
+    let second = temp.path().join("root-agreement-second");
+    let footer_offset = 3 * SYSTEM_AREA / 4;
+    let segment = SegmentDescriptor::new(
+        8, footer_offset, COMMITTED_ROOT_ENTRY_SIZE as u64, SegmentState::Sealed,
+    );
+
+    for (second_roots, use_footer, expected) in [
+        (vec![(41, 2)], false, None),
+        (vec![(41, 2)], true, None),
+        (vec![(41, 1)], true, Some(41)),
+        (vec![(41, 2), (42, 3)], false, Some(42)),
+    ] {
+        let mut system = build_system_area(&[], 2);
+        write_committed_root_entry(&mut system, SYSTEM_AREA_HEADER_SIZE, 40, 1, 0, 0);
+        write_committed_root_entry(
+            &mut system, SYSTEM_AREA_HEADER_SIZE + COMMITTED_ROOT_ENTRY_SIZE, 41, 1, 0, 0,
+        );
+        write_member_with_system_area(&first, 0, PoolState::Exported, &system);
+
+        if use_footer {
+            let system = build_system_area(std::slice::from_ref(&segment), 0);
+            write_member_with_system_area(&second, 1, PoolState::Exported, &system);
+            let (txg, object) = second_roots[0];
+            let mut footer = [0; COMMITTED_ROOT_ENTRY_SIZE];
+            write_committed_root_entry(&mut footer, 0, txg, object, 8, footer_offset);
+            let file = File::options().write(true).open(&second).unwrap();
+            file.write_all_at(&footer, footer_offset).unwrap();
+            file.sync_all().unwrap();
+        } else {
+            let mut system = build_system_area(&[], second_roots.len() as u32);
+            for (index, (txg, object)) in second_roots.into_iter().enumerate() {
+                write_committed_root_entry(
+                    &mut system, SYSTEM_AREA_HEADER_SIZE + index * COMMITTED_ROOT_ENTRY_SIZE,
+                    txg, object, 0, 0,
+                );
+            }
+            write_member_with_system_area(&second, 1, PoolState::Exported, &system);
+        }
+
+        for paths in [[first.as_path(), second.as_path()], [second.as_path(), first.as_path()]] {
+            let report = diag(&paths);
+            let entry = &report["entries"][0];
+            assert_eq!(entry["latest_txg"], serde_json::json!(expected), "ambiguous root: {report}");
+            assert_eq!(entry["committed_root_count"], u32::from(expected.is_some()));
+            if expected.is_none() {
+                assert_eq!(report["availability"], "limited", "{report}");
+                assert_eq!(entry["fact_set"], "exported-label-only-conflicting-roots");
+            } else {
+                assert_eq!(report["availability"], "available", "{report}");
+            }
+            assert!(!report.to_string().contains("root-agreement-first"));
+        }
+    }
+}
+
+#[test]
 fn concurrent_diagnostics_keep_each_published_bundle() {
     let temp = tempfile::tempdir().unwrap();
     let output_dir = temp.path().join("bundles");
