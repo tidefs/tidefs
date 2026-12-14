@@ -1311,7 +1311,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             def check_pair(successor):
                 for volume in volumes:
                     expected = bytearray(ALLOCATION if first_pair and volume != 'guard' else payload(volume))
-                    if volume in ('primary', 'sibling') and successor:
+                    if successor and (volume in ('primary', 'sibling')
+                                      or (volume == 'serial' and serial is not None)
+                                      or (volume == 'queued' and queued is not None)):
                         expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
                     direct_check(devices[volume], expected)
                 if serial:
