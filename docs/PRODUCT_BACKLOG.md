@@ -5211,6 +5211,10 @@ from their checked filesystems. The CLI rejects a successful live JSON
 reply that lacks the matching name and UUID or a passing filesystem check.
 Legacy Pool names, filesystem scope, text, and offline checks are unchanged.
 
+**Taken — snajpagent deeb, verify live Pool scrub JSON scope and verdict.**
+Require the mounted read-only scan scope and consistent verdict before
+printing findings. Preserve valid failed scans and plain errors.
+
 **Live `pool scrub --json` verifies the Pool identity.**
 The old CLI printed findings from a mismatched reply. It now checks the
 retained Pool name and UUID before printing clean or failed reports. A real
