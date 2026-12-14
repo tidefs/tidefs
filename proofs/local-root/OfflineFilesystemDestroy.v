@@ -43,6 +43,15 @@ Theorem uncertain_orphan_receipt_refuses_destroy primary_marker :
   admits_orphan_absence primary_marker None = false.
 Proof. destruct primary_marker; reflexivity. Qed.
 
+(* The derivative marker is not the selected inode table. Both checks are
+   required before admission, even when the marker is genuinely absent. *)
+Definition admits_orphan_quiescence primary_marker pool_marker zero_link :=
+  admits_orphan_absence primary_marker pool_marker && negb zero_link.
+
+Theorem selected_zero_link_inode_refuses_destroy primary_marker pool_marker :
+  admits_orphan_quiescence primary_marker pool_marker true = false.
+Proof. unfold admits_orphan_quiescence. cbn. apply andb_false_r. Qed.
+
 (* An absent paged index is ordinary. A selected index that cannot be
    authenticated or decoded must not be discarded by selecting destruction. *)
 Definition reclaim_index_admitted (readable : option bool) :=

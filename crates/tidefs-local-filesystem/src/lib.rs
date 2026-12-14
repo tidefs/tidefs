@@ -819,9 +819,13 @@ pub fn check_detached_filesystem_destroy(
     if !runtime.dataset_catalog().contains("root") {
         require_no_raw_filesystem_root_slots(runtime.pool())?;
     }
-    recovery::load_canonical_committed_state_for_dataset(
+    let has_zero_link_inode = recovery::load_canonical_committed_state_for_dataset(
         runtime, dataset_id, root_authentication_key,
-    )?;
+    )?
+    .0
+    .inodes
+    .values()
+    .any(|inode| inode.nlink == 0);
     let keys = FilesystemObjectKeyspace::new(dataset_id);
     let pool = runtime.pool();
     let raw = pool.raw_primary_store();
@@ -834,6 +838,11 @@ pub fn check_detached_filesystem_destroy(
     {
         return Err(FileSystemError::CorruptState {
             reason: "filesystem destroy requires an empty intent log and orphan index; recover the target first",
+        });
+    }
+    if has_zero_link_inode {
+        return Err(FileSystemError::CorruptState {
+            reason: "filesystem destroy requires recovery of selected zero-link inodes",
         });
     }
     if !pool.pending_replicated_repair_recovery_evidence_all(DeviceIoClass::Data)?.is_empty() {
