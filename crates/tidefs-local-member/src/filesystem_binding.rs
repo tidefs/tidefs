@@ -347,6 +347,44 @@ pub enum FileEdit<'a> {
 pub struct FilesystemVoterMember {
     owner: Option<FilesystemOwner>,
     selected: Enrollment,
+    barrier: std::sync::Mutex<Option<BarrierReceipt>>,
+}
+
+// One local receipt for a verified retained graph. It retains only locators,
+// never member bytes, and never authorizes a client or a particular operand.
+struct BarrierReceipt {
+    selected: Enrollment,
+    roots: Vec<RecoveredRoot>,
+    pairs: [crate::RootPair; 2],
+    frames: Vec<FramePlacement>,
+}
+
+impl BarrierReceipt {
+    const MAX_FRAMES: usize = 64;
+    const MAX_ROOTS: usize = 4;
+
+    fn recheck(&self, reader: &MemberReader) -> Result<(), Error> {
+        // Group nearby local placements, but never consume the intervening
+        // bytes. A span error also goes through the original exact walker.
+        const SPAN: usize = 8 * FRAME_BYTES;
+        let mut bytes = [0; SPAN];
+        let mut left = self.frames.as_slice();
+        while let Some(first) = left.first() {
+            let end = left
+                .iter()
+                .take_while(|p| p.offset - first.offset <= (SPAN - FRAME_BYTES) as u64)
+                .count();
+            let (span, rest) = left.split_at(end);
+            let len = (span[end - 1].offset - first.offset) as usize + FRAME_BYTES;
+            reader.file.read_exact_at(&mut bytes[..len], first.offset)?;
+            for placement in span {
+                let offset = (placement.offset - first.offset) as usize;
+                tidefs_canonical_frame::verify(&placement.frame, &bytes[offset..offset + FRAME_BYTES])?;
+            }
+            left = rest;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -366,6 +404,7 @@ pub(super) struct FileRead<'a> {
 
 pub(super) enum VoterCheck<'a> {
     Observe(Option<FileRead<'a>>),
+    Barrier(&'a mut Option<Vec<FramePlacement>>),
     Plan {
         inode: NonZeroU64,
         edit: FileEdit<'a>,
@@ -386,6 +425,16 @@ impl Enrollment {
         let id = self.binding.dataset;
         let expected = self.cursor.root();
         match check {
+            VoterCheck::Barrier(receipt) => {
+                // The exact same check as an observation with no operand.
+                // Save the complete mark before the verifier consumes it,
+                // but publish the receipt only after verification succeeds.
+                let frames = (retained.places.len() <= BarrierReceipt::MAX_FRAMES
+                    && retained.external == 0)
+                    .then(|| retained.places.values().copied().collect());
+                view.verify_voter_data(id, expected, None, retained)?;
+                *receipt = frames;
+            }
             VoterCheck::Observe(file) => {
                 let query = file.as_ref().map(|f| f.query);
                 let reply = view.verify_voter_data(id, expected, query, retained)?;
@@ -507,6 +556,7 @@ impl FilesystemVoterMember {
         Ok(Self {
             owner: Some(FilesystemOwner::Pending(Box::new(pending), live)),
             selected,
+            barrier: std::sync::Mutex::default(),
         })
     }
 
@@ -814,7 +864,39 @@ impl FilesystemVoterMember {
     }
 
     pub fn verify_selected(&self) -> Result<(), Error> {
-        self.selected.checked_view(self.reader()?).map(|_| ())
+        let reader = self.reader()?;
+        let scanned = reader.retained_roots(0)?;
+        let Ok(mut receipt) = self.barrier.lock() else {
+            return reader
+                .walk_for(
+                    &scanned,
+                    WalkGoal::Voter(&self.selected, VoterCheck::Observe(None)),
+                )
+                .map(|_| ());
+        };
+        if receipt.as_ref().is_some_and(|prior| {
+            prior.selected == self.selected
+                && prior.roots == scanned.roots
+                && prior.pairs == scanned.pairs
+                && prior.recheck(reader).is_ok()
+        }) {
+            return Ok(());
+        }
+        *receipt = None;
+        let mut frames = None;
+        reader.walk_for(
+            &scanned,
+            WalkGoal::Voter(&self.selected, VoterCheck::Barrier(&mut frames)),
+        )?;
+        if scanned.roots.len() <= BarrierReceipt::MAX_ROOTS {
+            *receipt = frames.map(|frames| BarrierReceipt {
+                selected: self.selected,
+                roots: scanned.roots,
+                pairs: scanned.pairs,
+                frames,
+            });
+        }
+        Ok(())
     }
 
     pub fn entries(&self) -> Result<DirectoryEntries, Error> {
