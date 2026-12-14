@@ -681,6 +681,57 @@ Compiled logic treats unknown and high-impedance inputs as zero. This
 isn't a four-state equivalence check. Neither replay establishes timing,
 safe physical clock crossings or board operation.
 
+### Generate the NetFPGA-SUME reference design
+
+The [LiteX target](rtl/sume.py) generates the design for rev. C
+NetFPGA-SUME. It uses SODIMM slot 0, the standard Virtex-7 LiteDRAM PHY,
+a trusted VexRiscv management CPU, and separate SFP+ cages 0 (block) and
+1 (file). Only 16 MiB of DDR is CPU-addressable. The card's 1 MiB staging
+reservation starts at controller byte offset `0x1ff00000`, outside that
+CPU window. The unmodified LiteX BIOS sets the DDR initialization and
+error registers; the board refuses card management until initialization
+has succeeded. Don't connect other masters to the reserved region.
+
+Use LiteX and LiteDRAM 2024.12, Migen 0.10.0, and a LiteX-Boards checkout
+at `litex-hub/litex-boards@861a53982` on `PYTHONPATH`. Building the BIOS
+also needs the LiteX `pythondata-cpu-vexriscv`, `pythondata-software-picolibc`
+and `pythondata-software-compiler-rt` packages, Meson, Ninja, and a
+RISC-V cross-compiler. From the repository root, run:
+
+```sh
+python3 -B gateware/frame/rtl/sume.py --bios build/tidefs-sume
+python3 -B gateware/frame/rtl/check_sume.py build/tidefs-sume
+```
+
+This produces Verilog, XDC, an embedded DDR initialization BIOS,
+management CSR headers and `tidefs_sume_io.ports`. Omit `--bios` to
+inspect the hardware interface without compiling the BIOS. The BIOS
+initializes DDR; it does not fetch storage grants. Link
+[the SUME register adapter](firmware/sume.c) and
+[the management driver](firmware/card.c) into the trusted application.
+The application owns the grant transport, retains history outside the
+board, and keeps the JTAG and serial interfaces private.
+
+The external `tidefs_sume_io` module implements neither storage nor
+virtqueues. Supply the two-function PCIe endpoint, MACs, transceivers and
+SFP+ reference-clock setup there. Match the generated declaration; it
+is not an implementation. The module supplies the PCIe and MAC client
+clocks and resets. It synchronizes physical link status to `sys`,
+including a loss held long enough to reach the storage link. Until
+`admission_complete` reaches PCIe, do not expose guest access to BARs
+or issue DMA. Keep that boot permission separate from the two session
+link permissions and from FLR. Route PCIe PERST to the endpoint, not to
+DDR or the management CPU. Use the existing
+[PCIe](#connect-the-shared-dma-requester) and
+[MAC](#connect-the-storage-mac) contracts for data and reset behavior.
+
+To invoke Vivado, additionally pass `--build`, `--io-source` for each
+external source or XCI file, and `--timing-xdc` with the shell constraints
+and the [held-payload CDC constraints](#constrain-the-pcie-clock-crossing).
+Do not use the generated port declaration as an IP substitute. The
+reference build has been elaborated and its BIOS cross-compiled. It has
+not been placed and routed with those IP blocks or qualified on a board.
+
 ### Provision the card from LiteX
 
 Use [BoardCard](rtl/board.py) in a LiteX shell. Call

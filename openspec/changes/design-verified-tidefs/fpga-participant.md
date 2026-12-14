@@ -169,6 +169,32 @@ boundary for the Linux carriers with a standard LiteDRAM crossbar. The
 endpoint, MACs, PHY, clocks and physical reservation remain supplied by
 the platform.
 
+### Elaborate the NetFPGA-SUME reference SoC
+
+Use the rev. C board, its first x64 DDR3 SODIMM and the upstream LiteX
+platform and LiteDRAM Virtex-7 PHY. Put the management CPU and BIOS on
+local memory. Expose only the first 16 MiB of DDR to the CPU, outside the
+fixed staging region at 511 MiB. Require the upstream initialization and
+memory test result before publishing a management grant. Inhibit both
+ports at boot; firmware gates them independently. A guest has no path to
+the management bus or the controller registers.
+
+The board instantiates one external I/O shell for a two-function endpoint
+and two 10 GbE MACs, with the physical SFP+ lanes assigned separately.
+Keep the endpoint front end, transceivers and oscillator programming in
+that shell. Bind independent PCIe and MAC client clocks. Pass PCIe PERST
+only to the I/O shell: don't reset DDR or the management CPU when a link
+goes away. The shell must not assert the card transaction resets until
+all affected old traffic is isolated; per-function FLR remains separate.
+Preserve the card's private Wishbone error semantics in the management
+path, and do not infer acceptance from a CPU store followed by a timeout.
+
+Generate the top, physical constraints, software headers and an exact
+shell port declaration without vendor tools. A bitstream build needs
+actual external I/O sources and the held-payload CDC constraints; never
+substitute inert logic. Qualify routing, calibration, PCIe enumeration and
+10 GbE I/O separately on hardware.
+
 ### Release the links from board firmware
 
 At `84ee04203` only a Verilator bench programs the bus from the two
