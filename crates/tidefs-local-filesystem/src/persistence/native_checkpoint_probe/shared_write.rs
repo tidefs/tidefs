@@ -236,7 +236,7 @@ fn install(
     }
     if matches!(cut, MaterializationCut::Before) {
         eprintln!("shared write fault: accepted buffered bytes before materialization");
-        return Err(std::io::Error::other("injected before write materialization").into());
+        return Err(refused("injected before write materialization"));
     }
     let encoded = encoding::PreparedChunkPayload {
         algorithm: verified.algorithm,
@@ -251,7 +251,7 @@ fn install(
     }
     if matches!(cut, MaterializationCut::After) {
         eprintln!("shared write fault: materialized bytes before selection");
-        return Err(std::io::Error::other("injected after write materialization").into());
+        return Err(refused("injected after write materialization"));
     }
     Ok(())
 }
