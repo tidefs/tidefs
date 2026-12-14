@@ -47516,10 +47516,52 @@ regressions passed. The runtime remains on `experiment/auxiliary-node-policy`.
 This guards cooperating commands on one shared `/run` mount, not out-of-band
 root edits, older binaries, cluster accounting, or cache performance.
 
-**Taken — snajpagent cache goal: integrate the guarded Linux node page limit for auxiliary pack custody.**
-Port the validated optional policy to current canonical ublk owners. Keep
-unconfigured behavior unchanged, bind reservations to exact inode custody,
-and verify initialization, drained resize, owner loss and retirement retry.
+**Experimental — guarded auxiliary node pages passed custody checks, not the performance gate.**
+The port at `tidefs/tidefs@14952d3f6` (`experiment/auxiliary-node-policy-current`)
+limits live pack custody for cooperating Linux `--pack-follow` owners. The
+worker reserves the whole pack before preparing it and holds the reservation
+through retirement until it closes the inode. This does not account for
+abandoned names, unrelated disk allocations, other carriers, or cluster use.
+
+On Linux `7.0.0-44-generic` ublk with two ext4 projects, the policy refused
+initialization or resize while owners were active. Once drained, the same
+policy inode grew from three to six pages. Zero retained nothing and cold
+live and snapshot reopens were exact. Repeated retirement sync failures held
+the range; owner death returned it without removing the ext4 charge. The
+waiter served exact member bytes before refilling on the same device. The
+unconfigured pack reuse test, two Rust pack tests, 20 authorization tests,
+and the Rocq live-pack suite passed.
+
+The [reopened-zvol comparison](../validation/auxiliary-pack-zvol/README.md#compare-fresh-packs-with-a-reopened-zvol)
+used `fresh-zvol.py --samples 8192`, six rotating orders, 128 KiB direct
+reads over 512 KiB, and 2,048 paced reads before each sustained batch.
+The guest used four vCPUs, ext4 on virtio scratch, OpenZFS 2.4.1, and
+`pool cache-pack-pages 4096 --initialize`. All reads and reopens were
+exact. Sustained results are IOPS / p95 milliseconds:
+
+| Trial | TideFS member | TideFS capped pack | OpenZFS zvol |
+| ---: | ---: | ---: | ---: |
+| 1 | 1698 / 0.726 | 1593 / 0.874 | 1035 / 0.618 |
+| 2 | 1636 / 0.864 | 736 / 1.444 | 3630 / 0.354 |
+| 3 | 1550 / 0.851 | 1470 / 0.874 | 3559 / 0.352 |
+| 4 | 1686 / 0.784 | 1548 / 0.846 | 3045 / 0.443 |
+| 5 | 1361 / 0.996 | 1456 / 0.922 | 2700 / 0.487 |
+| 6 | 1721 / 0.697 | 1530 / 0.898 | 3523 / 0.348 |
+| Median | 1661 / 0.818 | 1500 / 0.886 | 3284 / 0.399 |
+
+The capped arm reached 46% of zvol throughput at 2.22× p95. All three
+arms exceeded the 5% variation allowance. The test does not isolate the
+cost of the policy from existing pack routing. Do not promote the runtime
+or qualify physical NVMe on this result.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI | `8be8cde4e231b825815f8f79aa58c1f63d42c2970009410c909aef1d3e70b6cc` |
+| Lifecycle | `5658c5bf7e418776d3e27ae39281c00118402bff0f02c96e26b64f0dd7f7ab57` |
+| Retirement retry | `2eca5f8cf8b5823e67bd2caba43bbefe9d3769603581f827fb3f0f6810ea054a` |
+| Owner loss | `5de6b6c615ee12f76a31d284e01b835e9f7660e384beaf90b1e8302af999a8d1` |
+| Unconfigured reuse | `dff3908e79dfe297044118d0c360a5891535adc4940ba8f36ce373c5b30f7f3f` |
+| zvol comparison | `d25117427628b97fcd9575a46dfc2458590c04ff2eb035959a302ffa54331641` |
 
 **Experimental — one Linux node limit for auxiliary pack custody.**
 The prototype at `tidefs/tidefs@bc069441d` reserves an exclusive page
