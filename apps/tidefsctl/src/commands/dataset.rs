@@ -2354,7 +2354,8 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
                 return Err("filesystem identity changed during writable recovery".into());
             }
             let (flags, output) = plan_filesystem_strategy(fs, &args)?;
-            if flags.all_features() != fs.feature_flags().all_features() {
+            let changed = flags.all_features() != fs.feature_flags().all_features();
+            if changed {
                 *fs.feature_flags_mut().map_err(|error| error.to_string())? = flags;
                 fs.persist_feature_flags()
                     .map_err(|error| format!("failed to persist feature flags: {error}"))?;
@@ -2362,7 +2363,7 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
                 fs.refresh_policies_from_features()
                     .map_err(|error| format!("failed to refresh mounted policies: {error}"))?;
             }
-            Ok(output)
+            Ok((output, changed))
         },
     ).unwrap_or_else(|error| exit_dataset_error(command, error, false));
     if !output.is_empty() {
@@ -2545,12 +2546,12 @@ fn filesystem_upgrade_work(fs: &LocalFileSystem) -> (usize, Vec<FeatureName>) {
 fn upgrade_filesystem_features(
     fs: &mut LocalFileSystem,
     dataset: &str,
-) -> Result<FilesystemUpgradeReport, String> {
+) -> Result<(FilesystemUpgradeReport, bool), String> {
     use tidefs_types_dataset_feature_flags_core::get_feature_class;
 
     let (available, mut pending) = filesystem_upgrade_work(fs);
     if pending.is_empty() {
-        return Ok(FilesystemUpgradeReport::already_enabled(dataset, available));
+        return Ok((FilesystemUpgradeReport::already_enabled(dataset, available), false));
     }
     let mut enabled_count = 0u32;
     let mut skipped_count = 0u32;
@@ -2633,7 +2634,7 @@ fn upgrade_filesystem_features(
         "filesystem '{dataset}' upgrade complete: {} enabled, {} skipped, {} failed",
         enabled_count, skipped_count, failed.len(),
     ));
-    Ok(FilesystemUpgradeReport { output, failed })
+    Ok((FilesystemUpgradeReport { output, failed }, enabled_count > 0))
 }
 
 fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
@@ -2704,11 +2705,10 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
         if id != expected {
             return Err("filesystem identity changed during writable recovery".into());
         }
-        if let Some(props) = props {
-            fs.replace_dataset_properties(&target.dataset, &props)
-                .map_err(|error| format!("publish filesystem properties: {error}"))?;
-        }
-        Ok(())
+        let Some(props) = props else { return Ok(((), false)) };
+        fs.replace_dataset_properties(&target.dataset, &props)
+            .map_err(|error| format!("publish filesystem properties: {error}"))?;
+        Ok(((), true))
     };
     let result = if object_type == DatasetTypeArg::Filesystem {
         with_offline_filesystem_mutation(
@@ -2864,7 +2864,7 @@ fn with_offline_filesystem_mutation<T>(
     json: bool,
     live_args: LivePoolAdminArgs,
     preflight: impl FnOnce(&LocalFileSystem) -> Result<ControlFlow<T, DatasetId>, String>,
-    change: impl FnOnce(&mut LocalFileSystem, DatasetId) -> Result<T, String>,
+    change: impl FnOnce(&mut LocalFileSystem, DatasetId) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -2921,7 +2921,7 @@ fn with_offline_filesystem_mutation<T>(
     let id = match inspected {
         Ok(ControlFlow::Continue(id)) => id,
         Ok(ControlFlow::Break(report)) => {
-            owner.export().map_err(|error| format!("release read-only import claim: {error}"))?;
+            owner.export().map_err(|error| format!("no filesystem change needed; release read-only import claim: {error}"))?;
             return Ok(report);
         }
         Err(error) => {
@@ -2959,7 +2959,8 @@ fn with_offline_filesystem_mutation<T>(
         needs_reopen = closed.is_err();
         match (changed, closed) {
             (result, Ok(())) => result,
-            (Ok(_), Err(error)) => Err(format!("filesystem {operation} committed but Pool close failed: {error}")),
+            (Ok((_, true)), Err(error)) => Err(format!("filesystem {operation} committed but Pool close failed: {error}")),
+            (Ok((_, false)), Err(error)) => Err(format!("no filesystem change needed after recovery; Pool close failed: {error}")),
             (Err(update), Err(error)) => Err(format!("{update}; Pool close also failed: {error}")),
         }
     })();
@@ -2974,13 +2975,8 @@ fn with_offline_filesystem_mutation<T>(
             }
         });
     }
-    match (result, owner.export_offline()) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(format!(
-            "filesystem {operation} committed but Pool export failed: {error}"
-        )),
-        (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
-    }
+    let completed = if matches!(result, Ok((_, false))) { "unchanged after recovery" } else { "committed" };
+    finish_offline_dataset_edit(format_args!("filesystem {operation} {completed}"), result.map(|(report, _)| report), owner.export_offline())
 }
 
 fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
