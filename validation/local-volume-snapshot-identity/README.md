@@ -668,6 +668,41 @@ before changing owner admission.
 | Trial tree `22df1e8d96ff3ed7dc4fa010909761094649b28a` | `1a455535ba72c0cef1cdae2c7919864c3d6da38853170a1cd3a6525899d2c7e6` |
 | `1d83e9a2b` | `faa04cc461ff2576f3cab5e123927c7b7681df59349732d317780936381a3fd8` |
 
+### Wake a reader during the first owner wait
+
+**The [bounded wake](../../docs/design/locking-audit-recommendation.md#wake-a-blocked-reader-when-the-file-owner-offers-a-plan)
+passed the 33.941 s stall gate on the integrated build.** Repeat
+`mirror-busy` with the [same timing rules](#repeat-a-verified-read-during-a-file-operation).
+Registration and the file offer must serialize. With nonblocking slot
+checks, the [mounted backend test](../../apps/tidefs-block-volume-adapter-daemon/tests/pool_volume_dispatch.rs)
+timed out waiting for the two reads. With the slot lock covering those
+checks, the test passed 32 consecutive repeats on each build. Runtime
+also checked early notification, withdrawal, release without an offer
+and a second contender. A wake alone cannot authorize a read.
+
+| Build | All reads | Late reads | Late median / p99 | ≥100 ms, count / time | Elapsed | Child CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Trial on `450ff7711` | 43,400 | 31,907 | 241 / 495 µs | 21 / 6.992 s | 463 s | 417.1 s |
+| `4a14890e5`, integrated | 59,695 | 49,797 | 372 / 14,305 µs | 35 / 14.960 s | 718 s | 615.2 s |
+
+Both runs verified every read and synced all 1,280 writes. Delayed
+FLUSH, detach and export succeeded. Cold import recovered the new page,
+unchanged clone and 20 MiB file with nothing reserved. Both members
+selected the same inventory in each run.
+
+Compared with `1d83e9a2b`, slow late reads took 26.019 s less in total,
+but p99 rose from 7,868 to 14,305 µs and the longest read took 2.788 s.
+The full run took 71 s longer and used 36.8 more child CPU seconds.
+These single runs differ in offered work and intervening commits. Check
+writer time and read tails at equal demand before attributing the cost
+or claiming a throughput improvement. The stall gate does not measure
+OpenZFS parity.
+
+| Build | Optimized CLI SHA-256 |
+| --- | --- |
+| Trial tree `f4bcef4d6f4806e46c8b930b6f7e50c0f9a7d238` | `423cf752246458effbbed959edcacb81bc28f645fa5feb1776554faf25937d9a` |
+| `4a14890e5` | `35e4d13da221ff41703624da8cd9f63eb619175adf394bd9823bb9c1c1bd29b6` |
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file

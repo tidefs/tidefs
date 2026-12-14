@@ -1596,14 +1596,17 @@ evidence that it used combined file preparation.
      verified plan, not cached bytes or a pin between requests.
      [Matching read counts](../validation/local-volume-snapshot-identity/README.md#hold-the-number-of-reads-constant)
      did not reproduce the longer run. File syncs dominated both writer times.
-     **Taken — session six, remaining mounted read stalls:** `1d83e9a2b`
+     **Waiting for a file offer:** `1d83e9a2b`
      [removed a second owner wait](../validation/local-volume-snapshot-identity/README.md#recheck-the-plan-between-file-operations)
-     but missed the target. Its 68 late reads of at least 100 ms took
-     40.979 s together. Check whether a new file offer can serve a
-     reader already waiting for the owner. Keep fresh verification,
-     checkpoint priority, delayed FLUSH, clean export and cold recovery.
-     This excludes checkpoint preparation, corrupt-read teardown and
-     detached placement work.
+     but missed the target. On `4a14890e5`, [waking a matching reader](../validation/local-volume-snapshot-identity/README.md#wake-a-reader-during-the-first-owner-wait)
+     cut total time in late reads of at least 100 ms from 40.979 to
+     14.960 s. The full run took 718 s instead of 647 s and late p99
+     rose to 14.305 ms. Compare at equal demand before crediting throughput.
+     **Taken — session six, large delayed volume FLUSH:** spend the same
+     20 MiB file grant while holding a 256 KiB direct overwrite through
+     conversion. Require delayed FLUSH, clean export, exact cold bytes and
+     the unchanged clone. Cover mounted writeback, not claim pricing,
+     checkpoint preparation or the small equal-member pressure case.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
