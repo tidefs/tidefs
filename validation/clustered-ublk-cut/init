@@ -928,7 +928,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 [ ! -b "$tier_device" ] || break
                 sleep .1
             done
-            [ "$(cat /sys/class/nvme/nvme0/serial)" = tidefs-cut-cache ] || fail 'wrong cache controller'
+            cache_serial() { busybox awk '{$1=$1; print}' /sys/class/nvme/nvme0/serial; }
+            [ -b "$tier_device" ] && [ "$(cache_serial)" = tidefs-cut-cache ] || fail 'wrong cache controller'
+            echo "CUT-NVME-CACHE $(busybox readlink -f /sys/class/block/nvme0n1/device)"
         fi
         mkdir /tier
         if [ -f /quota_tree.ko ]; then
@@ -1630,7 +1632,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                     echo "CUT-OFF-NODE-READ $sectors";;
                 REMOVE-CACHE)
                     [ "${nvme_cache_loss:-0}" = 1 ] && [ "$removed" = 0 ] && [ "$result" = admitted ] &&
-                        [ "$(cat /sys/class/nvme/nvme0/serial)" = tidefs-cut-cache ] || fail 'unexpected removal'
+                        [ "$(cache_serial)" = tidefs-cut-cache ] || fail 'unexpected removal'
                     printf '1\n' > /sys/class/nvme/nvme0/device/remove || fail 'remove disposable cache controller'
                     for _ in $(busybox seq 1 50); do
                         [ -e "$stats" ] || break
