@@ -717,6 +717,8 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "property", Some(message));
         } else if is_scoped_inventory_route(&route) {
             write_live_report_json_or_exit(&route, &out, "inventory", Some(message));
+        } else if (command, operation) == ("pool", "export") {
+            write_live_export_json_or_exit(&route, &out, message);
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -738,7 +740,7 @@ fn write_live_report_json_or_exit(
     route: &LivePoolRoute<'_>,
     value: &serde_json::Value,
     report: &str,
-    refusal: Option<&str>,
+    outcome: Option<&str>,
 ) {
     let result = {
         let mut stdout = io::stdout().lock();
@@ -748,11 +750,24 @@ fn write_live_report_json_or_exit(
         let command = route.command;
         let operation = route.operation;
         eprintln!("tidefsctl {command} {operation}: failed to write live {report} JSON to stdout: {error}");
-        if let Some(message) = refusal {
+        if let Some(message) = outcome {
             eprintln!("tidefsctl {command} {operation}: {message}");
         }
         process::exit(1);
     }
+}
+
+fn write_live_export_json_or_exit(
+    route: &LivePoolRoute<'_>,
+    value: &serde_json::Value,
+    outcome: &str,
+) {
+    let pool = route.pool;
+    let context = match route.pool_uuid {
+        Some(uuid) => format!("Pool '{pool}' ({}): {outcome}", hex_uuid(&uuid)),
+        None => format!("Pool '{pool}': {outcome}"),
+    };
+    write_live_report_json_or_exit(route, value, "Pool export", Some(&context));
 }
 
 fn live_owner_error_detail_json(
@@ -3053,7 +3068,7 @@ fn print_live_export_receipt(
         return Err(malformed("live export receipt is missing owner details"));
     };
     if route.json {
-        println!("{value:#}");
+        write_live_export_json_or_exit(route, &value, "live owner shutdown and Pool export completed");
     } else {
         println!(
             "pool exported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  action:     live owner shutdown and Pool export completed",

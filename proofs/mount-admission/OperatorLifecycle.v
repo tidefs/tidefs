@@ -122,6 +122,21 @@ Proof. unfold export_drain_refusal. now rewrite Nat.add_sub. Qed.
 
 Print Assumptions export_drain_refusal_reports_retired_prefix_without_shutdown.
 
+(* Delivering the report is separate from changing Pool custody. On output
+   failure the CLI exits unsuccessfully and preserves the verified outcome or
+   the original refusal for stderr. *)
+Definition live_export_json_delivery {Outcome : Type} (outcome : Outcome)
+    owner_exit written flushed :=
+  if written && flushed then (owner_exit, None) else (1, Some outcome).
+
+Theorem live_export_json_output_failure_preserves_outcome {Outcome : Type}
+    (outcome : Outcome) owner_exit written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery outcome owner_exit written flushed = (1, Some outcome).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions live_export_json_output_failure_preserves_outcome.
+
 (* The root belongs to the pool even when there is no root carrier. Mounting
    and unmounting it don't close the pool or the logical root engine. *)
 Inductive RootSession := Detached | Attached.
