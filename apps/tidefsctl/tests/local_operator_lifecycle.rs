@@ -1949,6 +1949,87 @@ fn live_full_vfssend1_does_not_buffer_the_stream() {
 #[cfg(feature = "replication-io")]
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
+fn live_incremental_vfssend1_does_not_buffer_the_stream() {
+    use std::io::Write;
+    use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    const MIB: usize = 1 << 20;
+    const PAYLOAD: usize = 80 * MIB;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-incremental-bounded");
+    File::options().write(true).open(&pool.member).unwrap().set_len(512 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let base = {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path().join("fixture-root"), std::slice::from_ref(&pool.member), &pool.name,
+            PoolRedundancyPolicy::default(), StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.create_file("/unchanged", 0o644).unwrap();
+        fs.write_file("/unchanged", 0, b"unchanged base witness").unwrap();
+        fs.sync_all().unwrap();
+        let base = fs.create_snapshot("base").unwrap().source_root;
+        fs.close_mounted().unwrap();
+        base
+    };
+    let key = [base.transaction_id, base.generation, base.superblock_checksum.get()]
+        .into_iter().flat_map(u64::to_le_bytes).map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    pool.mount_again(&[]);
+    {
+        let mut data = File::create(pool.mount.join("delta")).unwrap();
+        let mut chunk = vec![0; MIB];
+        for i in 0..(PAYLOAD / MIB) {
+            blake3::Hasher::new().update(&i.to_le_bytes()).finalize_xof().fill(&mut chunk);
+            data.write_all(&chunk).unwrap();
+            data.sync_all().unwrap();
+        }
+    }
+    pool.export();
+    pool.mount_again(&[]);
+
+    let proc = PathBuf::from(format!("/proc/{}", pool.child.as_ref().unwrap().id()));
+    let peak = || -> u64 {
+        let status = fs::read_to_string(proc.join("status")).unwrap();
+        status.lines().find_map(|line| line.strip_prefix("VmHWM:"))
+            .unwrap().split_whitespace().next().unwrap().parse().unwrap()
+    };
+    fs::write(proc.join("clear_refs"), b"5").unwrap();
+    let before = peak();
+    let send = |dest: &Path, key: &str| bounded_mount_ctl(
+        &pool.mount, &["snapshot", "send", &pool.name, "--incremental", "--from-root", key,
+            "--output", dest.to_str().unwrap()],
+    );
+    let output = work.path().join("delta.vfs");
+    success(send(&output, &key));
+    let after = peak();
+    let bytes = fs::metadata(&output).unwrap().len();
+    assert!(bytes >= PAYLOAD as u64, "changed payload missing: {bytes}");
+    assert!(after.saturating_sub(before) < 64 * 1024,
+        "live owner buffered the incremental stream: {bytes} bytes, peak RSS {before} -> {after} KiB");
+
+    let wire = fs::read(&output).unwrap();
+    let decoded = ChangedRecordExport::decode(&wire).unwrap();
+    assert!(decoded.incremental);
+    assert_eq!(decoded.from_root, Some(base));
+    assert!(!decoded.roots.iter().flat_map(|root| &root.records).any(|record|
+        record.payload.windows(b"unchanged base witness".len()).any(|window| window == b"unchanged base witness")));
+    let same_mount = pool.mount.join("delta.vfs");
+    success(send(&same_mount, &key));
+    let digest = |file: File| blake3::Hasher::new().update_reader(file).unwrap().finalize();
+    assert_eq!(digest(File::open(&same_mount).unwrap()), blake3::hash(&wire));
+    let absent = work.path().join("absent-base.vfs");
+    let refused = send(&absent, &"0".repeat(48));
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("from_root not found"), "{refused:?}");
+    assert!(!absent.exists());
+    pool.export();
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_send_refuses_existing_destinations() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "live-send-destination");

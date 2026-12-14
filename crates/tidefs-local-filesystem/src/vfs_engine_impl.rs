@@ -13128,6 +13128,13 @@ mod tests {
         assert!(decoded.incremental);
         assert_eq!(decoded.from_root.as_ref(), Some(&baseline_root));
         assert!(decoded.total_records > 0);
+        let expected = engine.fs.borrow_mut().export_incremental_changed_records(&baseline_root)
+            .expect("collect the same incremental roots");
+        assert_eq!(encoded, expected.encode());
+        assert_eq!(sent["json"]["bytes"], encoded.len());
+        assert_eq!(sent["json"]["roots"], decoded.roots.len());
+        assert_eq!(sent["json"]["records"], decoded.total_records);
+        assert_eq!(sent["json"]["payload_bytes"], decoded.payload_bytes);
     }
 
     #[cfg(feature = "replication-io")]
