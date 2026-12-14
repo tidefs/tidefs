@@ -170,7 +170,7 @@ attach() {
     case "$mode:$pack_case" in
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name|write:coalesce-late)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
-        write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:subset-before|write:subset-after|write:output-subset-before|write:output-subset-after|write:sparse-before|write:sparse-after)
+        write:coalesce-before|write:coalesce-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:shared-overlap-before|write:shared-overlap-after|write:subset-before|write:subset-after|write:output-subset-before|write:output-subset-after|write:sparse-before|write:sparse-after)
             LD_PRELOAD=/checkpoint-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         *) ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
     esac
@@ -931,9 +931,11 @@ cold)
     elif [ "$pack_case" = distinct-over-limit ]; then
         [ "$(ls /backing/packs/.selected)" = "$(cat /backing/old.packs)" ]
         echo PACK-DISTINCT-COLD-OK
-    elif [ "$pack_case" = shared-slice ] || [ "$pack_case" = shared-wide ]; then
+    elif [ "$pack_case" = shared-slice ] || [ "$pack_case" = shared-wide ] || [ "$pack_case" = shared-overlap ]; then
         [ ! -e "/backing/packs/.selected/$(cat /backing/victim)" ]
-        [ "$(stat -c %s "/backing/packs/.selected/$(cat /backing/shared.pack)")" = 32768 ]
+        size=32768
+        if [ "$pack_case" = shared-overlap ]; then size=49152; fi
+        [ "$(stat -c %s "/backing/packs/.selected/$(cat /backing/shared.pack)")" = "$size" ]
         test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
         echo PACK-SHARED-COLD-OK
     elif [ "${pack_case#sparse-}" != "$pack_case" ]; then
@@ -958,6 +960,7 @@ cold)
     elif [ "$pack_case" = coalesce-before ] || [ "$pack_case" = coalesce-after ] ||
             [ "$pack_case" = shared-before ] || [ "$pack_case" = shared-after ] ||
             [ "$pack_case" = shared-wide-before ] || [ "$pack_case" = shared-wide-after ] ||
+            [ "$pack_case" = shared-overlap-before ] || [ "$pack_case" = shared-overlap-after ] ||
             [ "$pack_case" = subset-before ] || [ "$pack_case" = subset-after ] ||
             [ "$pack_case" = output-subset-before ] || [ "$pack_case" = output-subset-after ]; then
         case "$pack_case" in subset-*|output-subset-*) verify_subset_keep;; esac

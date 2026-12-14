@@ -130,14 +130,17 @@ write_shared_slice() {
     attach_pack_fixture
     offsets='2097152 2228224'
     case "$pack_case" in
-        shared-wide*)
-            # Nine 32 KiB logical tails share one 32 KiB physical slice.
+        shared-wide*|shared-overlap*)
+            # Nine logical ranges initially name the same 64 KiB pack.
             offsets=$(seq 2097152 65536 2621440)
             [ "$(printf '%s\n' "$offsets" | wc -l)" = 9 ]
             ;;
     esac
     head -c 65536 /dev/urandom >/tmp/twin
-    dd if=/tmp/twin of=/tmp/shared-tail bs=4096 skip=8
+    first_retained=8
+    case "$pack_case" in shared-overlap*) first_retained=4;; esac
+    dd if=/tmp/twin of=/tmp/shared-tail bs=4096 skip="$first_retained"
+    retained_bytes=$(((16-first_retained)*4096))
     for first in $offsets; do
         fd-check write "$first" /tmp/twin
         packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
@@ -145,17 +148,22 @@ write_shared_slice() {
     old=$(ls /backing/packs/.selected | grep -Fxv "$snapshot_pack")
     [ "${#old}" = 64 ]
     [ "$(stat -c %s "/backing/packs/.selected/$old")" = 65536 ]
+    skip=$first_retained
     for first in $offsets; do
-        head -c 32768 /dev/urandom >"/tmp/head.$first"
+        # Overlap: tails of 12 down to 4 pages total 72 logical pages,
+        # but their union in this one pack is just the longest 12 pages.
+        head -c "$((skip*4096))" /dev/urandom >"/tmp/head.$first"
+        dd if=/tmp/twin of="/tmp/tail.$first" bs=4096 skip="$skip"
         fd-check write "$first" "/tmp/head.$first"
-        fd-check read "$((first+32768))" /tmp/shared-tail
+        fd-check read "$((first+skip*4096))" "/tmp/tail.$first"
+        case "$pack_case" in shared-overlap*) skip=$((skip+1));; esac
     done
     if packs retire "$old" --instance "$inst" >/tmp/refused 2>&1; then exit 52; fi
     grep -q 'retained by a selected root or open reader' /tmp/refused
     head -c 65536 /dev/urandom >/tmp/new
     fd-check write 3145728 /tmp/new
     case "$pack_case" in
-        shared-before|shared-after|shared-wide-before|shared-wide-after)
+        shared-before|shared-after|shared-wide-before|shared-wide-after|shared-overlap-before|shared-overlap-after)
             sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
             printf '%s\n' "$inst" >/backing/old.instance
             ls /backing/packs/.selected >/backing/old.packs
@@ -167,7 +175,13 @@ write_shared_slice() {
             packs coalesce 2 --instance "$inst" >/result 2>&1 &
             while :; do sleep 60; done;;
     esac
-    touch /backing/live.sha /backing/old.instance /backing/victim /backing/shared.pack /backing/snapshot.pack
+    # Reserve the cold oracle before the backing fill. Free blocks after
+    # reuse need not be available for unrelated ext4 file allocations.
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    printf '%s\n' "$old" >/backing/victim
+    printf '%s\n' "$old" >/backing/shared.pack
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
     fill_backing
     size=$(stat -c %s /backing/fill)
     truncate -s "$((size-28672))" /backing/fill
@@ -182,28 +196,27 @@ write_shared_slice() {
     fi
     shared=$(ls /backing/packs/.selected | grep -Fxv -e "$snapshot_pack" -e "$old")
     [ "${#shared}" = 64 ]
-    [ "$(stat -c %s "/backing/packs/.selected/$shared")" = 32768 ]
+    [ "$(stat -c %s "/backing/packs/.selected/$shared")" = "$retained_bytes" ]
     cmp -s /tmp/shared-tail "/backing/packs/.selected/$shared"
     expect_coalesce_retirement "$old"
     [ ! -e "/backing/packs/$old" ]
     [ ! -e "/backing/packs/.selected/$old" ]
     freed=$(stat -f -c %f /backing)
-    [ "$freed" -ge $((before+8)) ]
+    [ "$freed" -ge $((before+first_retained)) ]
     packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
     after=$(stat -f -c %f /backing)
     [ "$after" -le $((freed-16)) ]
+    skip=$first_retained
     for first in $offsets; do
         fd-check read "$first" "/tmp/head.$first"
-        fd-check read "$((first+32768))" /tmp/shared-tail
+        fd-check read "$((first+skip*4096))" "/tmp/tail.$first"
+        case "$pack_case" in shared-overlap*) skip=$((skip+1));; esac
     done
     fd-check read 1048576 /tmp/first-live
     fd-check read 3145728 /tmp/new
     [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
-    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
-    printf '%s\n' "$inst" >/backing/old.instance
-    printf '%s\n' "$old" >/backing/victim
+    [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/live.sha)" ]
     printf '%s\n' "$shared" >/backing/shared.pack
-    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
     echo "PACK-SHARED-REUSE before=$before freed=$freed after=$after"
 }
 

@@ -51,6 +51,7 @@ try:
         selector = {'coalesce-before': 'before-first-selector', 'coalesce-after': 'first-selector-synced',
                     'shared-before': 'before-first-selector', 'shared-after': 'first-selector-synced',
                     'shared-wide-before': 'before-first-selector', 'shared-wide-after': 'first-selector-synced',
+                    'shared-overlap-before': 'before-first-selector', 'shared-overlap-after': 'first-selector-synced',
                     'subset-before': 'before-first-selector', 'subset-after': 'first-selector-synced',
                     'output-subset-before': 'before-first-selector',
                     'output-subset-after': 'first-selector-synced',
@@ -77,7 +78,7 @@ try:
                 assert 'PACK-RANGE-KEYS-PRESERVED' in log
             if pack_case == 'sparse-move':
                 assert re.search(r'PACK-SPARSE-MOVE bytes=8192 before=\d+ after=\d+', log)
-            if pack_case in ('shared-slice', 'shared-wide'):
+            if pack_case in ('shared-slice', 'shared-wide', 'shared-overlap'):
                 assert 'PACK-SHARED-REUSE before=' in log
             if pack_case == 'retirement-over-budget':
                 assert 'PACK-RETIRE-OVER-BUDGET' in log
@@ -189,9 +190,9 @@ try:
         assert log.count('PACK-NBD-COLD-OK') == 1
     elif pack_case in ('coalesce', 'coalesce-late'):
         assert 'PACK-COALESCE-COLD-OK' in log
-    elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after', 'subset-before', 'subset-after', 'output-subset-before', 'output-subset-after'):
+    elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after', 'shared-overlap-before', 'shared-overlap-after', 'subset-before', 'subset-after', 'output-subset-before', 'output-subset-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
-    elif pack_case in ('shared-slice', 'shared-wide'):
+    elif pack_case in ('shared-slice', 'shared-wide', 'shared-overlap'):
         assert 'PACK-SHARED-COLD-OK' in log
     elif pack_case == 'retirement-over-budget':
         assert 'PACK-RETIRE-OVER-BUDGET-COLD' in log
