@@ -749,6 +749,43 @@ fn background_import_waits_for_provider_custody_after_owner_loss() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn foreground_import_checks_root_extent_before_runtime_setup() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-root-extent");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    assert!(!runtime.exists() && !claim.exists());
+
+    let altered = work.path().join("extent-outside-system-area.img");
+    copy_member_with_label_edit(&pool.member, &altered, |label| {
+        assert_ne!(label.system_area_size, 0);
+        label.system_area_pointer = label.device_capacity_bytes;
+    });
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&altered).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    for read_only in [Some("--read-only"), None] {
+        let output = Command::new("timeout").args(["--kill-after=2s", "8s"])
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "import", &pool.name, "--foreground", "--no-mount"])
+            .args(read_only).arg("--devices").arg(&altered)
+            .env(KEY, "42".repeat(32)).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!runtime.exists(), "invalid extent created {}: {output:?}", runtime.display());
+        assert!(!claim.exists(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(altered.to_str().unwrap()), "{output:?}");
+        assert!(error.contains("committed-root extent lies outside DeviceLayoutV1 system area"), "{output:?}");
+        assert_eq!(digest(), before);
+    }
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn foreground_import_checks_label_features_before_runtime_setup() {
     use tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT;
 
