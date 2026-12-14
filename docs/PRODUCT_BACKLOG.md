@@ -633,6 +633,10 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
+**Taken — session nine, retry a saved block successor route after a lost receipt.**
+Confirm the same authenticated final route without overwriting an existing
+file. Check the installed promotion path and keep the live quorum requirement.
+
 **Save the committed block successor route before losing original routes.**
 `volume-learner save-route` saves the final route reported by an authenticated
 original voter. In the installed `--block-replace --saved-successor-route`
