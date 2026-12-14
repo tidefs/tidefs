@@ -6463,9 +6463,11 @@ Each connected exchange has one deadline. Partial replies cannot extend it,
 and a timeout reports an error without status facts. Offline status and other
 direct operations are unchanged.
 
-**Taken — snajpagent deeb, report aggregate live inventory JSON stdout failures.**
-Check the write and flush for aggregate Pool list, Pool status, and dataset
-list. Keep direct status, Pool scan, offline routes, and text unchanged.
+**Aggregate live inventory JSON reports stdout errors without panicking.**
+Pool list, aggregate Pool status, and dataset list check the JSON write and
+flush. If stdout fails, the CLI exits 1 and reports the output failure and
+any owner errors on stderr. Direct status, Pool scan, offline routes, and
+text output are unchanged.
 
 **Aggregate inventory stops waiting for a stalled connected owner.**
 The old `pool list` stalled on a partial reply and never queried a later
