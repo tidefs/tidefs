@@ -200,6 +200,27 @@ abandoned address under the new owner's epoch, and verify both cold
 views and retained grains. Run both Pool orders. This is a process-cut
 fixture; it does not simulate loss of power.
 
+Run `python3 prepaid-transport.py --disposable-host <exact-hostname>`
+on the disposable Linux guest to check buffer lifetime independently of
+FUSE. The probe passes a fresh anonymous file to a child on a private
+socket. The child maps it writable and closes that socket without
+unmapping. The broker observes EOF, checks that a full write seal is
+still refused, and checks that a future-write seal blocks new writes and
+new writable mappings. The child's old mapping must still change the
+exact original bytes without changing a separately allocated sealed file.
+Full sealing must then succeed after unmap or child exit. The unmap arm
+keeps the child's old descriptor open and checks that it cannot write.
+Do not treat this probe as a test of provider drain, queued-file limits,
+or mounted performance. A newly allocated file does not refund the
+old file's charge.
+
+`python3 test-prepaid-transport.py` checks the socket, descriptor, and
+process join on local regular files. It does not exercise Linux seals.
+The expected seal outcomes come from the Linux 7.0
+[memfd implementation](https://github.com/torvalds/linux/blob/v7.0/mm/memfd.c),
+[shared mapping checks](https://github.com/torvalds/linux/blob/v7.0/include/linux/fs.h),
+and [shmem write path](https://github.com/torvalds/linux/blob/v7.0/mm/shmem.c).
+
 Use `--compare-compact mixed` to compare this workload against
 immediate-tree TideFS and both OpenZFS controls. Use `--compare-compact
 idle` with each `--compact-width` to compare one writer on the same
