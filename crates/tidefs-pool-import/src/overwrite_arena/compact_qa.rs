@@ -15,12 +15,15 @@ use std::{
 };
 use tidefs_canonical_frame::{
     overwrite_arena::{
-        compact::{Format, Retained, State, BANK_PAGES},
-        ArenaRef, Choice, Geometry, Identity, Selection, DATA_START, GRAIN_BYTES,
+        compact::{Format, Retained, State},
+        Choice, Geometry, Identity, Selection, DATA_START, GRAIN_BYTES,
     },
     DatasetId, FRAME_BYTES,
 };
 use tidefs_local_member::overwrite_selector::{Error as SelectorError, Selector};
+
+#[cfg(test)]
+use tidefs_canonical_frame::overwrite_arena::{compact::BANK_PAGES, ArenaRef};
 
 const MAGIC: &[u8; 8] = b"TIDQACP1";
 const STAMP_BYTES: u64 = FRAME_BYTES as u64;
@@ -71,13 +74,19 @@ struct Member {
     dataset: DatasetId,
     geometry: Geometry,
     format: Format,
+    #[cfg(test)]
     attempted: bool,
 }
 
+#[cfg(test)]
 fn admit(path: &Path, locks: &Path, identity: Identity) -> Result<Member> {
+    open_claim(path, locks, identity, true)
+}
+
+fn open_claim(path: &Path, locks: &Path, identity: Identity, writable: bool) -> Result<Member> {
     let file = OpenOptions::new()
         .read(true)
-        .write(true)
+        .write(writable)
         .open(path)
         .map_err(compact_io)?;
     let (dataset, geometry) = inspect_stamp(&file, identity).map_err(compact_io)?;
@@ -100,6 +109,7 @@ fn admit(path: &Path, locks: &Path, identity: Identity) -> Result<Member> {
         dataset,
         geometry,
         format,
+        #[cfg(test)]
         attempted: false,
     })
 }
@@ -172,6 +182,7 @@ impl Member {
         Ok((selected, state, view))
     }
 
+    #[cfg(test)]
     fn begin_epoch(&mut self, user_key: &[u8; 32]) -> Result<Choice> {
         if self.attempted {
             return Err(refusal("compact epoch handoff already attempted"));
@@ -246,4 +257,13 @@ impl Member {
     }
 }
 
+mod fixture;
+#[cfg(test)]
 mod tests;
+
+#[cfg(feature = "compact-arena-qa")]
+mod mount_read;
+#[cfg(feature = "compact-arena-qa")]
+pub use fixture::create as create_fixture;
+#[cfg(feature = "compact-arena-qa")]
+pub use mount_read::{parse_id, serve_reads, MountedRead, ReadResult, Reader};

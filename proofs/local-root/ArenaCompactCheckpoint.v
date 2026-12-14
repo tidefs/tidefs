@@ -164,3 +164,19 @@ Qed.
 
 Print Assumptions outstanding_provider_forbids_checkpoint_handoff.
 Print Assumptions checkpoint_handoff_uses_other_bank.
+
+(* The adapter charges a slot from admission to reply. Cold selection
+   does not authorize returned bytes: the shared lane must verify again. *)
+Definition mounted_read accepted exact_handle terminal verified :=
+  accepted && exact_handle && terminal && verified.
+
+Theorem mounted_read_requires_exact_verified_completion a h t v :
+  mounted_read a h t v = true -> a = true /\ h = true /\ t = true /\ v = true.
+Proof. unfold mounted_read. now rewrite !andb_true_iff; tauto. Qed.
+
+Theorem no_reply_data_after_unchecked_or_missing_terminal a h t v :
+  t = false \/ v = false -> mounted_read a h t v = false.
+Proof. unfold mounted_read. destruct a, h, t, v; simpl; intuition discriminate. Qed.
+
+Print Assumptions mounted_read_requires_exact_verified_completion.
+Print Assumptions no_reply_data_after_unchecked_or_missing_terminal.

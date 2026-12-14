@@ -15,6 +15,14 @@ Pool import: device activation, superblock verification, intent log replay,
 dataset mount readiness, and pool activation. Phase 3 of pool import/export.
 """
 
+[features]
+compact-arena-qa = []
+
+[[bin]]
+name = "tidefs-compact-qa-media"
+path = "src/bin/tidefs-compact-qa-media.rs"
+required-features = ["compact-arena-qa"]
+
 [dependencies]
 tidefs-auth = { workspace = true }
 tidefs-canonical-frame = { path = "../tidefs-canonical-frame" }

@@ -37,6 +37,23 @@ pub(super) fn serve_compact_test_lane(directory: &Path, locks: &Path, gate: &Pat
     })
 }
 
+#[cfg(feature = "compact-arena-qa")]
+pub(super) fn serve_compact_reads(directory: &Path, locks: &Path, workers: usize, cap: usize, gate: Option<(Identity, u64, &Path)>) -> io::Result<()> {
+    service::serve_with(directory, locks, Lane::Read, workers, cap, |lane, work, member, body, bytes| {
+        let member = io_grain::reopen_request(lane, member)?;
+        let (_, geometry) = super::compact_qa::inspect_stamp(&member, work.first.identity)?;
+        if let Some((_, _, gate)) = gate.filter(|(id, grain, _)| *id == work.first.identity && *grain == work.first.grain) {
+            File::create(gate.join("started"))?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while !gate.join("release").exists() {
+                if std::time::Instant::now() >= deadline { return Err(io::Error::other("compact READ gate timed out")); }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        io_grain::transfer(lane, work, &member, geometry, body, bytes)
+    })
+}
+
 pub use service::serve;
 pub(super) use io_grain::{buffer, pair_buffer, read_only, read_result};
 

@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#[cfg(target_os = "linux")]
+fn main() -> Result<(), String> {
+    use std::{
+        io::{self, Read},
+        path::Path,
+    };
+    use tidefs_canonical_frame::{overwrite_arena::Identity, DatasetId};
+    use tidefs_pool_import::overwrite_arena::compact_qa::{create_fixture, parse_id, serve_reads};
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [cmd, path, pool, dev, ds, mode] if cmd == "seed" && matches!(mode.as_str(), "base" | "delta") => {
+            let mut key = Vec::with_capacity(33);
+            io::stdin().lock().take(33).read_to_end(&mut key).map_err(|e| e.to_string())?;
+            let key = key.try_into().map_err(|_| "compact key must contain exactly 32 bytes")?;
+            create_fixture(Path::new(path), Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
+                DatasetId(parse_id(ds)?), &key, 64, mode == "delta").map_err(|e| e.to_string())?;
+        }
+        [cmd, sockets, locks, cap, gate @ ..] if cmd == "read" => {
+            let gate = match gate {
+                [] => None,
+                [pool, dev, grain, dir] => Some((Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
+                    grain.parse::<u64>().map_err(|e| e.to_string())?, Path::new(dir))),
+                _ => return Err("compact gate requires <pool> <dev> <grain> <dir>".into()),
+            };
+            serve_reads(Path::new(sockets), Path::new(locks), 3, cap.parse::<usize>().map_err(|e| e.to_string())?, gate)
+                .map_err(|e| e.to_string())?;
+        }
+        _ => return Err("compact media requires seed <path> <ids> <base|delta> or read <sockets> <locks> <cap> [<gate>]".into()),
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    std::process::exit(1);
+}

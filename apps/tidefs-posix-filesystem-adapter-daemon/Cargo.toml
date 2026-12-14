@@ -63,6 +63,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 
 
 [features]
+compact-arena-qa = ["tidefs-pool-import/compact-arena-qa"]
 default = []
 block-volume = ["dep:tidefs-block-volume-adapter-daemon"]
 cluster = [
@@ -105,6 +106,11 @@ name = "tidefs_posix_filesystem_adapter_daemon"
 [[bin]]
 name = "tidefs-posix-filesystem-adapter-daemon"
 path = "src/main.rs"
+
+[[bin]]
+name = "tidefs-compact-qa-mount"
+path = "src/bin/tidefs-compact-qa-mount.rs"
+required-features = ["compact-arena-qa"]
 
 [lints.clippy]
 unsafe_code = "allow"

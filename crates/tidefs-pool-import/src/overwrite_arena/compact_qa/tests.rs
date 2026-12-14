@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tidefs_canonical_frame::overwrite_arena::{
-    compact::{Allocation, Inode, Locator, MAX_GRAINS, VIEW_SLOT},
+    compact::{Allocation, VIEW_SLOT},
     SELECTOR_OFFSETS,
 };
 
@@ -29,94 +29,7 @@ fn fixture(dir: &Path) -> Choice {
             .create(dir.join(each))
             .unwrap();
     }
-    let file = OpenOptions::new()
-        .create_new(true)
-        .read(true)
-        .write(true)
-        .open(dir.join("member"))
-        .unwrap();
-    let len = DATA_START + GRAINS * GRAIN_BYTES + STAMP_BYTES;
-    file.set_len(len).unwrap();
-    let stamp = stamp(ID, DATASET, len);
-    file.write_all_at(&stamp, 0).unwrap();
-    file.write_all_at(&stamp, len - STAMP_BYTES).unwrap();
-    let format = Format::new(ID, DATASET, GRAINS as usize).unwrap();
-    let mut allocations = [Allocation::default(); MAX_GRAINS];
-    let mappings = std::array::from_fn(|i| {
-        let bytes = vec![b'A' + i as u8; GRAIN_BYTES as usize];
-        file.write_all_at(&bytes, DATA_START + i as u64 * GRAIN_BYTES)
-            .unwrap();
-        let sequence = i as u64 + 1;
-        allocations[i] = Allocation {
-            epoch: 1,
-            sequence,
-            introduced: 1,
-            death: 0,
-        };
-        Locator {
-            grain: i as u64,
-            epoch: 1,
-            sequence,
-            digest: *blake3::hash(&bytes).as_bytes(),
-        }
-    });
-    let view = Retained {
-        generation: 1,
-        mappings,
-    };
-    let mut frame = [0; FRAME_BYTES];
-    let view = format
-        .encode_view(
-            view,
-            ArenaRef {
-                slot: VIEW_SLOT,
-                epoch: 1,
-                sequence: 4,
-                digest: [0; 32],
-            },
-            &mut frame,
-        )
-        .unwrap();
-    file.write_all_at(&frame, Geometry::page_offset(VIEW_SLOT).unwrap())
-        .unwrap();
-    let state = State {
-        view,
-        mappings,
-        allocations,
-        inodes: [Inode {
-            version: 1,
-            changed_ns: 0,
-        }; 2],
-    };
-    let retained = Retained {
-        generation: 1,
-        mappings,
-    };
-    let mut choice = Choice {
-        generation: 2,
-        predecessor: [9; 32],
-        root: ArenaRef {
-            slot: 0,
-            epoch: 1,
-            sequence: 8,
-            digest: [0; 32],
-        },
-    };
-    let checkpoint = format.encode_checkpoint(choice, &state, retained).unwrap();
-    for (i, page) in checkpoint.iter().enumerate() {
-        file.write_all_at(page, Geometry::page_offset(i as u64).unwrap())
-            .unwrap();
-    }
-    choice.root = format.reference(choice.root, &checkpoint[0]);
-    file.sync_data().unwrap();
-    choice
-        .encode(&format.selector_key(&KEY), ID, &mut frame)
-        .unwrap();
-    for offset in SELECTOR_OFFSETS {
-        file.write_all_at(&frame, offset).unwrap();
-    }
-    file.sync_data().unwrap();
-    choice
+    super::fixture::create(&dir.join("member"), ID, DATASET, &KEY, GRAINS, false).unwrap()
 }
 
 fn owner(dir: &Path) -> Result<Member> {
