@@ -59,6 +59,26 @@ With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
 lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
+Run `voter.py CLI NEW_WORK_DIR --mounted --statfs-refusal` to check
+clustered capacity queries. The baseline `statvfs` call succeeded with
+zero total, free, and available blocks. With the explicit refusal, the
+mount returns `EOPNOTSUPP` for pathname and descriptor queries with a
+majority. The retained descriptor returns the same error with one voter
+and after quorum returns. A fresh holder read the exact bytes, and both
+grants returned. The journals recorded no edits, and the member bytes
+stayed unchanged.
+The focused run kept the initial quorum through mount. Separate stock
+trials stalled before mount or failed a retained-file read after voter
+restart; this change does not address those failures.
+
+A local canonical FUSE mount reported the same capacity on both builds:
+1,536 blocks of 4,096 bytes, with 1,528 blocks free and available.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Baseline zero-capacity success | `b97ae1950e7cb2177d9c5776aab61f888872b4f22277350605781b60449ad77a` |
+| Focused clustered refusal and grant return | `cfe87358f2fe1f3d4d23898455a6e2e9287111895164cab53daede14157c6225` |
+
 If the initial election stops after persisting membership, reopen the
 original enrolled pairs without `--bootstrap-filesystem`. In a failed
 trial on one Linux VM, all three journals had the same membership and

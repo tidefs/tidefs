@@ -204,6 +204,8 @@ def main():
                           help='require sync EIO with one voter, then confirm on the original file or directory')
     p.add_argument('--check-sync-report', action='store_true',
                    help='check the first sync failure report after the minority test')
+    election.add_argument('--statfs-refusal', action='store_true',
+                          help='refuse unverified capacity with and without quorum')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite or resize an open file immediately after leader loss')
     election.add_argument('--read-election', action='store_true',
@@ -362,6 +364,9 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
+    if args.statfs_refusal and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
+                               or args.mount_refused or args.reply_cut or args.virtiofs or waiter):
+        p.error('--statfs-refusal requires a separate --mounted run')
     pending_rename_sync = (args.mounted and args.sync_minority and pending_sync
                            and not (args.overwrite or args.resize or args.rename_preflight))
     if args.check_sync_report and not (args.mounted and args.sync_minority
@@ -1591,6 +1596,47 @@ def main():
                 env['TIDEFS_TEST_FUSE_LOOKUP'] = '1'
         mount, client, log = start_mount(1, env=env)
         mounted.append((mount, client, log))
+        if args.statfs_refusal:
+            def refuse_capacity(query):
+                try:
+                    result = query()
+                except OSError as exc:
+                    require(exc.errno == errno.EOPNOTSUPP, f'wrong capacity refusal: {exc}')
+                else:
+                    raise RuntimeError(f'unverified capacity reported: blocks={result.f_blocks}, '
+                                       f'free={result.f_bfree}, available={result.f_bavail}')
+
+            with (mount / 'source').open('rb', buffering=0) as opened:
+                fd = opened.fileno()
+                refuse_capacity(lambda: os.statvfs(mount))
+                refuse_capacity(lambda: os.fstatvfs(fd))
+                require(os.pread(fd, len(DATA) + 1, 0) == DATA, 'capacity refusal changed file readback')
+                leader, term = current_leader()
+                with trace_election(leader, term) as (pair, _):
+                    kill(pair[1])
+                    refuse_capacity(lambda: os.fstatvfs(fd))
+                for slot in SLOTS:
+                    if slot not in running:
+                        start('statfs-rejoin', slot)
+                wait_for(lambda: ready(term) and common_leader([boundary(s) for s in SLOTS]) is not None,
+                         'no fresh majority after capacity refusal')
+                refuse_capacity(lambda: os.fstatvfs(fd))
+            sp.run(['umount', mount], timeout=10, check=True)
+            require(client.wait(timeout=15) == 0, f'writer did not return after STATFS: {log.read_text()}')
+            successor, owner, next_log = start_mount(2)
+            mounted.append((successor, owner, next_log))
+            require((successor / 'source').read_bytes() == DATA, 'capacity refusal changed cold readback')
+            sp.run(['umount', successor], timeout=10, check=True)
+            require(owner.wait(timeout=15) == 0, f'second writer did not return: {next_log.read_text()}')
+            for slot in SLOTS:
+                member, checksum = seeded[slot][1]
+                require(fingerprint(member) == checksum
+                        and not filesystem_decisions(journal(slot), committed_only=False),
+                        'capacity query changed a member or submitted an edit')
+            print('cluster FUSE capacity unsupported with and without quorum; exact readback and grant return passed',
+                  flush=True)
+            return
+
         def mirrored_generation(slot):
             slots = root_slots(seeded[slot][1][0])
             return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])

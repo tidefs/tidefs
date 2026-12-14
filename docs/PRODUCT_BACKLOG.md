@@ -54219,9 +54219,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, refuse clustered FUSE capacity queries without a verified capacity.**
-Replace the default zero-capacity success with an explicit unsupported
-result. Keep local filesystem capacity reporting and grant rules unchanged.
+**Clustered FUSE capacity queries.** The mount returns `EOPNOTSUPP`
+instead of reporting zero blocks as a successful `STATFS` result. The
+[mounted check](../validation/clustered-filesystem/README.md#enrolled-voters)
+passed with and without quorum. Local capacity reporting and grant
+return are unchanged.
 
 **Clustered FUSE component length.** Lookup and rename now return
 `ENAMETOOLONG` for names over 255 bytes. In the [mounted checks](../validation/clustered-filesystem/README.md#reuse-a-name-with-both-files-open),
