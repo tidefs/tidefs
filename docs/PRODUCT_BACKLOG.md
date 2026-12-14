@@ -6775,9 +6775,11 @@ Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
 owner refusal on stderr. Text, offline routes, and mutations are unchanged.
 
-**Taken — snajpagent deeb, preserve live bookmark confirmations on stdout failure.**
-Check the text write and flush after a live bookmark create or delete.
-Keep the owner's confirmation on stderr. Offline bookmarks are unchanged.
+**Live bookmark edits preserve their confirmations when stdout fails.**
+If writing or flushing a create or delete confirmation fails, the CLI exits
+1 and reports the owner's confirmation on stderr. Linux verified that both
+changes survived read-only reimport and left the source snapshot intact.
+Normal output and offline bookmarks are unchanged.
 
 **Live snapshot creation preserves its confirmation when stdout fails.**
 If writing or flushing the confirmation fails, the CLI exits 1 and prints
