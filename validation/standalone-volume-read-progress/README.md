@@ -851,6 +851,7 @@ caller may reply or select during the hold, and both must publish in one
 generation after release. With `--cold-pair fault`, fail that marker
 append: both callers and their retries must get `EIO`, no successor may
 be selected, and all volumes must reopen with the predecessor bytes.
+Omit `--pair-mirror` for the same checks on a raw singleton.
 
 Run `--flush-pair fault --pair-mirror --packed-pair-owner relock` without a
 map hold to check that both requests are fenced and reopen the exact

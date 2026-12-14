@@ -45531,10 +45531,10 @@ waited. Neither primary FLUSH replied or published early. Both volumes
 reopened byte-for-byte, including after a short peer read forced guarded
 fallback. The existing preparation permit and selecting checks remain.
 
-**Taken — keep a ready standalone singleton FLUSH pair across cold receipt reservation (snajpagent).**
-Compare the first dirty FLUSHes on a reopened raw singleton. Verify one
-joint selection after the funded marker, no selection on marker failure,
-and no change to the standalone checkpoint drain rules.
+**The first two ready singleton FLUSHes can publish together after reopen.**
+On Linux the baseline selected two generations; the candidate funded the
+receipt reservation and selected one. Failing that append fenced both
+callers without selecting a successor. Reopen verified exact bytes.
 
 **The first two ready mirror FLUSHes can publish together after reopen.**
 The Linux baseline selected two generations per member; the candidate

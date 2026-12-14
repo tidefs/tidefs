@@ -285,10 +285,11 @@ For standalone FLUSH on a complete raw mirror, pin both member
 windows under the owner, then read each predecessor root and its touched
 descendants without it. Each map can use up to ten descendants for two
 paths, or eight for wider walks. A ready pair still needs the same joint
-write and receipt budget before selecting. On a cold mirror, this can
-include a funded receipt reservation on both members. Reprice the joint
-checkpoint after verifying the marker; fence both callers if the marker
-outcome is uncertain. Select each child only from verified parent bytes. At each node the two receipt copies must agree, and both payloads
+write and receipt budget before selecting. A cold pair on a raw singleton
+or complete mirror can first fund a receipt reservation on every member.
+Reprice the joint checkpoint after verifying the marker; fence both callers
+if the marker outcome is uncertain. Select each child only from verified
+parent bytes. At each node the two mirror receipt copies must agree, and both payloads
 must match the digest in the committed graph. Recheck both physical births
 under the selecting owner. If a pin or verification fails, use the existing
 mirror reader, including its healthy-copy fallback. The ready slot or serial
