@@ -12630,7 +12630,7 @@ fn offline_volume_shrink_refuses_a_mapped_tail_before_member_writes() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, cc, mount and unmount permissions, and writable TideFS runtime directories"]
 fn snapshot_export_keeps_the_claim_without_writing_the_member() {
     check_snapshot_export(false, None);
 }
@@ -12784,6 +12784,25 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
         assert!(!parent.exists(), "refused snapshot export created {}", parent.display());
         assert!(!claim.exists(), "refused snapshot export leaked the import claim");
+    }
+    if !explicit {
+        let library = work.path().join("fail-import-claim.so");
+        assert!(Command::new("cc").args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+            .arg(&library)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+            .status().unwrap().success());
+        let parent = work.path().join("failed-release");
+        let output = export(&missing_snapshot, &parent.join("destination"))
+            .env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim)
+            .output().unwrap();
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+        fs::remove_file(&claim).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!parent.exists(), "refused snapshot export created {}", parent.display());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("release import lock"), "{error}");
+        assert!(error.contains("not found"), "snapshot refusal lost: {error}");
     }
     if mirrored && dataset.is_none() {
         let parent = work.path().join("bookmark-export");
