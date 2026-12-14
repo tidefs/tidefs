@@ -18,6 +18,7 @@ int tidefs_ordinary_dirent(const void *mount, u64 parent, size_t index, u64 *ino
 ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 				struct iov_iter *to, size_t *copied);
 size_t tidefs_ordinary_copy_segment(struct iov_iter *to, const u8 *bytes, size_t len);
+bool tidefs_ordinary_clean_readonly(const void *mount);
 
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			  u64 timestamp, bool full_sync);
@@ -50,6 +51,7 @@ void tidefs_ordinary_evict_detached(const void *mount, u64 ino);
 struct tidefs_ordinary_sb {
 	struct mutex io;
 	void *state;
+	bool cache_reads;
 };
 
 static struct tidefs_ordinary_sb *tidefs_ordinary_fs(struct super_block *sb)
@@ -66,6 +68,7 @@ static const struct inode_operations ordinary_dir_iops;
 static const struct inode_operations ordinary_file_iops;
 static const struct file_operations ordinary_dir_fops;
 static const struct file_operations ordinary_file_fops;
+static const struct address_space_operations ordinary_readonly_aops;
 
 static void tidefs_ordinary_apply(struct inode *inode, const struct tidefs_ordinary_attr *a)
 {
@@ -80,6 +83,8 @@ static void tidefs_ordinary_apply(struct inode *inode, const struct tidefs_ordin
 	inode_set_ctime_to_ts(inode, ns_to_timespec64(a->times[2]));
 	inode->i_op = S_ISDIR(a->mode) ? &ordinary_dir_iops : &ordinary_file_iops;
 	inode->i_fop = S_ISDIR(a->mode) ? &ordinary_dir_fops : &ordinary_file_fops;
+	if (S_ISREG(a->mode) && tidefs_ordinary_fs(inode->i_sb)->cache_reads)
+		inode->i_mapping->a_ops = &ordinary_readonly_aops;
 }
 
 static struct inode *tidefs_ordinary_iget(struct super_block *sb, u64 n)
@@ -248,12 +253,90 @@ static ssize_t tidefs_ordinary_read_locked(struct kiocb *iocb, struct iov_iter *
 	return total;
 }
 
+/* The immutable view lets a batch share each verified extent read. None of
+ * the locked folios are visible until the complete range is initialized. */
+static int ordinary_fill_read_batch(struct address_space *mapping,
+                                    loff_t start, size_t len)
+{
+	struct inode *inode = mapping->host;
+	loff_t size = i_size_read(inode);
+	size_t in_file = start < size ? min_t(u64, size - start, len) : 0;
+	size_t done = 0;
+	struct iov_iter to;
+
+	iov_iter_xarray(&to, ITER_DEST, &mapping->i_pages, start, len);
+	while (done < in_file) {
+		size_t copied = 0;
+		ssize_t n = tidefs_ordinary_segment(tidefs_ordinary_state(inode->i_sb),
+						   inode->i_ino, start + done,
+						   in_file - done, &to, &copied);
+
+		if (n < 0)
+			return n;
+		if (!n || copied != n)
+			return -EIO;
+		done += copied;
+	}
+	if (iov_iter_zero(len - done, &to) != len - done)
+		return -EIO;
+	return 0;
+}
+
+static int ordinary_readonly_read_folio(struct file *file, struct folio *folio)
+{
+	int rc = ordinary_fill_read_batch(folio->mapping, folio_pos(folio), folio_size(folio));
+
+	if (!rc)
+		folio_mark_uptodate(folio);
+	folio_unlock(folio);
+	return rc;
+}
+
+#define ORDINARY_READ_BATCH 32
+static void ordinary_readonly_readahead(struct readahead_control *rac)
+{
+	struct folio *folios[ORDINARY_READ_BATCH];
+	unsigned int i, nr;
+
+	for (;;) {
+		size_t len = 0;
+		int rc;
+
+		for (nr = 0; nr < ARRAY_SIZE(folios); nr++) {
+			struct folio *folio = readahead_folio(rac);
+
+			if (!folio)
+				break;
+			folios[nr] = folio;
+			len += folio_size(folio);
+		}
+		if (!nr)
+			break;
+		rc = ordinary_fill_read_batch(rac->mapping, folio_pos(folios[0]), len);
+		for (i = 0; i < nr; i++) {
+			if (!rc)
+				folio_mark_uptodate(folios[i]);
+			folio_unlock(folios[i]);
+		}
+	}
+}
+
+static const struct address_space_operations ordinary_readonly_aops = {
+	.read_folio = ordinary_readonly_read_folio,
+	.readahead = ordinary_readonly_readahead,
+};
+
 static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct super_block *sb = file_inode(iocb->ki_filp)->i_sb;
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
 	ssize_t rc;
 
+	if (view->cache_reads) {
+		if (iocb->ki_pos < 0 || (iocb->ki_flags & IOCB_DIRECT))
+			return -EINVAL;
+		return generic_file_read_iter(iocb, to);
+	}
 	if (sb_rdonly(sb))
 		return tidefs_ordinary_read_locked(iocb, to);
 	mutex_lock(&view->io);
@@ -613,11 +696,13 @@ static int tidefs_ordinary_fill(struct super_block *sb, struct fs_context *fc)
 	struct tidefs_posix_vfs_fs_context *args = fc->fs_private;
 	struct inode *root;
 	struct tidefs_ordinary_sb *view = kzalloc(sizeof(*view), GFP_KERNEL);
+	int rc;
 
 	if (!view)
 		return -ENOMEM;
 	mutex_init(&view->io);
 	view->state = args->ordinary_state;
+	view->cache_reads = sb_rdonly(sb) && tidefs_ordinary_clean_readonly(view->state);
 	args->ordinary_state = NULL;
 	sb->s_op = &tidefs_ordinary_sops;
 	sb->s_fs_info = view;
@@ -627,6 +712,11 @@ static int tidefs_ordinary_fill(struct super_block *sb, struct fs_context *fc)
 	sb->s_blocksize_bits = 12;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_time_gran = 1;
+	if (view->cache_reads) {
+		rc = super_setup_bdi(sb);
+		if (rc)
+			return rc;
+	}
 	if (!sb_rdonly(sb))
 		set_default_d_op(sb, &tidefs_ordinary_dops);
 	root = tidefs_ordinary_iget(sb, 1);

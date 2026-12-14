@@ -1233,6 +1233,13 @@ unsafe extern "C" fn tidefs_ordinary_dirent(
 }
 
 #[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_clean_readonly(mount: *const c_void) -> bool {
+    // SAFETY: C calls this only when constructing a read-only superblock.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    state.ranges.is_empty()
+}
+
+#[no_mangle]
 unsafe extern "C" fn tidefs_ordinary_segment(
     mount: *const c_void,
     n: u64,
