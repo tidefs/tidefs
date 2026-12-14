@@ -4105,6 +4105,11 @@ without reading or changing either Pool's properties. Explicit devices
 still select either owner. Name-only property commands work again after
 one owner exports.
 
+**Taken — snajpagent bb61, identify the selected Pool in `pool get --json`.**
+Bind live and exported property reports to the selected Pool UUID and
+refuse a live success reply for a different Pool or property. Preserve
+text output, property writes, and device property commands.
+
 **Name-only Pool integrity-check requires one reachable Pool UUID.**
 On Linux, two mounted Pools with the same name previously returned a passing
 report from one owner. Integrity-check now reports both UUIDs without
