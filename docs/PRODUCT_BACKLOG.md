@@ -6613,10 +6613,12 @@ claim failure. Linux verified the committed property, both members `EXPORTED`,
 and the retained claim. A label-write failure still leaves the members `ACTIVE`
 and releases the claim for recovery. Live routing is unchanged.
 
-**Taken — snajpagent bb61, distinguish unchanged offline Pool property updates from commits on claim release failure.**
-Exercise a repeated override and an absent override on Linux; neither
-should report a committed update or verified export after failing to
-release the import claim.
+**Offline Pool property no-ops report claim release failure without claiming a commit.**
+On Linux, repeating a stored override or clearing an absent override left
+the member unchanged. When removing the claim failed, both commands exited
+with an error that reported the unchanged property and the release failure,
+without claiming a commit or verified export. A committed update still
+reports verified labels if only claim removal fails.
 
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
