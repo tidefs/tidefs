@@ -3106,10 +3106,37 @@ A larger window only has a call-count advantage if arming can share
 the fold waits and additional verification stays bounded. With
 separate two-call arming, more than four intents per window are needed
 just to reduce calls. No rollover contract or matched result supports
-that change yet. Keep the offline path as a recovery control. Return
-to the mounted compact path and reduce repeated closure work only if
-an invalid or stale dependency still refuses before a selecting copy
-moves. Keep the two barriers and rerun the matched OpenZFS gate.
+that change yet. Keep the offline path as a recovery control.
+
+#### Compare exact page readback with repeated metadata replay
+
+The mounted experiment keeps the exact pages from the selected
+checkpoint and each checked edit. The publisher reads the same closure
+from the member after the witness wait and compares every page against
+those bytes. It still verifies newly placed bodies before either normal
+copy advances. Cold import uses the original authenticated replay.
+
+Five mounted cases damaged a new delta, prior delta, checkpoint page,
+retained page, or new fold leaf after staging. Each returned `EIO`
+without moving either normal copy. Omitting the retained-page check
+made that case report success with damaged metadata. Readback keeps
+both sync barriers and does not change host READ or WRITE admission.
+
+| Mixed workload | 64 grains | 256 grains |
+| --- | ---: | ---: |
+| Median verify-and-select, replay / readback (ms) | 0.384 / 0.305 | 0.374 / 0.308 |
+| Untraced throughput, replay / readback (MiB/s) | 70.59 / 73.77 | 73.52 / 75.13 |
+| Separate matched batch, compact / same-size OpenZFS (MiB/s) | 74.95 / 84.47 | 75.89 / 81.10 |
+
+Each comparison used three repetitions per arm. The verification
+comparison used the same binary and kept 384 publications and 768
+counted flushes per timed arm. Most of the local verification saving
+came from delta turns. The 256-grain fold median went the other way
+(0.261 to 0.313 ms). The matched batch still missed same-size OpenZFS
+throughput. The filled OpenZFS control varied by capacity, so do not
+substitute it for the same-size comparison. Keep this runtime on the
+experiment branch. These process cuts and injected faults do not qualify
+power-loss durability.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -3167,6 +3194,8 @@ moves. Keep the two barriers and rerun the matched OpenZFS gate.
 | Offline fold build, ext4 cuts, regression, and Rocq evidence manifest | `5e1bba483ed6e80d40dc6140e4f4e3a63da572b168b0fced0f69f93e6c292cc9` |
 | Inline member I/O accounting harness | `d31bad3284dae74f30b333de0ec436d1476f5188` |
 | Inline cost inputs, binary pin and ext4 evidence manifest | `376578cbe2f904b29973474f1083b4094a53a32a232385a2c6dbf16b2e3486bd` |
+| Compact closure readback and mounted fault harness | `c01f8587e2cababb946cde277d817f49a9d3cece` |
+| Closure proof, fault tests, and matched throughput manifest | `0385dad54e46b150d88554e81f9eb41c26e80707d9186ee1ca06e7f4debe964e` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

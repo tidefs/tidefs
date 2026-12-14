@@ -21964,8 +21964,10 @@ fold passed process cuts and injected errors on disposable Linux.
 The fold retry requires a fresh sync even when the copies agree.
 Keep the two-position inline window offline. Two 128 KiB overwrites
 issued 944 KiB of member writes and four sync calls through fold,
-before arming. Prioritize repeated closure work in the mounted compact
-path. Do not change the selector or barrier count.
+before arming. Exact page readback in the mounted compact path reduced
+median verification time without skipping fresh media checks. The
+experiment still falls short of same-size OpenZFS throughput. Keep it
+off `master`; do not change the selector or barrier count.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
