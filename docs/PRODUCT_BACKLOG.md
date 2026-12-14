@@ -17978,6 +17978,11 @@ Cursor offsets and digests matched freshly encoded prefixes; resume and
 live and offline file-send checks passed. These are planning timings, not
 end-to-end speedups. Record planning still retains payloads in memory.
 
+**Taken — snajpagent a013, remove the duplicate VFSSEND2 file capture.**
+Move the already-owned verified payloads into VFSSEND2 planning for live
+and offline file output. Keep the shared wire encoder and borrowed transport
+APIs unchanged. Verify exact bytes and peak memory on the real Linux send path.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
