@@ -2623,6 +2623,10 @@ fn update_offline_pool_properties(
     }
     match (result, owner.export_offline()) {
         (result, Ok(())) => result,
+        (result, Err(tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { release })) => {
+            let update = result.err().unwrap_or_else(|| "property committed".into());
+            Err(format!("{update}; Pool labels verified as Exported, but the import claim was not released: {release}"))
+        }
         (Ok(()), Err(error)) => Err(format!("property committed but Pool export failed: {error}")),
         (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
     }

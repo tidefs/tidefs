@@ -714,6 +714,11 @@ impl PoolImportOwner {
     fn finish_export(self, release_on_label_error: bool) -> Result<(), ImportError> {
         self.lock_for_export()?;
         let pool_uuid = self.imported.config.pool_uuid;
+        // A no-op close can skip label export entirely. Only the complete
+        // fixed roster supplies verified labels for the partial outcome.
+        let report_verified_labels = release_on_label_error
+            && matches!(&self.labels, OwnedLabels::ActiveOnAdmittedMembers { .. })
+            && self.imported.config.missing_indices.is_empty();
         let exported = (|| match self.labels {
             OwnedLabels::Active => export_pool_labels(&self.device_paths, pool_uuid, false),
             OwnedLabels::ActiveOnAdmittedMembers { mut devices, topology_generation } => {
@@ -736,7 +741,14 @@ impl PoolImportOwner {
             OwnedLabels::Unchanged { .. } | OwnedLabels::PendingActivation { .. } => Ok(()),
         })();
         match exported {
-            Ok(()) => release_import_lock(&self.lock_dir, &pool_uuid, &self.import_record),
+            Ok(()) => release_import_lock(&self.lock_dir, &pool_uuid, &self.import_record)
+                .map_err(|release| {
+                    if report_verified_labels {
+                        ImportError::ExportedLabelsClaimRelease { release: Box::new(release) }
+                    } else {
+                        release
+                    }
+                }),
             Err(export) if release_on_label_error => match release_import_lock(&self.lock_dir, &pool_uuid, &self.import_record) {
                 Ok(()) => Err(export),
                 Err(release) => Err(ImportError::ExportClaimRelease {

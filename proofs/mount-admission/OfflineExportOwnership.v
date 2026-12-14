@@ -302,6 +302,19 @@ Theorem failed_label_export_can_release_but_never_certifies_export :
   finish_offline_export OfflineAdmin true true true false true = Some (Free, false).
 Proof. reflexivity. Qed.
 
+(* Report verified labels without claiming a completed export when removal
+   of the local claim failed. Skipping label publication is not verification. *)
+Definition verified_labels_with_retained_claim (labels_verified claim_removed : bool) :=
+  andb labels_verified (negb claim_removed).
+
+Theorem reports_verified_labels_with_retained_claim_only_after_verification
+    labels_verified claim_removed :
+  verified_labels_with_retained_claim labels_verified claim_removed = true <->
+  labels_verified = true /\ claim_removed = false.
+Proof. destruct labels_verified, claim_removed; simpl; intuition discriminate. Qed.
+
+Print Assumptions reports_verified_labels_with_retained_claim_only_after_verification.
+
 (* A refusal may name the original selection, even if the opened roster
    is incomplete or changes. It never certifies the exported state. *)
 Definition offline_export_json_identity {UUID : Type} (selected : option UUID)
