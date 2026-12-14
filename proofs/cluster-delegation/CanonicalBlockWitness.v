@@ -239,8 +239,8 @@ Qed.
 Theorem late_missing_fragment_keeps_range_private live count parts :
   length parts < count -> range_publish live true count parts = None.
 Proof.
-  intro H. unfold range_publish. rewrite (proj2 (Nat.eqb_neq _ _) ltac:(lia)).
-  now rewrite andb_false_r.
+  intro H. assert (length parts <> count) as Different by lia.
+  unfold range_publish. apply Nat.eqb_neq in Different. now rewrite Different, andb_false_r.
 Qed.
 
 Print Assumptions admitted_range_is_bounded.
