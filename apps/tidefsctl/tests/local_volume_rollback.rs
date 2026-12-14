@@ -1430,6 +1430,16 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_pool_set_export_label_failure_releases_the_claim_after_commit() {
+    check_offline_pool_set_export_failure(false);
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_pool_set_reports_exported_labels_when_claim_release_fails() {
+    check_offline_pool_set_export_failure(true);
+}
+
+fn check_offline_pool_set_export_failure(fail_claim_release: bool) {
     use tidefs_dataset_properties::{PropertyKey, PropertyValue};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::PoolRuntime;
@@ -1482,41 +1492,43 @@ fn offline_pool_set_export_label_failure_releases_the_claim_after_commit() {
         });
         (runtime.generation(), roots)
     };
-    let fault = compile_selector_fault(work.path());
-    let failure = ctl()
-        .args(["pool", "set", &pool, "perf.write-workers=3", "--devices"])
-        .args(&members)
-        .env("LD_PRELOAD", &fault)
-        .env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1])
-        .output()
-        .unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let mut set = ctl();
+    set.args(["pool", "set", &pool, "perf.write-workers=3", "--devices"])
+        .args(&members);
+    if fail_claim_release {
+        let fault = work.path().join("fail-import-claim.so");
+        assert!(Command::new("cc")
+            .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+            .arg(&fault)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+            .status().unwrap().success());
+        set.env("LD_PRELOAD", fault).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+    } else {
+        set.env("LD_PRELOAD", compile_selector_fault(work.path()))
+            .env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1]);
+    }
+    let failure = set.output().unwrap();
     assert_eq!(failure.status.code(), Some(1), "{failure:?}");
     assert!(failure.stdout.is_empty(), "{failure:?}");
     let error = String::from_utf8_lossy(&failure.stderr);
-    assert!(
-        error.contains("injected mirrored export label EIO"),
-        "{error}"
-    );
-    assert!(
-        error.contains("property committed but Pool export failed"),
-        "{error}"
-    );
-    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
-    let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
-    assert!(
-        matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-        "failed Pool set left an import claim after exit: {probe:?}"
-    );
+    let probe = std::fs::symlink_metadata(&claim);
+    if fail_claim_release {
+        assert!(probe.unwrap().is_file());
+        std::fs::remove_file(&claim).unwrap();
+    } else {
+        assert!(
+            matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "failed Pool set left an import claim after exit: {probe:?}"
+        );
+    }
 
     let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
     let devices = scan["devices"].as_array().unwrap();
     assert_eq!(devices.len(), 2, "{scan}");
-    assert!(
-        devices
-            .iter()
-            .all(|member| member["pool_state"] == "ACTIVE"),
-        "{scan}"
-    );
+    let state = if fail_claim_release { "EXPORTED" } else { "ACTIVE" };
+    assert!(devices.iter().all(|member| member["pool_state"] == state), "{scan}");
     let reopened = open();
     assert!(reopened.generation() > generation);
     assert_eq!(
@@ -1527,5 +1539,14 @@ fn offline_pool_set_export_label_failure_releases_the_claim_after_commit() {
     for (path, (id, root)) in ["data", "sibling"].into_iter().zip(roots) {
         assert_eq!(reopened.dataset_catalog().lookup(path).unwrap(), id);
         assert_eq!(reopened.dataset_root(id), Some(&root));
+    }
+    if fail_claim_release {
+        assert!(error.contains("property committed"), "{error}");
+        assert!(error.contains("labels verified as Exported"), "{error}");
+        assert!(error.contains("import claim was not released"), "{error}");
+        assert!(!error.contains("Pool export failed"), "{error}");
+    } else {
+        assert!(error.contains("injected mirrored export label EIO"), "{error}");
+        assert!(error.contains("property committed but Pool export failed"), "{error}");
     }
 }

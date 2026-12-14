@@ -5837,10 +5837,12 @@ A Linux test failed the second mirror member's final label write after
 labels `ACTIVE` for recovery, and released the ordinary claim. A fresh
 read-only open found the committed property and both unchanged named roots.
 
-**Taken — snajpagent ba0690, distinguish offline Pool property export from claim release.**
-When `pool set --devices` has written and verified exported labels but
-cannot remove its import claim, report the verified labels and the remaining
-claim failure separately. Keep the existing label-failure behavior.
+**Offline Pool property updates distinguish exported labels from claim release.**
+When `pool set --devices` commits and verifies the exported labels but cannot
+remove its import claim, it exits with an error that identifies the remaining
+claim failure. Linux verified the committed property, both members `EXPORTED`,
+and the retained claim. A label-write failure still leaves the members `ACTIVE`
+and releases the claim for recovery. Live routing is unchanged.
 
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
