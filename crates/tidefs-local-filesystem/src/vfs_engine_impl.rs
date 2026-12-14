@@ -6520,15 +6520,19 @@ fn live_snapshot_send_plan(
         .map_err(|err| format!("snapshot send: invalid pool-id: {err}"))?;
     let dataset_id = live_admin_hex_16_or_default(args, "dataset_id")
         .map_err(|err| format!("snapshot send: invalid dataset-id: {err}"))?;
-    let mode = if args
-        .get("incremental")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    let incremental = match args.get("incremental") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("snapshot send: incremental must be a boolean".into()),
+    };
+    let mode = if incremental {
         LiveSnapshotSendMode::Incremental {
             from_root: live_snapshot_send_from_root_arg(args, fs)?,
         }
     } else {
+        if args.get("from_root").is_some_and(|value| !value.is_null()) {
+            return Err("snapshot send: --from-root requires --incremental".into());
+        }
         LiveSnapshotSendMode::Full
     };
     let destination = live_snapshot_send_destination(args)?;
@@ -6562,8 +6566,13 @@ fn live_snapshot_send_from_root_arg(
     args: &Value,
     fs: &mut PoolDatasetOwner,
 ) -> Result<CommittedRootSummary, String> {
-    let hex = live_admin_arg(args, "from_root")
-        .map_err(|_| "snapshot send: --from-root required for incremental live-owner send")?;
+    let hex = match args.get("from_root") {
+        None | Some(Value::Null) => {
+            return Err("snapshot send: --from-root required for incremental live-owner send".into());
+        }
+        Some(Value::String(hex)) => hex,
+        Some(_) => return Err("snapshot send: --from-root must be a hexadecimal string".into()),
+    };
     let bytes = live_admin_hex_to_bytes(hex)
         .map_err(|err| format!("snapshot send: invalid --from-root: {err}"))?;
     if bytes.len() != 24 {

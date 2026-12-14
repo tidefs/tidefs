@@ -69,7 +69,11 @@ Print Assumptions failed_verification_never_substitutes_a_root.
    a key only after checking its exact length and hexadecimal digits. *)
 Definition admit_send_mode (incremental : bool) (decoded : option identity)
     : option (option identity) :=
-  if incremental then option_map Some decoded else Some None.
+  match incremental, decoded with
+  | true, Some key => Some (Some key)
+  | false, None => Some None
+  | _, _ => None
+  end.
 
 Definition discover_send_source {result : Type} (incremental : bool)
     (decoded : option identity) (discover : option identity -> result) :=
@@ -82,6 +86,11 @@ Proof. reflexivity. Qed.
 
 Theorem syntax_admission_preserves_exact_key key :
   admit_send_mode true (Some key) = Some (Some key).
+Proof. reflexivity. Qed.
+
+Theorem supplied_key_never_discovers_full_source {result : Type} key
+    (discover : option identity -> result) :
+  discover_send_source false (Some key) discover = None.
 Proof. reflexivity. Qed.
 
 (* Before deciding whether an incremental record belongs in the wire stream,
