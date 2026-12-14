@@ -1033,7 +1033,7 @@ impl SecondaryFilesystemMounts {
 
     fn visible_secondary_mounts<'a>(&'a self, rows: &'a [MountInfoRow<'a>]) -> impl Iterator<Item = &'a SecondaryFilesystemMount> {
         self.mounts.iter().filter(move |mount| {
-            !mount.session.guard.is_finished() && mount.unmount.is_visible_in_inventory(rows)
+            !mount.session.request_loop_stopped() && mount.unmount.is_visible_in_inventory(rows)
         })
     }
 

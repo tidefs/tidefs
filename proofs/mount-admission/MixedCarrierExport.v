@@ -311,21 +311,26 @@ Print Assumptions close_failure_does_not_change_creation_without_mount.
 (* An inventory observation reports a registered path only if that exact
    Linux mount still serves it. This observation does not close the carrier
    or change the separately committed dataset row. *)
-Definition observed_mount (registered visible : option nat) (finished : bool) :=
+Definition observed_mount (registered visible : option nat) (loop_stopped : bool) :=
   match registered, visible with
-  | Some expected, Some actual => negb finished && Nat.eqb expected actual
+  | Some expected, Some actual => negb loop_stopped && Nat.eqb expected actual
   | _, _ => false
   end.
 
-Theorem reported_mount_needs_live_identity registered visible finished :
-  observed_mount registered visible finished = true ->
-  finished = false /\ exists id, registered = Some id /\ visible = Some id.
+Theorem reported_mount_needs_live_identity registered visible stopped :
+  observed_mount registered visible stopped = true ->
+  stopped = false /\ exists id, registered = Some id /\ visible = Some id.
 Proof.
-  destruct registered as [r|], visible as [v|], finished; cbn; try discriminate.
+  destruct registered as [r|], visible as [v|], stopped; cbn; try discriminate.
   intros H. apply PeanoNat.Nat.eqb_eq in H. subst v. eauto.
 Qed.
 
+Theorem visible_kernel_mount_is_not_reported_after_request_loop_stops id :
+  observed_mount (Some id) (Some id) true = false.
+Proof. reflexivity. Qed.
+
 Print Assumptions reported_mount_needs_live_identity.
+Print Assumptions visible_kernel_mount_is_not_reported_after_request_loop_stops.
 
 (* The owner retains the import profile while the root is detached.
    A child carrier does not inherit that profile. *)
