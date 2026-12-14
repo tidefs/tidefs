@@ -3136,3 +3136,43 @@ runtime and formal model did not.
 | --- | --- |
 | Sole cached reader blocks maintenance | `2511785473c513d2c98d6689675eb4a696028def9d754a4cea102eacde4906e3` |
 | Earlier run with a live source as well | `a2a7aa1a2ffcd83d1af751aee357f87110e7a924343979eb3b692f7adad2c056` |
+
+### Reserve node disk before ordering cluster credit
+
+Compare full CLIs from `tidefs/tidefs@79daa8b0c` and
+`experiment/cluster-disk-local-preflight` at `tidefs/tidefs@ab4894b39`.
+Use the experiment's runner with `--off-node-disk-credit 1
+--off-node-preflight zero-pages --blocks 3 --member-mib 192`, the matching
+Linux `7.0.0-44-generic` kernel and quota modules, and `--rxe-root`. Both
+readers use separate Linux kernels and ext4 disks; RAM retention is off.
+
+The candidate reserves an empty anonymous extent against the local page
+budget and filesystem quotas before asking the voters for disk credit.
+A cluster refusal drops the local extent before publishing the reader.
+An admitted reader binds the extent to the exact holder scope; cache hits
+still require a fresh authorized read witness. This does not reclaim an
+already granted allowance if its disk fails after admission.
+
+Start the zero-page reader first. Both builds serve exact reads on that
+device using RXE (32 forward and 2 reverse datagrams per probe), with no
+local disk usage above baseline. The older build still takes the single
+cluster allowance, so the healthy reader cannot cache. The candidate
+admits the healthy reader while the zero-page reader remains live. Its
+first exact read uses RXE; the repeat reads 16 disk sectors with no RXE
+payload. Both readers release their local reservations and return their
+grants. An additional candidate run with both nodes eligible reproduced
+cluster contention, voter loss, and a fresh reader's disk admission after
+the previous holder returned.
+
+The Rocq admission lemmas passed. This is a cache admission and isolation
+result, not a latency or throughput qualification.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Previous CLI | `ece7362a258f2fcec268197d046f215a868be12d307aad69b91c29adb2af6dae` |
+| Candidate CLI | `127f34bd305c9f5e403a70928dd3eea14d40edbe0eb20f4d15c80e2c9ff7158c` |
+| Shared runner | `261e97254720dd9599b40b75d665236830b16281b348510c81df437062b3c84d` |
+| Guest script | `1deebc5880c8acbe19a479dc8547e144aee48cb1d2fe9ab17ab897c198e31be6` |
+| Previous zero-page run | `6709cf62c9cefa15f6042edbf3b9c5b29f14569c5f46ff6a7d37a62304085271` |
+| Candidate zero-page run | `ead74754a123fb74ea293cb777e6f3102f41b8d6ba2b6edcc471ffbe29e9b6bf` |
+| Candidate contention and voter-loss run | `dcac26131d974c8f4f0c3846b1520ca85953521d8f7aa50912226b5c7351eb05` |
