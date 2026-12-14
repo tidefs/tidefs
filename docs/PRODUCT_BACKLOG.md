@@ -7807,6 +7807,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, preserve the final ublk backend flush failure.**
+After a refused minority write, the terminal attach error drops the backend's
+unsettled-write reason. Preserve it in the ublk close report without changing
+the refusal, device retirement, or the writer grant.
+
 **Fixed — a full writer-read trace pipe no longer delays Linux `EIO`.**
 In the [installed Linux check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
 the old writer blocked on stderr after a voter refused the read in minority.
