@@ -10978,6 +10978,88 @@ fn live_topology_edits_refuse_a_direct_primary_after_a_failed_child_close() {
 }
 
 #[test]
+#[cfg(feature = "block-volume")]
+#[ignore = "requires FUSE and ublk safe stop on an isolated Linux guest"]
+fn live_topology_edits_require_block_detach_from_a_direct_primary() {
+    use std::os::unix::fs::FileExt;
+
+    struct Attachment(Child);
+    impl Drop for Attachment {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "direct-topology-block");
+    json(pool.create().arg("--no-mount"));
+    let primary = format!("{}/primary", pool.name);
+    json(ctl().args(["filesystem", "create", &primary, "--devices"]).arg(&pool.member));
+    pool.mount_dataset_again(Some("primary"), &[], &[]);
+    let target = format!("{}/disk", pool.name);
+    json(ctl().args(["volume", "create", &target, "--size", "16MiB"]));
+    let attach_log = work.path().join("attach.log");
+    let log = File::create(&attach_log).unwrap();
+    let mut attach = Attachment(ctl().args(["volume", "attach", &target, "--queue-depth", "8"])
+        .stdout(Stdio::from(log.try_clone().unwrap())).stderr(Stdio::from(log)).spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let (owner, device) = loop {
+        let status = ready_pool_status(&pool.name);
+        if let Some(device) = status["block_attachments"].as_array().unwrap().iter()
+            .find(|row| row["volume"] == "disk").and_then(|row| row["device"].as_str())
+        {
+            if Path::new(device).exists() {
+                let device = PathBuf::from(device);
+                break (status, device);
+            }
+        }
+        assert!(attach.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "{}\n{}", fs::read_to_string(&attach_log).unwrap(), fs::read_to_string(work.path().join("remount.log")).unwrap());
+        thread::sleep(Duration::from_millis(50));
+    };
+
+    let disk = fs::OpenOptions::new().read(true).write(true).open(&device).unwrap();
+    let bytes = [0x73; 4096];
+    disk.write_all_at(&bytes, 0).unwrap();
+    disk.sync_all().unwrap();
+    let absent = work.path().join("not-a-member.img");
+    let candidate = work.path().join("candidate.img");
+    let remove = || ctl().args(["device", "remove", &pool.name]).arg(&absent).output().unwrap();
+    let replace = || ctl().args(["device", "replace", &pool.name]).arg(&absent).arg(&candidate).output().unwrap();
+    let repair = || ctl().args(["pool", "repair", &pool.name]).output().unwrap();
+    let refusal = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{reason}: {output:?}");
+    };
+    for (operation, output) in [("device removal", remove()), ("device replacement", replace()), ("repair", repair())] {
+        refusal(output, &format!("{operation} requires all block attachments to be closed cleanly"));
+    }
+    let mut readback = [0; 4096];
+    disk.read_exact_at(&mut readback, 0).unwrap();
+    assert_eq!(readback, bytes);
+    drop(disk);
+    success(ctl().args(["volume", "detach", &target]).output().unwrap());
+    assert!(attach.0.wait().unwrap().success());
+    assert!(!device.exists());
+    let after = ready_pool_status(&pool.name);
+    assert_eq!(after["pid"], owner["pid"], "{after}");
+    assert_eq!(after["members"], owner["members"], "{after}");
+    assert!(after["block_attachments"].as_array().unwrap().is_empty(), "{after}");
+    refusal(remove(), "mounted pool owner could not remove");
+    refusal(replace(), "the old device path is not an exact current Pool member");
+    let output = ctl().args(["pool", "repair", &pool.name, "--json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["refusal"]["code"], "no-repair-needed", "{report}");
+    assert!(!candidate.exists());
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_the_direct_primary_is_detached() {
     let work = tempfile::tempdir().unwrap();
