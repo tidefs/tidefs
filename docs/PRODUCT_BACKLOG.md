@@ -25929,6 +25929,14 @@ performance comparison. The uninstrumented comparison below remains the
 reference. Trace archive SHA-256:
 `b2a13341bdec07933471db6a7a58cab045972872a51ff8470899e0f60c6cf8a6`.
 
+**Taken — snajpagent, detach one inline envelope from mounted singleton idle reclaim.**
+Pin the small authenticated superblock and manifest for the next selected
+walk, then read without the Pool owner. Admit the cursor only at its
+original generation and current physical births. Hold the real manifest
+read while a different mounted dataset syncs; verify reclaim still runs
+and retained bytes reopen exactly. Foreground pressure, paged manifests,
+mirrors and retirement selection are unchanged.
+
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh
 512 MiB preallocated file members, a 64 MiB guard, and a 32 MiB file
