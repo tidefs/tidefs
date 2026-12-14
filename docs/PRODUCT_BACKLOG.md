@@ -28112,18 +28112,23 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
-**Taken — Pool cache delivery: attribute the warm range witness cost.**
-Sample the installed experimental carrier with and without timed phases.
-Keep authority, cache admission, and the published runtime unchanged.
+**Measured — connection setup and fresh quorum checks dominate the sampled warm range cost.**
+Three installed profiles put TCP/TLS setup at 42–43% of total reader
+witness lookup time, the fresh voter check at about 28%, and the checked
+Pool read near 2%. Cache preparation was near 1%. The timing probes did
+not pass the overhead comparison, so the [phase results](../validation/clustered-ublk-cut/README.md#attribute-warm-range-witness-cost)
+select a next experiment, not a production latency budget. Test reuse of
+an authenticated stream without reusing any quorum result. No runtime or
+cache limit changed on `master`.
 
 **Measured — the 128 KiB range witness misses the kernel RBD comparison.**
 In three paired runs on the same host, TideFS reached 3.95 MiB/s at
 36.41 ms p95, versus 54.74 MiB/s at 2.76 ms p95 for kernel RBD.
 TideFS sent no peer payload during timing. Across-run spread exceeded
 5% on both carriers. The [matched read workload](../validation/clustered-ublk-cut/README.md#compare-warm-128-kib-reads-with-kernel-rbd)
-does not qualify the runtime or more cluster cache policy. Attribute the
-warm cost to connection setup, the fresh voter check, or checked Pool
-selection before changing the read path.
+does not qualify the runtime or more cluster cache policy. The phase
+experiment above found two substantial costs before the cached payload
+could serve; reducing one does not remove the other.
 
 **Measured — an experimental range witness reduces warm managed ublk requests.**
 In three installed Linux RXE runs, the 32 KiB queue reduced a warm aligned

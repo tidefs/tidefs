@@ -1183,6 +1183,54 @@ slowest RBD run beat the fastest TideFS run on both metrics. This does
 not isolate the cost of the voter check, Pool read, or TLS setup, and it
 does not qualify sibling latency or a larger cache policy.
 
+### Attribute warm range witness cost
+
+Connection setup and the fresh voter check accounted for much more of the
+sampled warm read time than the checked Pool read or cache preparation.
+Use the experimental CLI and runner from `tidefs/tidefs@11b4d0cf2`
+(`experiment/clustered-range-phase`). Repeat the 128 KiB TideFS runs
+above with `--read-window-phases` for the diagnostic arm and without it
+for the control. Use the same binary for both. Its SHA-256 was
+`78adf551e84081981b78abb83eeb52212176329d6f180c766d81e2683fece604`.
+
+Each profiled run took 768 successful range samples at the reader and
+768 at the serving voter. Each process emits one bounded summary. Durations
+use local monotonic clocks; the diagnostic adds no wire field. Every sampled
+reader lookup succeeded on its first route, and the voter reported no quorum
+rechecks. All six runs checked exact warm bytes with voter traffic and no
+peer payload. The later warm 32 KiB read still returned `EIO` in minority.
+
+| Phase sample | Median per range across the three runs (ms, range) | Share of summed reader witness lookup time (range) |
+| --- | ---: | ---: |
+| Reader: complete witness lookup | 6.56–7.88 | 100% |
+| Reader: connect, authenticate TLS, and check peer identity | 2.81–3.25 | 42.3–43.4% |
+| Reader: exchange after connection setup | 3.68–4.46 | 55.9–57.0% |
+| Voter: fresh check, including read-check lock | 1.80–2.15 | 27.7–28.4% |
+| Voter: checked Pool read while holding the applied lock | 0.105–0.134 | 1.7–2.1% |
+| Reader: prepare cached fragments and holes after lookup | 0.059–0.070 | 1.0–1.2% |
+
+Voter phases overlap the reader exchange; do not add their percentages
+to the exchange percentage. Cache preparation follows the lookup and uses
+its time only as a denominator. The exchange also includes transport and
+scheduling that the voter timings don't isolate. These are QD1 runs, not
+measurements of sibling wait under load.
+
+| Arm (execution order) | Application p95 (ms) | MiB/s | Log SHA-256 |
+| --- | ---: | ---: | --- |
+| 1 — control | 32.041 | 4.449 | `9f92b0640417f0ee8a5c78747d32f0451aef0e027ff04a3f1ac14d05fb4500fe` |
+| 1 — phases | 31.428 | 4.420 | `710be92f4b1fbfdef370a7c94d815f526138424065f36d139d72634f623ebc3b` |
+| 2 — phases | 40.249 | 3.563 | `efb20c8de792c9967125c94a731a19b00f85fd530a58aba15ce5393785dce054` |
+| 2 — control | 33.742 | 4.172 | `bad76ad2773e39d850a45315d09adde71d33f9ecd08155825e4aee06be3cb732` |
+| 3 — control | 35.401 | 3.975 | `6d863a518bb808d0d548a43b6a4e49cf040d11f24b6c2a06d2d975476ba87d23` |
+| 3 — phases | 68.061 | 3.282 | `035525268d2335612dd47349837db608f53d3133fe7a536ef41d3c649c9b8c29` |
+
+The profiled median run was 19% higher in p95 and 15% lower in throughput
+than the control. Both arms exceeded the 5% noise allowance, so this does
+not isolate instrumentation cost. The phase proportions were consistent
+enough to select a transport experiment. Reusing an authenticated stream
+would not by itself remove the fresh check: each Linux request still needs
+an independent quorum result, an exact witness, and the local publish gate.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from
