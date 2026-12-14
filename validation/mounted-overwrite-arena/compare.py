@@ -846,27 +846,38 @@ def main():
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0] for p in bins})
     complete = True
+    group_matched = args.compare_compact == "group-matched"
+    rounds = range(1, 4)
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
             for clients in (2,) if args.compare_compact in COMPACT_MIXED_MODES else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
-                rows = {kind: [] for kind in arms}
-                for idx in range(3):
-                    order = idx % len(arms)
+                rows = {kind: {} for kind in arms}
+                for round_no in rounds:
+                    order = (round_no - 1) % len(arms)
                     for kind in arms[order:] + arms[:order]:
                         with tempfile.TemporaryDirectory(prefix="overwrite-", dir=workdir) as root:
-                            result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk,
+                            result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, round_no, disk,
                                              trace=args.trace_barriers or args.trace_publication or args.compact_trace,
                                              workload=workload, headroom=headroom, grains=grains,
                                              capacity=capacity, publication=args.trace_publication is not None or args.compact_trace is not None,
                                              wide=wide, mixed=args.compare_mixed, compact_compare=compact_compare)
                             if result is not None:
-                                rows[kind].append(result)
-                for kind, samples in rows.items():
-                    if len(samples) == 3:
+                                rows[kind][round_no] = result
+                if group_matched:
+                    missing = {kind: sorted(set(rounds).difference(samples))
+                               for kind, samples in rows.items() if len(samples) != len(rounds)}
+                    if missing:
+                        complete = False
+                        event(grid=grains, workload=workload, clients=clients,
+                              result="incomplete", missing_rounds=missing)
+                        continue
+                for kind, by_round in rows.items():
+                    samples = by_round.values()
+                    if len(samples) == len(rounds):
                         client_p95 = [statistics.median(values) for values in zip(*(row["client_p95_ms"] for row in samples))]
                         fields = ("mib_s", "p95_ms", "pwrite_p95_ms", "fsync_p95_ms", "close_p95_ms",
                                   "reopen_read_ms", "sectors", "write_ios", "flushes")
-                        if args.compare_compact == "group-matched" and kind != "zfs":
+                        if group_matched and kind != "zfs":
                             fields += ("publications", "grouped_pairs")
                         event(arm=kind, grid=grains, workload=workload, clients=clients, result="median", client_p95_ms=client_p95,
                               **{field: statistics.median(row[field] for row in samples) for field in fields})
