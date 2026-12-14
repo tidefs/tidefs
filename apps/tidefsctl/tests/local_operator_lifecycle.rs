@@ -15279,6 +15279,56 @@ fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_prune_preserves_report_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-prune-report");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let file = pool.mount.join("file");
+    for (name, bytes) in [("old", b"old!"), ("keep", b"keep")] {
+        fs::write(&file, bytes).unwrap();
+        File::open(&file).unwrap().sync_all().unwrap();
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+        let target = format!("{}@{name}", pool.name);
+        success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+    }
+    let inventory = |name: &str| {
+        let report = json(ctl().args(["snapshot", "list", name]));
+        let names = report["snapshots"].as_array().unwrap().iter()
+            .map(|row| row["name"].as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+        names
+    };
+    assert_eq!(inventory(&pool.name), ["keep".to_owned(), "old".to_owned()].into());
+    let prune = || {
+        let mut command = ctl();
+        command.args(["snapshot", "prune", &pool.name, "--keep-latest", "1"]);
+        command
+    };
+    for (count, names) in [(1, "old"), (0, "-")] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = prune().stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live prune receipt to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("pruned={count},")), "{stderr}");
+        assert!(stderr.lines().any(|line| line == format!("pruned snapshots: {names}")), "{stderr}");
+        assert!(stderr.lines().any(|line| line == "retained snapshots: keep"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert_eq!(inventory(&pool.name), ["keep".to_owned()].into());
+    }
+    let output = prune().output().unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report = String::from_utf8(success(output)).unwrap();
+    assert!(report.lines().any(|line| line == "pruned snapshots: -"), "{report}");
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(inventory(&pool.name), ["keep".to_owned()].into());
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mirror_snapshot_prune_authenticates_the_later_target_before_deletion() {
     check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::LaterTarget);
 }
