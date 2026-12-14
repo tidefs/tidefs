@@ -52035,11 +52035,20 @@ controller that can cut power to both the test machine and the device.
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
 **Taken — session b851, cumulative VM replay on the signed card-owner package.**
-Reinstall the same `dad0a4a7e30b` archive for the established M2 two-cut
-and correspondence rows, M3 cross-carrier and M4 reset rows, then M5
-clustered FUSE, ublk, virtiofs and vhost-user-blk recovery. Keep one package
-identity across all rows; stop at the first unexplained failure. This does
-not change the carrier implementations or qualify independent power cuts.
+The QA-signed `dad0a4a7e30b35eeea6266add4f523c64444ffef` archive below
+passed the M2–M4 VM replays after independent offline installs:
+
+| Rows on Linux 7.3.8 | Guest b851 evidence directory | `checks.sha256` SHA-256 |
+| --- | --- | --- |
+| M2 seven recovery rows (both cuts and refusal cases), Coq and Kôika/RTL correspondence with file-backed receipts | `m6-card-package-m2.djbCXJ` | `634df96c6196679369168185b091636ade7df99ab9dba312fa1e26d9b83c08be` |
+| M3 same-member owner loss, native block and 506 native VFS cold boots | `m6-card-package-m3.n5nXmu` | `e4853fe7ee84111b1c943ff5df36e9bc0b544eefab167bab4cc0bace59c14252` |
+| M4 seven named and pinned guest rows, including virtiofs reset and vhost-user-blk in-flight reset, failed barrier and failed selector | `m6-card-package-m4.Pe1DxX` | `5a91c6dc77c4c022dfd715df6a1191b2a72924f19cea1a9d519b163cc173ff6e` |
+
+The first M5 attempt stopped before installation: the staging parent did
+not match the runner's expected checkout location. Run the clustered FUSE,
+ublk, virtiofs and vhost-user-blk fixtures again from their expected nesting
+with the same archive, not a newer build. These VM and circuit checks do
+not qualify independent power cuts, hardware fencing or the real board.
 
 **Taken — session b851, run the Linux card fixture from an installed profile.**
 Let the existing Linux acceptance fixture use both installed binaries without
