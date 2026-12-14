@@ -17040,7 +17040,7 @@ impl PoolDatasetOwner {
         self.ensure_mutation_allowed("remove mounted directory")?;
         let path = path.as_ref();
         let (parent_id, name) = self.resolve_parent_and_name(path)?;
-        self.remove_dir_child_by_inode(parent_id, &name, path)
+        self.remove_dir_child_by_inode(parent_id, &name, path, None)
     }
 
     pub(crate) fn remove_dir_child_by_inode(
@@ -17048,6 +17048,7 @@ impl PoolDatasetOwner {
         parent_id: InodeId,
         name: &[u8],
         path_for_error: &str,
+        held_inode: Option<InodeId>,
     ) -> Result<()> {
         self.ensure_mutation_allowed("remove directory child")?;
         let entry = self
@@ -17073,6 +17074,10 @@ impl PoolDatasetOwner {
             });
         }
 
+        let retain = held_inode == Some(entry.inode_id);
+        if retain {
+            self.ensure_inode_loaded_for_write(entry.inode_id)?;
+        }
         // Record rmdir intent before mutation for crash recovery.
         let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
             let _frame = buf.append(
@@ -17106,6 +17111,10 @@ impl PoolDatasetOwner {
             return Err(err);
         }
         self.update_parent_metadata_for_subdir_remove(parent_id, tick);
+        if retain {
+            self.retain_detached_directory(entry.inode_id, tick);
+            return self.commit_mutation(());
+        }
         Arc::make_mut(&mut self.filesystem.state.directories).remove(&entry.inode_id);
         // Clear extended attributes before removing the inode record.
         // Although the entire InodeRecord (which owns xattrs) is removed,
@@ -17119,6 +17128,18 @@ impl PoolDatasetOwner {
         Arc::make_mut(&mut self.filesystem.state.inodes).remove(&entry.inode_id);
         self.forget_removed_inode_state(entry.inode_id);
         self.commit_mutation(())
+    }
+
+    // Keep the empty directory and inode until the last RELEASEDIR.
+    fn retain_detached_directory(&mut self, inode: InodeId, tick: u64) {
+        if let Some(record) = Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&inode) {
+            record.nlink = 0;
+            record.posix_time.ctime_ns = Self::next_metadata_ctime_ns(record.posix_time.ctime_ns);
+            record.metadata_version = tick;
+            Self::advance_subtree_revision(record);
+        }
+        self.filesystem.inode_cache.borrow_mut().invalidate(inode);
+        self.filesystem.orphan_index.lock().unwrap().insert(inode.get());
     }
 
     /// Attach a metadata-level intent-log buffer for crash-safe namespace operations.
@@ -17391,28 +17412,7 @@ impl PoolDatasetOwner {
                     // parent nlink.
                     self.update_parent_metadata_for_subdir_remove(new_parent_id, tick);
                     if retained_overwrite_inode == Some(target.inode_id) {
-                        // An open directory description keeps the detached,
-                        // empty target alive after its name is replaced.
-                        // Preserve both the inode and its empty directory map
-                        // until the last RELEASEDIR finalizes the orphan.
-                        if let Some(stored) = Arc::make_mut(&mut self.filesystem.state.inodes)
-                            .get_mut(&target.inode_id)
-                        {
-                            stored.nlink = 0;
-                            stored.posix_time.ctime_ns =
-                                Self::next_metadata_ctime_ns(stored.posix_time.ctime_ns);
-                            stored.metadata_version = tick;
-                            Self::advance_subtree_revision(stored);
-                        }
-                        self.filesystem
-                            .inode_cache
-                            .borrow_mut()
-                            .invalidate(target.inode_id);
-                        self.filesystem
-                            .orphan_index
-                            .lock()
-                            .unwrap()
-                            .insert(target.inode_id.get());
+                        self.retain_detached_directory(target.inode_id, tick);
                     } else {
                         // Clear xattrs before removing the overwritten directory inode.
                         if let Some(stored) = Arc::make_mut(&mut self.filesystem.state.inodes)
@@ -22604,7 +22604,7 @@ mod mutation_reopen_fence_tests {
             Err(FileSystemError::MutationRequiresReopen { .. })
         ));
         assert!(matches!(
-            fs.remove_dir_child_by_inode(ROOT_INODE_ID, b"empty", "/empty"),
+            fs.remove_dir_child_by_inode(ROOT_INODE_ID, b"empty", "/empty", None),
             Err(FileSystemError::MutationRequiresReopen { .. })
         ));
         assert_eq!(
@@ -26302,7 +26302,7 @@ mod orphan_index_integration_tests {
 
         fs.unlink_child_by_inode(parent, b"file", "not-an-absolute-file-path")
             .expect("unlink by parent inode");
-        fs.remove_dir_child_by_inode(parent, b"empty", "not-an-absolute-dir-path")
+        fs.remove_dir_child_by_inode(parent, b"empty", "not-an-absolute-dir-path", None)
             .expect("rmdir by parent inode");
 
         assert!(matches!(

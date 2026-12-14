@@ -7764,9 +7764,12 @@ impl VfsEngine for VfsLocalFileSystem {
         ) {
             return Err(Errno::EPERM);
         }
+        let held = self
+            .has_active_dir_handle(record.inode_id)
+            .then_some(record.inode_id);
         self.fs
             .borrow_mut()
-            .remove_dir_child_by_inode(parent_record.inode_id, name, &child_path)
+            .remove_dir_child_by_inode(parent_record.inode_id, name, &child_path, held)
             .map_err(|e| map_errno(&e))?;
         self.remove_cached_path_if_matches(record.inode_id, &child_path);
         Ok(())
