@@ -4512,10 +4512,11 @@ member, with or without `--zero`. The earlier lock is released, and creation
 succeeds once the external lock is removed. Later errors are not classified as
 preflight refusals.
 
-**Taken — snajpagent 065d, JSON for pre-write Pool create admission.**
-Report definite pre-write provisioning refusals without a success receipt.
-Keep text diagnostics and the separate envelope and member-write outcomes.
-Exercise short and already-labeled members without touching members or envelopes.
+**Ordinary Pool creation reports pre-write provisioning refusals in JSON.**
+On Linux, a short member and an already-labeled member previously sent the
+refusal only to stderr. Both now return `created: false` without changing
+members or creating an envelope. Text diagnostics and the separate envelope
+and unconfirmed member initialization reports are unchanged.
 
 **Ordinary Pool creation reports unconfirmed member initialization.**
 A Linux write failure after the leading label was written left a discoverable
