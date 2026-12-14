@@ -10611,9 +10611,30 @@ There were 32 unpaired records at phase boundaries, but neither kind of
 | Raw events | `9b96fc2b3378e3f230f71b42c0829237afea0b4b7ad8a14368503b0ff7e80d83` |
 | Joined requests | `af9d52f3fd97b452e569bbcec4da7548a4d33cc5a0775e9575a0f24712c7365e` |
 
-**Taken — snajpagent cache goal: retain only the requested path on a local FUSE reverse lookup miss.**
-Stop a missing hint from retaining every path in the mounted tree. Keep
-namespace authority, redirected roots, repair, and rename semantics intact.
+**Local FUSE reverse lookup misses retain only the requested bindings.**
+The engine searches the mounted namespace without retaining unrelated
+paths. A successful child lookup can keep its recovered parent and exact
+child path; a refused lookup keeps neither. Directories stop at the match.
+For files with hard links, reverse lookup preserves the previous walk's
+alias choice. The existing namespace checks and rename invalidation remain.
+
+On Linux `6.8.0-147-generic`, a refused rename over a nonempty directory
+cleared the path hints. Reading the same open directory took 71 inode ARC
+probes on the control and six with the fix, with exact entries. The fixed
+build then renamed the directory and reopened the file and sibling exactly.
+Four other mounted directory tests, 12 focused engine tests, and the Rocq
+binding checks passed. The separate 1,000-entry test returned `ENOSPC`
+during setup on both builds. This bounds what one miss retains, not total
+path cache memory or transient directory-walk storage. Probe counts are not
+a latency or OpenZFS qualification.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Fixed FUSE executable | `1ea3d2d8b3455e4ea48f1eb9f1a3c8a0fe7dbf93c1cb1b9b44634ca1ce78f84d` |
+| Control FUSE executable | `c56d833cd835b9bd6d35ec5bd5347929d9dcebafcae6effc0eaa3ebbbc09ace5` |
+| Fixed held-directory log | `fa3dd4a8ce7d82164c5f714b92799d94db519165aaf7682c1da90a9bffed65cf` |
+| Control held-directory log | `8aedc1c2b5b19b2667097fb0eac25249566a78f5eb4e5264bbed6d49fe295134` |
+| Rocq binding audit | `ecaf97be6063acf0a4fb72e49080188738196ce64f82196d30995f4d23a3348d` |
 
 **Local FUSE lookup retains an exact cached path.** The owner still
 validates the name and inode before replying. It borrows the parent path
