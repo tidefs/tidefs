@@ -128,7 +128,7 @@ def overwrite(path, byte, started=None):
         os.close(fd)
 
 
-def run(binaries, scratch, write_contract=False, live_write=False):
+def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=None):
     sockets, locks = (scratch / name for name in ("sockets", "locks"))
     sockets.mkdir(mode=0o700)
     locks.mkdir(mode=0o700)
@@ -357,6 +357,103 @@ def run(binaries, scratch, write_contract=False, live_write=False):
             unmount(target, owner)
             print(f"PASS: live-write {outcome}, ordered reply and exact cold bytes", flush=True)
 
+    def check_full_rows(shim):
+        from compare import arena_use
+
+        # Only the preceding release of the QA mount fills to 128 rows.
+        # Do not let the candidate manufacture the state it must recover.
+        assert row_baseline.is_file()
+        for index, (stage, outcome) in enumerate((("before-witness", "resume"),
+                                                  ("before-witness", "error"),
+                                                  ("witness", "cut"),
+                                                  ("one-normal", "cut"))):
+            member, target = scratch / f"rows-{index}", scratch / f"rows-target-{index}"
+            target.mkdir()
+            spec = member, target, f"arena-qa-rows-{index}", f"{0x91 + index:02x}" * 16, "98" * 16, "99" * 16
+            subprocess.run([binaries / "tidefs-arena-seed", member, *spec[2:], "256"], input=KEY, check=True, timeout=6)
+            # Keep the stock owner on the same host service sockets.
+            args = [member, target, locks, sockets, *spec[2:]]
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TIDEFS_") and k != "LD_PRELOAD"}
+            old = spawn(str(row_baseline), args, KEY, f"tidefsd {spec[2]}", env=env)
+            mounted.append(target)
+            until(lambda: os.path.ismount(target) or old.poll() is not None, "baseline full-row mount")
+            assert old.poll() is None
+            alpha, beta = target / "alpha", target / "beta"
+            for i in range(1, 129):
+                overwrite(alpha, i)
+            expect_io({errno.EAGAIN}, lambda: overwrite(alpha, 0xD0))
+            unmount(target, old)
+            usage = arena_use(member, 256)
+            assert usage["retired_bytes"] == 128 * GRAIN and usage["free_bytes"] == 126 * GRAIN
+            assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"\x01" * GRAIN
+
+            peer, peer_target = scratch / f"peer-{index}", scratch / f"peer-target-{index}"
+            peer_target.mkdir()
+            peer_spec = peer, peer_target, f"arena-qa-row-peer-{index}", f"{0xA1 + index:02x}" * 16, "a8" * 16, "a9" * 16
+            subprocess.run([binaries / "tidefs-arena-seed", peer, *peer_spec[2:], "5"], input=KEY, check=True, timeout=6)
+            other = mount(*peer_spec, env=env)
+            arm, ready, release, fail = (scratch / f"row-{index}-{file}" for file in ("arm", "ready", "release", "fail"))
+            env.update(LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage, TIDEFS_ARENA_QA_MEMBER=str(member),
+                       TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
+                       TIDEFS_ARENA_QA_RELEASE=str(release), TIDEFS_ARENA_QA_FAIL=str(fail))
+            owner = mount(*spec, env=env)
+            prior = pread(member, COPIES[0], FRAME)
+            arm.touch()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads:
+                request = threads.submit(overwrite, alpha, 0xD1)
+                try:
+                    def at_gate():
+                        assert not request.done(), request.exception() if request.done() else None
+                        return ready.exists()
+                    until(at_gate, f"row-only drain {stage}")
+                    copies = [pread(member, at, FRAME) for at in COPIES]
+                    if stage == "before-witness":
+                        assert copies == [prior] * 3
+                    elif stage == "witness":
+                        assert copies[:2] == [prior] * 2 and word(copies[2], 40) == word(prior, 40) + 1
+                    else:
+                        assert copies[:2].count(prior) == 1 and word(copies[2], 40) == word(prior, 40) + 1
+                    assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"\x01" * GRAIN
+                    assert threads.submit(pread, beta, 0, GRAIN).result(timeout=3) == b"B" * GRAIN
+                    assert threads.submit(pread, peer_target / "beta", 0, GRAIN).result(timeout=3) == b"B" * GRAIN
+                    threads.submit(overwrite, peer_target / "alpha", 0xD2).result(timeout=3)
+                    assert not request.done(), "row release acknowledged before selection"
+                    if outcome == "cut":
+                        kill_owner(target, owner)
+                    elif outcome == "error":
+                        fail.touch()
+                finally:
+                    arm.unlink(missing_ok=True)
+                    release.touch()
+                if outcome == "resume":
+                    request.result(timeout=6)
+                    unmount(target, owner)
+                elif outcome == "error":
+                    expect_io({errno.EIO}, lambda: request.result(timeout=6))
+                    expect_io({errno.EIO}, lambda: pread(beta, 0, GRAIN))
+                    kill_owner(target, owner)
+                else:
+                    expect_io({errno.ENOTCONN, errno.EIO}, lambda: request.result(timeout=6))
+            owner = mount(*spec)
+            exact = b"\xd1" if outcome == "resume" else b"\x80"
+            assert pread(alpha, 0, GRAIN) == exact * GRAIN
+            assert pread(beta, 0, GRAIN) == b"B" * GRAIN
+            assert pread(peer_target / "alpha", 0, GRAIN) == b"\xd2" * GRAIN
+            assert pread(member, DATA, GRAIN) == b"A" * GRAIN
+            assert pread(member, DATA + GRAIN, GRAIN) == b"B" * GRAIN
+            usage = arena_use(member, 256)
+            expected_rows = 128 if outcome == "error" or stage == "witness" else 127
+            assert usage["retired_bytes"] == expected_rows * GRAIN, usage
+            if outcome == "resume":
+                assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"\xd1" * GRAIN
+            else:
+                assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"\x01" * GRAIN
+                overwrite(alpha, 0xD3)
+                assert pread(alpha, 0, GRAIN) == b"\xd3" * GRAIN
+            unmount(target, owner)
+            unmount(peer_target, other)
+            print(f"PASS: full retirement rows with free grains, {stage} {outcome}, exact recovery", flush=True)
+
     shim = scratch / "cut.so"
     subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC", "-o", shim,
                     pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=6)
@@ -371,6 +468,9 @@ def run(binaries, scratch, write_contract=False, live_write=False):
             return
         if live_write:
             check_live_write(shim)
+            return
+        if row_baseline is not None:
+            check_full_rows(shim)
             return
         pools = []
         for i in range(2):
@@ -719,11 +819,14 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--live-write", action="store_true", help="check experimental ordinary WRITE and dirty close")
     modes.add_argument("--write-contract", action="store_true", help="trace Linux WRITE, FSYNC and close requests")
+    modes.add_argument("--full-rows", type=pathlib.Path, metavar="BASELINE_MOUNT",
+                       help="resume a full arena populated by this prior QA mount binary")
     args = parser.parse_args()
     if os.geteuid() != 0 or args.disposable_host != os.uname().nodename:
         parser.error("requires root on the named disposable host")
     with tempfile.TemporaryDirectory(prefix="tidefs-arena-", dir="/tmp") as directory:
-        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write)
+        baseline = args.full_rows.resolve(strict=True) if args.full_rows else None
+        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write, baseline)
 
 
 if __name__ == "__main__":

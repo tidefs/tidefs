@@ -755,3 +755,42 @@ unchanged authority paths.
 | 211 focused Rust checks passed, two ignored | `b0d2168745e027845424f279f8d21e772b74f9e8ffcbab585e46759dbab8d3da` |
 | Rocq compile and kernel check; 14 closed results | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
 | Default mounted regression; opt-in mounted regression | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
+
+### Reopen at the hard retirement-row limit
+
+A fully populated retirement index used to block the first WRITE after
+reopen even when data space remained. The owner now returns the waiting
+buffer and the admission constraint together. The mount keeps that
+buffer in its existing bounded queue. If retirement can open a row or
+free a grain, the same publisher selects that exact retirement before
+admitting the request. Data and row pressure can trigger this work;
+metadata pressure alone cannot. A failed drain fences the owner and
+returns `EIO` to the blocked writer. The same-inode and host-service
+backpressure contracts are unchanged.
+
+The fixture used the old FUSE owner to create four 256-grain members with
+128 retired rows and 126 free grains. The previous row-fold candidate
+still failed its first request with `EAGAIN`. With the fix, the request
+stayed pending at the held retirement barrier. A disjoint read on the
+same mount and a read and write on a second Pool completed while the
+drain was held. On release the writer reused the selected-freed grain.
+A witness-write failure returned `EIO` and recovery kept all 128 rows.
+At a witness-only process cut, the old row survived. At the first normal
+selector cut, the retirement survived but the waiting write did not.
+Each reopen verified exact live and retained bytes.
+
+All 54 arms in the equal-content rerun completed. The arena still
+published once per timed overwrite on the ordinary path. At 256 grains
+and two clients, the default arena reached 35.89 MiB/s at 8.91 ms p95;
+early reply reached 39.33 MiB/s at 8.51 ms; OpenZFS standard reached
+57.93 MiB/s at 5.13 ms. This rerun checks regressions in the ordinary
+path; it does not qualify performance parity or a power-loss cut.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Admission and mount change | `2c03460623a9ca119d1efa82c7716012acc59513` |
+| Prior-build failure | `89ae22c54785a4b828cb0ee6692ff6295e7f64b186c7bce3c546f4013896ce4b` |
+| Four full-row mounted cases on Linux `7.0.0-44-generic` | `b49e5d01fd1af43d5c85ef6ad08728f787bfe18f64760acdc17bf3f7f5d87f88` |
+| Default and early-reply mounted regressions | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
+| 211 focused Rust checks passed, two ignored | `ab567b87d39a1425ba7feda643bbea9e4eb26a84229897d55be938aad0ed3c44` |
+| Equal-content 54-arm rerun | `9944ac8109d97c1e0fee69221736adbe980f7435159560590b4b0db43b7361e1` |

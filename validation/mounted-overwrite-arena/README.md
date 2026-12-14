@@ -54,3 +54,10 @@ sync and dirty close until publication. The fixture injects `EIO` into a
 witness write, checks both waiters, and checks exact bytes after fresh
 import. Only the private arena launcher accepts `TIDEFS_ARENA_QA_LIVE_WRITE=1`.
 The default arm still replies to WRITE after publication.
+
+Use `--full-rows BASELINE_MOUNT` to test an arena reopened at its hard
+retirement limit. Build `BASELINE_MOUNT` from `283b2ef6f`, before the
+row-pressure fold. The fixture fills the member through real mounted
+writes, verifies the baseline refuses the next write, and then mounts
+the same member with the candidate. Use the enlarged QA seeder from
+`e72ba8a24` or later. Do not use any existing Pool member for this test.
