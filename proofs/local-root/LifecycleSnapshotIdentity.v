@@ -279,6 +279,30 @@ Proof.
   intros H. split; [now apply rollback_admits_only_the_recovered_exact_reference|exact H].
 Qed.
 
+(* A qualified hold also requires the recovered filesystem and writable policy. *)
+Definition change_qualified_snapshot_hold
+    (filesystem recovered_filesystem : nat) (writable : bool)
+    admitted recovered adjust count :=
+  if Nat.eqb filesystem recovered_filesystem && writable
+  then change_admitted_snapshot_hold admitted recovered adjust count else None.
+
+Theorem qualified_hold_change_requires_exact_writable_filesystem
+    filesystem recovered_filesystem writable admitted recovered adjust count next :
+  change_qualified_snapshot_hold filesystem recovered_filesystem writable
+    admitted recovered adjust count = Some next ->
+  filesystem = recovered_filesystem /\ writable = true /\
+  admitted = recovered /\ adjust count = Some next.
+Proof.
+  unfold change_qualified_snapshot_hold.
+  destruct (_ && _) eqn:Gate; [|discriminate].
+  apply andb_true_iff in Gate as [Same Writable].
+  apply Nat.eqb_eq in Same.
+  intro Changed. apply hold_change_requires_exact_snapshot_and_recovered_count in Changed.
+  auto.
+Qed.
+
+Print Assumptions qualified_hold_change_requires_exact_writable_filesystem.
+
 (* Before the first offline prune deletion, compare the entire deterministic
    selection of names and retained references against writable recovery. *)
 Section OfflinePruneAdmission.

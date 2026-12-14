@@ -415,7 +415,7 @@ pub struct SnapshotBookmarkDeleteArgs {
 /// `snapshot hold <pool> <name> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotHoldArgs {
-    /// POOL NAME or a live POOL/FILESYSTEM@SNAPSHOT target
+    /// POOL NAME or POOL/FILESYSTEM@SNAPSHOT
     #[arg(value_name = "POOL_AND_ENTRY", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -441,7 +441,7 @@ pub struct SnapshotHoldArgs {
 /// `snapshot release <pool> <name> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotReleaseArgs {
-    /// POOL NAME or a live POOL/FILESYSTEM@SNAPSHOT target
+    /// POOL NAME or POOL/FILESYSTEM@SNAPSHOT
     #[arg(value_name = "POOL_AND_ENTRY", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -2770,28 +2770,6 @@ fn qualified_snapshot_hold_target(
     Some((target, args))
 }
 
-fn route_qualified_snapshot_hold_change(
-    operation: &str,
-    backing_dir: Option<&PathBuf>,
-    devices: Option<&[PathBuf]>,
-    operands: &[String],
-) {
-    let Some((target, args)) = qualified_snapshot_hold_target(operation, backing_dir, operands) else {
-        return;
-    };
-    if let Some(devices) = devices {
-        let config = scan_device_pool_config(&target.pool, devices, operation);
-        super::live_owner::route_or_refuse_active_for_uuid_with_args(
-            "snapshot", operation, &target.pool, config.pool_uuid,
-            config.state == tidefs_types_pool_label_core::PoolState::Active, args,
-        );
-        volume_snapshot_exit(operation, "qualified holds require a live mounted filesystem".into(), false);
-    }
-    super::live_owner::route_unique_reachable_owner_with_format_and_args(
-        "snapshot", operation, &target.pool, false, args,
-    );
-}
-
 fn change_snapshot_hold(
     adjustment: SnapshotHoldChange,
     backing_dir: Option<&PathBuf>,
@@ -2802,24 +2780,29 @@ fn change_snapshot_hold(
         SnapshotHoldChange::Hold => ("hold", "held"),
         SnapshotHoldChange::Release => ("release", "released"),
     };
-    route_qualified_snapshot_hold_change(operation, backing_dir, devices, operands);
-    let (pool, name) = parse_named_snapshot_operands(operation, backing_dir, operands);
-    let live_args =
-        super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]);
+    let explicit = devices.filter(|devices| !devices.is_empty());
+    let (pool, filesystem, name, live_args, qualified) =
+        if let Some((target, live_args)) = qualified_snapshot_hold_target(operation, backing_dir, operands) {
+            let name = snapshot_name_in_target(&target).to_owned();
+            (Some(target.pool), target.source, name, live_args, Some(target.target))
+        } else {
+            let (pool, name) = parse_named_snapshot_operands(operation, backing_dir, operands);
+            let live_args = super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]);
+            (pool, "root".to_owned(), name, live_args, None)
+        };
+    let display = qualified.as_deref().unwrap_or(&name);
+    let describe_error = |error| format!("failed to {operation} '{display}': {error}");
     let mutate = |fs: &mut LocalFileSystem, admitted| {
-        apply_snapshot_hold_change(fs, &name, adjustment, admitted)
-            .map_err(|error| format!("failed to {operation} '{name}': {error}"))
+        apply_snapshot_hold_change(fs, &name, adjustment, admitted).map_err(describe_error)
     };
-    let result = if let Some(devices) = devices.filter(|devices| !devices.is_empty()) {
-        let pool = pool
-            .as_deref()
-            .expect("explicit devices require a Pool name");
+    let result = if let Some(devices) = explicit {
+        let pool = pool.as_deref().expect("explicit devices require a Pool name");
         change_exported_filesystem_snapshot(
             pool,
-            "root", devices, operation, live_args,
+            &filesystem, devices, operation, live_args,
             |fs| inspect_snapshot_hold_change(fs, &name, adjustment)
                 .map(ControlFlow::Continue)
-                .map_err(|error| format!("failed to {operation} '{name}': {error}")),
+                .map_err(describe_error),
             |fs, admitted| mutate(fs, Some(admitted)),
         )
     } else if let Some(pool) = pool.as_deref() {
@@ -2837,7 +2820,10 @@ fn change_snapshot_hold(
         );
         mutate(&mut fs, None)
     };
-    let info = result.unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    let mut info = result.unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    if let Some(target) = qualified {
+        info.snapshot_name = target;
+    }
     println!("{info} {reply}");
 }
 

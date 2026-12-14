@@ -829,13 +829,15 @@ Use the same qualified target with `snapshot hold`, `snapshot holds`, or
 `snapshot release` to manage a live filesystem's snapshot holds. A read-only
 mount permits inspection, but cannot place or release a hold. If two live
 Pools share a name, pass `--devices MEMBER...` to select the intended Pool.
-When a Pool is live, the named filesystem must be mounted. Placing or
-releasing a qualified hold always requires a live writable mount.
+When a Pool is live, the named filesystem must be mounted and writable to
+place or release a hold.
 
 For an exported Pool, `snapshot holds POOL --devices MEMBER...` lists holds
 from both the root and named filesystems without mounting them. Use
 `snapshot holds POOL/FILESYSTEM@SNAPSHOT --devices MEMBER...` to read one
-snapshot's count, including zero.
+snapshot's count, including zero. Use the same qualified target and complete
+member roster with `snapshot hold` or `snapshot release` to change the count
+without mounting. The selected filesystem must allow writes.
 
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
