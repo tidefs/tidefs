@@ -3822,6 +3822,11 @@ Read-only and writable imports now refuse that mismatch without changing
 member bytes or taking a claim. A matching request still imports. Import
 also checks the UUID on the opened handles before recovery or activation.
 
+**Taken — snajpagent 065d, restore the clustered Pool TCP fixtures.**
+Replace undersized development members in the storage-node create/import
+TCP tests. Verify the refusal controls reach import and preserve the
+media. Leave the product minimum and protocol unchanged.
+
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
 copy instead of the selected `ACTIVE` copy. Diagnostics now group verified
