@@ -18303,6 +18303,11 @@ payload under a 120 MiB address-space limit with one allocator arena; the
 old full sender failed under that limit. The file bytes matched the vector
 encoder. Planned records still hold payloads in memory; transport is unchanged.
 
+**Taken — snajpagent a013, visible source for live Linux snapshot send.**
+Check the exact source attachment in the FUSE owner before live file send.
+Verify refusal under an ancestor cover and exact send after uncovering; do not
+change snapshot mutation routing, offline send, or transport.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
