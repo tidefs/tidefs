@@ -5759,6 +5759,13 @@ A distinct writer then verified the original two blocks, synced a third,
 read all three back, and returned its grant. The [test](../validation/clustered-ublk-cut/README.md#refuse-an-incompatible-writer-before-acquisition)
 does not cover failures after preflight or change the drain requirement.
 
+**Taken — session nine, return an unused managed ublk writer grant.**
+After successful host preflight and quorum acquisition, return the exact
+managed Linux writer grant if the serving path fails before attempting a
+device allocation. Exercise this refusal against live voters and a
+successor; keep any uncertain allocation or failed drain pinned. Guest and
+externally managed devices are out of scope.
+
 **Landed — return the unused grant after a late Linux ublk refusal.**
 If the managed peer reader fails before attempting device allocation, it
 releases its unused queue pin, drops the cache and its host reservation,
