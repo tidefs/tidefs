@@ -40,6 +40,10 @@ enum Backing {
 }
 
 impl Extent {
+    pub(super) fn is_selected(&self) -> bool {
+        matches!(self.data, Backing::Selected(_))
+    }
+
     pub(super) fn charge(&self) -> usize {
         let payload = match &self.data {
             Backing::Resident { bytes, .. } => bytes.len(),

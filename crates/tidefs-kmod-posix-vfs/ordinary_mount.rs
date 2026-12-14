@@ -1240,6 +1240,29 @@ unsafe extern "C" fn tidefs_ordinary_clean_readonly(mount: *const c_void) -> boo
 }
 
 #[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_selected_extent(
+    mount: *const c_void,
+    n: u64,
+    at: u64,
+    begin: *mut u64,
+    end: *mut u64,
+) -> bool {
+    // SAFETY: clean read-only readahead pins the immutable view, and both
+    // output pointers refer to disjoint local variables in the adapter.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    if let Ok(namespace::Segment::Data(extent, _, _)) = state.namespace.select_segment(n, at, 1) {
+        if extent.is_selected() {
+            unsafe {
+                *begin = extent.start;
+                *end = extent.start + extent.len as u64;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+#[no_mangle]
 unsafe extern "C" fn tidefs_ordinary_segment(
     mount: *const c_void,
     n: u64,

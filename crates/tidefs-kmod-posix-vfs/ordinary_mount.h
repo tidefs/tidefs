@@ -19,6 +19,8 @@ ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 				struct iov_iter *to, size_t *copied);
 size_t tidefs_ordinary_copy_segment(struct iov_iter *to, const u8 *bytes, size_t len);
 bool tidefs_ordinary_clean_readonly(const void *mount);
+bool tidefs_ordinary_selected_extent(const void *mount, u64 ino, u64 at,
+                                    u64 *begin, u64 *end);
 
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			  u64 timestamp, bool full_sync);
@@ -293,11 +295,37 @@ static int ordinary_readonly_read_folio(struct file *file, struct folio *folio)
 }
 
 #define ORDINARY_READ_BATCH 32
+/* Bound extra speculative cache allocations on scattered reads. */
+#define ORDINARY_EXTENT_READ_PAGES 8
+static void ordinary_expand_selected_extent(struct readahead_control *rac)
+{
+	const u64 width = ORDINARY_EXTENT_READ_PAGES * PAGE_SIZE;
+	struct inode *inode = rac->mapping->host;
+	u64 pos = readahead_pos(rac);
+	size_t len = readahead_length(rac);
+	u64 batch = round_down(pos, width);
+	u64 begin, end;
+
+	if (!len || len >= width ||
+	    !tidefs_ordinary_selected_extent(tidefs_ordinary_state(inode->i_sb),
+	                                      inode->i_ino, pos, &begin, &end))
+		return;
+
+	/* Verification already reads the whole selected extent. Fill this
+	 * bounded window of its pages if Linux can lock them. Never extend a
+	 * request into a hole, another extent or the padded part of EOF. */
+	begin = max(batch, ALIGN(begin, PAGE_SIZE));
+	end = min(batch + width, round_down(end, PAGE_SIZE));
+	if (begin <= pos && pos <= end && len <= end - pos && end - begin > len)
+		readahead_expand(rac, begin, end - begin);
+}
+
 static void ordinary_readonly_readahead(struct readahead_control *rac)
 {
 	struct folio *folios[ORDINARY_READ_BATCH];
 	unsigned int i, nr;
 
+	ordinary_expand_selected_extent(rac);
 	for (;;) {
 		size_t len = 0;
 		int rc;
