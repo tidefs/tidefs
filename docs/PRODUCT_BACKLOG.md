@@ -23785,6 +23785,11 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
+**Taken — snajpagent 1c37, directory access time on local FUSE writeback mounts.**
+Check Linux directory enumeration with `relatime` and writeback enabled. Keep
+`nodiratime`, read-only and regular-file behavior unchanged; leave directory
+paging and the retained directory sync path with their existing owners.
+
 **Local FUSE symlink reads honor the mounted access-time policy.** Linux
 `readlink` previously left the link's atime unchanged under `strictatime`.
 Now the link's atime advances and survives clean reopen; its target bytes,
