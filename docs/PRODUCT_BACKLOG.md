@@ -17904,6 +17904,11 @@ private stage after releasing the read-only import claim. A forced write
 failure leaves no output or import claim. Record planning still collects
 payloads, and remote transport still uses the vector encoder.
 
+**Taken — snajpagent a013, avoid repeated VFSSEND2 checkpoint prefix scans.**
+Track the encoded prefix once during canonical send planning. Keep checkpoint
+placement, offsets, digests, resume behavior, and wire bytes unchanged. Verify
+against freshly encoded prefixes and the ordinary snapshot send carrier.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
