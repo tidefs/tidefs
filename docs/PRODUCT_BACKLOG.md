@@ -52211,6 +52211,10 @@ verification with OpenRaft `0.9.26`. Earlier trials stopped before
 mounting. The fixture now reports each guest's last serial stage on
 timeout without changing boot or election deadlines.
 
+**Taken — session 6952, verify split raw clustered FUSE follower replay.**
+Interrupt two different overwrites on the same follower. Verify the
+replay reserve, exact root repair, and all seven committed edits.
+
 **Raw clustered FUSE follower replay with pre-vote.** The
 [full-window VM checks](../validation/clustered-filesystem/README.md#full-window-follower-replay-with-pre-vote)
 passed with and without a lost edit reply. Recovery changed only the
