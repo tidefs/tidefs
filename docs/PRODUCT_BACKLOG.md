@@ -54369,9 +54369,10 @@ passed both arms and exact handback. The fixture establishes all three
 journal baselines before arming the cut; it does not relax either
 post-cut comparison or change the mounted protocol.
 
-**Taken — session 6952, verify the clustered FUSE payload boundary.**
-Check exact-limit writes and crossing writes that must not commit an
-in-range prefix.
+**Clustered FUSE payload boundary.** The mounted resize fixture accepts
+a write ending at 4,032 bytes and rejects a crossing write with `EFBIG`.
+The rejected write does not change its in-range byte or record an edit.
+Cold readback and both grant returns passed in the full resize run.
 
 **Clustered FUSE resize after leader loss.** The mount now rechecks the
 inode through a bounded election wait before deciding whether to resize.

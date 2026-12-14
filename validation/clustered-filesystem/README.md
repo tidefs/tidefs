@@ -485,6 +485,15 @@ mutation because Linux can still have the old inode size. A clean remount
 obtains the committed size. The flat file profile caps size at 4,032
 bytes. Append and file creation remain outside this mounted profile.
 
+Run `--mounted --resize` without a reply cut to check the payload
+boundary. The fixture writes through the last allowed byte and verifies
+the original prefix, zero-filled gap, and new tail. A two-byte write
+starting at the last allowed byte returns `EFBIG`. It leaves the file,
+member bytes, and journals unchanged, including the uncommitted tail.
+The full resize and cold handback passed. In a separate attempt, the
+boundary check passed but a subsequent truncate returned `EIO` despite
+being committed on all three voters. The holder retained its grant.
+
 Check the first holder’s standard error after unmount. If a size change
 still blocks writes, `filesystem-mount` reports it after attempting to
 return the grant. The size warning is separate from the first write error.

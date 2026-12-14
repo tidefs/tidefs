@@ -2496,9 +2496,29 @@ def main():
             elif args.resize and not args.truncate_open:
                 fd = opened.fileno()
                 path = mount / 'source'
-                fail_with(errno.EFBIG, lambda: os.ftruncate(fd, 4033), 'oversized truncate was admitted')
-                require(os.pwrite(fd, b'GAP', len(DATA) + 17) == 3, 'short extending pwrite')
-                require(os.pread(fd, len(DATA) + 21, 0) == DATA + bytes(17) + b'GAP', 'pwrite gap was not zero')
+                limit = 4032
+                fail_with(errno.EFBIG, lambda: os.ftruncate(fd, limit + 1), 'oversized truncate was admitted')
+                tail = b'GAP'
+                offset = len(DATA) + 17 if args.reply_cut else limit - len(tail)
+                full = DATA + bytes(offset - len(DATA)) + tail
+                require(os.pwrite(fd, tail, offset) == len(tail), 'short extending pwrite')
+                require(os.pread(fd, len(full) + 1, 0) == full, 'extending pwrite changed the prefix, gap or tail')
+                if not args.reply_cut:
+                    leader, _ = current_leader()
+                    index, _ = committed_edits(journal(leader), 1)[0]
+                    wait_for(lambda: all(applied(s, 1, index) for s in SLOTS),
+                             'exact-limit write did not settle on all voters')
+                    commands = tuple(journal_commands(journal(leader), committed_only=True))
+                    checksums = {s: fingerprint(seeded[s][1][0]) for s in SLOTS}
+                    fail_with(errno.EFBIG, lambda: os.pwrite(fd, b'NO', limit - 1),
+                              'boundary-crossing write did not fail as a whole')
+                    require(os.fstat(fd).st_size == limit and os.pread(fd, limit + 1, 0) == full,
+                            'refused write changed the size or the in-range prefix')
+                    for s in SLOTS:
+                        check_retry_commands(journal(s), commands)
+                        require(fingerprint(seeded[s][1][0]) == checksums[s], 'refused write changed a member')
+                    print('cluster FUSE accepted the exact limit and refused a crossing write without edits',
+                          flush=True)
                 os.truncate(path, len(DATA))
                 require(os.fstat(fd).st_size == len(DATA), 'path truncate did not resize retained inode')
                 with path.open('wb', buffering=0) as truncated:
