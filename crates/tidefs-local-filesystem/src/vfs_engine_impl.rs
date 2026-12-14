@@ -8365,6 +8365,21 @@ impl VfsEngine for VfsLocalFileSystem {
         length: u64,
         ctx: &RequestCtx,
     ) -> std::result::Result<u32, Errno> {
+        self.copy_file_range_with_append_check(
+            source_fh, offset_in, dest_fh, offset_out, length, ctx, false,
+        )
+    }
+
+    fn copy_file_range_with_append_check(
+        &self,
+        source_fh: &EngineFileHandle,
+        offset_in: u64,
+        dest_fh: &EngineFileHandle,
+        offset_out: u64,
+        length: u64,
+        ctx: &RequestCtx,
+        kernel_checked_append: bool,
+    ) -> std::result::Result<u32, Errno> {
         self.ensure_writable()?;
 
         let src = self.validate_file_handle(source_fh)?;
@@ -8372,7 +8387,7 @@ impl VfsEngine for VfsLocalFileSystem {
         if src.enforce_access_mode && !open_flags_allow_read(src.open_flags) {
             return Err(Errno::EBADF);
         }
-        if dst.open_flags & O_APPEND != 0
+        if (!kernel_checked_append && dst.open_flags & O_APPEND != 0)
             || (dst.enforce_access_mode && !open_flags_allow_write(dst.open_flags))
         {
             return Err(Errno::EBADF);
@@ -8489,7 +8504,7 @@ impl VfsEngine for VfsLocalFileSystem {
                     }
                 }
             } else {
-                match self.write(dest_fh, offset_out + accepted, &chunk, ctx) {
+                match self.write_impl(dest_fh, offset_out + accepted, &chunk, Some(false)) {
                     Ok(n) => {
                         accepted += u64::from(n);
                         if (n as usize) < chunk.len() {

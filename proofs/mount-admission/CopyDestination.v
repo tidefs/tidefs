@@ -31,3 +31,24 @@ Definition copy_result {S : Type} (exact : option mode) (live : list mode)
 Lemma append_preserves {S} live (old:S) perform :
   copy_result (Some Append) live old perform = old.
 Proof. reflexivity. Qed.
+
+(* Linux checks the current append bit before issuing COPY_FILE_RANGE.
+   A registered destination still needs write access, but its saved append
+   bit is no longer authoritative. The admitted effect uses the supplied
+   position even when the open inode has lost its name. *)
+Definition kernel_copy_result {S : Type} (saved : mode) (current_append : bool)
+  (offset : nat) (old : S) (perform : nat -> S -> S) :=
+  if current_append then old else
+  match saved with ReadOnly => old | _ => perform offset old end.
+
+Lemma kernel_copy_cleared_append_is_positioned {S} offset (old : S) perform :
+  kernel_copy_result Append false offset old perform = perform offset old.
+Proof. reflexivity. Qed.
+
+Lemma kernel_refused_copy_preserves {S} saved offset (old : S) perform :
+  kernel_copy_result saved true offset old perform = old.
+Proof. reflexivity. Qed.
+
+Lemma kernel_copy_requires_writable_handle {S} current offset (old : S) perform :
+  kernel_copy_result ReadOnly current offset old perform = old.
+Proof. destruct current; reflexivity. Qed.

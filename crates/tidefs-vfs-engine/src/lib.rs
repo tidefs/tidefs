@@ -996,6 +996,26 @@ pub trait VfsEngine {
         Err(Errno::EOPNOTSUPP)
     }
 
+    /// Copy on registered handles, optionally relying on the local Linux
+    /// kernel's check of the destination's current append flag instead of
+    /// the saved append flag. Handle access and the supplied offset still apply.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_file_range_with_append_check(
+        &self,
+        source_fh: &EngineFileHandle,
+        offset_in: u64,
+        dest_fh: &EngineFileHandle,
+        offset_out: u64,
+        length: u64,
+        ctx: &RequestCtx,
+        kernel_checked_append: bool,
+    ) -> Result<u32, Errno> {
+        if kernel_checked_append {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        self.copy_file_range(source_fh, offset_in, dest_fh, offset_out, length, ctx)
+    }
+
     /// Copy bytes from one open file handle to another.
     ///
     /// The default implementation uses bounded `read` + `write` chunks and

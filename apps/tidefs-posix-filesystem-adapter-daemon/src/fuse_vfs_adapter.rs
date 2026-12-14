@@ -1662,6 +1662,7 @@ fn validate_vfs_copy_file_range_engine_path(
 fn plan_vfs_copy_file_range_dispatch(
     handles: &AdapterFileHandleTable,
     request: &FuseCopyFileRangeRequest,
+    kernel_checked_append: bool,
 ) -> Result<VfsCopyFileRangeDispatch, Errno> {
     let plan = request.plan().map_err(|_| Errno::EINVAL)?;
     let source_fh = handles.resolve(plan.ino_in, plan.fh_in, 0)?;
@@ -1670,7 +1671,7 @@ fn plan_vfs_copy_file_range_dispatch(
         Ok(false) | Err(_) => return Err(Errno::EBADF),
     }
     let dest_fh = handles.resolve(plan.ino_out, plan.fh_out, 0)?;
-    if !copy_destination_allows_positioned_write(dest_fh.open_flags) {
+    if !copy_destination_allows_positioned_write(dest_fh.open_flags, kernel_checked_append) {
         return Err(Errno::EBADF);
     }
 
@@ -1681,8 +1682,9 @@ fn plan_vfs_copy_file_range_dispatch(
     })
 }
 
-fn copy_destination_allows_positioned_write(flags: u32) -> bool {
-    open_flags_allow_write(flags).unwrap_or(false) && flags & tidefs_posix_semantics::O_APPEND == 0
+fn copy_destination_allows_positioned_write(flags: u32, kernel_checked_append: bool) -> bool {
+    open_flags_allow_write(flags).unwrap_or(false)
+        && (kernel_checked_append || flags & tidefs_posix_semantics::O_APPEND == 0)
 }
 
 fn plan_vfs_copy_file_range_writeback_fallback(
@@ -1702,7 +1704,7 @@ fn plan_vfs_copy_file_range_writeback_fallback(
     let dest_ok = match handles.handles.get(&plan.fh_out) {
         Some(handle) => {
             handle.inode == plan.ino_out
-                && copy_destination_allows_positioned_write(handle.engine_handle.open_flags)
+                && copy_destination_allows_positioned_write(handle.engine_handle.open_flags, false)
         }
         None => {
             let state = handles.inode_open_state(plan.ino_out);
@@ -9043,6 +9045,12 @@ impl FuseVfsAdapter {
         (offset as u64).checked_add(len as u64).ok_or(Errno::EFBIG)
     }
 
+    fn kernel_checks_copy_append(&self) -> bool {
+        // Linux checks current O_APPEND before sending COPY_FILE_RANGE, which
+        // does not carry descriptor status flags. Do not trust guest requests.
+        self.local_linux_request_flags && !self.guest_transport
+    }
+
     /// Delegate copy_file_range to the engine byte-range copy primitive.
     ///
     /// Capacity for destination file growth is reserved before the copy
@@ -9058,13 +9066,14 @@ impl FuseVfsAdapter {
         // Capacity admission and allocation tracking are handled by the
         // engine's CapacityAuthority during copy_file_range dispatch.
 
-        match engine.copy_file_range(
+        match engine.copy_file_range_with_append_check(
             &dispatch.source_fh,
             dispatch.plan.offset_in,
             &dispatch.dest_fh,
             dispatch.plan.offset_out,
             dispatch.plan.len,
             ctx,
+            self.kernel_checks_copy_append(),
         ) {
             Ok(written) => Ok(written),
             Err(errno) => {
@@ -11200,7 +11209,11 @@ impl Filesystem for FuseVfsAdapter {
 
         let dispatch = {
             let handles = self.file_handles.lock().unwrap();
-            match plan_vfs_copy_file_range_dispatch(&handles, &request) {
+            match plan_vfs_copy_file_range_dispatch(
+                &handles,
+                &request,
+                self.kernel_checks_copy_append(),
+            ) {
                 Ok(dispatch) => CopyDispatch::Registered(dispatch),
                 Err(Errno::EBADF) if self.writeback_cache_enabled => {
                     match plan_vfs_copy_file_range_writeback_fallback(&handles, &request) {
@@ -22966,6 +22979,7 @@ mod tests {
                 len: 4096,
                 flags: 0,
             }),
+            false,
         )
         .expect("copy dispatch plan");
 
@@ -23005,6 +23019,7 @@ mod tests {
                     len: 1,
                     flags: 0,
                 }),
+                false,
             ),
             Err(Errno::EINVAL)
         );
@@ -23021,6 +23036,7 @@ mod tests {
                     len: 1,
                     flags: 1,
                 }),
+                false,
             ),
             Err(Errno::EINVAL)
         );
@@ -23037,6 +23053,7 @@ mod tests {
                     len: 1,
                     flags: 0,
                 }),
+                false,
             ),
             Err(Errno::EBADF)
         );
@@ -23053,6 +23070,7 @@ mod tests {
                     len: 1,
                     flags: 0,
                 }),
+                false,
             ),
             Err(Errno::EBADF)
         );
@@ -23081,7 +23099,7 @@ mod tests {
             len: 8,
             flags: 0,
         });
-        let plan = plan_vfs_copy_file_range_dispatch(&table, &req)
+        let plan = plan_vfs_copy_file_range_dispatch(&table, &req, false)
             .unwrap()
             .plan;
         assert_eq!((plan.offset_in, plan.offset_out, plan.len), (12, 16, 8));
@@ -23104,9 +23122,15 @@ mod tests {
         let src = add(42, libc::O_RDONLY as u32, 11);
         let append = add(43, (libc::O_RDWR | libc::O_APPEND) as u32, 12);
         let ordinary = add(43, libc::O_RDWR as u32, 13);
+        let read_only = add(43, libc::O_RDONLY as u32, 14);
         let req = |s, d| FuseCopyFileRangeRequest::new(70, 42, s, 0, 43, d, 0, 2, 0);
         assert_eq!(
-            plan_vfs_copy_file_range_dispatch(&table, &req(src, append)),
+            plan_vfs_copy_file_range_dispatch(&table, &req(src, append), false),
+            Err(Errno::EBADF)
+        );
+        assert!(plan_vfs_copy_file_range_dispatch(&table, &req(src, append), true).is_ok());
+        assert_eq!(
+            plan_vfs_copy_file_range_dispatch(&table, &req(src, read_only), true),
             Err(Errno::EBADF)
         );
         for (s, d) in [(src, append), (999, append), (src, 998), (src, src)] {
@@ -23355,7 +23379,7 @@ mod tests {
         let fallback_plan = {
             let handles = fixture.adapter.file_handles.lock().unwrap();
             assert_eq!(
-                plan_vfs_copy_file_range_dispatch(&handles, &request),
+                plan_vfs_copy_file_range_dispatch(&handles, &request, false),
                 Err(Errno::EBADF)
             );
             plan_vfs_copy_file_range_writeback_fallback(&handles, &request)
