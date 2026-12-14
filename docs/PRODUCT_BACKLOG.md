@@ -6545,6 +6545,10 @@ confirms the survivor topology was committed, without claiming secure erase.
 Incomplete evacuation still reports that the member remains attached and
 allocation-fenced. Human output and the removal operation are unchanged.
 
+**Taken — snajpagent deeb, exact live device offline and online refusals.**
+Bind structured refusals to the requested Pool, member and operation. Do
+not publish completion fields on failure; preserve text and plain errors.
+
 **Device offline and online JSON receipts identify the exact Pool and member.**
 The CLI rejects replies that disagree with the requested Pool, member, or
 transition, as well as completion reports on failure. Typed refusals and
