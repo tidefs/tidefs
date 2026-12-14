@@ -2725,3 +2725,45 @@ against OpenZFS or CephFS. No runtime change landed on `master`.
 | Candidate trace console | `e9f476d39d710a117b2cbd4ad74b31f062076d26b81e2b5b78fe5e2d21a40686` |
 | Linux voter tests | `3df4ead8b84e77231778fcabd8ee233b79ff2a70653511641f57459962dcf69f` |
 | Rocq audit | `adec21d477068558822cad049a32fd7233a3032b8faf32107f72c925e761175c` |
+
+### Share the last node RAM cell
+
+The experiment at `tidefs/tidefs@30057a75c` combines the local snapshot
+cell and clustered directory capture prototypes. Run its `voter.py CLI
+NEW_WORK_DIR --mounted --overwrite --mixed-cell snapshot` in private Linux
+mount and network namespaces with a fresh `/run`. Repeat with
+`--mixed-cell cluster` and a new work directory. Both runs used Linux
+`6.8.0-147-generic`, a real read-only snapshot FUSE mount, and a real
+clustered FUSE mount backed by three authenticated voters. The fixture
+reserves 319 of the node's 320 128 KiB cells with Linux byte-range locks.
+It checks the two carriers' actual payload-cell and dataset locks on the
+same policy inode, not just admission logs.
+
+- **Snapshot first:** The snapshot takes the last cell and returns its
+  original bytes. The clustered mount refuses a new directory capture
+  with `ENOMEM` without changing the snapshot's locks. After snapshot
+  unmount, a new capture takes the cell without remounting clustered FUSE.
+- **Cluster first:** A retained directory takes the last cell. The snapshot
+  bypasses retention and returns exact bytes without changing the
+  clustered charge. Closing the directory releases both locks. A fresh
+  snapshot export takes the same cell; the clustered mount can take it
+  again after snapshot unmount.
+
+In both runs the clustered file returned exact bytes under contention.
+After quorum loss the retained directory refused listing with `EIO` and
+kept its charge. After all voters restarted, the same descriptor returned
+the correct names while retaining that charge. Closing the descriptor
+released the cell, and cold readback and committed grant handback passed.
+The local RAM and cluster-delegation Rocq checks also passed. This checks
+one node's retained cache, not kernel page-cache memory, cross-node limits,
+or competitive performance. Both runtime prototypes remain experimental.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Combined CLI | `3e22cc12d6c558fbc8228ef8f604ec5608da2f330d04bef5d56a763735af5668` |
+| Snapshot-first console | `e124d62be905ad8e743672326234b64ef4c5bd4f70d7db7211335e72c6264114` |
+| Cluster-first console | `00b19cbfe17ebba0f1f50ed7a634e0c9427ea08f97c7f03a19dd4187d34b18cf` |
+| Mixed fixture | `ae6859a27d5839fc013d6bf113b30b38c170bb362f1b500c664615fe1a52eed8` |
+| Clustered runner | `66c735b21ff723140fcb86f2073868727c6fe04041e411ebd7bd9735da9988e4` |
+| Local RAM Rocq check | `3fe43fc2d3f227e7b64c4911cbdd4476f23eeb9cd8f133e44bf593c6f3f67359` |
+| Cluster-delegation Rocq audit | `ff33b5e18f18eabd4b6656c2a3f6e243e4c31b2dc707f916b1f6c16d974a3602` |

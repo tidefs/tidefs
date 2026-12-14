@@ -29344,9 +29344,10 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
-**Taken — test the last node RAM cell across two FUSE carriers.**
-Use an actual local snapshot and clustered filesystem on the same Linux
-node. Verify refusal and credit reuse without a clustered remount.
+**Verified experimentally — local snapshots and clustered directory captures share one node limit.**
+[Both Linux FUSE runs](../validation/clustered-filesystem/README.md#share-the-last-node-ram-cell)
+kept at most one holder of the last 128 KiB cell. An unmount or the last
+directory close freed the cell for the other carrier. No runtime change landed.
 
 **Measured — placement receipts for fresh clustered filesystem barriers.**
 The [prototype](../validation/clustered-filesystem/README.md#reread-exact-barrier-placements)
