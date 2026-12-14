@@ -17,6 +17,7 @@ set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size
 set -- "$@" pending_open_never_serves root_page_needs_two_admissions recovery_sync_exact
 set -- "$@" size_report_before_return exact_refusal_silences_size_report
 set -- "$@" inode_rechecks_strictly_before_deadline edit_check_bounded_and_fresh
+set -- "$@" reused_barrier_requires_every_retained_frame reused_barrier_never_supplies_fresh_authority
 set -- "$@" interrupted_edit_keeps_pending interrupted_edit_exact
 set -- "$@" first_write_failure_sticks write_report_pending_exact
 set -- "$@" unmount_retries_need_exact_receipt

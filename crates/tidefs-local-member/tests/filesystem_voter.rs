@@ -95,6 +95,10 @@ fn voter_observations_and_edits_require_all_retained_data() {
             before: cursor.root(),
             after,
         };
+        // A successful uncached verification and a warm receipt must not
+        // hide later sibling (or predecessor-only) damage.
+        voter.verify_selected().unwrap();
+        voter.verify_selected().unwrap();
         disk.write_all_at(b"!", at as u64).unwrap();
         disk.sync_all().unwrap();
         assert!(matches!(

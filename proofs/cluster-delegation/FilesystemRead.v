@@ -251,3 +251,27 @@ Proof.
   intros S B [[[K U] Y] R].
   apply observation_stream_discards_incomplete_or_recalled in K. intuition lia.
 Qed.
+
+(* The cold walker supplies a complete manifest of retained obligations once
+   it has verified the selected enrollment, root chain, and logical digest.
+   Same roots here means the full ordered placement-bearing stamped roots
+   and copy verdicts. Verified means current I/O at that exact placement. *)
+Definition barrier_receipt_fits (manifest : list nat) := length manifest <=? 64.
+Definition reuse_barrier prior_checked selected roots (verified : nat -> bool) manifest :=
+  prior_checked && selected && roots && barrier_receipt_fits manifest && forallb verified manifest.
+
+Theorem reused_barrier_requires_every_retained_frame prior selected roots checked manifest :
+  reuse_barrier prior selected roots checked manifest = true ->
+  prior = true /\ selected = true /\ roots = true /\ length manifest <= 64 /\
+  forall p, In p manifest -> checked p = true.
+Proof.
+  unfold reuse_barrier, barrier_receipt_fits.
+  repeat rewrite andb_true_iff. rewrite Nat.leb_le, forallb_forall. tauto.
+Qed.
+
+Theorem reused_barrier_never_supplies_fresh_authority majority writer root expected prior selected roots checked manifest value out :
+  observe majority writer root expected (reuse_barrier prior selected roots checked manifest) value = Some out ->
+  majority = true /\ writer = true /\ root = expected /\ out = value.
+Proof.
+  intro H. apply filesystem_observation_requires_majority_and_exact_selected_root in H. tauto.
+Qed.
