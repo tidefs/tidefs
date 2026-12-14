@@ -1167,6 +1167,74 @@ wider carriers need member-local bounded lookups under the same selected
 identity. The design has no measured advantage over equal-durability
 OpenZFS or Ceph and does not change the mounted performance gate.
 
+#### Validate signed state and frozen stream coverage separately
+
+An exact prepared pair proves which bytes the assignment intended. It does
+not prove that the typed filesystem root is signed, that all its dependencies
+are reachable, or that its file contains this stream. A valid signed graph
+can still describe a different write. Check all three before handing any
+completion evidence to a later custody-bound attempt:
+
+1. **Runtime** binds the exact predecessor, terminal head, read-only member,
+   and assigned typed successor. Keep the terminal mapping in logical order;
+   sorting and deduplicating frame reads must not replace the mapping used to
+   check coverage. Runtime exposes only the predecessor, even if all the
+   checks below pass.
+2. **Filesystem** verifies the successor under the caller's root
+   authentication key. Extract the read-only graph walk from the signed
+   rebake fixture rather than moving its worker, signing, or publication code
+   into Runtime. Reuse its authenticated transaction envelope, metadata and
+   namespace checks, and content layout and chunk checks. The filesystem
+   checks receipt generation where the layout names it. Pool resolves the
+   exact protected births from the recovered inventory and verifies receipts
+   and payloads; a missing assignment operand is not a request to read the
+   latest object under that key. Do not follow redirect targets or paged
+   manifests in this trial. Keep existing signed-rebake graph caps.
+3. **Filesystem** compares the verified destination graph to the selected
+   base and ordered stream. For the first direct-reuse carrier, bind one
+   existing empty regular file in the assignment. Admit only whole, plain
+   staged chunks that already have the final file's identities and can cover
+   its entire `[0, final_size)` without holes. Include the logical lengths,
+   not the encoded frame lengths, in coverage. Match the destination inode
+   and each normalized `(offset, length, exact receipted object birth)` in
+   order. Refuse other file or namespace changes in this carrier. Check the
+   empty base and unchanged state against authenticated predecessor state, not
+   an assertion in the prepared graph. A general rebake that changes chunk
+   boundaries or copies bytes needs a separate bounded equivalence check.
+
+One read ledger covers the frozen head, both filesystem graphs, and the
+coverage operands. Keep the existing 256-request and 8 MiB framed-byte
+ceiling for the first carrier; a graph that doesn't fit refuses. Charge
+before issuing a frame or batch, including failed reads. Use checked bytes
+already held by the graph walk to compare logical rows; do not reread the same
+chunks just to prove coverage. Any reused observation must name the same
+protected birth and receipt under the same retained member. Drop all evidence
+on failure; the later owner must establish custody and recheck the selected
+identities. This ledger does not bound raw inventory replay or the ordinary
+typed-root catalog open, which are separate costs.
+
+On Linux file and loop members, test an exact signed completion, a correctly
+signed graph with reordered or substituted stream chunks, a different inode,
+a bad signature, a missing retained row, and exact-fit and one-short read
+credit. Each refusal must preserve the predecessor, disk image, and retained
+charges. Use chunk contents of equal length in at least one substitution, so
+length and signature alone cannot pass. This is future carrier acceptance,
+not evidence of selectable completion, retirement or replayable replies.
+
+`IngestCompletionWorkspace.SignedCoverage` models the join: the installed
+pair, the verified graphs, unchanged unrelated state, and funded reads are
+inputs, not consequences of the signature. Accepted coverage requires the
+same inode and an exact ordered list of logical chunk identities. The model
+assumes the filesystem normalizes a complete interval without holes and the
+Pool authenticates each identity; the carrier tests must exercise both.
+
+**Is this good enough?** Reusing verified chunk identities avoids a second
+body pass on a cheap singleton. The restriction turns a large or rechunked
+write into a refusal, not unbounded recovery work. On a wider carrier, use
+bounded authenticated mapping pages and compare ordered ranges in parallel
+under one admitted budget; do not grow the singleton scan or put the graph
+walk on each acknowledgment. The design gives no measured comparative win.
+
 The ordered publication model below permits `I1/R0` only for an inventory
 that preserves the entire predecessor closure and contains the exact
 completion. Different selector generations prove neither. This is a

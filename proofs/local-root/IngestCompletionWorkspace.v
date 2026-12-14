@@ -394,3 +394,54 @@ Print Assumptions closed_composition_never_exposes_unselected_root.
 Print Assumptions receipt_derivation_preserves_plan_and_binds_root.
 Print Assumptions linked_observation_requires_the_exact_settled_parent.
 End InstalledPrepare.
+
+Module SignedCoverage.
+Import InstalledPrepare.
+
+(* One direct-reuse chunk, already checked by the filesystem and Pool.
+   Birth abstracts the full member-scoped payload and receipt identity.
+   Offset and length are logical, not framed. The upstream graph check
+   supplies the inode identity and asserts that no unrelated state changed. *)
+Record chunk := Chunk { offset : nat; length : nat; birth : nat }.
+
+Definition same_chunk a b :=
+  (offset a =? offset b) && (length a =? length b) && (birth a =? birth b).
+
+Fixpoint same_mapping frozen signed :=
+  match frozen, signed with
+  | [], [] => true
+  | a :: rest, b :: remaining => same_chunk a b && same_mapping rest remaining
+  | _, _ => false
+  end.
+
+Lemma same_mapping_exact frozen signed : same_mapping frozen signed = true -> frozen = signed.
+Proof.
+  revert signed. induction frozen as [|[a n k] rest IH];
+    destruct signed as [|[b m j] remaining]; simpl; try discriminate; auto.
+  unfold same_chunk. simpl. rewrite !andb_true_iff, !Nat.eqb_eq.
+  intros [[[-> ->] ->] Match]. now rewrite (IH remaining Match).
+Qed.
+
+Definition checked landing graphs unchanged funded expected_inode signed_inode frozen signed :=
+  match landing with
+  | Installed => graphs && unchanged && funded && (expected_inode =? signed_inode) && same_mapping frozen signed
+  | _ => false
+  end.
+
+Theorem checked_requires_signed_exact_ordered_coverage
+    landing graphs unchanged funded expected_inode signed_inode frozen signed :
+  checked landing graphs unchanged funded expected_inode signed_inode frozen signed = true ->
+  landing = Installed /\ graphs = true /\ unchanged = true /\ funded = true /\
+  expected_inode = signed_inode /\ frozen = signed.
+Proof.
+  destruct landing; simpl; try discriminate.
+  rewrite !andb_true_iff, Nat.eqb_eq. intros [[[[G U] F] I] M].
+  apply same_mapping_exact in M. repeat split; assumption || reflexivity.
+Qed.
+
+Example signed_equal_length_substitution_refuses :
+  checked Installed true true true 1 1 [Chunk 0 4 2] [Chunk 0 4 3] = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions checked_requires_signed_exact_ordered_coverage.
+End SignedCoverage.

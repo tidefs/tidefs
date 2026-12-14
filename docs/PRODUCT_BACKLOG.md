@@ -22339,9 +22339,12 @@ from an exact new typed filesystem root birth, refused a damaged prepare,
 and exposed only the predecessor without changing the member. This does
 not verify the signed filesystem graph, retire the stream, or grant writes.
 
-**Taken — snajpagent: specify the closed signed ingest validation boundary.**
-Separate the authenticated filesystem graph from the exact frozen stream
-coverage and bound both checks under one retained read-only member.
+**Design — require signed state and exact frozen stream coverage.**
+The [closed validation boundary](design/recovered-ingest-drain.md#validate-signed-state-and-frozen-stream-coverage-separately)
+reuses the signed rebake graph checks, but also compares the ordered
+receipted chunk births with the frozen stream under one read budget.
+The first carrier is a direct reuse into one empty file. This is not yet
+wired to the closed filesystem path.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
