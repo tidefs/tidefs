@@ -40977,6 +40977,22 @@ No code or format from these experiments is shipped.
 | Strict mixed exact EOF retirement, failed progress gate | `40c7ef4a442485b87e9bb8f94cf38c38e70813c78dd0c3472dd5e5a875db43b5` |
 | Strict first write after deferred truncate | `206b7587b855b3b06a2457725784c6f6fd78f1cfee9fca5853e870cf0338ffa2` |
 
+Selecting truncate before acknowledgment fixed the focused first-write
+regression. The same private candidate passed exact cold verification and
+completed named flushes in every mixed refill (530/530/530/531/528), but
+all five refills still had short files. Neither globally changing grain
+nor packing large records first solved it. Session three is testing
+[bounded Store body runs](design/foreground-storage-redesign.md#mapped-singleton-turnover-at-saturation)
+in this same private singleton scope, not changing stock serial or mirror.
+
+| Additional Strict mixed evidence | SHA-256 |
+| --- | --- |
+| First write and recovery after selected truncate | `47befe7dd368c1c55bf7f53ebacfcaa84258fa4579a7beb69db36eff2b78039e` |
+| Selected truncate, default grain | `eaa8446e9ba3ff0f7f930cac3046b4eb5cda985f5d7cf40e60ddcb327c78b262` |
+| Selected truncate, 32 KiB grain | `c8b05a75e8115d6a3b18379ef35b8eedb32e6687bc995e44d8d9e9437336cb91` |
+| Selected truncate, 512 KiB grain | `c89cc92414c0971a89e2c71531bb6a5b1f6fb138fa07e63352fae90c63ca1829` |
+| Wide bodies first, smallest fitting gaps | `3c08ce0b5918eaac790e568d0f9ba6bf2d316cfd33f6582f85fce5b8afd3ce55` |
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and

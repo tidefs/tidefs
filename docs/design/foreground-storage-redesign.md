@@ -22,6 +22,51 @@ sections retain the detailed contracts and previous experiments. Where a
 private trial used a fixed pair of slots, a speculative append after a gap,
 or a separate executor join, that trial is evidence, not the target.
 
+### Mapped singleton turnover at saturation
+
+The 256 MiB mixed loop case isolates a limit inside Store. With the
+truncate selected before it returns, Strict can refill 264,241,152 bytes
+on its first replacement pass, complete 2,649 overlapping named flushes
+across five refills, and reopen cold without changing the member. It
+still loses file length on every refill. The failing allocation is for
+one contiguous 131,116-byte encoded chunk when 344,064 bytes are free
+in aggregate but the largest usable run is 40,960 bytes. Changing the
+global chunk grain to 32 KiB loses first-fill capacity; 512 KiB passes
+first-fill capacity but fails replacement. Packing wide bodies first
+and using smaller gaps for metadata reduced the first refill to
+41,549,824 bytes. Neither a fixed reserve lane nor a weaker reserve
+addresses this geometry.
+
+Test a bounded run list for a detached Store body when it cannot fit in
+one run. Keep one logical object name, birth, length, checksum and Pool
+receipt. A selected placement row authenticates its small run descriptor
+at a specific member offset. That descriptor binds logical byte order,
+physical offsets and lengths, and the digest of the complete body. Use
+the existing reserved `FragmentMap` placement kind, not a second selector
+or a versioned fallback. The contiguous detached path remains the fast
+path. Canonical controls stay framed; no filesystem or volume adapter
+interprets a run list or publishes it separately.
+
+Reserve the descriptor and a bounded number of runs from whole free
+sectors under the same plan that prices pages and peer claims. All staged
+writes must be disjoint across the batch and from the predecessor's held
+sectors. Only the selected successor can release a predecessor's runs.
+Projection on owner loss must verify the descriptor, geometry and body
+before serving bytes, using the same validation in native and userspace
+readers. Retain the existing fencing and prepare/readback/selection
+barriers. A malformed span, a wrong digest, an exact-bound miss or an
+unfunded reserve must fail closed; this is not authority to relocate other
+files or to acknowledge more data from an advisory quote.
+
+Reject the design if the unchanged 256 MiB Strict and Writeback tests
+cannot keep first-fill capacity at least 266,338,304 bytes, reproduce
+all file sizes, metadata and contents in five uncapped refills, complete
+a concurrent named flush in every interval, and verify both paths cold
+with no member changes. Also require failures before and after selection,
+corrupt or aliased run rejection in both readers, and a one-run fast-path
+check. Extra reads and placements must be bounded and measured; this
+proposal does not resolve the existing equal-durability OpenZFS deficit.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
