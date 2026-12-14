@@ -1119,6 +1119,21 @@ Theorem mirror_padded_read_only_pads_verified_bytes prefix suffix payload reply 
   exists bytes, payload = Some bytes /\ reply = (prefix ++ bytes ++ suffix)%list.
 Proof. destruct payload; cbn; intros H; [inversion H; eauto|discriminate]. Qed.
 
+(* Count spans only inside the requested portions of the two verified
+   leaves. A cross-leaf plan still pins just one full allocation. *)
+Definition mirror_cross_leaf_payload standalone left right :=
+  standalone && ((left =? 1) && (right =? 0) || (left =? 0) && (right =? 1)).
+
+Theorem mirror_cross_leaf_payload_uses_one_allocation standalone left right :
+  mirror_cross_leaf_payload standalone left right = true ->
+  standalone = true /\ left + right = 1.
+Proof.
+  unfold mirror_cross_leaf_payload. rewrite andb_true_iff, orb_true_iff.
+  intros [Local Either]. split; [exact Local|].
+  destruct Either as [H | H]; apply andb_true_iff in H as [L R];
+    apply Nat.eqb_eq in L, R; lia.
+Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}

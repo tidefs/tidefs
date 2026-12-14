@@ -4996,34 +4996,24 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     return Ok(None);
                 }
                 let [left, right] = path.leaves;
-                if first_len == self.len {
-                    if let Some((_, spans)) = &left {
-                        use volume_ranges::BLOCK;
-                        let end = self.within + self.len;
-                        if let [span] = overlapping_volume_spans(spans, self.within, end) {
-                            let origin = usize::from(span.start) * BLOCK;
-                            let start = self.within.max(origin);
-                            let stop = end.min(usize::from(span.end()) * BLOCK);
-                            let padding = ReadPadding { before: start - self.within, after: end - stop };
-                            // Only standalone admits padding. Both carriers still
-                            // pin one ordinary allocation and authenticate all of it.
-                            if defer_pair_receipt || (padding.before == 0 && padding.after == 0) {
-                                if let Some((key, digest, len)) = volume_span_read_binding(span) {
-                                    if let Ok(Some(plan)) = pool.prepare_mirror_payload_read(key, digest, len) {
-                                        let offset = usize::from(span.offset) * BLOCK + start - origin;
-                                        let padding = (padding.before != 0 || padding.after != 0).then_some(padding);
-                                        let read = VolumeReadPlan {
-                                            plan: plan.into(),
-                                            output: VolumeReadOutput::Range {
-                                                first: offset..offset + stop - start, second: None, padding,
-                                            },
-                                        };
-                                        return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
-                                            _volume: self.volume, deferred_range_receipt: false, edit: None, read,
-                                        })));
-                                    }
-                                }
-                            }
+                if defer_pair_receipt || first_len == self.len {
+                    let left_spans = left.as_ref().map_or(&[][..], |(_, spans)| {
+                        overlapping_volume_spans(spans, self.within, self.within + first_len)
+                    });
+                    let right_spans = right.as_ref().map_or(&[][..], |(_, spans)| {
+                        overlapping_volume_spans(spans, 0, self.len - first_len)
+                    });
+                    let span = match (left_spans, right_spans) {
+                        ([span], []) => Some((span, 0)),
+                        ([], [span]) => Some((span, VOLUME_CHUNK_SIZE)),
+                        _ => None,
+                    };
+                    if let Some((span, leaf_origin)) = span {
+                        let range = self.within..self.within + self.len;
+                        if let Some(read) = prepare_mirror_span(pool, span, leaf_origin, range, defer_pair_receipt) {
+                            return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                                _volume: self.volume, deferred_range_receipt: false, edit: None, read,
+                            })));
                         }
                     }
                 }
@@ -5210,6 +5200,35 @@ fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u
     let len = usize::from(span.object_blocks) * BLOCK;
     (span.pack_page.is_none() && len <= PAYLOAD_BLOCKS * BLOCK)
         .then_some((span.reference.object_key, span.reference.digest, len as u64))
+}
+
+// The map observation proves that this is the only intersecting span.
+// Verify the full allocation before copying the slice or supplying zeros.
+fn prepare_mirror_span(
+    pool: &Pool,
+    span: &volume_ranges::Span,
+    leaf_origin: usize,
+    range: std::ops::Range<usize>,
+    allow_padding: bool,
+) -> Option<VolumeReadPlan> {
+    use volume_ranges::BLOCK;
+    let origin = leaf_origin + usize::from(span.start) * BLOCK;
+    let start = range.start.max(origin);
+    let stop = range.end.min(leaf_origin + usize::from(span.end()) * BLOCK);
+    let padding = (start != range.start || stop != range.end).then_some(ReadPadding {
+        before: start - range.start,
+        after: range.end - stop,
+    });
+    if padding.is_some() && !allow_padding {
+        return None;
+    }
+    let (key, digest, len) = volume_span_read_binding(span)?;
+    let plan = pool.prepare_mirror_payload_read(key, digest, len).ok().flatten()?;
+    let offset = usize::from(span.offset) * BLOCK + start - origin;
+    Some(VolumeReadPlan {
+        plan: plan.into(),
+        output: VolumeReadOutput::Range { first: offset..offset + stop - start, second: None, padding },
+    })
 }
 
 impl PreparedLocalVolumeRead<'_> {
@@ -12972,10 +12991,24 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, start, 2, true)
             .unwrap().unwrap().read().unwrap();
-        let Some(LocalExportBlockRead::Complete(bytes)) = map.finish(&pool, true).unwrap() else {
-            panic!("expected a verified absent second path");
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a detached allocation beside a verified absent path");
         };
-        assert_eq!(bytes, [[3; BLOCK], [0; BLOCK]].concat());
+        let expected = [[3; BLOCK], [0; BLOCK]].concat();
+        assert_eq!(read.read().unwrap().unwrap(), expected);
+        volume.write_blocks(&pool, start + 2, &[5; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        for standalone in [true, false] {
+            let map = volume.prepare_volume_map_read(&pool, start, 2, standalone)
+                .unwrap().unwrap().read().unwrap();
+            // A present leaf containing only a non-overlapping allocation
+            // is still a hole in the requested slice.
+            match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
+                (true, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
+                (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
+                _ => panic!("wrong carrier path for a verified hole"),
+            }
+        }
 
         volume.write_blocks(&pool, start + 1, &[4; BLOCK]).unwrap();
         assert!(volume.prepare_volume_map_read(&pool, start, 2, true).unwrap().is_none());
