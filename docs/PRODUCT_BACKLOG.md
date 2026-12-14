@@ -5226,6 +5226,11 @@ clean and failed filesystem and volume snapshot scans with same-named Pools
 mounted at the same time. The CLI refuses reports with a different UUID
 before printing. Text and typed refusals are unchanged.
 
+**Taken — snajpagent 326b, exact target for live snapshot scrub JSON.**
+Reject a report that names a different snapshot in the selected Pool or
+contradicts the scan's exit status. Preserve existing filesystem and volume
+JSON formats, text output, typed refusals, and exported scans.
+
 **Exported Pools can scrub retained volume snapshots.** Linux QA verified two
 snapshots on an exported mirror. After damage to a single copy of a payload
 retained only by the older snapshot, `snapshot scrub --devices` refused that
