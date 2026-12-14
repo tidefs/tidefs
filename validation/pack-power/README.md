@@ -784,6 +784,39 @@ not change write ordering or establish timing parity.
 | Sibling write console | `8eb7822dd821062b715f9220798c853677b08f59f81cef4c07072f1603ae2d3c` |
 | Sibling cold console | `aefd0f1128ab3db3ffd2b63ebb838429126323c668bb6d8f57eb1ed5778fcc71` |
 
+## Refuse backing on Linux NBD
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL nbd-backing`.
+The runner needs the matching Linux `nbd` module and `qemu-nbd` on `PATH`
+(or an absolute `QEMU_NBD`). The guest uses a Unix socket and no network
+interface. It mounts ext4 over NBD, whose server reads and writes the
+original ublk disk. The kernel reports no slave device for that server.
+Stock `tidefs/tidefs@a791bce10` timed out with an unknown result on this
+configuration.
+
+`tidefs/tidefs@0aaa6b179` refuses any NBD node in the backing graph
+before the Pool probes the directory. `VolumeHandleRetirement.v` checks
+that an admitted dependency path cannot reach a node classified as an
+opaque frontend. The rule assumes truthful kernel identities and a
+stable graph. It does not validate the storage behind an NBD server.
+
+The locked release build from `tidefs/tidefs@12d433d03` ran the final
+fixture on Linux `7.0.0-44-generic`. It refused the directory and its bind
+alias without selecting either. The original descriptor then moved a
+pack to independent storage, read the moved bytes and a separate guard,
+and synced a new write. The runner killed QEMU with that descriptor open.
+A separate boot matched the complete 64 MiB volume and 64 MiB snapshot
+and refused the old attachment instance. Plain placement, sibling ublk,
+and stacked-device controls also passed. No format or write ordering
+changed. This test does not qualify performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `c34feb290c363ff8201e8f6c4f16d095a8d362f46dd3aeadf396f5d2b900d6a9` |
+| Integration release CLI | `c6e8c4942cad92e2fe19ff27427d9e19ff7636bc60f6584478d0c6680899018e` |
+| NBD write console | `81714d080aea9c6e3788fde71e87cc07a4f86310a486dfc7d947f01c94050fa7` |
+| NBD cold console | `51e2243f687399f30780088dab35b466f5597cbc8b567264dec7618af3d4740e` |
+
 ## Refuse an unidentified loop source
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`

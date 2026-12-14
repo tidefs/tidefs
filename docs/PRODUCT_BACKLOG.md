@@ -2262,10 +2262,12 @@ refused the sibling mount and its bind alias, then moved a pack on
 independent storage. Both original descriptors synced new writes.
 Separate cold recovery matched both volumes and the saved snapshot.
 
-**Taken — session 926a, verify live pack admission through Linux NBD.**
-Test whether a mounted NBD filesystem can route pack probes back to the
-serving Pool without exposing that edge in sysfs. If reproduced, refuse
-that backing before the Pool turn and check the original handle and cold bytes.
+**Live ublk pack admission refuses Linux NBD backing.** The
+[matched guest test](../validation/pack-power/README.md#refuse-backing-on-linux-nbd)
+reproduced a timeout through an NBD server backed by the serving disk.
+The fixed owner refused both paths. The original descriptor placed a pack
+on independent storage and synced new writes. A separate boot matched the
+complete live and snapshot images.
 
 **Live ublk pack admission refuses loop hosts with an unverified roster.**
 The [real ublk test](../validation/pack-power/README.md#refuse-an-unverified-loop-host-filesystem)
