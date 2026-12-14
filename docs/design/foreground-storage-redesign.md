@@ -479,6 +479,56 @@ publisher or per-mount workers.
 | Expanded cold-oracle Linux transcript | `fd55980234c085aa538509c9295860d43133cf28b10997a85adbe30db6fcb777` |
 | Earlier block-carrier redo experiment | `1e57702cb363d6a641ff00edb195e88d223abb36` |
 
+#### Keep an acknowledged redo generation from rolling back
+
+Do not replace the two-barrier arena publisher with a scan for the newest
+complete redo copy. An incomplete image can come from an attempt that
+never reached acknowledgment or from later damage to an acknowledged
+write. If both copies are incomplete, those histories can leave the same
+bytes. Choosing the predecessor keeps the first history available but
+silently rolls back the second.
+
+The `ArenaRedoFloor.v` model checks two independently verified copies
+of the exact redo image. An acknowledgment after both are durable can
+survive erasure of either copy, provided the inherited dependencies still
+verify. One complete copy at reply time does not meet that fault model.
+Neither does preserving only one copy while writing the next generation.
+A same-generation fragment from an abandoned attempt cannot complete a
+new copy: verification binds the exact attempt and bytes, not just the
+generation or slot. The two-bank model keeps both copies of the previous
+generation while writing its immediate successor. Skipping a generation
+would reuse the protected bank.
+
+The earlier block-carrier redo experiment filters incomplete copies and
+then checks a minimum generation supplied by its caller. The test that
+erases both copies after acknowledgment passes the acknowledged generation
+as that floor. This establishes refusal when the floor is known. It does
+not show where a cold singleton arena import would recover that floor.
+Writing the floor in the same unordered batch is insufficient: it could
+persist without a complete redo image and make an interrupted write
+prevent access to the verified predecessor. A floor that survives both
+copy erasures must be recoverable independently, and its advance must not
+become durable before the closure it promises.
+
+Under the existing contract, keep both barriers. Do not narrow the
+corruption contract to one failed copy to claim a one-flush improvement.
+Before attempting a redo publisher, identify where the durable floor
+would live, how it would advance, and how recovery would read it without
+any live process state. Include that work in the publish and replay cost.
+Two full 384 KiB images would account for up to 768 KiB per folded
+overwrite before headers or writes to final destinations. Two generations
+with two copies each would reserve 1.5 MiB for images alone. Those are
+worst-case sizes, not measurements. An ordered-member alternative must
+instead establish dependency ordering on the actual backing chain. Reject
+a proposal that cannot explain how it preserves exact recovery or how its
+extra I/O could beat the existing publisher at matched durability.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Redo copy, floor and bank model on `work/selected-overwrite-arena` | `288e09299e54714fe075b4a4edd8b150d6feaf50` |
+| Rocq compile and kernel check; 11 closed results | `003974cb4fe114d51c7d2eed462e080514b2036c2028e95effd020fa8e9fb5fb` |
+| Earlier block-carrier scan and fault test, `root_redo.rs` | `1e57702cb363d6a641ff00edb195e88d223abb36` |
+
 #### Allocate control pages without using the data allocator
 
 Give control metadata its own bounded arena. Its free set is the complement

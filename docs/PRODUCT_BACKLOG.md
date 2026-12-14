@@ -20187,6 +20187,8 @@ full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
 **Taken — snajpagent, implement the new-format mounted singleton overwrite and reuse cycle.**
 Use the selected arena and placement contract below on disposable media.
+Keep both publication barriers until an alternative meets the [cold redo
+recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
 **The first overwrite carrier excludes legacy recovery records.**
