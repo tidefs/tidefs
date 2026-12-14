@@ -16027,9 +16027,20 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
-**Taken — snajpagent a013, ctime on equal explicit mounted timestamp updates.**
-Compare explicit atime/mtime and one `UTIME_OMIT` with ext4. Keep both-omit
-and empty internal requests distinct from a mounted timestamp setter.
+**Equal explicit mounted timestamp assignments advance ctime.**
+The [Linux FUSE regression](../validation/fuse-zero-range-growth/)
+matched ext4 for path and descriptor calls on files and directories, with
+writeback on and off. Assigning the existing atime, mtime, or both advanced
+only ctime; omitting both preserved all timestamps. The exact timestamps and
+file bytes survived clean reopen. A ctime supplied by the kernel still wins;
+direct inode updates and guest FUSE retain their previous behavior. This
+check does not cover clustered mounts or physical power loss.
+
+**Open — local adapter SETATTR can fall back after an invalid file handle.**
+The existing `vfs_adapter_dispatch_setattr_released_file_handle_ebadf` test
+returned success and changed the size instead of returning `EBADF`, both
+before and after the timestamp fix. Keep this failure separate; verify any
+fix against valid descriptor and path-based truncation.
 
 **Open — Linux FUSE can omit the ctime update for `chown(-1, -1)`.**
 On Linux `6.8.0-147-generic`, ext4 advanced ctime for path and descriptor

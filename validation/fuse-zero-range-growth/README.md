@@ -64,6 +64,9 @@ descriptor advances only ctime on files and directories. The test checks exact
 mode, timestamps, and file bytes after clean reopen.
 `--chown-times` checks the same invariants when setting the existing UID, GID,
 or both, and checks that an omitted ID is unchanged.
+`--equal-timestamp-updates` checks path and descriptor calls with writeback on
+and off. Setting the existing atime or mtime advances only ctime; omitting both
+timestamps changes nothing.
 
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the
