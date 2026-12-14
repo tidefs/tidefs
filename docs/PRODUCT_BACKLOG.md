@@ -19222,8 +19222,9 @@ also preserved the acknowledged write and failed the unadmitted request
 without fallback. A separate [grouped overwrite fixture](../validation/mounted-successor-ingress/README.md#group-two-writes-behind-one-sync)
 staged two writes and selected them with one explicit barrier. The
 experiment uses two fixed inodes, blocks other mutators, and stages
-writes serially on the owner. Measure concurrent throughput against the
-existing path with the same commit cadence before widening the route.
+writes serially on the owner. At the [same commit cadence](../validation/mounted-successor-ingress/README.md#measure-grouped-write-throughput),
+it delivered no throughput gain. Keep it off `master` and identify
+avoidable copies and owner-side work before widening the route.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An

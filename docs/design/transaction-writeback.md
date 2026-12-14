@@ -343,8 +343,12 @@ one selected predecessor, and one explicit `fsync` used the existing
 mount-wide barrier to select both. A corrupt successor could be refused
 before admission without invalidating the first write. A fault after
 staging the successor fenced the owner and left the old root selected.
-The fixture still serializes staging and publication; it has no timer-based
-seal, general writeback admission, or matched concurrent measurement.
+The fixture still serializes staging and publication. In the [matched
+pair benchmark](../../validation/mounted-successor-ingress/README.md#measure-grouped-write-throughput),
+worker preparation moved work out of sync but did not make the durable
+cycle faster. Keep the fixture off the default path. Measure copies,
+verification, staging and root selection separately before increasing
+queue depth or widening write admission.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before

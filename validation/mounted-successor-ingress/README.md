@@ -1102,3 +1102,52 @@ selection, deadlines, group-seal scheduling, or concurrent throughput.
 | Eighteen mounted cases, including nine grouped cases | `e3876566f33fb5e34730cefc80b59320d02759ae9367aaac73d1c6d9b369ef47` |
 | Early-selection control | `239fe184dfe5c3bd0b40a706b5cfa1a2d82217ec7c60a0788a236093f8c9883d` |
 | Thirty paired write and nine paired read/sync regressions | `bc86ff2f6b7bc2e5c0e1b93adeed40609c147c324fa2200c4b253c50703d15e8` |
+
+## Measure grouped write throughput
+
+The shared codec path did not beat ordinary buffered writes when both
+arms selected a group after the same two overwrites. The shared path
+returned `pwrite` later and spent less time in the final barrier. The
+full durable cycle is the basis for comparison.
+
+Each Linux run used two concurrent clients on one mount. The clients
+overwrote the first 128 KiB of two separate files and waited for both
+write replies. They then issued one `fsync`. Both arms used the same
+adapter binary, deferred commit, Zstandard level 3, inputs and fresh
+512 MiB regular-file member on guest ext4. The runner alternated arm
+order across six pairs per input. Each run included eight warmup and
+64 measured groups. The shared arm used two persistent connections
+and staged both results in submission order.
+
+The test adapter sent the mounted `fsync` through the same existing
+mount-wide barrier in both arms. The initial `syncfs` smoke test
+returned success without reaching that handler on this guest; no
+samples from it enter the comparison. The final test counted exactly
+one successful barrier per group. Read-only import checked the exact
+old root and bytes before the first barrier and the new bytes after
+it. Read-only import and repair-enabled reopen also verified the last
+pair's exact encoded bodies, payloads and unchanged tails. Those
+checks and payload generation were outside the timed samples.
+
+| Input and path | `pwrite` p50 (ms) | Both write replies p50 (ms) | Sync p50 (ms) | Durable cycle p50 / p95 / p99 (ms) | MiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compressible, ordinary | 0.703 | 1.014 | 13.268 | 14.271 / 18.131 / 21.145 | 17.375 |
+| Compressible, shared | 3.533 | 4.698 | 10.349 | 14.825 / 17.018 / 21.458 | 16.873 |
+| Dense, ordinary | 0.711 | 1.004 | 17.309 | 18.294 / 21.519 / 28.785 | 13.641 |
+| Dense, shared | 6.749 | 8.799 | 10.326 | 19.042 / 22.024 / 27.713 | 12.988 |
+
+The table reports the median of six per-run statistics per row.
+Throughput divides measured payload bytes by elapsed group-cycle time.
+Within pairs, the median change in cycle p50 was **+3.5% for
+compressible data** and **+3.9% for dense data**. Throughput changed
+by **−2.4%** and **−4.1%**, respectively. The syscall split does not
+isolate codec, transport, verification or publication cost. This is
+a TideFS-only comparison with two writers and an explicit barrier for
+every pair, not a scaling curve or a matched OpenZFS result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `1fb39050607dd8c9dd08f9767d9776ac07da6193` |
+| Linux adapter executable with `data-policy` | `4b25d4ede6d5dd4b68f1f68deb3c49926e1fa8b6162ebe0b738b309e2a91bdd9` |
+| 24-run timing log with 1,536 raw group samples | `b2d5ef40a2d67bafb40167512064c2575a86ad703d0a5a0f7e98665151e1da0d` |
+| Eighteen cohort, eighteen paired write and nine paired read/sync regressions | `bcbca8f3e743ba4fde54e57b0e07e9376f25a61b7e309894f824dab20de3239c` |
