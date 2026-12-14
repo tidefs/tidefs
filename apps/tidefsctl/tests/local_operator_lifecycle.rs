@@ -1800,6 +1800,126 @@ fn explicit_pool_import_requires_the_visible_root_mount() {
 
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, mount permissions, and writable TideFS runtime directories"]
+fn failed_local_fuse_startup_requires_a_clean_carrier_before_export() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    for abort in [false, true] {
+        let mut pool = Pool::new(
+            work.path(),
+            if abort {
+                "startup-abort"
+            } else {
+                "startup-clean"
+            },
+        );
+        let created = json(pool.create().arg("--no-mount"));
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        let manifest = runtime.join("owner.json");
+        let pending = runtime.join("owner.json.tmp");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::create_dir(&manifest).unwrap();
+        // Hold the real manifest publication until the initialized root's
+        // carrier has been observed. The directory then refuses rename.
+        success(Command::new("mkfifo").arg(&pending).output().unwrap());
+        let log = pool.start_mount_dataset(None, &[], &[], None);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !runtime.join("owner.sock").exists() {
+            assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none());
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                fs::read_to_string(&log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        let device = success(
+            Command::new("findmnt")
+                .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+                .arg(&pool.mount)
+                .output()
+                .unwrap(),
+        );
+        let (device, kind) = std::str::from_utf8(&device)
+            .unwrap()
+            .trim()
+            .split_once(' ')
+            .unwrap();
+        assert!(kind == "fuse" || kind.starts_with("fuse."));
+        if abort {
+            let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+            fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+            // Do not race normal unmount against delivery of the abort.
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !fs::read_to_string(&log)
+                .unwrap()
+                .contains("FUSE session run loop exiting")
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "{}",
+                    fs::read_to_string(&log).unwrap()
+                );
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+        let fifo = File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pending)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(exit) = pool.child.as_mut().unwrap().try_wait().unwrap() {
+                assert_eq!(exit.code(), Some(1), "{exit}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                fs::read_to_string(&log).unwrap()
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        drop(fifo);
+        pool.child.take();
+        let log = fs::read_to_string(log).unwrap();
+        fs::remove_dir(&manifest).unwrap();
+        fs::remove_file(&pending).unwrap();
+        assert!(log.contains("publish live owner manifest"), "{log}");
+        assert!(!runtime.join("owner.sock").exists());
+        let labels = tidefs_pool_scan::scan_labels(std::slice::from_ref(&pool.member)).unwrap();
+        let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
+        if abort {
+            assert_eq!(selected.state, PoolState::Active, "{log}");
+            assert!(claim.is_file(), "{log}");
+            let abort_error = std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string();
+            assert!(
+                log.contains(&abort_error) && log.contains("Pool label export withheld"),
+                "{log}"
+            );
+        } else {
+            assert_eq!(selected.state, PoolState::Exported, "{log}");
+            assert!(!claim.exists(), "{log}");
+            assert!(
+                log.contains("pool import unwound after mount startup failure"),
+                "{log}"
+            );
+        }
+        pool.mount_again(&[]);
+        assert!(fs::read_dir(&pool.mount).is_ok());
+        pool.export();
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+        assert!(!claim.exists());
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, mount permissions, and writable TideFS runtime directories"]
 fn explicit_fuse_abort_withholds_clean_pool_export() {
     use std::os::unix::fs::FileExt;
     use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
