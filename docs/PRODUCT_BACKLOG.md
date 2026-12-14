@@ -55732,6 +55732,10 @@ all voters restarted; the replacement did not mount.
 This profile tested three voter processes and a Linux guest, not
 independently powered voters or recovery of an unrecoverable holder.
 
+**Taken — session 6952, locate the clustered FUSE handback stall with full stderr.**
+Capture the live holder's wait state and committed grant boundary before
+the queued-mount fixture stops it.
+
 **Fixed — return an unused filesystem grant after a failed signal check.**
 The [queued writer test](../validation/clustered-filesystem/README.md#fail-the-last-signal-check-after-receiving-an-offer)
 failed the final signal check after the grant arrived but before mount.
