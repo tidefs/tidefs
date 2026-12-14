@@ -495,17 +495,26 @@ mod tests {
             }, Access::Read, Nz::MIN, true).unwrap()
         };
         let table = Reservations::with_peer_cache_slots(d.pool, d.dataset, Some(1));
-        let id = |term, index| Id::new(CommittedLeaderId::new(term, 0), index);
+        let id = |term, index| Id::new(CommittedLeaderIdOf::<Types>::new(term), index);
         let entry = |term, index, domain: &Domain, c: ReservationCommand| E {
             log_id: id(term, index),
             payload: EntryPayload::Normal(domain.record(&c)),
         };
         assert!(!old.valid_entry(&entry(1, 1, &old, make(1, &table))));
         let (mut store, journal) = LogStore::create_volume(&dir, d.clone(), 1, [1; 32]).unwrap();
+        let image = dir.join("image");
+        let budgeted_image = fs::read(&image).unwrap();
+        assert_eq!(&budgeted_image[..8], b"TIDERA03");
+        let mut wrong_envelope = budgeted_image.clone();
+        wrong_envelope[..8].copy_from_slice(b"TIDERA01");
+        fs::write(&image, wrong_envelope).unwrap();
+        assert!(journal::Boundary::read(&dir).is_err());
+        fs::write(&image, budgeted_image).unwrap();
+        store.save_vote(&Vote::new_committed(1, 1)).await.unwrap();
         store.blocking_append([
             E {
                 log_id: id(0, 0),
-                payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+                payload: EntryPayload::Membership(Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], [])),
             },
             entry(1, 1, &d, make(1, &table)),
         ]).await.unwrap();
@@ -518,8 +527,9 @@ mod tests {
         let committed = reopened.read_committed().await.unwrap().unwrap();
         let prefix = reopened.try_get_log_entries(..=committed.index).await.unwrap();
         let machine = Machine::from_genesis(d.clone());
-        assert!(matches!(machine.project(prefix).unwrap()[..], [Decision::NoChange, Decision::OfferedCached(_)]));
-        let [next] = machine.project([entry(2, 2, &d, make(2, &table))]).unwrap().try_into().unwrap();
+        let decisions: Vec<_> = prefix.into_iter().map(|e| machine.project(e).unwrap()).collect();
+        assert!(matches!(decisions.as_slice(), [Decision::NoChange, Decision::OfferedCached(_)]));
+        let next = machine.project(entry(2, 2, &d, make(2, &table))).unwrap();
         assert!(matches!(next, Decision::Offered(_)));
     }
 
