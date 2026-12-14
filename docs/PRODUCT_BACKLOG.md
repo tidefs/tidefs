@@ -28184,6 +28184,11 @@ secondary filesystem. Linux tests verified that the rows return after the
 cover is removed. The primary snapshot catalog, visible siblings, volume
 snapshots, and offline inventory are unchanged.
 
+**Taken — snajpagent 1c37, visible filesystem for live snapshot mutation routing.**
+Refuse requests routed through a registered Linux FUSE attachment while a
+parent mount hides it. Verify bookmark creation and deletion without
+changing prune execution, volume routing, or offline admission.
+
 **Qualified live snapshot holds select the mounted filesystem.** Linux
 placed, inspected, and released a hold on `POOL/FILESYSTEM@SNAP` without
 changing a same-named root snapshot. The hold survived remount. A read-only
