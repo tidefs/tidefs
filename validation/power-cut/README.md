@@ -742,6 +742,29 @@ the new receipt's later release.
 | Fresh cuts and both cold boots in each order | `e53a6bed10affa1e3a1c19ef208b9339f4811efea5105fe5e1e5146d3b9b8d19` |
 | Stopped-image inspection, both orders | `ad210300830577a351c3a2dcb5981e79b827d33f8791536e975cb9509789ece3` |
 
+##### Repeat on the exact landed package
+
+The disconnected receiver installed the QA-signed
+`tidefs/tidefs@fab4ade97db054b4dc4ee6a7220e72e8adb54069` package with its
+Linux 7.3.8 kernel. All eight installer refusal checks and all three
+local carrier gates passed. The original stopped pair (194 acknowledged,
+195 issued) and both fresh stops passed exact recovery and export.
+A-first stopped at 811 of 812 issued operations; B-first stopped at 711
+of 712. The stopped-image inspection confirmed a complete batch only on
+the intended member in each arm. The second cold boot of each pair
+verified the live file, source and clone, and the saved file after export,
+without retrying a write. These cuts still do not establish selected
+omission funding, stale retirement across a second lifetime or physical
+power loss.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed manifest | `d5b71a9ef08c2b2461f54c1e9e385a0526a1e5916db4362c378e76d1dd8a2ed1` |
+| Offline install and local carrier gates | `0de113cfe0d4dc3b32465a3f4170b6591e4b22d2e54cd9927fd5c209832d75e7` |
+| Original pair replay and second cold boot | `2a1e51cc410053b77a6369f6ae4b7ba5fb073ba7db4c748e4b418f979f51eae0` |
+| Fresh cuts and both cold boots in each order | `a1ae66d875c1ed1f5a2880bf92e6b013e3a506e4265582e7be6c721195739ec5` |
+| Stopped-image inspection, both orders | `3a69d92d4bfbacd186e020cac61f4b53e5209259cb3d4e93bf8a85449f37e32b` |
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`

@@ -653,6 +653,25 @@ on these same installed bytes failed.
 | Overwrite console | `620367b2e202d71340ef40217a25a4e58bcab0ac6b73a93f97e0668d51c67103` |
 | Rename console | `69f25719c928a7d2e46e1a8c5c30c5d37e3ed1b38f9159443a1fad6939255539` |
 
+#### Signed repeat on the landed mirror fix
+
+The QA-signed `tidefs/tidefs@fab4ade97db054b4dc4ee6a7220e72e8adb54069`
+package passed both lost-reply `syncfs` arms on packaged Linux 7.3.8. The
+original descriptors resolved the overwrite and rename without another
+publication. In a minority, `syncfs` refused with `EIO`. After all three
+voters restarted, the file bytes and renamed entry were exact and the
+grant was returned. All three voters ran in one isolated KVM guest.
+This does not qualify separate failure domains or sustained performance.
+It used the same installed bytes as the [local mirror recovery](../power-cut/README.md#repeat-on-the-exact-landed-package).
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed manifest | `d5b71a9ef08c2b2461f54c1e9e385a0526a1e5916db4362c378e76d1dd8a2ed1` |
+| Installed CLI | `61e54e31fcf7c52a9c402c365bd71de499af6a2b0071cf32188543d52855ed8f` |
+| Both arms | `3ac8d803ba335b0de474119700834904cc662be54856d8ee93a18da125104ca3` |
+| Overwrite console | `dc4933fb71ab344d1749642841a80df3b4b995e277146e27fceccdbd379a61c2` |
+| Rename console | `69f25719c928a7d2e46e1a8c5c30c5d37e3ed1b38f9159443a1fad6939255539` |
+
 ### Pause both followers before an overwrite
 
 Run `--mounted --overwrite --stall-edit-followers`. After the inode

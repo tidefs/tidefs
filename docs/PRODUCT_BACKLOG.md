@@ -1065,8 +1065,9 @@ evidence that it used combined file preparation.
      unrelated Pool roots advance.** The [signed candidate replay and fresh
      cuts](../validation/power-cut/README.md#reclaim-prepare-recovery-in-both-member-orders)
      passed with the fix that landed in `tidefs/tidefs@f68927909`. Strict
-     readers still refuse incomplete pairs. The exact landed package is
-     being checked separately.
+     readers still refuse incomplete pairs. The exact landed `fab4ade97`
+     package passed the original replay and both fresh member orders,
+     including a clean export and a second cold read without replay.
      **Taken — session four, recurring mirror reclaim page:** cut the
      mounted carrier after an exact selected omission and again during
      recreation, in both member orders. Keep funding from the first
@@ -7893,6 +7894,13 @@ writable-attach refusal, and shutdown. The [instrumented fixture](../validation/
 now reports process return, device removal, and the next attach separately.
 Neither instrumented replay reproduced the timeout; its cause is still
 unknown. Keep this separate from clustered handback.
+
+On the same QA-signed `tidefs/tidefs@fab4ade97` package, the offline
+receiver passed all eight refusal checks and all three local carrier
+gates. The [mounted mirror replay and fresh cuts](../validation/power-cut/README.md#repeat-on-the-exact-landed-package)
+and [clustered FUSE overwrite and rename](../validation/clustered-filesystem/README.md#signed-repeat-on-the-landed-mirror-fix)
+also passed. This qualifies those checks, not the release signature,
+clustered block recovery, or sustained performance.
 
 Use the [signed `tidefs/tidefs@a00ba7722` run](../validation/clustered-filesystem/README.md#signed-repeat-with-the-combined-cli)
 as a common recovery reference, not a release pass. Where a row names a
