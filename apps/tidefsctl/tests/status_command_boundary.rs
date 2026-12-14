@@ -434,6 +434,17 @@ fn no_owner_status_json_is_a_machine_refusal() {
                 .is_some_and(|recovery| recovery.contains("start or repair")),
             "{command} status --json omitted recovery guidance: {value}"
         );
+        #[cfg(target_os = "linux")]
+        {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let failed = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+                .args([command, "status", &pool_name, "--json"])
+                .stdout(full).output().unwrap();
+            let diagnostic = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(1), "{command} status JSON delivery: {diagnostic}");
+            assert!(diagnostic.contains("failed to write live owner routing refusal to stdout"), "{diagnostic}");
+            assert!(failed.stderr.ends_with(&output.stdout), "{diagnostic}");
+        }
     }
 }
 

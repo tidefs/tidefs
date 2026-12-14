@@ -11055,7 +11055,7 @@ fn rm_alias_preserves_live_volume_removal_and_refusals() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 #[cfg(feature = "cluster")]
 fn cluster_status_distinguishes_an_unsupported_request_from_no_owner() {
     let work = tempfile::tempdir().unwrap();
@@ -11087,11 +11087,19 @@ fn cluster_status_distinguishes_an_unsupported_request_from_no_owner() {
     let before = fs::read(&held).unwrap();
     let machine = status(true);
     let human = status(false);
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let failed = ctl().args(["cluster", "status", &pool.name, "--json"])
+        .stdout(full).output().unwrap();
     assert_eq!(fs::read(&held).unwrap(), before);
     assert_eq!(json(ctl().args(["device", "status", &pool.name]))["members"], live["members"]);
     pool.export();
     assert_eq!(machine_refusal(status(true)), absent);
 
+    let diagnostic = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "cluster status JSON delivery: {diagnostic}");
+    assert!(diagnostic.contains("failed to write live owner routing refusal to stdout"), "{diagnostic}");
+    assert!(failed.stderr.ends_with(&machine.stdout), "{diagnostic}");
+    assert_eq!(machine.stdout.iter().filter(|&&byte| byte == b'\n').count(), 1, "{machine:?}");
     let report = machine_refusal(machine);
     assert_eq!(report["kind"], "unsupported_command", "{report}");
     assert_eq!(report["source:status"], "source:unsupported-or-offline", "{report}");
