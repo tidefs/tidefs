@@ -45204,6 +45204,12 @@ waited. Neither primary FLUSH replied or published early. Both volumes
 reopened byte-for-byte, including after a short peer read forced guarded
 fallback. The existing preparation permit and selecting checks remain.
 
+**Taken — pair a ready standalone FLUSH with a deepest two-path map (snajpagent).**
+Use the existing ready slot and ten-descendant verifier. Compare two
+serial selections against one exact selection on both Linux mirror
+members at the sparse 1 EiB boundary; preserve the joint byte quote,
+short-read fallback, and selector fencing.
+
 **Ready mirror FLUSH pairs verify bounded predecessor paths outside the Pool lock.**
 On Linux, a third export synced while the second bottom node at the 64 GiB
 split was held; the baseline waited. The pair still selected one generation
