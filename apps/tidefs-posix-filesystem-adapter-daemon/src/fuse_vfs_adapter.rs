@@ -16726,28 +16726,46 @@ mod tests {
 
     #[test]
     fn vfs_adapter_dispatch_setattr_released_file_handle_ebadf() {
-        let fixture = adapter_fixture();
+        let mut fixture = adapter_fixture();
         let ctx = root_ctx();
-        let (inode, adapter_fh, _engine_fh) = create_adapter_file_handle(
+        let (inode, adapter_fh, engine_fh) = create_adapter_file_handle(
             &fixture.adapter,
             &ctx,
             b"setattr-released-fh.txt",
             libc::O_RDWR as u32,
         );
+        let (other_inode, other_fh, other_engine_fh) = create_adapter_file_handle(
+            &fixture.adapter,
+            &ctx,
+            b"setattr-foreign-fh.txt",
+            libc::O_RDWR as u32,
+        );
+        {
+            let engine = fixture.adapter.engine.lock().unwrap();
+            engine.write(&engine_fh, 0, b"original", &ctx).unwrap();
+            engine.write(&other_engine_fh, 0, b"other", &ctx).unwrap();
+        }
         fixture
             .adapter
-            .remove_file_handle(inode.get(), adapter_fh, 0)
-            .expect("remove adapter handle");
+            .dispatch_release(inode.get(), adapter_fh, libc::O_RDWR as u32, None, true)
+            .expect("release adapter handle");
         let mut update = SetAttr::new();
         update.valid = FATTR_SIZE | FATTR_FH;
         update.size = 1;
 
-        assert_eq!(
-            fixture
-                .adapter
-                .dispatch_setattr(&ctx, 8003, inode.get(), &update, Some(adapter_fh)),
-            Err(Errno::EBADF)
-        );
+        for (unique, handle) in [(8003, adapter_fh), (8005, other_fh)] {
+            assert_eq!(
+                fixture.adapter.dispatch_fuse_setattr(&ctx, unique, inode.get(), &update, Some(handle)),
+                Err(Errno::EBADF)
+            );
+        }
+
+        let engine = fixture.adapter.engine.lock().unwrap();
+        let reopened = engine.open(inode, libc::O_RDONLY as u32, &ctx).unwrap();
+        assert_eq!(engine.read(&reopened, 0, 16, &ctx).unwrap(), b"original");
+        engine.release(&reopened).unwrap();
+        assert_eq!(engine.getattr(other_inode, Some(&other_engine_fh), &ctx).unwrap().posix.size, 5);
+        assert_eq!(engine.read(&other_engine_fh, 0, 16, &ctx).unwrap(), b"other");
     }
 
     #[test]
