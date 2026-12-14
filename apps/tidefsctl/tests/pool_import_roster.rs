@@ -2966,6 +2966,23 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     assert_eq!(capacity()["value"], 2 << 20);
 
     let stamp = || (digest(&member), fs::metadata(&member).unwrap().modified().unwrap());
+    let output = fail_release(&["volume", "set", &sibling, "access.readonly=on", "--json"]);
+    let refusal: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    let error = refusal["error"].as_str().unwrap();
+    assert!(error.contains("property committed") && error.contains("Pool labels verified as Exported"), "{error}");
+    assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
+    let property = || json(&mut command(&["volume", "get", &sibling, "access.readonly"]));
+    assert_eq!(property()["value"], true);
+
+    let before = stamp();
+    let output = fail_release(&["volume", "set", &sibling, "access.readonly=on"]);
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("property unchanged") && error.contains("release read-only import claim"), "{error}");
+    assert!(!error.contains("property committed") && !error.contains("labels verified"), "{error}");
+    assert_eq!(stamp(), before);
+
     let before = stamp();
     let output = fail_release(&["volume", "resize", &source, "--size", "2MiB", "--json"]);
     let refusal: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
