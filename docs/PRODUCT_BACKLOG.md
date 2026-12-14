@@ -55278,6 +55278,12 @@ focused canonical frame and voter tests passed.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
 - Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
 
+**Taken — session nine, report completed clustered filesystem provisioning when stdout fails.**
+The installed raw-member fixture reproduced a panic after seed install and
+after journal creation. Report the completed phase and how to verify the
+existing member or journal without overwriting it. Use both unchanged
+artifacts to boot the normal clustered FUSE carrier.
+
 `cluster filesystem-install-seed` now installs a verified regular-file
 seed onto a dedicated blank Linux block device of the same capacity and
 preserves the source member ID. It syncs and checks the payload before
