@@ -149,14 +149,7 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
             selection_failed = true;
             continue;
         };
-        let has_store_layout = !selected.device_layouts().is_empty();
-        let entries: Vec<_> = selected
-            .entries
-            .into_iter()
-            .filter(|entry| entry.label_valid)
-            .collect();
-        let (summary, availability) =
-            pool_summary_from_label_group(pool_guid, &entries, has_store_layout);
+        let (summary, availability) = pool_summary_from_label_group(pool_guid, selected);
         limited |= availability != EvidenceAvailability::Available;
         summaries.push(summary);
     }
@@ -193,10 +186,19 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
 
 fn pool_summary_from_label_group(
     pool_guid: [u8; 16],
-    entries: &[tidefs_pool_scan::DeviceScanEntry],
-    has_store_layout: bool,
+    selected: tidefs_pool_scan::SelectedLabels,
 ) -> (PoolSummary, EvidenceAvailability) {
     use tidefs_pool_scan::{PoolAssembler, PoolScanConfig, PoolScanner};
+    use tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT;
+
+    let has_store_layout = !selected.device_layouts().is_empty();
+    let encrypted = selected.conflicting_features().is_none()
+        && selected.features.incompat & ENCRYPTION_INCOMPAT != 0;
+    let entries: Vec<_> = selected
+        .entries
+        .into_iter()
+        .filter(|entry| entry.label_valid)
+        .collect();
 
     let name = entries.first().and_then(|entry| entry.pool_name.as_deref());
     let state = entries.first().and_then(|entry| entry.pool_state);
@@ -230,12 +232,15 @@ fn pool_summary_from_label_group(
     };
 
     if states_agree && state == Some(PoolState::Exported) {
-        // Discovery can rule out a complete Store roster before custody.
+        // Discovery can rule out keyless Store inspection before custody.
         // Successful discovery still needs the checks on the retained members.
-        let refusal = match PoolAssembler::assemble(entries, Some(pool_guid)) {
+        let refusal = match PoolAssembler::assemble(&entries, Some(pool_guid)) {
             Err(_) => Some("exported-label-only-roster-rejected"),
             Ok(config) if has_store_layout && !config.is_complete() => {
                 Some("exported-label-only-roster-incomplete")
+            }
+            Ok(_) if has_store_layout && encrypted => {
+                Some("exported-label-only-encryption-key-required")
             }
             Ok(_) => None,
         };

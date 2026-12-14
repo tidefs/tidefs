@@ -74,12 +74,18 @@ Qed.
 
 Print Assumptions diagnostic_generation_requires_checked_current.
 
-(* Discovery can describe missing members without opening the Store. An
-   inspection claim is attempted only for a complete exported roster. *)
-Definition may_inspect_composition exported complete := andb exported complete.
+(* Discovery can describe missing members and agreed encryption without
+   opening the Store. Keyless inspection cannot read encrypted composition. *)
+Definition may_inspect_composition exported complete encrypted :=
+  andb (andb exported complete) (negb encrypted).
 
-Theorem incomplete_roster_does_not_attempt_inspection exported :
-  may_inspect_composition exported false = false.
+Theorem incomplete_roster_does_not_attempt_inspection exported encrypted :
+  may_inspect_composition exported false encrypted = false.
 Proof. now destruct exported. Qed.
 
+Theorem encrypted_roster_does_not_attempt_keyless_inspection exported complete :
+  may_inspect_composition exported complete true = false.
+Proof. now destruct exported, complete. Qed.
+
 Print Assumptions incomplete_roster_does_not_attempt_inspection.
+Print Assumptions encrypted_roster_does_not_attempt_keyless_inspection.
