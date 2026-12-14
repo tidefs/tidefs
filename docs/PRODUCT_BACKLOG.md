@@ -23390,8 +23390,9 @@ LZ4 writes. The ordinary dispatcher still runs both steps.
 **Taken — Pavel Snajdr, chunk decode preparation.** Separate bounded
 chunk decompression from filesystem frame parsing. Check a direct
 chunk's expected identity before decoding its payload. Keep dedup lookup
-and fingerprint checks with the caller. This does not add a worker or
-change the wire format.
+and fingerprint checks with the caller. Test decoding Zstd directly into
+the bounded manifest output without a separate streaming history buffer.
+This does not add a worker or change the wire format.
 
 **The private hosted checkpoint did not select a later unsynced write.**
 The shared write worker completed the later file's body during the hold.
