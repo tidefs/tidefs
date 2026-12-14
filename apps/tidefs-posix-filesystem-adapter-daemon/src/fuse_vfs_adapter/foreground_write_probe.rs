@@ -2,7 +2,7 @@
 use super::*;
 use std::{io, os::fd::BorrowedFd, path::PathBuf};
 use tidefs_local_filesystem::{
-    native_checkpoint_probe::shared_write::{MaterializationCut, WriteContract},
+    native_checkpoint_probe::shared_write::{MaterializationCut, StagedWrite, WriteContract},
     SharedPoolDatasetOwner,
 };
 use tidefs_local_object_store::pool::{
@@ -296,6 +296,7 @@ impl Probe {
             &self.owner,
             &mut self.quarantined,
             self.cut,
+            None,
             adapter,
             contract,
             &write,
@@ -311,6 +312,7 @@ impl Probe {
         owner: &SharedPoolDatasetOwner,
         quarantined: &mut bool,
         cut: MaterializationCut,
+        predecessor: Option<&StagedWrite>,
         adapter: &FuseVfsAdapter,
         contract: WriteContract,
         write: &Write,
@@ -321,7 +323,11 @@ impl Probe {
             Errno::EIO
         })?;
         Self::recheck(adapter, &write)?;
-        owner.recheck_shared_write(&verified).map_err(|error| {
+        match predecessor {
+            Some(head) => owner.recheck_shared_write_successor(head, &verified),
+            None => owner.recheck_shared_write(&verified),
+        }
+        .map_err(|error| {
             eprintln!("write contract recheck: {error}");
             Errno::EIO
         })?;

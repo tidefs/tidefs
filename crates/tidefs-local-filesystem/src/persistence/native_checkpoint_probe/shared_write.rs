@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use crate::{
-    content::PreparedFileChunks, content_chunk_size, encoding, ContentCompressionAlgorithm,
-    ContentCompressionPolicy,
+    content::PreparedFileChunks, content_chunk_size, encoding, CommitGroupPhase,
+    ContentCompressionAlgorithm, ContentCompressionPolicy, TxnGroupId,
 };
 use std::borrow::Cow;
 use tidefs_local_object_store::pool::foreground_write_service_probe::{Codec, WRITE_BYTES};
@@ -10,6 +10,14 @@ use tidefs_local_object_store::pool::foreground_write_service_probe::{Codec, WRI
 pub struct WriteContract {
     base: InodeRecord,
     policy: ContentCompressionPolicy,
+}
+
+/// Authority for a single already materialized predecessor in the private
+/// mounted probe. It cannot grant an independent publication.
+pub struct StagedWrite {
+    root: [u8; 32],
+    group: TxnGroupId,
+    live: InodeRecord,
 }
 
 pub struct VerifiedPreparation {
@@ -103,17 +111,35 @@ impl PoolDatasetOwner {
     }
 }
 
+impl PoolDatasetOwner {
+    /// Identity of the filesystem root selected by the native member.
+    pub fn shared_write_selected_root(&self) -> Result<[u8; 32]> {
+        let dataset = crate::DatasetId::from_bytes(self.mounted_dataset_id());
+        let bytes = self
+            .store
+            .load_dataset_root(dataset, DatasetRootKind::Filesystem)?;
+        Ok(*blake3::hash(&bytes).as_bytes())
+    }
+}
+
 impl SharedPoolDatasetOwner {
     pub fn capture_shared_write(&self, inode: InodeId) -> Result<WriteContract> {
         let owner = self.borrow();
         owner.ensure_mutation_allowed("capture shared write")?;
+        if let Some(reason) = owner.mounted_mutation_quiescence_failure() {
+            return Err(refused(reason));
+        }
+        Self::capture_shared_write_inode(&owner, inode)
+    }
+
+    fn capture_shared_write_inode(
+        owner: &PoolDatasetOwner,
+        inode: InodeId,
+    ) -> Result<WriteContract> {
         if owner.filesystem.auto_commit
             || owner.filesystem.write_buffer_config.flush_threshold_bytes <= WRITE_BYTES
         {
             return Err(refused("shared write requires a deferred buffered owner"));
-        }
-        if let Some(reason) = owner.mounted_mutation_quiescence_failure() {
-            return Err(refused(reason));
         }
         let base = owner.committed_inode_record(inode)?;
         if content_chunk_size() as usize != WRITE_BYTES
@@ -147,6 +173,80 @@ impl SharedPoolDatasetOwner {
         let current = self.capture_shared_write(verified.contract.base.inode_id)?;
         if current.base != verified.contract.base || current.policy != verified.contract.policy {
             return Err(refused("shared write contract changed during preparation"));
+        }
+        Ok(())
+    }
+
+    pub fn staged_shared_write(&self, inode: InodeId) -> Result<StagedWrite> {
+        let owner = self.borrow();
+        Ok(StagedWrite {
+            root: owner.shared_write_selected_root()?,
+            group: owner.filesystem.commit_group.current_commit_group(),
+            live: owner.inode(inode)?,
+        })
+    }
+
+    /// Admit a distinct inode after exactly one materialized predecessor.
+    /// The private adapter excludes other mutators and maintenance. Keep
+    /// the inode/codec recheck; do not broaden the singleton clean guard.
+    pub fn recheck_shared_write_successor(
+        &self,
+        head: &StagedWrite,
+        verified: &VerifiedPreparation,
+    ) -> Result<()> {
+        let owner = self.borrow();
+        owner.ensure_mutation_allowed("recheck grouped write")?;
+        let fs = &owner.filesystem;
+        let prior = head.live.inode_id;
+        let next = verified.contract.base.inode_id;
+        if next == prior || owner.inode(prior)? != head.live {
+            return Err(refused("grouped predecessor inode changed"));
+        }
+        if owner.shared_write_selected_root()? != head.root
+            || fs.commit_group.current_commit_group() != head.group
+            || fs.commit_group.phase != CommitGroupPhase::Open
+            || fs.commit_group.inflight_writes != 0
+        {
+            return Err(refused("grouped predecessor root or group changed"));
+        }
+        if !fs
+            .state
+            .dirty_content
+            .iter()
+            .chain(fs.state.dirty_inodes.iter())
+            .chain(fs.dirty_set.dirty_inodes.iter())
+            .all(|id| *id == prior)
+            || !fs.state.dirty_dirs.is_empty()
+            || !fs.dirty_set.dirty_dirs.is_empty()
+        {
+            return Err(refused("grouped predecessor has foreign dirty inodes"));
+        }
+        let rollback_is_head_only = fs.mutation_delta.as_ref().is_some_and(|delta| {
+            delta.old_inodes.len() == 1
+                && delta
+                    .old_inodes
+                    .get(&prior)
+                    .is_some_and(|old| old.data_version != head.live.data_version)
+                && delta.old_directories.is_empty()
+                && delta.old_buffered_write_base_records.is_empty()
+        });
+        if !owner.inode_has_pending_sync_work(prior)
+            || !fs.intent_log.is_empty()
+            || fs.in_transaction
+            || !rollback_is_head_only
+            || !fs.write_buffers.is_empty()
+            || !fs.buffered_write_base_records.is_empty()
+            || !fs.pending_snapshot_root_rewrites.is_empty()
+        {
+            return Err(refused(
+                "grouped predecessor has foreign rollback or writeback state",
+            ));
+        }
+        let current = Self::capture_shared_write_inode(&owner, next)?;
+        if current.base != verified.contract.base || current.policy != verified.contract.policy {
+            return Err(refused(
+                "grouped successor contract changed during preparation",
+            ));
         }
         Ok(())
     }

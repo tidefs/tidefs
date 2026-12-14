@@ -36,6 +36,15 @@ fn cohort_provider() {
             output.extend_from_slice(&encode_body(codec, &bytes[WRITE_BYTES / 2..])?[2..]);
             assert_ne!(output, encode_body(codec, bytes)?);
             std::fs::write(root.join(format!("body-{:02x}", bytes[0])), &output[2..])?;
+            if std::env::var("TIDEFS_TEST_COHORT_TAIL").as_deref() == Ok("group-damage") {
+                let head = std::env::var("TIDEFS_TEST_COHORT_FIRST")
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                if bytes[0] == NEW[1 - head] {
+                    output[2] ^= 1;
+                }
+            }
             Ok(output)
         },
     )
@@ -63,6 +72,9 @@ enum Tail {
     Ready,
     Cancelled,
     ServiceDeath,
+    Group,
+    GroupDamage,
+    GroupCut,
 }
 
 #[test]
@@ -79,8 +91,12 @@ fn cohort_mount() {
         Ok("ready") => Tail::Ready,
         Ok("cancelled") => Tail::Cancelled,
         Ok("death") => Tail::ServiceDeath,
+        Ok("group") => Tail::Group,
+        Ok("group-damage") => Tail::GroupDamage,
+        Ok("group-cut") => Tail::GroupCut,
         _ => panic!("unknown cohort tail case"),
     };
+    let grouped = matches!(tail, Tail::Group | Tail::GroupDamage | Tail::GroupCut);
     let member = root.join("member.img");
     File::create_new(&member)
         .unwrap()
@@ -131,6 +147,13 @@ fn cohort_mount() {
         order: VecDeque::with_capacity(2),
         quarantined: false,
         events,
+        grouped,
+        predecessor: None,
+        tail_cut: if tail == Tail::GroupCut {
+            MaterializationCut::After
+        } else {
+            MaterializationCut::None
+        },
     });
     let mount = root.join("mount");
     std::fs::create_dir(&mount).unwrap();
@@ -176,7 +199,9 @@ fn cohort_mount() {
             }
         }
         assert_eq!(imported.read_file("/peer").unwrap(), vec![0x59; 4096]);
+        imported.shared_write_selected_root().unwrap()
     };
+    let initial = check(OLD, RecoveryPolicy::ReadOnly);
     let (first_writer, first_reply) = spawn_write(&files[first], NEW[first]);
     assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Submitted(index, _) if index == first));
     await_marker(&root.join(format!("hold-{first}"))).unwrap();
@@ -232,6 +257,56 @@ fn cohort_mount() {
         first_reply.recv_timeout(WAIT).unwrap().unwrap(),
         WRITE_BYTES
     );
+    if grouped {
+        let result = second_reply.recv_timeout(WAIT).unwrap();
+        let mut expected = OLD;
+        if tail == Tail::Group {
+            assert_eq!(result.unwrap(), WRITE_BYTES);
+            for i in [first, second] {
+                let mut live = vec![0; WRITE_BYTES];
+                files[i].read_exact_at(&mut live, 0).unwrap();
+                assert_eq!(live, vec![NEW[i]; WRITE_BYTES]);
+                assert_eq!(
+                    files[i]
+                        .write_at(&vec![0xa7; WRITE_BYTES], 0)
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(libc::EAGAIN)
+                );
+            }
+            expected = NEW;
+        } else {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            if tail == Tail::GroupDamage {
+                expected[first] = NEW[first];
+            }
+        }
+        assert_eq!(check(OLD, RecoveryPolicy::ReadOnly), initial);
+        let synced = files[first].sync_all();
+        if tail == Tail::GroupCut {
+            assert_eq!(synced.unwrap_err().raw_os_error(), Some(libc::EIO));
+            assert_eq!(check(expected, RecoveryPolicy::ReadOnly), initial);
+        } else {
+            synced.unwrap();
+            let selected = check(expected, RecoveryPolicy::ReadOnly);
+            assert_ne!(selected, initial);
+        }
+        drop((
+            files,
+            peer,
+            first_writer.join().unwrap(),
+            second_writer.join().unwrap(),
+        ));
+        let teardown = session.join();
+        if tail == Tail::GroupCut {
+            assert!(teardown.is_err());
+        } else {
+            teardown.unwrap();
+        }
+        check(expected, RecoveryPolicy::RepairWriteback);
+        eprintln!("cohort recovery exact: first slot {first}, tail={tail:?}");
+        return;
+    }
     assert!(matches!(
         second_reply.try_recv(),
         Err(mpsc::TryRecvError::Empty)
@@ -296,6 +371,7 @@ fn cohort_mount() {
             peer.read_exact_at(&mut bytes, 0).unwrap();
             assert_eq!(bytes, [0x59; 4096]);
         }
+        Tail::Group | Tail::GroupDamage | Tail::GroupCut => unreachable!("handled above"),
     }
     check(expected, RecoveryPolicy::ReadOnly);
     drop((

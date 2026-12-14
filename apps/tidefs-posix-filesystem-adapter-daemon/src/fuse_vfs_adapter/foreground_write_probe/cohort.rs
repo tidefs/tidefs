@@ -28,6 +28,9 @@ pub(in crate::fuse_vfs_adapter) struct Cohort {
     order: VecDeque<usize>,
     quarantined: bool,
     events: SyncSender<Event>,
+    grouped: bool,
+    predecessor: Option<StagedWrite>,
+    tail_cut: MaterializationCut,
 }
 
 impl Cohort {
@@ -155,7 +158,7 @@ impl Cohort {
     }
 
     fn advance(&mut self, adapter: &FuseVfsAdapter) {
-        while let Some(&head) = self.order.front() {
+        while let Some(head) = self.next_for_admission() {
             let slot = &mut self.slots[head];
             if !matches!(slot.state, State::Ready(..)) {
                 return;
@@ -168,7 +171,12 @@ impl Cohort {
             match Probe::apply(
                 &self.owner,
                 &mut self.quarantined,
-                MaterializationCut::None,
+                if self.predecessor.is_some() {
+                    self.tail_cut
+                } else {
+                    MaterializationCut::None
+                },
+                self.predecessor.as_ref(),
                 adapter,
                 contract,
                 &write,
@@ -176,11 +184,21 @@ impl Cohort {
             ) {
                 Ok(n) => {
                     slot.state = State::AwaitSync(write.fh);
+                    if self.grouped && self.predecessor.is_none() {
+                        match self.owner.staged_shared_write(slot.inode) {
+                            Ok(proof) => self.predecessor = Some(proof),
+                            Err(error) => {
+                                eprintln!("write cohort staged predecessor: {error}");
+                                self.fence();
+                                write.reply.reply_errno(Errno::EIO);
+                                return;
+                            }
+                        }
+                    }
                     write.reply.written(n);
-                    return;
                 }
                 Err(errno) => {
-                    self.order.pop_front();
+                    self.order.retain(|&id| id != head);
                     write.reply.reply_errno(errno);
                     if self.quarantined {
                         self.drain();
@@ -189,6 +207,18 @@ impl Cohort {
                 }
             }
         }
+    }
+
+    fn next_for_admission(&self) -> Option<usize> {
+        self.order.iter().copied().find(|&index| {
+            !(self.grouped && matches!(self.slots[index].state, State::AwaitSync(_)))
+        })
+    }
+
+    fn fence(&mut self) {
+        self.owner.fence_shared_write_dispatch_error();
+        self.quarantined = true;
+        self.drain();
     }
 
     pub(in crate::fuse_vfs_adapter) fn sync(
@@ -210,41 +240,62 @@ impl Cohort {
                 },
             );
         };
-        let slot = &mut self.slots[head];
+        let matches_handle = |index: usize| {
+            let slot = &self.slots[index];
+            slot.inode.get() == ino
+                && matches!(slot.state, State::AwaitSync(expected) if expected == fh)
+        };
         if datasync
-            || slot.inode.get() != ino
-            || !matches!(slot.state, State::AwaitSync(expected) if expected == fh)
+            || !(if self.grouped {
+                self.order.iter().copied().any(matches_handle)
+            } else {
+                matches_handle(head)
+            })
         {
             return reply.reply_errno(Errno::EBUSY);
         }
-        match adapter.dispatch_fsync(ctx, ino, fh) {
+        let sync = if self.grouped {
+            adapter
+                .resolve_file_handle(ino, fh, 0)
+                .and_then(|_| adapter.dispatch_syncfs(ctx))
+        } else {
+            adapter.dispatch_fsync(ctx, ino, fh)
+        };
+        match sync {
             Ok(()) => {
-                slot.state = State::Idle;
-                self.order.pop_front();
+                self.predecessor = None;
+                self.order.retain(|&index| {
+                    let slot = &mut self.slots[index];
+                    if matches!(slot.state, State::AwaitSync(_)) {
+                        slot.state = State::Idle;
+                        false
+                    } else {
+                        true
+                    }
+                });
                 reply.ok();
                 self.advance(adapter);
             }
             Err(errno) => {
-                // No later preparation may enter on a failed barrier. The
-                // underlying sync owns its rollback/fence decision.
-                self.owner.fence_shared_write_dispatch_error();
-                self.quarantined = true;
-                self.drain();
+                self.fence();
                 reply.reply_errno(errno);
             }
         }
     }
 
     pub(in crate::fuse_vfs_adapter) fn closing(&mut self, fh: u64) {
-        if self.order.front().is_some_and(|&index| matches!(self.slots[index].state, State::AwaitSync(expected) if expected == fh)) {
-            self.owner.fence_shared_write_dispatch_error();
-            self.quarantined = true;
-            self.drain();
+        if self
+            .slots
+            .iter()
+            .any(|slot| matches!(slot.state, State::AwaitSync(expected) if expected == fh))
+        {
+            self.fence();
         }
     }
 
     pub(in crate::fuse_vfs_adapter) fn drain(&mut self) {
         self.order.clear();
+        self.predecessor = None;
         for slot in &mut self.slots {
             match std::mem::replace(&mut slot.state, State::Idle) {
                 State::Preparing(_, _, write) | State::Ready(_, write, _) => {
