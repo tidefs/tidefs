@@ -903,6 +903,26 @@ exact replies. Check removal of stale metadata after an overwrite. Use
 the established no-fault mixed workload to measure the effect on the
 carrier. Do not trade unread payload corruption for a benchmark gain.
 
+### Reuse the pinned manifest for fixed buffered reads
+
+The fixed buffered worker introduced in `tidefs/tidefs@84f7390f3`
+reads the manifest on each admitted request. The inline buffered read
+already reuses a verified manifest, but it does not serve the worker.
+Use the existing pinned open view's manifest slot for both kinds of
+worker read. Match the current payload and receipt locations under the
+pin, keep the same 16 KiB entry cap and Pool/dataset credit, and keep
+checking the requested chunks. The worker's exact buffered EOF and fill
+ticket rules stay in force. The writable buffered path does not change.
+The existing `mounted_direct_manifest_cache` JSON field and the text
+`pinned manifest cache` row report both worker modes.
+
+Do not create a second cache or hold the Pool owner across worker I/O.
+Reject the change if the buffered worker still reads the same manifest
+on consecutive eligible requests, exceeds its existing credit, changes
+returned bytes, or retains an entry after the last open binding leaves.
+Compare the ordinary read stream, but do not infer a throughput gain
+from fewer member reads.
+
 ### Fetch a pinned chunk without moving its payload
 
 The contiguous trial reduced worker read syscalls but did not improve

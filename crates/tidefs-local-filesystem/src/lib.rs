@@ -2691,7 +2691,7 @@ impl DerefMut for PoolDatasetOwner {
 /// Pool owner. This spelling names the same object; it is not another owner.
 pub type LocalFileSystem = PoolDatasetOwner;
 
-/// Retained manifest metadata and reuse by pinned direct-read workers.
+/// Retained manifest metadata and reuse by pinned read workers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DirectManifestCacheStats {
     /// A retained manifest matched both live indexed locations.
@@ -2758,7 +2758,7 @@ impl Drop for CachedDirectManifest {
 impl OpenFileRead {
     const MAX_CACHED_MANIFEST_BYTES: usize = 16 * 1024;
 
-    fn with_direct_manifest<T>(
+    fn with_pinned_manifest<T>(
         &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
         stats: &Arc<Mutex<DirectManifestCacheReport>>,
         use_bytes: impl FnOnce(&[u8]) -> Result<Option<T>>,
@@ -3524,13 +3524,9 @@ impl SharedPoolDatasetOwner {
         Ok(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
-                let plan = if buffered {
-                    MemberReadPlan::prepare_buffered_open(reader, keyspace, view.file, offset, len)
-                } else {
-                    MemberReadPlan::prepare_for_open(
-                        reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
-                    )
-                };
+                let plan = MemberReadPlan::prepare_for_open(
+                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
+                );
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
                     None => Ok(None),

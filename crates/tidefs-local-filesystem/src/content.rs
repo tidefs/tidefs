@@ -2031,22 +2031,9 @@ impl MemberReadPlan {
         len: usize,
     ) -> Result<Option<Self>> {
         Self::prepare_detached_with(reader, keyspace, view.file, offset, len, true, |reader, key, clipped| {
-            view.with_direct_manifest(reader, key, stats, |bytes| {
+            view.with_pinned_manifest(reader, key, stats, |bytes| {
                 decode_detached_manifest_window(view.file, bytes, offset, clipped)
             })
-        })
-    }
-
-    pub(super) fn prepare_buffered_open(
-        reader: tidefs_local_object_store::pool::DetachedMemberRead,
-        keyspace: FilesystemObjectKeyspace,
-        file: FileContentIdentity,
-        offset: u64,
-        len: usize,
-    ) -> Result<Option<Self>> {
-        Self::prepare_detached_with(reader, keyspace, file, offset, len, true, |reader, key, clipped| {
-            let Some(bytes) = reader.read_metadata(key)? else { return Ok(None); };
-            decode_detached_manifest_window(file, &bytes, offset, clipped)
         })
     }
 

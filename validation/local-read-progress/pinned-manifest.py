@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count member reads on the fixed direct-read worker path."""
+"""Count member reads on the fixed read worker path."""
 
 import argparse
 from contextlib import ExitStack
@@ -41,7 +41,7 @@ def manifest_stats(pool, *, check_text=False):
     return stats
 
 
-def main(cli, scratch, reference, reference_rate, check_status, short_frame):
+def main(cli, scratch, reference, reference_rate, check_status, short_frame, buffered):
     require_private_runtime()
     configure('two' if check_status else 'one')
     workers = Path('/run/tidefs/worker-slots')
@@ -50,8 +50,8 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame):
     (workers / 'limit').write_text(f'{limit}\n')
     for i in range(limit):
         (workers / f'slot-{i}').touch(exist_ok=False)
-    span = 256 << 10
-    data = random.Random(424).randbytes(64 * span)
+    span = (128 if buffered else 256) << 10
+    data = random.Random(424).randbytes((68 if buffered else 64) * span)
     with tempfile.TemporaryDirectory(prefix='pinned-manifest-', dir=scratch) as work, ExitStack() as stack:
         pool = Pool(cli, Path(work) / 'pool', b's')
         stack.callback(pool.close)
@@ -73,22 +73,29 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame):
                             TIDEFS_TEST_SHORT_VECTORED_FRAME=str(marker))
         pool.mount('read-only', '--read-only', '--options', 'noatime', '--active-worker-limit', '3')
         assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
+        empty = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0)
         if check_status:
             other = Pool(cli, Path(work) / 'other', b'z')
             stack.callback(other.close)
             other.seed()
             other.mount('idle', '--read-only')
-            empty = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0)
             assert manifest_stats(other) == manifest_stats(pool, check_text=True) == empty
         with ExitStack() as readers:
             buf = readers.enter_context(mmap.mmap(-1, span))
-            direct = os.open(path, os.O_RDONLY | os.O_DIRECT)
-            readers.callback(os.close, direct)
+            fd = os.open(path, os.O_RDONLY if buffered else os.O_RDONLY | os.O_DIRECT)
+            readers.callback(os.close, fd)
+            if buffered:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
 
             def read(i):
-                offset = (17 * i % 64) * span
-                assert os.preadv(direct, [buf], offset) == span
-                assert buf[:] == data[offset:offset + span]
+                # Warm the manifest outside the measured window set.
+                offset = (64 if buffered and i == 0 else 17 * i % 64) * span
+                if buffered:
+                    os.posix_fadvise(fd, offset, span, os.POSIX_FADV_DONTNEED)
+                    assert os.pread(fd, span, offset) == data[offset:offset + span]
+                else:
+                    assert os.preadv(fd, [buf], offset) == span
+                    assert buf[:] == data[offset:offset + span]
 
             read(0)
             if short_frame:
@@ -125,9 +132,18 @@ def main(cli, scratch, reference, reference_rate, check_status, short_frame):
                     assert deferred == 64 and requests < reference, (requests, reference, deferred)
                 if reference_rate is not None:
                     assert rate < reference_rate, (rate, reference_rate, requests, deferred)
-                print(json.dumps(dict(direct_requests=64, worker_read_syscalls=requests,
-                                      deferred=deferred, busy=busy, syscalls_per_worker_read=rate,
-                                      short_frame=short_frame)), flush=True)
+                details = dict(worker_read_syscalls=requests, deferred=deferred, busy=busy,
+                               syscalls_per_worker_read=rate, short_frame=short_frame)
+                if buffered:
+                    stats = manifest_stats(pool)
+                    if reference_rate is None:
+                        assert stats == empty, stats
+                    else:
+                        assert stats['hits'] > 0 and stats['misses'] == stats['fills'] == 1, stats
+                        assert stats['retained_entries'] == 1, stats
+                    print(json.dumps(dict(buffered_requests=64, **details, manifest=stats)), flush=True)
+                else:
+                    print(json.dumps(dict(direct_requests=64, **details)), flush=True)
         if check_status:
             for _ in range(20):
                 released = manifest_stats(pool)
@@ -155,6 +171,10 @@ if __name__ == '__main__':
     parser.add_argument('--reference-rate', type=float)
     mode.add_argument('--short-frame', action='store_true')
     mode.add_argument('--check-status', action='store_true')
+    parser.add_argument('--buffered', action='store_true', help='use buffered 128 KiB reads')
     args = parser.parse_args()
     assert __debug__
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.reference, args.reference_rate, args.check_status, args.short_frame)
+    if args.buffered and (args.short_frame or args.reference is not None):
+        parser.error('--buffered supports --check-status and --reference-rate')
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
+         args.reference, args.reference_rate, args.check_status, args.short_frame, args.buffered)

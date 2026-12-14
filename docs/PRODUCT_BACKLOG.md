@@ -31541,10 +31541,11 @@ the no-credit control waited for release. The worker preserves exact EOF
 and can fill the daemon cache with a complete file. Writable buffered
 reads still use the existing path.
 
-**Taken — session 1550, reuse manifests on fixed buffered read workers.**
-Use the existing charged pinned manifest on the fixed local Linux read
-worker. Check exact member-read savings, bytes and Pool visibility without
-changing writable buffered reads or claiming a throughput win.
+**Fixed buffered workers reuse the Pool's pinned manifest.**
+The [mounted check](../validation/local-read-progress/README.md#count-member-reads-on-fixed-buffered-workers)
+cut worker read syscalls from six to three per 128 KiB request. The
+existing Pool and dataset report includes the charge and reuse; closing
+the file releases the entry. This does not establish a throughput gain.
 
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),

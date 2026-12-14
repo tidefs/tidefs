@@ -257,6 +257,24 @@ per build gave medians of 458 and 460 pairs/s and large-read p95 of
 overlapped. This verifies less worker I/O work, not faster media or a
 throughput gain.
 
+### Count member reads on fixed buffered workers
+
+Run `pinned-manifest.py TIDEFSCTL SCRATCH --buffered` with the fixed
+buffered worker baseline (`tidefs/tidefs@84f7390f3`). Pass its
+`syscalls_per_worker_read` to the candidate with `--reference-rate`.
+The test drops Linux page-cache pages for each measured range, checks
+all bytes, and counts read syscalls on the worker threads.
+
+On Linux 6.8.0-147, both builds deferred all 64 measured 128 KiB reads.
+The baseline made 384 worker read syscalls. Two candidate runs made 192
+apiece and reported 64 manifest hits after one fill. These counts do not
+measure physical reads, latency, or throughput.
+
+Add `--check-status` instead of `--reference-rate` to verify the live
+Pool and dataset reports. The test checks that closing the descriptor
+releases the 2,900-byte manifest charge, reimport resets the history,
+and an idle sibling Pool reports no activity.
+
 ### Count member reads after manifest retention
 
 Run `pinned-manifest.py TIDEFSCTL SCRATCH` in the same private mount

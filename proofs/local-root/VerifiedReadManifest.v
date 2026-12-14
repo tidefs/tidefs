@@ -70,3 +70,19 @@ Print Assumptions retained_is_verified_and_bounded.
 Print Assumptions refused_charge_leaves_no_retained_manifest.
 Print Assumptions reuse_requires_exact_selection.
 Print Assumptions bad_body_denies_retained_reply.
+
+(* The buffered worker shares the existing pin and entry. A read-only
+   open does not let the worker skip receipt or payload verification. *)
+Definition fixed_buffered_manifest_reply fixed clean current slot body_verified :=
+  body_reply (reusable fixed clean current slot) body_verified.
+
+Theorem fixed_buffered_manifest_reply_uses_exact_pin a b charge fixed clean body_verified :
+  fixed_buffered_manifest_reply fixed clean (Some a) (Some (b, charge)) body_verified = true ->
+  a = b /\ fixed = true /\ clean = true /\ body_verified = true.
+Proof.
+  unfold fixed_buffered_manifest_reply, body_reply.
+  rewrite andb_true_iff. intros [Read Body].
+  apply reuse_requires_exact_selection in Read. intuition.
+Qed.
+
+Print Assumptions fixed_buffered_manifest_reply_uses_exact_pin.
