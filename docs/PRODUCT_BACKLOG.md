@@ -6990,12 +6990,14 @@ verified refusal with a live owner and after export, unchanged member bytes
 and live import claim, no disk record, and continued routing for an intact
 member. Final importer custody checks are unchanged.
 
-**Taken — snajpagent 841f, prepare standalone block attach metadata before custody.**
-After the initial live-owner route and kernel preflight, explicit `block
-attach` must refuse an unusable temporary directory before acquiring or
-replacing the Pool import claim, recording a new ublk startup, or retiring
-an old pending slot. Verify through a real Linux ublk host preflight. This
-covers only metadata setup ordering, not other attach recovery or I/O.
+**Standalone block attach prepares metadata before taking custody.** With
+`TMPDIR` set to a regular file, real Linux 7.0 ublk preflight passed and the
+explicit attach refused without leaving an import claim or ublk startup
+record, allocating a slot, or modifying member bytes. The Pool remained
+`EXPORTED`. The named busy-detach control wrote and synced data, refused
+detach while the disk was open, then exported cleanly and reopened with
+exact data. The refusal test covers fresh attach; it does not simulate
+stale-slot recovery or power loss.
 
 **Standalone block admission checks the requested Pool name and UUID.**
 On Linux, the baseline importer accepted a same-UUID member relabeled after
