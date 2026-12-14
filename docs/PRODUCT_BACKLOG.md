@@ -6040,6 +6040,12 @@ changing the member labels. In Linux QA, rollback selector and inventory
 failures left the mirror `ACTIVE`, removed the claim, and preserved the
 expected data on reopen. Neither path reported a clean export.
 
+**Taken — snajpagent deeb, preserve exact offline snapshot edit receipts after failed claim removal.**
+For ordinary explicit snapshot create, rollback, and destroy, retain the
+confirmed result on stderr if exported labels were verified but release
+failed. Keep a nonzero exit and no success stdout; leave earlier failures,
+clones, bookmarks, holds, prune, and live routing unchanged.
+
 **Offline snapshot mutations distinguish commit from claim removal.**
 On Linux, offline prune committed and the Pool label was verified as
 `EXPORTED`, but an injected unlink failure left the import claim in place.
