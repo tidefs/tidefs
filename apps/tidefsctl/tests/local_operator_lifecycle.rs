@@ -10361,15 +10361,27 @@ fn ordinary_volume_snapshot_create_respects_readonly_source() {
 
 #[test]
 fn offline_volume_resize_refuses_voter_bound_volume_before_writes() {
-    check_offline_voter_bound_volume_edit(false);
+    check_offline_voter_bound_volume_edit(VolumeAuthorityEdit::Resize);
 }
 
 #[test]
 fn offline_volume_destroy_reports_voter_authority_without_writes() {
-    check_offline_voter_bound_volume_edit(true);
+    check_offline_voter_bound_volume_edit(VolumeAuthorityEdit::Destroy);
 }
 
-fn check_offline_voter_bound_volume_edit(destroy: bool) {
+#[test]
+fn offline_volume_clone_delete_reports_voter_authority_without_writes() {
+    check_offline_voter_bound_volume_edit(VolumeAuthorityEdit::DeleteClone);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VolumeAuthorityEdit {
+    Resize,
+    Destroy,
+    DeleteClone,
+}
+
+fn check_offline_voter_bound_volume_edit(edit: VolumeAuthorityEdit) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::PoolRuntime;
@@ -10386,14 +10398,23 @@ fn check_offline_voter_bound_volume_edit(destroy: bool) {
             .output()
             .unwrap()
     };
-    for name in ["bound", "local"] {
+    let origin = target("origin@saved");
+    if edit == VolumeAuthorityEdit::DeleteClone {
         success(offline(&[
             "volume",
             "create",
-            &target(name),
+            &target("origin"),
             "--size",
             "4MiB",
         ]));
+        success(offline(&["snapshot", "create", &origin]));
+    }
+    for name in ["bound", "local"].map(target) {
+        if edit == VolumeAuthorityEdit::DeleteClone {
+            success(offline(&["snapshot", "clone", "create", &name, &origin]));
+        } else {
+            success(offline(&["volume", "create", &name, "--size", "4MiB"]));
+        }
     }
     let metadata = work.path().join("runtime");
     fs::create_dir(&metadata).unwrap();
@@ -10415,16 +10436,15 @@ fn check_offline_voter_bound_volume_edit(destroy: bool) {
     let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
     inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
     let bound = target("bound");
-    let attempts = if destroy {
-        [false, true].map(|force| {
-            let mut args = vec!["volume", "destroy", bound.as_str()];
-            if force {
-                args.push("--force");
-            }
-            offline(&args)
-        })
-    } else {
-        ["2MiB", "8MiB"].map(|size| offline(&["volume", "resize", &bound, "--size", size]))
+    let attempts = match edit {
+        VolumeAuthorityEdit::Destroy => vec![
+            offline(&["volume", "destroy", &bound]),
+            offline(&["volume", "destroy", &bound, "--force"]),
+        ],
+        VolumeAuthorityEdit::Resize => ["2MiB", "8MiB"]
+            .map(|size| offline(&["volume", "resize", &bound, "--size", size]))
+            .into(),
+        VolumeAuthorityEdit::DeleteClone => vec![offline(&["snapshot", "clone", "delete", &bound])],
     };
     let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
     assert!(
@@ -10445,10 +10465,17 @@ fn check_offline_voter_bound_volume_edit(destroy: bool) {
     }
 
     let local = target("local");
-    if destroy {
-        success(offline(&["volume", "destroy", &local]));
-    } else {
-        success(offline(&["volume", "resize", &local, "--size", "8MiB"]));
+    match edit {
+        VolumeAuthorityEdit::Destroy => {
+            success(offline(&["volume", "destroy", &local]));
+        }
+        VolumeAuthorityEdit::Resize => {
+            success(offline(&["volume", "resize", &local, "--size", "8MiB"]));
+        }
+        VolumeAuthorityEdit::DeleteClone => {
+            success(offline(&["snapshot", "clone", "delete", &local]));
+            success(offline(&["snapshot", "clone", "promote", &bound]));
+        }
     }
     let runtime =
         PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
@@ -10460,17 +10487,21 @@ fn check_offline_voter_bound_volume_edit(destroy: bool) {
             .unwrap(),
         Some(journal)
     );
-    if destroy {
-        assert!(!runtime.dataset_catalog().contains("local"));
-    } else {
-        assert_eq!(
+    match edit {
+        VolumeAuthorityEdit::Destroy => assert!(!runtime.dataset_catalog().contains("local")),
+        VolumeAuthorityEdit::Resize => assert_eq!(
             runtime
                 .open_volume("local")
                 .unwrap()
                 .geometry()
                 .capacity_bytes,
             8 << 20
-        );
+        ),
+        VolumeAuthorityEdit::DeleteClone => {
+            assert!(!runtime.dataset_catalog().contains("local"));
+            assert_eq!(runtime.dataset_catalog().lineage_parent("bound"), Ok(None));
+            assert!(runtime.volume_snapshot_summary_at("origin@saved").is_ok());
+        }
     }
 }
 
