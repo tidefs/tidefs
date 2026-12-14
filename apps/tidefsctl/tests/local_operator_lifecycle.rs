@@ -9752,6 +9752,67 @@ fn path_defrag_reports_no_change_for_existing_unmergeable_files() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn recursive_path_defrag_counts_nested_files_once() {
+    use rustix::fs::{fallocate, FallocateFlags};
+    use std::os::unix::fs::symlink;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "recursive-defrag");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&["--options", "noatime"]);
+    let tree = pool.mount.join("tree");
+    let nested = tree.join("sub/deep");
+    fs::create_dir_all(&nested).unwrap();
+    let outside = pool.mount.join("outside");
+    fs::create_dir(&outside).unwrap();
+    for path in [
+        tree.join("direct"),
+        nested.join("kept"),
+        nested.join("nested-only"),
+        outside.join("other"),
+    ] {
+        let file = File::create(path).unwrap();
+        fallocate(&file, FallocateFlags::empty(), 0, 4096).unwrap();
+        file.sync_all().unwrap();
+    }
+    fs::hard_link(nested.join("kept"), tree.join("alias")).unwrap();
+    symlink("../outside", tree.join("outside-link")).unwrap();
+    File::create(nested.join("empty")).unwrap().sync_all().unwrap();
+
+    let defrag = |path: &Path| ctl().args(["defrag", "--recursive"]).arg(path).output().unwrap();
+    let check = |path: &Path, expected: u64| {
+        let out = defrag(path);
+        assert!(out.status.success(), "recursive defrag {}: {out:?}", path.display());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("extents_before: {expected}\nextents_after: {expected}\nfragmentation_reduction: 0.00%\ninodes_defragmented: 0\n"),
+        );
+    };
+    check(&nested, 2);
+    check(&tree, 3);
+    let not_directory = defrag(&tree.join("direct"));
+    assert!(!not_directory.status.success(), "{not_directory:?}");
+    assert!(not_directory.stdout.is_empty(), "{not_directory:?}");
+    pool.export();
+
+    pool.mount_again(&["--read-only"]);
+    let refused = defrag(&tree);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    for path in [
+        tree.join("direct"),
+        nested.join("kept"),
+        nested.join("nested-only"),
+        tree.join("alias"),
+        outside.join("other"),
+    ] {
+        assert_eq!(fs::read(path).unwrap(), vec![0; 4096]);
+    }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     use std::os::unix::fs::FileExt;
 
