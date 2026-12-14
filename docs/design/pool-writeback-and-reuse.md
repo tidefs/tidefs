@@ -1177,6 +1177,19 @@ also passed. All first exports and cold readbacks succeeded with no file
 reservation left. This isolates record size in this fixture; it does not
 make the setting a fix for existing nonempty layouts or test a crash cut.
 
+An unshipped candidate selected 4 KiB records for the first aligned,
+fully reserved isolated page in an empty chunk map. It kept the grain of
+nonempty maps and existing buffered claims. Both full scattered runs on
+`76ae4351a` plus the candidate spent all 64 pages after syncing 62,455,808
+volume bytes and exported on the first attempt. On `572099516` plus the
+same change, one scattered run synced 45 pages at 62,455,808 volume
+bytes, then refused the next write and the first export. Both labels
+stayed `ACTIVE`. Fresh import verified every byte and 77,824 remaining
+reserved bytes, then exported cleanly. The repeat spent all 64 pages
+at 62,324,736 volume bytes. Idle scattered and full contiguous controls
+also passed. Smaller records alone did not guarantee the full spend or
+first export; the candidate did not ship.
+
 #### Keep the first export payable
 
 At `c7c1caa73` the [mounted owner](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)

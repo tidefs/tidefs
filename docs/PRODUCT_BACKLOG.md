@@ -1717,13 +1717,10 @@ evidence that it used combined file preparation.
      actual slot returns before increasing batch width. Compare scan
      and tree costs including update work, import time and sync p95.
      **Open on [equal members under volume pressure](design/pool-writeback-and-reuse.md#spend-equal-grants-after-filling-a-named-volume):**
-     **Taken — session 926a: keep scattered grants spendable under equal-member pressure.**
-     On `b0dbe5fb0`, the scattered file synced 9 of 64 pages; the two
-     controls synced 64. The instrumented repeat also reproduced a refused
-     first export and exact cold recovery. Test holding a usable append
-     window before the volume fills; ordinary retirement at file refusal
-     did not suffice. This does not claim singleton refill, a volume with
-     a pending FLUSH, mounted admission generally, or mirror reclaim pages.
+     A narrower 4 KiB first-record candidate still refused the 46th page
+     and first export in the integrated Linux retest. Cold recovery was
+     exact. Keep grant conversion and first-export funding open; neither
+     the manual fill limit nor smaller records establish a safe bound.
      `67ef41f22` synced only 22 or 30 of 64 scattered pages. Protect the
      remaining file work when admitting ublk writes. Require full spend,
      clean export and exact reopen. Contiguous fills also stopped early
