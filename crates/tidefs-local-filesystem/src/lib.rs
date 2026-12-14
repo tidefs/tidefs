@@ -10290,11 +10290,18 @@ impl PoolDatasetOwner {
         ino: InodeId,
     ) -> std::result::Result<(u64, u64), FilesystemError> {
         self.ensure_mutation_allowed("defragment mounted extent map")?;
-        let mut extent_maps = self.filesystem.state.extent_maps.lock().unwrap();
-        let em = extent_maps.get_mut(&ino).ok_or(FilesystemError::NotFound {
+        if let Some(map) = self.filesystem.state.extent_maps.lock().unwrap().get_mut(&ino) {
+            return Ok(map.defrag());
+        }
+        // A regular file can exist without a separate extent map.
+        if self.inode_id_is_allocated(ino)
+            && self.with_stored_inode(ino, |record| record.kind() == NodeKind::File)?
+        {
+            return Ok((0, 0));
+        }
+        Err(FilesystemError::NotFound {
             path: format!("inode:{}", ino.get()),
-        })?;
-        Ok(em.defrag())
+        })
     }
     /// Find the next data offset at or after `offset` for the given inode.
     ///

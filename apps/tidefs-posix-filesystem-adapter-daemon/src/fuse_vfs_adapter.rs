@@ -8247,7 +8247,8 @@ impl FuseVfsAdapter {
         let engine = self.engine.lock().unwrap();
         let ino = tidefs_types_vfs_core::InodeId::new(input.ino);
         let (extents_before, extents_after) = engine.defrag_file(ino, ctx)?;
-        let output = Self::build_defrag_output(extents_before, extents_after, 1);
+        let changed = u64::from(extents_after < extents_before);
+        let output = Self::build_defrag_output(extents_before, extents_after, changed);
         Ok(output.encode())
     }
 

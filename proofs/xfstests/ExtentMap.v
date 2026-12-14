@@ -2,6 +2,36 @@
 From Stdlib Require Import List PeanoNat Bool Lia.
 Import ListNotations.
 
+(* The single-file defrag receipt reports map entries, not inode existence
+   or physical movement. Admission and target checks precede the receipt. *)
+Definition single_file_defrag (writable present : bool) (counts : option (nat * nat)) :=
+  if writable && present then
+    let '(before, after) := match counts with Some measured => measured | None => (0, 0) end in
+    Some (before, after, if after <? before then 1 else 0)
+  else None.
+
+Theorem defrag_existing_file_without_map_is_unchanged :
+  single_file_defrag true true None = Some (0, 0, 0).
+Proof. reflexivity. Qed.
+
+Theorem defrag_counts_only_reduced_maps before after :
+  (single_file_defrag true true (Some (before, after)) = Some (before, after, 1))
+  <-> after < before.
+Proof.
+  unfold single_file_defrag; cbn [andb].
+  destruct (after <? before) eqn:Reduced.
+  - apply Nat.ltb_lt in Reduced. tauto.
+  - apply Nat.ltb_ge in Reduced. split; [discriminate | lia].
+Qed.
+
+Theorem defrag_missing_or_refused_has_no_receipt writable present counts :
+  writable = false \/ present = false -> single_file_defrag writable present counts = None.
+Proof. intros [-> | ->]; [reflexivity | now destruct writable]. Qed.
+
+Print Assumptions defrag_existing_file_without_map_is_unchanged.
+Print Assumptions defrag_counts_only_reduced_maps.
+Print Assumptions defrag_missing_or_refused_has_no_receipt.
+
 (* The pinned generic/009 FIEMAP profile, not a POSIX allocation rule. The
    source and physical address of a run do not affect its logical coverage. *)
 Inductive kind := Hole | Unwritten | Data.
