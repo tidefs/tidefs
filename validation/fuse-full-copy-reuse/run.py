@@ -196,7 +196,7 @@ def check_first_fill(reference, measured):
 
 
 def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor, mixed,
-         first_fill_reference, named_after_fill):
+         first_fill_reference, named_after_fill, no_release):
     case = Path(tempfile.mkdtemp(prefix=f'full-copy-{profile}-', dir=scratch))
     print('fixture:', case, flush=True)
     mount = case / 'mnt'
@@ -248,6 +248,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
     dest = root / 'filler'
     guard = root / 'nested' / 'retained'
     guard_bytes = b'first acknowledged ACL image'
+    probe = root / 'without-release'
 
     def guard_image():
         return tuple(metadata(p) for p in (root, guard.parent, guard)), guard.read_bytes()
@@ -277,6 +278,63 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             assert data == contents(phase_for(name), name)[:size], ('wrong bytes', name)
             assert metadata(path) == attrs, ('wrong metadata', name)
 
+    def snapshot(name):
+        helper = Path(__file__).with_name('pinned') / 'snapshot-tree.py'
+        roster = case / f'{name}.tree'
+        with roster.open('xb') as out:
+            sp.run([sys.executable, '-I', helper, root], check=True, stdout=out, timeout=60)
+        return roster.read_bytes()
+
+    def no_release_control():
+        initial = hashlib.shake_256(b'no-release:initial').digest(BLOCK_BYTES)
+        accepted = len(initial)
+        limit = FILE_BYTES
+        growth = hashlib.shake_256(b'no-release:append').digest(limit)
+        with mmap.mmap(-1, BLOCK_BYTES) as aligned:
+            fd = os.open(probe, os.O_WRONLY | os.O_DIRECT)
+            try:
+                for offset in range(0, limit, BLOCK_BYTES):
+                    before = os.fstat(fd)
+                    attrs = metadata(probe)
+                    aligned[:] = growth[offset:offset + BLOCK_BYTES]
+                    try:
+                        written = os.pwrite(fd, aligned, accepted)
+                    except OSError as error:
+                        if error.errno != errno.ENOSPC:
+                            raise
+                        os.fsync(fd)
+                        after = os.fstat(fd)
+                        assert (after.st_size, after.st_nlink, after.st_mtime_ns, after.st_ctime_ns) == (
+                            before.st_size, before.st_nlink, before.st_mtime_ns, before.st_ctime_ns)
+                        assert metadata(probe) == attrs, 'first refusal changed probe metadata'
+                        break
+                    assert written == BLOCK_BYTES, (accepted, written)
+                    accepted += written
+                    os.fsync(fd)
+                else:
+                    raise AssertionError('no exhaustion within 4 MiB of same-file growth')
+
+                space = os.statvfs(root)
+                assert space.f_bavail == 0, ('Pool still reports ordinary credit', space.f_bavail)
+                assert probe.read_bytes() == initial + growth[:accepted - len(initial)]
+                retained = snapshot('before-repeated-refusal')
+                for attempt in (1, 2):
+                    aligned[:] = hashlib.shake_256(f'no-release:retry:{attempt}'.encode()).digest(BLOCK_BYTES)
+                    try:
+                        written = os.pwrite(fd, aligned, accepted)
+                    except OSError as error:
+                        if error.errno != errno.ENOSPC:
+                            raise
+                    else:
+                        raise AssertionError(('append did not refuse', attempt, accepted, written))
+                    os.fsync(fd)
+                    assert snapshot(f'after-refusal-{attempt}') == retained, ('refusal changed tree', attempt)
+            finally:
+                os.close(fd)
+        print('NO-RELEASE-REFUSAL:', 'offset', accepted, 'offered', BLOCK_BYTES,
+              'errno', errno.ENOSPC, 'statvfs_available', 0, flush=True)
+        return retained
+
     def first_replacement(first):
         name = min(name for name, (size, _) in first.items() if size == FILE_BYTES)
         path = dest / name
@@ -304,7 +362,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         return name
 
     try:
-        for phase in (('first',) if named_after_fill else ('first', 'second')):
+        for phase in (('first',) if named_after_fill or no_release else ('first', 'second')):
             source = case / phase / 'filler'
             sources.append(source)
             source.mkdir(parents=True)
@@ -337,6 +395,15 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         saved_guard = guard_image()
         assert 'system.posix_acl_default' in os.listxattr(root)
         assert 'system.posix_acl_access' in os.listxattr(guard)
+        if no_release:
+            with mmap.mmap(-1, BLOCK_BYTES) as aligned:
+                aligned[:] = hashlib.shake_256(b'no-release:initial').digest(BLOCK_BYTES)
+                fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_DIRECT, 0o640)
+                try:
+                    assert os.pwrite(fd, aligned, 0) == BLOCK_BYTES
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         first = copy_tree(sources[0], 1)
         assert any(size == FILE_BYTES for size, _ in first.values())
         first_fill = {
@@ -347,6 +414,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             'source_order': source_order,
             'lengths': {file: first[file][0] for file in source_order},
         }
+        if no_release:
+            first_fill['no_release'] = True
         (case / 'first-fill.json').write_text(json.dumps(first_fill) + '\n', encoding='utf-8')
         if first_fill_reference is not None:
             check_first_fill(first_fill_reference, first_fill)
@@ -355,7 +424,15 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             named.verify()
             if mixed:
                 named.start_overwrites()
-        if named_after_fill:
+        if no_release:
+            source, current = sources[0], first
+            # Settle the ordinary fill before establishing the refusal oracle.
+            for path in dest.iterdir():
+                sync(path)
+            for path in (dest, guard.parent, root, mount):
+                sync(path)
+            retained = no_release_control()
+        elif named_after_fill:
             source, current = sources[0], first
         elif first_write:
             current = first.copy()
@@ -429,6 +506,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         else:
             sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
         start('cold-writable')
+        if no_release:
+            assert snapshot('cold-writable') == retained
         verify_image(current, phase_for)
         assert guard_image() == saved_guard
 
@@ -437,7 +516,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             assert named.attach('cold-writable', owner_log=case / 'cold-writable.log') > previous_seq
             named.verify()
             named.close(shared=True)
-        else:
+        elif not no_release:
             # Replace an existing same-size xattr. Do not require the full Pool to
             # allocate a new file to prove the recovered writer is usable.
             new_guard_value = b'after-cold'
@@ -457,6 +536,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             with image.open('rb') as raw:
                 before = hashlib.file_digest(raw, 'sha256').digest()
         start('cold-read-only', ['--read-only'])
+        if no_release:
+            assert snapshot('cold-read-only') == retained
         verify_image(current, phase_for)
         assert guard_image() == new_guard_image
         ctl('pool', 'export', pool)
@@ -512,6 +593,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
     carrier = 'loop' if loop_member else 'file'
     if first_write:
         print('FUSE-FIRST-TRUNCATE-WRITE-RECOVERY-PASS', profile, carrier, flush=True)
+    elif no_release:
+        print('FUSE-NO-RELEASE-REFUSAL-RECOVERY-PASS', profile, carrier, flush=True)
     elif named_after_fill:
         print('NAMED-POST-FILL-RECOVERY-PASS', profile, carrier, flush=True)
     elif mixed:
@@ -530,6 +613,8 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--passes', type=int, default=2)
 mode.add_argument('--named-after-fill', action='store_true',
                   help='check 192 durable named overwrites after one full, synced FUSE copy')
+mode.add_argument('--no-release', action='store_true',
+                  help='refuse repeated direct growth after fill with no file truncated or removed')
 mode.add_argument('--first-write', action='store_true',
                   help='check the first write after a single truncate instead of a second copy')
 parser.add_argument('--loop-member', action='store_true')
@@ -542,6 +627,8 @@ parser.add_argument('--truncate-donor', action='store_true',
 args = parser.parse_args()
 if args.truncate_donor and not args.first_write:
     parser.error('--truncate-donor requires --first-write')
+if args.no_release and (not args.loop_member or args.mixed):
+    parser.error('--no-release requires --loop-member without --mixed')
 if args.named_after_fill and (not args.loop_member or args.mixed):
     parser.error('--named-after-fill requires --loop-member without --mixed')
 if args.mixed and (not args.loop_member or args.first_write or args.passes != 6):
@@ -561,4 +648,4 @@ if args.first_fill_reference is not None:
     if not isinstance(reference, dict):
         parser.error('expected a first-fill reference object')
 test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write,
-     args.truncate_donor, args.mixed, reference, args.named_after_fill)
+     args.truncate_donor, args.mixed, reference, args.named_after_fill, args.no_release)

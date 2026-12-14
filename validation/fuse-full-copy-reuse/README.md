@@ -89,6 +89,25 @@ before the target. The runner checks that the donor remains empty with its
 metadata unchanged through both imports, and still checks the exact target
 prefix and untouched files. This is a separate first-activation regression.
 
+## Refuse growth without a truncate
+
+Run this companion with `--loop-member --no-release` instead of `--passes`,
+for both Strict and Writeback. The first copy must hit `ENOSPC`. The runner
+syncs that fill, then extends a pre-existing probe in aligned 4 KiB direct
+writes until the Pool refuses growth and reports no ordinary blocks
+available. It repeats the same append at the same EOF with two different
+payloads. Neither file truncation nor removal replenishes space during this
+check. Both attempts must return `ENOSPC` without changing the tree.
+
+The runner compares exact EOFs, file data, inode, mode, owner/group, link
+counts, xattrs (including ACLs), mtime and ctime before and after the
+refusals and on fresh writable and read-only mounts after owner `SIGKILL`.
+Compare the initial fill against a same-profile `--no-release` reference
+when qualifying a replacement build. The marker is
+`FUSE-NO-RELEASE-REFUSAL-RECOVERY-PASS`. This control does not show that a
+successful truncate makes space reusable or that all physical bytes are
+used: recovery space is still reserved.
+
 ## Compare first-fill capacity across builds
 
 The runner saves `first-fill.json` under the fixture path it prints. To
