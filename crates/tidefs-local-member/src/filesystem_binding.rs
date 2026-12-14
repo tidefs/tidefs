@@ -347,6 +347,16 @@ pub enum FileEdit<'a> {
 pub struct FilesystemVoterMember {
     owner: Option<FilesystemOwner>,
     selected: Enrollment,
+    digest_receipt: std::cell::Cell<Option<DigestReceipt>>,
+}
+
+/// One voter-local observation receipt. The physical selection commits the
+/// authenticated catalog and all selected inode references; the enrollment
+/// independently identifies the dataset, journal and expected logical digest.
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct DigestReceipt {
+    root: RecoveredRoot,
+    enrollment: Enrollment,
 }
 
 #[derive(Clone, Copy)]
@@ -362,6 +372,7 @@ pub(super) enum FileQuery<'a> {
 pub(super) struct FileRead<'a> {
     query: FileQuery<'a>,
     reply: &'a mut Option<(NamedFile, Vec<u8>)>,
+    receipt: &'a std::cell::Cell<Option<DigestReceipt>>,
 }
 
 pub(super) enum VoterCheck<'a> {
@@ -388,8 +399,11 @@ impl Enrollment {
         match check {
             VoterCheck::Observe(file) => {
                 let query = file.as_ref().map(|f| f.query);
-                let reply = view.verify_voter_data(id, expected, query, retained)?;
+                let observed = DigestReceipt { root: view.root, enrollment: *self };
+                let reuse = file.as_ref().is_some_and(|f| f.receipt.get() == Some(observed));
+                let reply = view.verify_voter_data(id, expected, query, retained, reuse)?;
                 if let Some(file) = file {
+                    file.receipt.set(Some(observed));
                     *file.reply = reply;
                 }
             }
@@ -507,6 +521,7 @@ impl FilesystemVoterMember {
         Ok(Self {
             owner: Some(FilesystemOwner::Pending(Box::new(pending), live)),
             selected,
+            digest_receipt: Default::default(),
         })
     }
 
@@ -856,6 +871,7 @@ impl FilesystemVoterMember {
             VoterCheck::Observe(Some(FileRead {
                 query,
                 reply: &mut reply,
+                receipt: &self.digest_receipt,
             })),
         )?;
         Ok(reply)

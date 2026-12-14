@@ -518,6 +518,25 @@ namespace, including on slow storage. The same quorum and serial owner
 still limit concurrency. Extending beyond this bounded profile would
 require a different authentication and recovery contract.
 
+### Test a receipt for the logical digest
+
+A file observation still walks and authenticates the retained graph on
+its voter. Keep one volatile receipt of a successfully verified digest,
+keyed by the whole recovered physical root and by the exact enrollment
+and journal cursor. These values bind the ordered names and selected
+inode references transitively. Always read and independently authenticate
+all named frames again, including predecessor payloads. The receipt can
+skip rehashing the logical listing and payload order, not media checks.
+Construct the reply from fresh bytes and keep all current grant, quorum,
+and publication checks. There is no payload cache or persisted receipt.
+Use the full hash on any key mismatch. Do not reuse the receipt for
+writes, enrollment, recovery, or directory observations.
+
+Compare installed baseline and candidate on the same populated FUSE
+mount. Refuse selected and predecessor damage even when the receipt
+is warm. Keep the candidate off the release path if it does not produce
+repeatable gains with the same guarantees.
+
 ### Verify listings and barriers in one pass per observation
 
 At `tidefs/tidefs@10292c34c`, a fresh listing of 14 files took 227

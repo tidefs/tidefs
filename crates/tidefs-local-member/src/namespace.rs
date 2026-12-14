@@ -586,6 +586,7 @@ impl PoolView<'_> {
         expected: [u8; 32],
         query: Option<filesystem_binding::FileQuery<'_>>,
         retained: Retained,
+        reuse_digest: bool,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         use filesystem_binding::FileQuery;
         let fs = fs(&self.catalog, id)?;
@@ -604,7 +605,7 @@ impl PoolView<'_> {
             }) => (Some(inode), offset, size),
         };
         let mut reply = None;
-        let root = hash_files(self.reader, id, &fs.names, &fs.inodes, |_, inode, bytes| {
+        let mut observe = |inode, bytes: &[u8]| {
             if Some(inode) == wanted {
                 let file = NamedFile {
                     inode,
@@ -615,7 +616,17 @@ impl PoolView<'_> {
                 let count = (size as usize).min(bytes.len() - start);
                 reply = Some((file, bytes[start..start + count].to_vec()));
             }
-        })?;
+        };
+        let root = if reuse_digest {
+            // Reuse only the logical digest. Always authenticate the fresh
+            // bytes of each exact placement before observing its payload.
+            for (&inode, placement) in &fs.inodes {
+                self.reader.with_frame(placement, |bytes| observe(inode, bytes))?;
+            }
+            expected
+        } else {
+            hash_files(self.reader, id, &fs.names, &fs.inodes, |_, inode, bytes| observe(inode, bytes))?
+        };
         fs.finish_check(self.reader, retained, root, expected)?;
         Ok(reply)
     }
