@@ -3520,6 +3520,10 @@ different member's table. It now looks up footers before merging the tables
 for inventory. A valid footer on the member that describes it still appears
 in either input order. The scan does not change the media.
 
+**Taken — snajpagent ba0690, check diagnostic footer segment identity.**
+Do not count a checksummed footer whose segment ID differs from the sealed
+segment entry that located it. Leave system-area root lookup unchanged.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
