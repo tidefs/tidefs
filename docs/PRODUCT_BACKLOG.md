@@ -14864,6 +14864,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
+**Taken — read the shared map prefix once on guarded mounted write recapture (snajpagent).**
+After a short peer leaf read rejects a detached two-leaf edit, recapture
+both paths from the current root under the owner. Read their common
+ancestors once; keep digest checks, admission and publication unchanged.
+Count exact member reads through write completion on mounted Linux ublk.
+
 **Mounted and standalone ublk share the full bounded two-leaf edit walk.**
 On Linux, FUSE synced while the second leaf of a mounted 256 KiB overwrite
 was held at the 4 PiB and 1 EiB splits. The eleven-object baseline waited

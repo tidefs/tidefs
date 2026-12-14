@@ -375,7 +375,9 @@ Before a bounded mounted or standalone edit, verify both copies of the committed
 paths and their leaves. The existing limit is two paths and five levels
 below the root. Drop the pins before staging, then recheck the selected
 volume and both copies of every observed node under the owner. If any
-observation fails or changes, recapture all fresh leaves under the lock.
+observation fails or changes, recapture all fresh leaves under the lock. A
+bounded two-leaf recapture reads its shared prefix once from the current
+root; it does not reuse any bytes from the failed detached observation.
 The verified bytes do not grant capacity or permission to publish.
 Mounted local writes, discard and zeroout use the same two-leaf bound
 as standalone, up to 1 MiB. Clustered admission and the existing space
