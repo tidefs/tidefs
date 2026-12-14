@@ -4136,10 +4136,11 @@ cover ordinary and canonical text and JSON inventory, and JSON refusals.
 Failed output exits 1; if refusal JSON cannot be delivered, stderr also
 reports the original refusal. Scan selection and report formats are unchanged.
 
-**Taken — snajpagent ba0690, report stdout failures on offline Pool status.**
-When an explicit offline status report cannot be delivered, exit with an
-I/O diagnostic rather than a panic. Preserve the original refusal on stderr
-if its JSON cannot be delivered. Live status and selection are unchanged.
+**Offline Pool status reports stdout failures without panicking.** Linux
+verified exit 1 and an I/O diagnostic when text or JSON could not be written.
+If refusal JSON cannot be delivered, stderr also reports the original reason.
+Member images and import claims stayed unchanged. Live status and label
+selection are unchanged.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous

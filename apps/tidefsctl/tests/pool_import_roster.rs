@@ -96,6 +96,57 @@ fn pool_scan_stdout_failure_is_a_cli_error() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_reports_stdout_failure_without_panicking() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, _, pool) = fixture(work.path(), false);
+    let claim = Path::new("/run/tidefs/import").join(uuid_hex(&pool.uuid));
+    let before = members.each_ref().map(|member| digest(member));
+
+    for (name, json, refuses) in [
+        (pool.name.as_str(), false, false),
+        (pool.name.as_str(), true, false),
+        ("other-pool", true, true),
+    ] {
+        let status = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["pool", "status", name]).args(json.then_some("--json"));
+            command.arg("--devices").args(&members);
+            command
+        };
+        let normal = status().output().unwrap();
+        assert_eq!(normal.status.code(), Some(i32::from(refuses)), "{normal:?}");
+        assert!(normal.stderr.is_empty(), "{normal:?}");
+        let error = if json {
+            let report: serde_json::Value = serde_json::from_slice(&normal.stdout).unwrap();
+            if refuses {
+                assert_eq!(report["ok"], false, "{report}");
+                assert!(report.get("health").is_none(), "{report}");
+                Some(report["error"].as_str().unwrap().to_owned())
+            } else {
+                assert_eq!(report["state"], "EXPORTED", "{report}");
+                None
+            }
+        } else {
+            assert!(String::from_utf8_lossy(&normal.stdout).contains("EXPORTED"), "{normal:?}");
+            None
+        };
+
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = status().stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("tidefsctl pool status: failed to write stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        if let Some(error) = error {
+            assert!(stderr.contains(&error), "{stderr}");
+        }
+        assert!(!claim.exists());
+    }
+    assert_eq!(members.each_ref().map(|member| digest(member)), before);
+}
+
+#[test]
 fn pool_scan_selects_each_pool_roster_independently() {
     use tidefs_types_pool_label_core::{PoolLabelV1, PoolState, POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE};
 
