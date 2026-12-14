@@ -13021,11 +13021,17 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn verify_ingest_workspace_exclusion(&self, range: std::ops::Range<u64>) -> Result<()> {
+        self.check_ingest_workspace_exclusion(&range)?
+            .verify_settled_selectors(&self.current_file, &self.root)?;
+        self.verify_raw_receipt_selector()
+    }
+
+    fn check_ingest_workspace_exclusion(&self, range: &std::ops::Range<u64>) -> Result<raw_span::Active> {
         let invalid = || StoreError::InvalidOptions {
             reason: "ingest workspace must be excluded from a settled raw checkpoint",
         };
         let limit = self.capacity_bytes();
-        let span = self.raw_span.filter(|span| span.excludes_checkpoint_range(&range, limit))
+        let span = self.raw_span.filter(|span| span.excludes_checkpoint_range(range, limit))
             .ok_or_else(invalid)?;
         if self.raw_span_transition_uncertain || self.prepublication_tail_verification_deferred
             || !self.raw_selectors_need_no_barrier_work()
@@ -13039,25 +13045,48 @@ impl LocalObjectStore {
                 return Err(invalid());
             }
         }
+        Ok(span)
+    }
+
+    pub(crate) fn verify_ingest_landing(
+        &self, hold: std::ops::Range<u64>, landing: std::ops::Range<u64>,
+    ) -> Result<()> {
+        let span = self.check_ingest_workspace_hold(&hold)?;
+        if landing.start.checked_add(2 * raw_span::ALIGN) != Some(landing.end)
+            || (landing.start < hold.end && hold.start < landing.end)
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "ingest landing requires two disjoint aligned slots outside the hold",
+            });
+        }
+        self.check_ingest_workspace_exclusion(&landing)?;
+        // Validate both ranges against the same recovered view before
+        // rereading the fixed selectors once.
         span.verify_settled_selectors(&self.current_file, &self.root)?;
         self.verify_raw_receipt_selector()
     }
 
+    #[cfg(test)]
     pub(crate) fn verify_ingest_workspace_hold(&self, range: std::ops::Range<u64>) -> Result<()> {
+        self.check_ingest_workspace_hold(&range)?
+            .verify_settled_selectors(&self.current_file, &self.root)?;
+        self.verify_raw_receipt_selector()
+    }
+
+    fn check_ingest_workspace_hold(&self, range: &std::ops::Range<u64>) -> Result<raw_span::Active> {
         let invalid = || StoreError::InvalidOptions {
             reason: "ingest workspace must match the installed hold in a settled raw checkpoint",
         };
-        let span = self.raw_span.filter(|span| span.held_workspace().as_ref() == Some(&range))
+        let span = self.raw_span.filter(|span| span.held_workspace().as_ref() == Some(range))
             .ok_or_else(invalid)?;
         if self.raw_span_transition_uncertain || self.prepublication_tail_verification_deferred
             || !self.raw_selectors_need_no_barrier_work()
         {
             return Err(invalid());
         }
-        // Recovery already checked this hold against the window, metadata,
-        // and inventory rows. Recheck selection without walking history again.
-        span.verify_settled_selectors(&self.current_file, &self.root)?;
-        self.verify_raw_receipt_selector()
+        // Recovery already checked the hold against the window, metadata,
+        // and inventory rows.
+        Ok(span)
     }
 
     pub(crate) fn has_ingest_workspace_hold(&self) -> bool {

@@ -13758,8 +13758,17 @@ impl Pool {
 
     /// Require the exact range held by the retained, settled inventory. This
     /// does not install a hold or confer authority to write into it.
-    pub fn verify_ingest_startup_hold(&self, range: std::ops::Range<u64>) -> Result<()> {
+    #[cfg(test)]
+    fn verify_ingest_startup_hold(&self, range: std::ops::Range<u64>) -> Result<()> {
         self.ingest_startup_workspace_store()?.verify_ingest_workspace_hold(range)
+    }
+
+    /// Validate the two reserved landing slots of a closed predecessor.
+    /// This observation grants no write custody or recovery from a successor.
+    pub fn verify_ingest_startup_landing(
+        &self, hold: std::ops::Range<u64>, landing: std::ops::Range<u64>,
+    ) -> Result<()> {
+        self.ingest_startup_workspace_store()?.verify_ingest_landing(hold, landing)
     }
 
     fn ingest_startup_workspace_store(&self) -> Result<&LocalObjectStore> {

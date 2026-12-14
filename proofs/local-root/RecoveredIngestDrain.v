@@ -368,6 +368,24 @@ End SelectedClosure.
 Print Assumptions damage_outside_selected_closure_preserves_admission.
 Print Assumptions damaged_selected_closure_refuses_without_fallback.
 
+(* The authenticated predecessor supplies the one landing reservation.
+   An observation of free space cannot select a substitute. *)
+Section Landing.
+Context {Range : Type}.
+Definition inspect_landing (named : Range) hold_exact slots_valid disjoint excluded settled :=
+  if hold_exact && slots_valid && disjoint && excluded && settled
+  then Some named else None.
+
+Theorem inspection_keeps_the_named_excluded_landing named hold slots separate excluded settled observed :
+  inspect_landing named hold slots separate excluded settled = Some observed ->
+  observed = named /\ hold = true /\ slots = true /\ separate = true /\ excluded = true /\ settled = true.
+Proof.
+  unfold inspect_landing. destruct (_ && _ && _ && _ && _) eqn:Checked; try discriminate.
+  intros [= <-]. rewrite !andb_true_iff in Checked. tauto.
+Qed.
+End Landing.
+Print Assumptions inspection_keeps_the_named_excluded_landing.
+
 Definition complete_mapping d :=
   (0 <? width (interval d)) &&
   forallb (fun row => 0 <? extent_bytes row) (mapping d) &&
