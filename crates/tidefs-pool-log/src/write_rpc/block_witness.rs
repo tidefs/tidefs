@@ -113,11 +113,24 @@ pub(super) async fn serve(
     } else {
         let count = usize::try_from(n(&b, REQUEST)).map_err(|_| bad())?;
         if count < 2 { return Err(bad()); }
-        let data = v.canonical_range_for(offer, range_offset(d, block, count)?, count, leaf).await?;
+        let at = range_offset(d, block, count)?;
+        let start = range_phases::clock(block, count);
+        let (data, phase) = v.canonical_range_for(offer, at, count, leaf, start.is_some()).await?;
         if data.len() != count * BLOCK { return Err(bad()); }
+        let encode = start.map(|_| std::time::Instant::now());
         for (i, data) in data.chunks_exact(BLOCK).enumerate() {
             append_block(d, offer, block + i as u64, data, &mut frame, &mut response)?;
         }
+        let encoding = range_phases::elapsed(encode);
+        send(s, &header(d.pool, server_id(id), inc, round, reply, response.len()), &response).await?;
+        if start.is_some() {
+            static SAMPLES: range_phases::Series<10> = range_phases::Series::new();
+            SAMPLES.record("voter", ["worker", "barrier", "check_lock", "raft", "rechecks",
+                "executor", "applied_lock", "pool", "encode", "total"], [phase.worker, phase.barrier,
+                phase.check.gate, phase.check.raft, phase.check.rechecks, phase.executor,
+                phase.applied_lock, phase.pool, encoding, range_phases::elapsed(start)]);
+        }
+        return Ok(());
     }
     send(s, &header(d.pool, server_id(id), inc, round, reply, response.len()), &response).await
 }
@@ -147,13 +160,13 @@ impl Client {
     ) -> io::Result<[FrameRef; 2]> {
         self.witness(id, h, offer, block, 1, |root, digests| {
             decode_block(&self.domain, root, block, digests)
-        }).await
+        }).await.map(|(refs, _)| refs)
     }
 
     /// Check one complete contiguous range in a single fresh voter round.
-    pub async fn canonical_range_witness(
+    pub(super) async fn canonical_range_witness(
         &self, id: u64, h: &Holder, offer: GrantOffer, block: u64, count: usize,
-    ) -> io::Result<Vec<[FrameRef; 2]>> {
+    ) -> io::Result<(Vec<[FrameRef; 2]>, range_phases::Client)> {
         if count < 2 { return Err(bad()); }
         self.witness(id, h, offer, block, count, |root, digests| {
             digests.chunks_exact(2 * DIGEST).enumerate().map(|(i, data)| {
@@ -165,7 +178,8 @@ impl Client {
     async fn witness<T>(
         &self, id: u64, h: &Holder, offer: GrantOffer, block: u64, count: usize,
         decode: impl FnOnce([u8; 32], &[u8]) -> T,
-    ) -> io::Result<T> {
+    ) -> io::Result<(T, range_phases::Client)> {
+        let started = range_phases::clock(block, count);
         let p = self.peer(id)?;
         self.check_read_offer(h, offer)?;
         range_offset(&self.domain, block, count)?;
@@ -176,7 +190,10 @@ impl Client {
             return Err(denied());
         }
         timeout(LIMIT, async {
+            let connect_start = started.map(|_| std::time::Instant::now());
             let mut s = self.connect(id, p, &self.read_tls, READ_ALPN).await?;
+            let connect = range_phases::elapsed(connect_start);
+            let exchange_start = started.map(|_| std::time::Instant::now());
             let mut b = offer.scope.dataset.to_vec();
             for num in [
                 id,
@@ -224,11 +241,13 @@ impl Client {
             if b[..DIGEST] != want {
                 return Err(bad());
             }
-            pin.0
+            let refs = pin.0
                 .as_ref()
                 .unwrap()
                 .publish_read(|| decode(view.root_digest, &b[DIGEST..]))
-                .map_err(|_| denied())
+                .map_err(|_| denied())?;
+            Ok((refs, range_phases::Client { connect, exchange: range_phases::elapsed(exchange_start),
+                total: range_phases::elapsed(started) }))
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?

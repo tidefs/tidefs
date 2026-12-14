@@ -146,21 +146,32 @@ impl<'a> FrameSink<'a> {
         let client = self.client;
         let holder = self.holder;
         let offer = self.lookup.own;
+        let start = crate::range_phases::clock(block, count);
+        let mut attempts = 0;
         let witness = rt.block_on(async {
-            tokio::time::timeout_at(end.into(), client.probe_read_roster(self.slot, |id| {
-                client.canonical_range_witness(id, holder, offer, block, count)
+            tokio::time::timeout_at(end.into(), client.probe_read_roster(self.slot, async |id| {
+                if start.is_some() { attempts += 1; }
+                client.canonical_range_witness(id, holder, offer, block, count).await
             })).await.map_err(|_| io::ErrorKind::TimedOut)?
         });
-        let (slot, refs) = match witness {
+        let (slot, (refs, phase)) = match witness {
             Ok(witness) => witness,
             Err(e) if interrupted(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
         self.slot = slot;
+        use crate::range_phases;
+        let roster = range_phases::elapsed(start);
+        let prepare = start.map(|_| Instant::now());
         let staged = self.cache.prepare_witnessed_range(holder, offer, block, refs, |reference, dst| {
             self.receive(rt, reference, dst, Some(end))
         });
         if Instant::now() >= end && staged.is_ok() { return Ok(None); }
+        if start.is_some() && staged.is_ok() {
+            static SAMPLES: range_phases::Series<6> = range_phases::Series::new();
+            SAMPLES.record("reader", ["roster", "attempts", "connect", "exchange", "witness", "prepare"],
+                [roster, attempts, phase.connect, phase.exchange, phase.total, range_phases::elapsed(prepare)]);
+        }
         Self::read_outcome(staged)
     }
 

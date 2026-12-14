@@ -462,9 +462,17 @@ impl Machine {
         at: u64,
         count: usize,
         leaf: &[u8],
+        timing: Option<&mut range_phases::Voter>,
     ) -> std::io::Result<Vec<u8>> {
+        let acquire = timing.is_some().then(std::time::Instant::now);
         let s = self.0.lock().unwrap();
-        s.read_grant(offer, leaf)?.read_witness_range(at, count)
+        let selected = timing.is_some().then(std::time::Instant::now);
+        let result = s.read_grant(offer, leaf)?.read_witness_range(at, count);
+        if let Some(timing) = timing {
+            timing.applied_lock = range_phases::ns(selected.unwrap() - acquire.unwrap());
+            timing.pool = range_phases::elapsed(selected);
+        }
+        result
     }
     pub(super) fn write_receipt(
         &self,

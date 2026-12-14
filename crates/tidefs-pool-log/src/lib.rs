@@ -25,6 +25,7 @@ mod disk;
 mod machine;
 use disk::LogStore;
 use machine::Machine;
+mod range_phases;
 mod voter;
 pub use voter::Voter;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

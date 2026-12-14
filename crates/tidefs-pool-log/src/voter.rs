@@ -464,6 +464,12 @@ impl Voter {
     }
 
     async fn run_read_check(&self, check: ReadCheck) -> io::Result<()> {
+        self.observed_read_check(check, None).await
+    }
+
+    async fn observed_read_check(
+        &self, check: ReadCheck, mut phases: Option<&mut range_phases::Check>,
+    ) -> io::Result<()> {
         use openraft::error::{CheckIsLeaderError, RaftError};
         let admission = match check {
             ReadCheck::Control => &self.read_checks.control,
@@ -482,18 +488,29 @@ impl Voter {
         timeout_at(deadline, async {
             // Before an edit we can still recheck without replaying a write.
             // Bound those checks so replication retains most of the route.
+            let measure = phases.is_some();
+            let mut gate = measure.then(std::time::Instant::now);
             let mut flight = self.read_checks.in_flight.lock().await;
+            let mut waited = range_phases::elapsed(gate.take());
+            let mut raft = 0;
             let mut rechecks = 0;
             loop {
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
+                let check = measure.then(std::time::Instant::now);
                 let result = self.core.ensure_linearizable().await;
+                raft += range_phases::elapsed(check);
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
                 match result {
-                    Ok(_) => return Ok(()),
+                    Ok(_) => {
+                        if let Some(phases) = phases.take() {
+                            *phases = range_phases::Check { gate: waited, raft, rechecks: rechecks as u64 };
+                        }
+                        return Ok(());
+                    }
                     Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(e))) => {
                         if max_rechecks.is_some_and(|maximum| rechecks >= maximum) {
                             return Err(io::Error::new(io::ErrorKind::WouldBlock, e));
@@ -504,7 +521,9 @@ impl Voter {
                             // space for other checks, including recall.
                             drop(flight);
                             tokio::time::sleep(READ_RECHECK_PAUSE).await;
+                            let gate = measure.then(std::time::Instant::now);
                             flight = self.read_checks.in_flight.lock().await;
+                            waited += range_phases::elapsed(gate);
                         }
                     }
                     Err(e) => return Err(io::Error::other(e)),
@@ -683,14 +702,23 @@ impl Voter {
         at: u64,
         count: usize,
         leaf: tokio_rustls::rustls::pki_types::CertificateDer<'static>,
-    ) -> io::Result<Vec<u8>> {
+        measure: bool,
+    ) -> io::Result<(Vec<u8>, range_phases::Voter)> {
+        let start = measure.then(std::time::Instant::now);
         let credit = Arc::clone(&self.witness_io)
             .acquire_owned().await.map_err(|_| io::ErrorKind::NotConnected)?;
-        self.data_barrier().await?;
+        let mut phase = range_phases::Voter { worker: range_phases::elapsed(start), ..Default::default() };
+        let barrier = measure.then(std::time::Instant::now);
+        self.observed_read_check(ReadCheck::Data, measure.then_some(&mut phase.check)).await?;
+        phase.barrier = range_phases::elapsed(barrier);
         let applied = self.applied.clone();
+        let submitted = measure.then(std::time::Instant::now);
         tokio::task::spawn_blocking(move || {
             let _credit = credit;
-            applied.canonical_range_for(offer, at, count, leaf.as_ref())
+            phase.executor = range_phases::elapsed(submitted);
+            let data = applied.canonical_range_for(offer, at, count, leaf.as_ref(),
+                measure.then_some(&mut phase))?;
+            Ok((data, phase))
         }).await.map_err(io::Error::other)?
     }
     /// A local projection, not an authority check. The RDMA source first
