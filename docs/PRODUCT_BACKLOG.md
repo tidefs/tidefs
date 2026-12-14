@@ -20335,11 +20335,31 @@ prepare, selection, and final sync took a combined median 4.32 ms of a
 6.90 ms callback. Reclaim and closure assembly took 1.03 ms. Faster
 encoding alone cannot close the OpenZFS gap. No runtime or replay change.
 
-**Taken — session b851, M3 read-only FUSE after overwrite fold and before retirement.**
-Use the installed native/FUSE carriers and the existing exact head-retirement
-cut to compare cold read-only observation of the same selected successor.
-Check what proves coverage before changing admission. Do not change the
-writer or on-media format, power-cut apparatus, or fresh-extent design here.
+**M3 fixed for the overwrite cut after root selection and before retirement.**
+For this bounded range-only prefix, FUSE verifies the retained entries
+and payloads and compares the final bytes with the authenticated selected
+root. It does not overlay that successor, write the member, or use a newer
+generation alone as evidence of coverage. Unsupported mixed histories
+still refuse rather than guessing which entries are covered.
+
+The QA-signed package at `90bc71fa5a7bc2aa0ea5abeb9890984a4c512c7f` passed
+clean offline installation, the receiver rows, and both read-only overwrite
+cut tests. Two new native and two new FUSE opens observed the complete
+successor with the unchanged head of 32 and unchanged member hash. A new
+install of the same archive with the strengthened test grafted two valid
+native records from a second cut on the same starting image. The successor
+and head stayed selected, but the last overwrite disagreed; FUSE refused on
+that disagreement without writing the member. Tested patches rebased
+unchanged. This is a byte-observation result, not timestamp, wider layout,
+clustered mount, physical power-cut or release acceptance.
+
+| QA evidence on `tidefs-dev-b851` | SHA-256 |
+| --- | --- |
+| `m3-native-log-ro-covered-candidate.viEzcn` signed archive | `df2922d2f58cc51d451eafac062280901302240fd820601c05c11826ca39763e` |
+| Offline install and receiver checkset | `5a5711c651d86aad34b0f6b6769e3aa8e99dff4eee9543267b703f3f173244ee` |
+| Two-cut carrier checkset | `0a614810a117f5eed9e4138c9f35ed21ff887b9d2c58b27a1ffe52f00f86a617` |
+| `m3-native-log-ro-covered-negative.nOOxjO` conflicting final byte | `527865d243eb9ea92c04da4138db38e77c68a9dc8e7c453eb532826a7a6cc70e` |
+| `m3-fuse-covered-overwrite-proof.s9B32O` abstract Coq check | `39010ee79e62b400d85af3546ec0e431c2f0b2c5e9a98842ef6e28a68df4afa2` |
 
 The independent offline install of `10da8c6ff1b5501fb86a53e6a36256778d658ee5`
 reproduced the remaining carrier mismatch with `--read-only-covered-only`.

@@ -197,4 +197,8 @@ The fixture stops writable recovery at the exact head-retirement write,
 verifies the successor is selected on all three Pool selectors, and restores
 only the exported labels if needed. Two cold opens on each carrier must
 return the acknowledged bytes with the same full-member hash. FUSE
-refusal is not a pass. This models a VM cut, not physical power loss.
+refusal is not a pass. On a separate arm, the runner installs the last
+payload and entry from a second native cut on the same starting image.
+Their framing and digests are valid, but the acknowledged final byte
+conflicts with the selected successor. FUSE must refuse without writing
+the member. This models a VM cut, not physical power loss.
