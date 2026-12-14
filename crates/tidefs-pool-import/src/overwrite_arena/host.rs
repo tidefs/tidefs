@@ -2,12 +2,15 @@
 //! One host listener per lane. A request delegates bounded data grains,
 //! never control pages, the publisher, or the choice of placement.
 
+mod credit;
 mod io_grain;
 mod service;
 #[cfg(feature = "compact-arena-qa")]
 mod timing;
 #[cfg(feature = "compact-arena-qa")]
 pub(super) use timing::now_if as write_trace_now;
+#[cfg(feature = "compact-arena-qa")]
+pub use credit::ProtectedWrite;
 
 #[cfg(test)]
 pub(super) fn serve_test_lane(directory: &Path, locks: &Path, stalled: [u8; 16], gate: &Path) -> io::Result<()> {
@@ -45,11 +48,12 @@ pub(super) fn serve_compact_test_lane(directory: &Path, locks: &Path, gate: &Pat
 pub(super) fn serve_compact_lane(
     directory: &Path, locks: &Path, lane: Lane, workers: usize, cap: usize,
     gates: &[(Identity, u64, &Path)], writeback: Option<fn(&File, u64, u64)>,
+    protected: Option<ProtectedWrite>,
 ) -> io::Result<()> {
     let trace = if lane == Lane::Write { timing::Trace::open()? } else { None };
     let paired_read = lane == Lane::Write && std::env::var_os("TIDEFS_COMPACT_QA_PAIR_READ").is_some();
     let scratch_bytes = (1 + usize::from(paired_read)) * GRAIN_BYTES as usize;
-    service::serve_inner(directory, locks, lane, workers, cap, scratch_bytes, trace, |lane, work, member, body, bytes| {
+    service::serve_inner(directory, locks, lane, workers, cap, scratch_bytes, protected, trace, |lane, work, member, body, bytes| {
         let member = io_grain::reopen_request(lane, member)?;
         let (_, geometry) = super::compact_qa::inspect_stamp(&member, work.first.identity)?;
         if let Some((_, _, gate)) = gates.iter().find(|(id, grain, _)| *id == work.first.identity && *grain == work.first.grain) {

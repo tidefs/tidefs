@@ -26,7 +26,7 @@ fn main() -> Result<(), String> {
             census, create_fixture, create_inline_fixture, fold_inline_fixture, parse_id,
             recover_inline_fixture, serve_lane, submit_inline_fixture,
         },
-        host::Lane,
+        host::{Lane, ProtectedWrite},
     };
     fn read_key() -> Result<[u8; 32], String> {
         let mut bytes = Vec::with_capacity(33);
@@ -85,7 +85,18 @@ fn main() -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             println!("inline stored: {position}");
         }
-        [cmd, sockets, locks, cap, gate @ ..] if matches!(cmd.as_str(), "read" | "write") => {
+        [cmd, sockets, locks, cap, options @ ..] if matches!(cmd.as_str(), "read" | "write" | "write-protected") => {
+            let (cap, protected, gate) = if cmd == "write-protected" {
+                let [leader, peer, gate @ ..] = options else {
+                    return Err("protected compact WRITE requires host grains, leader Pool and peer Pool".into());
+                };
+                let host_grains = cap.parse::<usize>().map_err(|e| e.to_string())?;
+                let profile = ProtectedWrite::new(parse_id(leader)?, parse_id(peer)?, host_grains)
+                    .map_err(|e| e.to_string())?;
+                (2, Some(profile), gate)
+            } else {
+                (cap.parse::<usize>().map_err(|e| e.to_string())?, None, options)
+            };
             if gate.len() % 4 != 0 || gate.len() > 16 {
                 return Err("compact media accepts up to four <pool> <dev> <grain> <dir> gates".into());
             }
@@ -100,15 +111,14 @@ fn main() -> Result<(), String> {
                 }
                 gates.push((id, grain, path));
             }
-            let cap = cap.parse::<usize>().map_err(|e| e.to_string())?;
             let (lane, workers) = if cmd == "read" { (Lane::Read, 3) }
                 else { (Lane::Write, if cap == 1 { 2 } else { 3 }) };
             let writeback = (lane == Lane::Write && std::env::var_os("TIDEFS_COMPACT_QA_WRITEBACK").is_some())
                 .then_some(start_writeback as fn(&std::fs::File, u64, u64));
-            serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates, writeback)
+            serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates, writeback, protected)
                 .map_err(|e| e.to_string())?;
         }
-        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or census <path> <ids> or <inline-seed|inline-cold|inline-fold> <path> <locks> <ids> or inline-submit <path> <locks> <ids> <position> <mapping> <byte> or <read|write> <sockets> <locks> <cap> [<gate> ...]".into()),
+        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or census <path> <ids> or <inline-seed|inline-cold|inline-fold> <path> <locks> <ids> or inline-submit <path> <locks> <ids> <position> <mapping> <byte> or <read|write> <sockets> <locks> <cap> [<gate> ...] or write-protected <sockets> <locks> <host-grains> <leader-pool> <peer-pool> [<gate> ...]".into()),
     }
     Ok(())
 }

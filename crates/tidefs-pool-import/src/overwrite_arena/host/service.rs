@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{flags, invalid, io_grain, private_directory, receive, Lane, Ticket, Work, RESPONSE};
+use super::{credit::Credit, flags, invalid, io_grain, private_directory, receive, Lane, Ticket, Work, RESPONSE};
+#[cfg(feature = "compact-arena-qa")]
+use super::credit::ProtectedWrite;
 use crate::{hex_uuid, ImportProcess};
 use rustix::{event::{poll, PollFd, PollFlags, Timespec}, fs::{flock, FlockOperation},
     net::{accept_with, bind, listen, send, socket_with, sockopt::socket_peercred, AddressFamily,
@@ -33,18 +35,6 @@ struct Completion {
     result: io::Result<()>,
     #[cfg(feature = "compact-arena-qa")]
     worker: [u64; 2],
-}
-
-#[derive(Default)]
-struct Credit { jobs: usize, grains: usize }
-
-impl Credit {
-    fn fits(&self, grains: usize, limit: usize, extra: usize) -> bool {
-        self.jobs < limit && self.grains + grains <= limit + extra
-    }
-
-    fn charge(&mut self, grains: usize) { self.jobs += 1; self.grains += grains; }
-    fn release(&mut self, grains: usize) { self.jobs -= 1; self.grains -= grains; }
 }
 
 fn custody(
@@ -89,7 +79,7 @@ fn reply(socket: OwnedFd, status: u8, errno: i32) -> bool {
 
 /// The configured number of workers is also the total lane slot count.
 /// Each accepted job has its completion slot before it is sent to a worker.
-/// A Pool cannot occupy the last slot needed by another Pool.
+/// The default caps do not reserve a job or payload credit for a peer.
 pub fn serve(directory: &Path, locks: &Path, lane: Lane, workers: usize, per_pool: usize) -> io::Result<()> {
     serve_with(directory, locks, lane, workers, per_pool, io_grain::execute)
 }
@@ -102,12 +92,15 @@ pub(super) fn serve_with(
         GRAIN_BYTES as usize,
         #[cfg(feature = "compact-arena-qa")]
         None,
+        #[cfg(feature = "compact-arena-qa")]
+        None,
         execute)
 }
 
 pub(super) fn serve_inner(
     directory: &Path, locks: &Path, lane: Lane, workers: usize, per_pool: usize,
     scratch_bytes: usize,
+    #[cfg(feature = "compact-arena-qa")] protected: Option<ProtectedWrite>,
     #[cfg(feature = "compact-arena-qa")] trace: Option<super::timing::Trace>,
     execute: impl Fn(Lane, Work, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
@@ -115,6 +108,14 @@ pub(super) fn serve_inner(
     private_directory(locks)?;
     if geteuid().as_raw() != 0 || !(2..=16).contains(&workers) || !(1..workers).contains(&per_pool) {
         return Err(invalid("arena lane requires root and 1 <= Pool cap < 2..16 host workers"));
+    }
+    #[cfg(feature = "compact-arena-qa")]
+    if protected.is_some()
+        && (lane != Lane::Write
+            || workers != ProtectedWrite::HOST.jobs
+            || per_pool != ProtectedWrite::LEADER.jobs)
+    {
+        return Err(invalid("protected compact WRITE requires its three-worker profile"));
     }
     let path = directory.join(lane.name());
     let listener = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags(), None)?;
@@ -155,6 +156,8 @@ pub(super) fn serve_inner(
         drop(complete);
         let result = dispatch(&listener, &wake_receive, locks, lane, per_pool, &issue, &results, &mut active,
             #[cfg(feature = "compact-arena-qa")]
+            protected.as_ref(),
+            #[cfg(feature = "compact-arena-qa")]
             trace,
         );
         drop(issue);
@@ -166,6 +169,7 @@ pub(super) fn serve_inner(
 fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, per_pool: usize,
     issue: &mpsc::SyncSender<(usize, Job)>, results: &mpsc::Receiver<(usize, Completion)>,
     active: &mut [Option<Active>],
+    #[cfg(feature = "compact-arena-qa")] protected: Option<&ProtectedWrite>,
     #[cfg(feature = "compact-arena-qa")] mut trace: Option<super::timing::Trace>,
 ) -> io::Result<()> {
     let tick = Timespec { tv_sec: 1, tv_nsec: 0 };
@@ -176,6 +180,16 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
     // preserves every old single-grain configuration and lets an eligible
     // final worker accept one whole pair while the others run singles.
     let extra = usize::from(lane == Lane::Write);
+    let host_cap = Credit {
+        jobs: active.len(),
+        grains: active.len() + extra,
+    };
+    let shared_pool_cap = Credit {
+        jobs: per_pool,
+        grains: per_pool + extra,
+    };
+    #[cfg(feature = "compact-arena-qa")]
+    let host_cap = if protected.is_some() { ProtectedWrite::HOST } else { host_cap };
     loop {
         let (ready, packets) = {
             let mut polled = Vec::with_capacity(HANDSHAKES + 2);
@@ -228,9 +242,12 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
                 if let Some(marks) = &mut custody_marks { marks[_stage] = super::timing::now_if(true); }
             }) else { continue; };
             let grains = work.grains();
-            if !host.fits(grains, active.len(), extra)
-                || !per_pool_use.get(&pool).is_none_or(|used| used.fits(grains, per_pool, extra))
-            {
+            #[cfg(feature = "compact-arena-qa")]
+            let pool_cap = protected.map_or(Some(shared_pool_cap), |profile| profile.cap(pool));
+            #[cfg(not(feature = "compact-arena-qa"))]
+            let pool_cap = Some(shared_pool_cap);
+            let used = per_pool_use.get(&pool).copied().unwrap_or_default();
+            if !host.fits(grains, host_cap) || !pool_cap.is_some_and(|cap| used.fits(grains, cap)) {
                 #[cfg(feature = "compact-arena-qa")]
                 let response = super::timing::now_if(trace.is_some());
                 let _sent = reply(arrival.socket, 2, 0);

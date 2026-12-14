@@ -22,8 +22,9 @@ pub fn serve_lane(
     cap: usize,
     gates: &[(Identity, u64, &Path)],
     writeback: Option<fn(&std::fs::File, u64, u64)>,
+    protected: Option<host::ProtectedWrite>,
 ) -> io::Result<()> {
-    host::serve_compact_lane(directory, locks, lane, workers, cap, gates, writeback)
+    host::serve_compact_lane(directory, locks, lane, workers, cap, gates, writeback, protected)
 }
 
 pub struct Reader {
