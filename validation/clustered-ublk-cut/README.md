@@ -2441,6 +2441,40 @@ pair; it does not prove route resolution or restart liveness.
 | Uncut full RXE | `0e5773a9ed8f558a9b2637e755a91847f2429dda5a0756096dedf9cc20d2bc24` |
 | Uncut full TCP | `76228fc23806e0bc01cac61dc87f2020aec6718efc2a35922d91298648270bf9` |
 
+#### Signed TCP recovery on 590993a58
+
+The [signed `tidefs/tidefs@590993a58` receiver](../offline-transfer/README.md#offline-verified-590993a58)
+passed the 1,024-block TCP arm. Three 1,536 MiB voters on separate Linux
+7.3.8 guests installed the seed and formed a quorum. An ordinary ublk
+writer synced all 1,024 blocks and read them back. The harness killed
+all three voter guests; a fresh ublk reader recovered exact data from
+the restarted quorum. All guests ran on one QA host. This tests guest
+loss, not physical failure domains or network performance.
+
+In the separate 128-block TCP arm with the same member size, only two
+voters reported a completed seed install before the unchanged 90-second
+quorum timeout. No holder ran. This is a startup failure, not a TCP
+payload result.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Full TCP recovery console | `720f327efd855cc8aeef183a46b77a6108d5b0d0bf636c290891b7fa61e2a9a3` |
+| Full TCP switch trace | `5f16b6451a152f84f90172f27217e6159467d3bab96d2f310d43ba672165faee` |
+| Short TCP startup failure | `416e7e6ef567d9b4a4e25af7521fa6574d435e2a529279b2c08fb716a013fa68` |
+
+The 128-block RXE arm passed the live write and read, and refused the
+lone-voter reader after all voters were cut. The restarted quorum did
+not pass cold readback: the fresh reader reported `ECONNRESET` and Linux
+reported a ublk read I/O error at sector 16816. The short TCP arm stopped
+before quorum, so it did not provide a matched cold read. The full TCP
+pass does not explain the RXE failure or establish a cause for the reset.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| RXE run log | `343243a9171b47147634a15edf03f80d489c3b2fa35aa7bc9f5ac6db5287a5cc` |
+| RXE cold reader console | `d9f7be5accdc5e9067e9ba5f4f4bcba9b740e41844f04e31cba7971de8ec4f25` |
+| RXE switch trace | `ff67f2f0773d8c9345d021f6bfcb2642a6fdcaa16a363ac0a2a9268475061af2` |
+
 #### Signed route controls stopped before quorum on 3c99cf487
 
 On December 14, 2026, the signed `tidefs/tidefs@3c99cf487` CLI and

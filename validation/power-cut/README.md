@@ -821,6 +821,20 @@ prefix and the restored source, retained clone and saved file through
 rollback and export. Log SHA-256:
 `41fe9b5c92f8affe711f62ddb1ceae07ef6bd4e5d5c82e24bd77d9a019b5053d`.
 
+###### Cold mounted repeat on the signed combined revision
+
+The [signed `tidefs/tidefs@590993a58` receiver](../offline-transfer/README.md#offline-verified-590993a58)
+repeated all eight typed stops. In 16 guest boots, the FUSE file, ublk
+source volume and retained clone matched the exact acknowledged prefix.
+The retry on the original descriptors synced the outstanding write
+(index 796 or 808); the final reopen checked the new prefix without
+issuing it again. Each boot verified the saved file and clean export.
+The typed code produced the stops; the mounted carriers verified recovery.
+This does not show that mounted writers recreate the named page.
+
+Log SHA-256:
+`b1f9d7b231e9db0e756c7241b02fcff35775d7c2f3f4fed33aa2649376bbc0d3`.
+
 ###### Mounted continuation after a split retirement
 
 The signed `tidefs/tidefs@3c99cf487` binary continued from both earlier
