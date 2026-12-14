@@ -6893,10 +6893,6 @@ nonzero owner reply with a report body now returns a protocol error instead
 of printing a reuse receipt. Text and JSON preserve typed owner refusals
 and successful exact receipts. Scrub findings on failure are unchanged.
 
-**Taken — snajpagent bb61, report live Pool import outcomes when JSON stdout fails.**
-When import routes to an existing userspace owner, report confirmed reuse or
-the refusal on stderr if JSON delivery fails. Fresh import and text are unchanged.
-
 **Linux name-only import reports only visible mount paths.**
 Name-only import still reuses the same Pool owner when a cover hides its
 mount, but no longer reports the hidden path. Linux QA verified managed and
