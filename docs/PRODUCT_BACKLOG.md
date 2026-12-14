@@ -56168,10 +56168,15 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: serve read-only datasets and snapshots in a shared Pool.**
-Use the existing typed snapshot and read-only policy in paired admission.
-Keep writable siblings working and verify that the guest cannot mutate an
-immutable view or mistake another dataset for the approved snapshot.
+**Taken — FPGA gateware maintainer: pair a writable block device with a read-only filesystem.**
+Give the file adapter a read-only dataset or snapshot without reopening the
+Pool or enabling filesystem recovery writes. Verify that Linux can sync the
+volume while filesystem writes fail and the retained bytes stay unchanged.
+
+A block snapshot can now share a writable Pool with a live filesystem.
+Linux read the captured block data before and after the sibling committed.
+The launcher refused a live source substituted for either snapshot, and
+serving two snapshots left the Pool media unchanged.
 
 Shared-Pool recovery now requires a platform fence, both exact recorded
 sessions, and one approved generation and root digest. The read-only probe
