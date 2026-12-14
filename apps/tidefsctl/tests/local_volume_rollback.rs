@@ -597,7 +597,9 @@ fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes()
             "retained by published clone",
         );
     });
-    success(command("destroy", "data@disposable").output().unwrap());
+    let removed = command("destroy", "data@disposable").stdout(full_stdout()).output().unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
     let closed = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
     assert!(
         closed["devices"]
@@ -627,6 +629,15 @@ fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes()
     assert!(diagnostic.contains("failed to write creation confirmation to stdout"), "{diagnostic}");
     assert!(diagnostic.contains(&format!("Pool '{pool}' exported after creation of '{pool}/data@saved'")), "{diagnostic}");
     assert!(diagnostic.lines().any(|line| line.contains("volume snapshot 'data@saved' source='data' kind=volume ") && line.ends_with(" created")), "{diagnostic}");
+    assert!(!diagnostic.contains("panicked"), "{diagnostic}");
+
+    let diagnostic = String::from_utf8_lossy(&removed.stderr);
+    assert_eq!(removed.status.code(), Some(1), "deletion confirmation stdout failure: {diagnostic}");
+    assert!(diagnostic.contains("failed to write deletion confirmation to stdout"), "{diagnostic}");
+    assert!(diagnostic.contains(&format!("exported after deletion of '{pool}/data@disposable': volume snapshot 'data@disposable'")), "{diagnostic}");
+    assert!(diagnostic.lines().any(|line| line.ends_with(" logically destroyed")), "{diagnostic}");
+    let reclaim = diagnostic.lines().find(|line| line.starts_with("reclaim authority=pool-delete ")).expect(&diagnostic);
+    assert!(reclaim.contains("pending_objects=") && reclaim.contains("pending_plans=") && reclaim.contains("secure_erasure=false"), "{reclaim}");
     assert!(!diagnostic.contains("panicked"), "{diagnostic}");
 }
 

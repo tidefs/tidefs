@@ -15565,11 +15565,11 @@ fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_snapshot_destroy_selects_one_retained_root() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "destroy-filesystem-snapshot");
-    json(pool.create().arg("--no-mount"));
+    let created = json(pool.create().arg("--no-mount"));
     pool.mount_again(&[]);
     let child = format!("{}/child", pool.name);
     let root_snapshot = format!("{}@saved", pool.name);
@@ -15611,8 +15611,11 @@ fn offline_filesystem_snapshot_destroy_selects_one_retained_root() {
     refuse(&child_snapshot, "filesystem 'child' is read-only");
     success(offline(&["filesystem", "set", &child, "access.readonly=off"]));
 
-    let report = success(destroy(&child_snapshot));
-    assert_eq!(report, b"filesystem snapshot 'child@saved' destroyed\n");
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let removed = ctl().args(["snapshot", "destroy", &child_snapshot, "--devices"])
+        .arg(&pool.member).stdout(Stdio::from(full)).output().unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
     let held_bytes = success(offline(&["snapshot", "extract", &held, "/payload"]));
     assert_eq!(held_bytes, b"retained child bytes");
     let state = |pool: &Pool<'_>| json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
@@ -15628,6 +15631,12 @@ fn offline_filesystem_snapshot_destroy_selects_one_retained_root() {
     assert!(!remaining.contains("'saved'"), "{remaining}");
     assert!(remaining.contains("'child@held'"), "{remaining}");
     assert_eq!(state(&pool)["state"], "EXPORTED");
+
+    let diagnostic = String::from_utf8_lossy(&removed.stderr);
+    assert_eq!(removed.status.code(), Some(1), "deletion confirmation stdout failure: {diagnostic}");
+    assert!(diagnostic.contains("failed to write deletion confirmation to stdout"), "{diagnostic}");
+    assert!(diagnostic.contains(&format!("exported after deletion of '{child_snapshot}': filesystem snapshot 'child@saved' destroyed")), "{diagnostic}");
+    assert!(!diagnostic.contains("panicked"), "{diagnostic}");
 }
 
 #[test]
