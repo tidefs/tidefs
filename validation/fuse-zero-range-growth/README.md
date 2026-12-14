@@ -74,6 +74,9 @@ with writeback on and off, and verifies the bytes after clean reopen.
 `--current-direct-flag` uses an aligned buffer to check that setting `O_DIRECT`
 rejects misaligned offsets and clearing it allows the same offset. It also
 checks an aligned direct write and exact bytes after clean reopen.
+`--current-direct-read-flag` checks aligned and unaligned reads after toggling
+`O_DIRECT` on one descriptor, including a read-only import. It verifies the
+exact returned bytes and checks that a refused read leaves its buffer intact.
 
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the
