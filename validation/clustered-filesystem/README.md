@@ -1000,6 +1000,13 @@ does not create a journal or admit the device to a roster; use
 may be nonblank and unusable. Inspect it offline; a nonblank target is never
 silently overwritten.
 
+If the installer reports a completed install but cannot print its receipt,
+run `filesystem-seed` on the installed device and compare its root with the
+original. Do not reinstall it. If `filesystem-enroll --create` reports a
+completed enrollment but cannot print its receipt, keep the same device and
+journal and verify them with the same operands without `--create`. Neither
+receipt confirms quorum or starts a voter.
+
 ## Separate Linux VM recovery
 
 Run `machine.py` in private mount and network namespaces on a Linux test
@@ -1015,6 +1022,9 @@ It checks wrong-capacity and competing-claim refusal before boot and verifies
 the final raw member against its original journal after the cut. Add
 `--seed-install-cut` (requires `strace`) to kill the installer during payload
 writes and check that the resulting device cannot be selected as a seed.
+Add `--provision-stdout-full` with `--raw-members` to lose both provisioning
+receipts on the first voter, verify the existing member and journal, and
+boot the clustered FUSE workload with them.
 
 Use `--raw-members --member-mib 512 --measure-raw-frontier --expect-bounded`
 to require less than 1 MiB of member reads before service and in the first

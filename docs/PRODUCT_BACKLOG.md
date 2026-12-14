@@ -55298,11 +55298,24 @@ focused canonical frame and voter tests passed.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
 - Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
 
-**Taken — session nine, report completed clustered filesystem provisioning when stdout fails.**
-The installed raw-member fixture reproduced a panic after seed install and
-after journal creation. Report the completed phase and how to verify the
-existing member or journal without overwriting it. Use both unchanged
-artifacts to boot the normal clustered FUSE carrier.
+**Fixed — report completed clustered filesystem provisioning when stdout fails.**
+The old CLI panicked after seed installation and after enrollment. If stdout
+fails, the CLI now exits 1 and reports the completed phase on stderr. It tells
+the operator how to verify the existing device or journal without recreating
+it. Neither receipt starts a voter or confirms quorum.
+
+The [installed raw-member regression](../validation/clustered-filesystem/README.md#dedicated-linux-block-members)
+verified the exact seed and journal without rewriting them. The same members
+then served a FUSE rename and sync. After the leader kernel was cut, all three
+members reopened with exactly one committed rename, a fresh mount read the
+expected bytes, and the grant was returned. The ordinary control and Rocq
+checks also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Prior CLI panics after seed installation and enrollment | `e8592120a90e0bdaac8c02ec1362793eabb7cedf1ec7c37131cd23685e831845` |
+| Installed candidate CLI | `5922616351f2ecddf13739477a535baf5d2afe6ad88d15468236789d5cca41f5` |
+| Lost receipts and ordinary raw Linux VM controls | `4e87b0417ad792d6ae8ccd32ab1940c12eabdc1f079e2c250bbd524affc7ef3b` |
 
 `cluster filesystem-install-seed` now installs a verified regular-file
 seed onto a dedicated blank Linux block device of the same capacity and

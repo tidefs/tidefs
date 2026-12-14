@@ -77,6 +77,14 @@ def retry_cuts(opts):
     return 1 + opts.repeat_replay_cut
 
 
+def lost_provision_report(cli, args, expected, receipt):
+    with open('/dev/full', 'wb') as full:
+        result = sp.run([cli, *args], stdout=full, stderr=sp.PIPE, text=True, timeout=15)
+    require(result.returncode == 1 and expected in result.stderr and receipt in result.stderr
+            and 'panicked' not in result.stderr,
+            f'expected completed provisioning with a lost receipt: {result.returncode} {result.stderr!r}')
+
+
 def stage(opts):
     out = opts.output
     seed = Seed(opts.cli, out)
@@ -150,8 +158,13 @@ def stage(opts):
                     finally:
                         os.close(claim)
                     require(fingerprint(raw) == zero, 'busy install changed device bytes')
-                report = json.loads(seed.run(*install).stdout)
-                require(report == {'root': root} and fingerprint(raw) == before
+                lose_receipt = i == 1 and opts.provision_stdout_full
+                if lose_receipt:
+                    lost_provision_report(seed.cli, install, f'filesystem seed installed on {device} with root {root}',
+                                          'verify the installed member with cluster filesystem-seed instead of reinstalling')
+                else:
+                    require(json.loads(seed.run(*install).stdout) == {'root': root}, 'wrong installer receipt')
+                require(fingerprint(raw) == before
                         and fingerprint(image) == before, 'installed image differs or changed source')
                 if i == 1:
                     refused = seed.run(*install, check=False)
@@ -178,8 +191,27 @@ def stage(opts):
                 seen = json.loads(seed.run(*seed_cmd, device).stdout)
                 require(seen['root'] == root and fingerprint(raw) == before,
                         'block seed differs from the verified file seed or changed the media')
-                seed.run(*args, '--create')
-                seed.run(*args)
+                if lose_receipt:
+                    lost_provision_report(seed.cli, (*args, '--create'),
+                                          f'filesystem enrollment created for slot {i} at {journal}',
+                                          'verify with the same operands without --create')
+                    def custody():
+                        return fingerprint(raw), journal.stat().st_ino, {
+                            p.name: (p.stat().st_ino, fingerprint(p)) for p in journal.iterdir()
+                        }
+                    bound = custody()
+                    refusal = seed.run(*args, '--create', check=False)
+                    require(refusal.returncode == 1 and not refusal.stdout and custody() == bound,
+                            'second create changed the original enrollment')
+                    lost_provision_report(seed.cli, args, f'filesystem enrollment verified for slot {i} at {journal}',
+                                          'verify with the same operands without --create')
+                    verified = json.loads(seed.run(*args).stdout)
+                    require(verified['slot'] == i and verified['pool_id'] == POOL and verified['dataset_id'] == FS
+                            and custody() == bound, 'offline verification changed the installed enrollment')
+                    print('FS-PROVISION-STDOUT-FULL: recovered the exact seed and journal without rewriting them', flush=True)
+                else:
+                    seed.run(*args, '--create')
+                    seed.run(*args)
         else:
             seed.run('cluster', 'filesystem-enroll', f'{POOL}/{FS}', *common, '--root', root,
                      '--slot', str(i), '--state-dir', journal, '--create')
@@ -997,6 +1029,8 @@ def main():
                    help='choose the interrupted follower; elect a different leader first if needed')
     p.add_argument('--raw-members', action='store_true',
                    help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
+    p.add_argument('--provision-stdout-full', action='store_true',
+                   help='lose the seed and enrollment receipts before booting the same raw members')
     p.add_argument('--seed-install-cut', action='store_true', help='also kill the raw installer while it writes payload')
     p.add_argument('--member-mib', type=int, default=8, choices=(8, 128, 512),
                    help='member capacity for the cold append measurement')
@@ -1049,6 +1083,8 @@ def main():
         p.error('--repair-full-window sets its own compact raw-member size and requires --replay-cut')
     if args.abandoned_frame and not args.replay_cut:
         p.error('--abandoned-frame requires --replay-cut')
+    if args.provision_stdout_full and not args.raw_members:
+        p.error('--provision-stdout-full requires --raw-members')
     if args.seed_install_cut and not args.raw_members:
         p.error('--seed-install-cut requires --raw-members')
     require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt'),
