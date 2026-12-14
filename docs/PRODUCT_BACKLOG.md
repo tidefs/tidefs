@@ -3887,10 +3887,12 @@ the UTF-8 argument check. Two distinct test directories stayed unchanged;
 a valid UTF-8 path with the literal replacement character mounted and its
 data reopened, and background exact-path owner reuse still passed.
 
-**Taken — snajpagent 1c37, access mode in userspace Pool import receipts.**
-Report whether the new or reused owner is read-only in text and JSON, including
-when an import by name reuses a read-only owner. Do not change access or mount
-admission, or the kernel import path.
+**Userspace Pool import reports the owner's configured mode.** Fresh and
+reused owners report `read_only` in JSON and the import mode in text. On
+Linux, a repeat import without `--read-only` reused the same read-only owner,
+reported it as read-only, and still refused file creation. Requests to reuse a
+writable owner as read-only still refuse. The receipt is not a write-readiness
+check. Kernel import and access admission are unchanged.
 
 **Userspace Pool import refuses unsupported options before owner reuse.**
 Previously, a running owner reported success despite a custom lock directory
