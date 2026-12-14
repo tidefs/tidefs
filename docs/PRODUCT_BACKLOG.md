@@ -3579,6 +3579,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve live dataset destroy outcomes on stdout failure.**
+Check JSON output after a verified filesystem or volume deletion receipt or
+owner refusal. Keep the target and outcome on stderr without changing
+retirement, offline destroy, or text output.
+
 **Live filesystem mount and unmount preserve their outcomes when JSON output fails.**
 If stdout fails, the CLI exits with an error and reports the filesystem and
 confirmed result or original owner refusal on stderr. Linux QA verified that
