@@ -3647,6 +3647,17 @@ impl SharedPoolDatasetOwner {
                 && record.nlink != 0
                 && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
         };
+        let warm_mirror_shrink = |owner: &PoolDatasetOwner, record: &InodeRecord| {
+            allocation_offset.is_none()
+                && new_size.is_some_and(|size| size != 0 && size < record.size
+                    && size % u64::from(content_chunk_size()) == 0)
+                && Self::plain_member_file(owner, record) && record.nlink != 0
+                && !owner.has_buffered_file_state(inode)
+                && !owner.inode_has_pending_sync_work(inode)
+                && !owner.store.publication_requires_reopen()
+                && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
+                && owner.filesystem.authenticated_content_allocation_cache.live_entries(record).is_some()
+        };
         let owner = self.borrow_mut();
         let keep_size = new_size.is_none();
         let prepared = (|| {
@@ -3678,9 +3689,30 @@ impl SharedPoolDatasetOwner {
                 }
                 &record
             };
-            owner.mounted_content_reader().prepare_initial_patch_manifest(base).ok().flatten()
+            let initial = owner.mounted_content_reader().prepare_initial_patch_manifest(base).ok().flatten();
+            Some((record, size, initial))
         })();
-        let Some(read) = prepared else { return (owner, None); };
+        let Some((record, size, initial)) = prepared else { return (owner, None); };
+        let Some(read) = initial else {
+            if !warm_mirror_shrink(&owner, &record) {
+                return (owner, None);
+            }
+            let Some(read) = owner.mounted_content_reader().prepare_mirror_write_manifest(&record).ok().flatten() else {
+                return (owner, None);
+            };
+            drop(owner);
+            let manifest = read.read().ok().flatten();
+            let owner = self.borrow_mut();
+            let retained = manifest.and_then(|mut manifest| {
+                let live = owner.inode(inode).ok()?;
+                if !warm_mirror_shrink(&owner, &live) {
+                    return None;
+                }
+                owner.mounted_content_reader().confirm_mirror_aligned_shrink(&live, size, &mut manifest)?;
+                Some(manifest)
+            });
+            return (owner, retained);
+        };
         drop(owner);
         let Some((mut retained, receipt)) = read.read_confirmed().ok().flatten() else {
             return (self.borrow_mut(), None);

@@ -1269,6 +1269,21 @@ impl<'a> MountedContentReadAuthority<'a> {
         self.prepare_initial_patch_manifest(record).ok().flatten()
     }
 
+    pub(crate) fn confirm_mirror_aligned_shrink(
+        &self, record: &InodeRecord, size: u64, retained: &mut RetainedPatchManifest,
+    ) -> Option<()> {
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
+            return None;
+        };
+        if size == 0 || size >= record.size || size % u64::from(layout.chunk_size) != 0 {
+            return None;
+        }
+        // The strict mirror read observed both payloads and reread both
+        // receipts. No inherited chunk changes length in this shrink.
+        retained.resize_confirmed = true;
+        Some(())
+    }
+
     pub(crate) fn current_whole_chunk_punch_layout<'manifest>(
         &self,
         record: &InodeRecord,

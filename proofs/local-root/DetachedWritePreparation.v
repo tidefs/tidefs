@@ -1412,6 +1412,34 @@ Proof.
   destruct (Bool.eqb hole_first (i <? split)); [symmetry; now apply Sparse|now apply Data].
 Qed.
 
+(* A warm aligned shrink changes only the set of inherited chunks.
+   The allocation cache avoids rereading old rows, but it does not prove
+   that a different manifest or media birth is current. *)
+Definition mirrored_aligned_shrink_ok clean warm current verified size eof grain :=
+  clean && warm && current && verified && (0 <? size) && (size <? eof) && (size mod grain =? 0).
+
+Theorem mirrored_aligned_shrink_requires_current_warm_layout
+    clean warm current verified size eof grain :
+  mirrored_aligned_shrink_ok clean warm current verified size eof grain = true ->
+  clean = true /\ warm = true /\ current = true /\ verified = true /\ 0 < size < eof /\ size mod grain = 0.
+Proof.
+  unfold mirrored_aligned_shrink_ok. repeat rewrite andb_true_iff.
+  intros [[[[[[Clean Warm] Current] Verified] Nonzero] Shrink] Aligned].
+  apply Nat.ltb_lt in Nonzero. apply Nat.ltb_lt in Shrink. apply Nat.eqb_eq in Aligned.
+  repeat split; assumption.
+Qed.
+
+Theorem mirrored_aligned_shrink_preserves_each_retained_chunk size grain index :
+  0 < grain -> size mod grain = 0 -> index * grain < size -> (S index) * grain <= size.
+Proof.
+  intros Positive Aligned Retained.
+  pose proof (Nat.div_mod_eq size grain) as Boundary.
+  rewrite Aligned, Nat.add_0_r, (Nat.mul_comm grain) in Boundary.
+  rewrite Boundary in Retained |- *.
+  apply (proj2 (Nat.mul_lt_mono_pos_r grain index (size / grain) Positive)) in Retained.
+  now apply Nat.mul_le_mono_r.
+Qed.
+
 (* A sparse query borrows only the row set. It uses live EOF and applies
    the same projection as a guarded query. A failed verification, stale
    manifest, dirty inode, or fenced owner selects the guarded row set. *)
