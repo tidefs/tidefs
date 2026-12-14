@@ -6,12 +6,14 @@ use super::{refusal, Allocation, Inode, Locator, Result};
 use super::writer::selection::{inode_row, logical_row, range_row, row};
 use std::{fs::File, io, os::unix::fs::FileExt, path::Path};
 use tidefs_canonical_frame::{
-    overwrite_arena::{page::{Tree, SLOT_LIMIT}, root::{Root, TreeRoot},
+    overwrite_arena::{page::{child_slot, Tree, SLOT_LIMIT}, root::{Root, TreeRoot},
         view::{encode_namespace, InodeKey, Name, RetainedView},
         ArenaRef, Choice, Geometry, Identity, DATA_START, GRAIN_BYTES, SELECTOR_OFFSETS},
     DatasetId, FRAME_BYTES,
 };
 use tidefs_types_pool_label_core::{encode_label, features::{OVERWRITE_ARENA_INCOMPAT, POOL_LABEL_V1}, PoolLabelV1, PoolState, POOL_LABEL_SIZE};
+
+pub const MAX_SEED_GRAINS: u64 = 256;
 
 struct Seed<'a> {
     file: &'a File,
@@ -30,6 +32,34 @@ impl Seed<'_> {
     }
 
     fn tree(&mut self, tree: Tree, rows: &[u8]) -> Result<TreeRoot> {
+        let width = tree.leaf_bytes();
+        let count = rows.len() / width;
+        if count > SLOT_LIMIT {
+            // Fit a single internal root over balanced, ordered leaves.
+            let limbs = count.div_ceil(SLOT_LIMIT);
+            let mut children = Vec::with_capacity(limbs);
+            let dataset = self.dataset;
+            for i in 0..limbs {
+                let begin = i * count / limbs * width;
+                let end = (i + 1) * count / limbs * width;
+                let lower = tree.row_key(&rows[begin..begin + width]).expect("exact row width");
+                let upper = rows.get(end..end + width).and_then(|row| tree.row_key(row));
+                let child = |reference| {
+                    let mut page = TreeRoot { reference, level: 0 }.expected(dataset, tree);
+                    page.lower = lower;
+                    page.upper = upper;
+                    page.is_root = false;
+                    page
+                };
+                let reference = self.page(|reference, frame| child(reference).encode(&rows[begin..end], frame)
+                    .map_err(|error| refusal(format!("encode arena seed leaf: {error:?}"))))?;
+                children.push(child_slot(child(reference)));
+            }
+            let reference = self.page(|reference, frame| TreeRoot { reference, level: 1 }.expected(dataset, tree)
+                .encode(children.as_flattened(), frame)
+                .map_err(|error| refusal(format!("encode arena seed internal root: {error:?}"))))?;
+            return Ok(TreeRoot { reference, level: 1 });
+        }
         let dataset = self.dataset;
         let reference = self.page(|reference, frame| TreeRoot { reference, level: 0 }.expected(dataset, tree)
             .encode(rows, frame).map_err(|error| refusal(format!("encode arena seed tree: {error:?}"))))?;
@@ -45,7 +75,7 @@ fn device(error: io::Error) -> super::ImportError { refusal(format!("seed arena 
 /// This is deliberately not a Pool create/replace or migration interface.
 pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, dataset: DatasetId,
     key: &[u8; 32], grains: u64) -> Result<()> {
-    if !(4..=SLOT_LIMIT as u64).contains(&grains) || identity.pool == [0; 16] || identity.member == [0; 16]
+    if !(4..=MAX_SEED_GRAINS).contains(&grains) || identity.pool == [0; 16] || identity.member == [0; 16]
         || dataset.0 == [0; 16] || *key == [0; 32] || !pool_name.starts_with("arena-qa-")
         || pool_name.len() > 63 || !pool_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     { return Err(refusal("invalid disposable arena identity, key, name, or grain count")); }
