@@ -144,6 +144,8 @@ class Volume:
         size = '45056' if MIRROR_OVERFLOW and dataset == 'a' else '16384'
         if MIRROR_READBACK and dataset == 'a':
             size = '524288'
+        if MAP_RAM and dataset == 'a':
+            size = str(132 * BLOCK)
         if REMOVED_PACK and dataset == 'a':
             size = '24576'
         self.floor = self.offline('volume', 'create', self.target, '--size', size)['generation']
@@ -3598,8 +3600,23 @@ def shared_map_ram(left, right):
         assert len(ranges()) == 4, ranges()
         seq = left.diskseq, right.diskseq
         sibling_charge = quota(right.project)
+        # Grow the live authoritative map past 128 canonical rows without
+        # depending on quota failure (the map guard precedes staging).
+        with mmap.mmap(-1, 32 * BLOCK) as page:
+            page[:] = bytes([0x61]) * len(page)
+            for i in range(4):
+                assert os.pwritev(a, [page], (1 + 32 * i) * BLOCK) == len(page)
+        os.fsync(a)
+        until(lambda: re.search(r'auxiliary pack map RAM: (\d+) rows exceed 128', alog.read_text()), alog.read_text)
+        exact(a, 0x55)
+        exact(a, 0x61, 128 * BLOCK)
+        assert_pack_reads(sibling, b, 0x32)
+        fcntl.ioctl(a, BLKDISCARD, struct.pack('=QQ', BLOCK, 128 * BLOCK))
+        os.fsync(a)
         write(a, 0x67)
         installed(left, a, 0x67, old=old)
+        exact(a, 0, 128 * BLOCK)
+        print('MAP-RAM oversized root refused before capture; reduced live root installed', flush=True)
         assert_pack_reads(sibling, b, 0x32)
         assert (left.diskseq, right.diskseq) == seq and len(ranges()) == 4
         assert right.packs() == {sibling} and quota(right.project) == sibling_charge
@@ -3611,6 +3628,7 @@ def shared_map_ram(left, right):
     with left.attached('ram-cold-left', readonly=True) as (a, _), \
             right.attached('ram-cold-right', readonly=True) as (b, _):
         exact(a, 0x67)
+        exact(a, 0, 128 * BLOCK)
         exact(b, 0x32)
     print('PASS: shared node cells across two pack workers; exact refresh, drain and cold data', flush=True)
 
