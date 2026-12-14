@@ -369,3 +369,15 @@ Proof. unfold surrender_disk. destruct local, committed, exact; simpl; tauto || 
 Theorem repeated_disk_surrender_cannot_spend_another_credit local committed exact :
   surrender_disk local committed exact false = false.
 Proof. reflexivity. Qed.
+
+(* The deployment and peer/journal domain must agree. Merely having a
+   disk slot does not allow the newer command in a legacy enrollment. *)
+Definition accepts_disk_surrender decoder journal wire positive_disk :=
+  decoder && journal && wire && positive_disk.
+
+Theorem disk_surrender_requires_matching_enabled_domain decoder journal wire positive_disk :
+  accepts_disk_surrender decoder journal wire positive_disk = true ->
+  decoder = true /\ journal = true /\ wire = true /\ positive_disk = true.
+Proof. unfold accepts_disk_surrender. repeat rewrite andb_true_iff. tauto. Qed.
+
+Print Assumptions disk_surrender_requires_matching_enabled_domain.
