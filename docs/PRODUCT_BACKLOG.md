@@ -5919,10 +5919,11 @@ the sibling's value did not change, and no default root appeared. A wrong
 key or competing claim left the member unchanged. The rooted mirror test
 still passes; other filesystem mutations and live routing are unchanged.
 
-**Taken — snajpagent bb61, preserve the requested format on offline dataset set metadata refusal.**
+**Offline dataset property setup failures preserve JSON output.**
 When `filesystem set` or `volume set` cannot prepare its offline metadata
-directory, report the error without changing the property or taking the Pool
-claim. Verify that both updates succeed on retry.
+directory, it returns an error in the requested format. Linux tests confirmed
+that the properties and member bytes stayed unchanged, no claim remained, and
+both updates succeeded on retry.
 
 **Offline export keeps the selected Pool UUID.** `tidefsctl pool export
 --devices` takes the import claim for the UUID it already selected. It
