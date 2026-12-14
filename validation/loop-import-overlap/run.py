@@ -422,11 +422,16 @@ def test(row):
         detach(survivor)
         detach(old)
 
+        # The earlier successful mount left an empty runtime directory.
+        # Remove it so a failed import cannot hide creation behind that state.
+        runtime = Path('/run/tidefs/pools') / pool_guid
+        runtime.rmdir()
         for phase, paths, flags in (
             ('writable-overlap', (first, second), ()),
             ('read-only-overlap', (second, first), ('--read-only',)),
         ):
             mount(phase, paths, *flags, refuse_overlap=True)
+            assert not runtime.exists(), f'{phase}: overlapping members created {runtime}'
             assert not claim.exists(), claim
             after = digest(merged)
             assert after == before, (phase, before, after)

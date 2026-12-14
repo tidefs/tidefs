@@ -46,10 +46,11 @@ order and still report properties by name or with the original paths. A
 writable owner refuses `pool set` on the overlapping paths without changing
 the property, claim, or backing images. The same update with the original
 disjoint paths succeeds.
-A writable foreground import, then a read-only foreground import with reversed inputs,
-must refuse the overlap without mounting, publishing an import claim, or
-changing the whole backing image. Adjacent windows containing the original
-members must import, return the exact acknowledged bytes, and export. A second
+Writable and read-only foreground imports, with the member order reversed,
+must refuse the overlap without creating a runtime directory, mounting,
+publishing an import claim, or changing the backing image. Adjacent windows
+containing the original members must import, return the exact acknowledged
+bytes, and export. A second
 read-only mount checks the same bytes and member identities. Offline forced
 export and both destroy variants must refuse the overlap and leave the image
 unchanged. Offline Pool status, dataset listing, and integrity checking must
