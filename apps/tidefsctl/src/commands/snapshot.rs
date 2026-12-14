@@ -996,9 +996,9 @@ fn read_snapshot_pool_config(
         .map_err(|error| error.to_string())?;
     tidefs_pool_import::verify_selected_pool_lifecycle(&selected)
         .map_err(|error| error.to_string())?;
-    // Admit the backing as well as the labels before the owner can answer
-    // from its own, possibly different, handles.
-    tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
+    // The owner answers from its own handles. Check that the labels on the
+    // handles measured here still match the selected members.
+    tidefs_pool_import::verify_live_selected_members(&config, &selected)
         .map_err(|error| error.to_string())?;
     Ok(config)
 }
