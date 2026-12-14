@@ -20147,6 +20147,20 @@ then check exact non-mutating observation against the installed native
 carrier. Keep offline committed-root inspection, writable recovery,
 format, clustered FUSE read completion, and new intent kinds separate.
 
+**Verified guard: refuse stale read-only FUSE activation.** The signed QA
+package built from `4a3cd3664e5fd9e61a46f8a3fc62b8b5a56c8a39` passed
+`--read-only-prefix-refusal-only` after installation into a fresh Nix store.
+After 32 acknowledged native writes and the VM kill, two fresh native
+read-only mounts returned the new bytes; two fresh read-only FUSE attempts
+refused without exposing a mount. All four left the member unchanged. The
+clean read-only FUSE control still returned the old bytes; writable FUSE
+recovery folded the log, and both carriers then returned the new bytes.
+Evidence in `tidefs-dev-b851`, `m3-native-log-ro-guard-build.nco84S`,
+carrier checkset SHA-256 `abd3db2199bef465ce033505a0201147daa56b39bf9676a2db24a15c2f853605`.
+The tested guard patch was rebased unchanged. This is safe refusal only:
+M3 still requires an actual read-only FUSE mount to return the new bytes
+without changing the member. No physical power-cut acceptance.
+
 **M3 fails: FUSE read-only mounts expose stale bytes after acknowledged native overwrites.**
 The independently installed QA package at `dad0a4a7e30b35eeea6266add4f523c64444ffef`
 ran the same-member [read-only prefix test](../validation/ordinary-native-vfs/README.md#same-member-read-only-prefix).
