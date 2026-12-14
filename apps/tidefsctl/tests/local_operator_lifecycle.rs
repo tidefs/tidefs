@@ -1221,6 +1221,62 @@ fn explicit_live_pool_commands_refuse_a_blank_member_substituted_after_discovery
 }
 
 #[test]
+#[ignore = "requires Linux FUSE, strace and writable TideFS runtime directories"]
+fn explicit_snapshot_commands_refuse_a_blank_member_substituted_after_discovery() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "snapshot-member-reopen");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+        .arg("--mountpoint").arg(&pool.mount));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let target = format!("{}@retained", pool.name);
+    success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+
+    let selected = work.path().join("selected.img");
+    let replacement = work.path().join("replacement.img");
+    let trace = work.path().join("discovery.trace");
+    let list = ["snapshot", "list", &pool.name];
+    let hold = ["snapshot", "hold", &pool.name, "retained"];
+    let holds = || success(ctl().args(["snapshot", "holds", &pool.name, "retained"]).output().unwrap());
+    fs::copy(&pool.member, &selected).unwrap();
+    let inventory = success(ctl().args(list).arg("--devices").arg(&selected).output().unwrap());
+    assert!(String::from_utf8_lossy(&inventory).contains("snapshot 'retained'"));
+    assert!(String::from_utf8_lossy(&holds()).contains("holds=0"));
+
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let substitute = |args: &[&str]| {
+        let size = fs::copy(&pool.member, &selected).unwrap();
+        File::create(&replacement).unwrap().set_len(size).unwrap();
+        let blank = digest(&replacement);
+        let output = replace_discovered_pool_member(&trace, &selected, &replacement, args);
+        assert_eq!(digest(&selected), blank);
+        output
+    };
+    let listed = substitute(&list);
+    let changed = substitute(&hold);
+    let count = String::from_utf8(holds()).unwrap();
+    assert_eq!([listed.status.code(), changed.status.code()], [Some(1); 2],
+        "list={listed:?}, hold={changed:?}, observed holds={count}");
+    for output in [listed, changed] {
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("decode label"), "{output:?}");
+    }
+    assert!(count.contains("holds=0"), "{count}");
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name]))["pid"], owner["pid"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+
+    fs::copy(&pool.member, &selected).unwrap();
+    success(ctl().args(hold).arg("--devices").arg(&selected).output().unwrap());
+    assert!(String::from_utf8_lossy(&holds()).contains("holds=1"));
+    pool.export();
+    let exported = success(ctl().args(["snapshot", "holds", &pool.name, "retained", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    assert!(String::from_utf8_lossy(&exported).contains("holds=1"));
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
