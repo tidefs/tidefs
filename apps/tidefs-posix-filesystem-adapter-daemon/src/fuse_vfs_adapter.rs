@@ -5996,9 +5996,7 @@ impl FuseVfsAdapter {
         // F_SETFL can change O_NOATIME after open. Use the current request
         // flag for the timestamp only, never for handle authority.
         #[cfg(target_os = "linux")]
-        let suppress_atime = !self.guest_transport
-            && self.timestamp_policy == TimestampPolicy::StrictAtime
-            && _request_flags & libc::O_NOATIME != 0;
+        let suppress_atime = !self.guest_transport && _request_flags & libc::O_NOATIME != 0;
         #[cfg(not(target_os = "linux"))]
         let suppress_atime = false;
 

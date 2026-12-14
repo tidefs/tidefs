@@ -94,6 +94,25 @@ Proof. reflexivity. Qed.
 Print Assumptions noatime_lifecycle_preserves_times_and_hint.
 Print Assumptions ordinary_lifecycle_can_use_pending_hint.
 
+(* An observed read uses the flag on the request, independent of how the
+   descriptor was opened. Suppression leaves bytes and the hint alone. *)
+Definition relatime_read_reply (local_linux current_noatime record_access pending : bool)
+    now t (bytes : list nat) :=
+  (bytes, if record_access then relatime_handle_hint local_linux current_noatime pending now t
+          else (pending, t)).
+
+Theorem observed_noatime_read_preserves_bytes_times_and_hint record_access pending now t bytes :
+  relatime_read_reply true true record_access pending now t bytes = (bytes, (pending, t)).
+Proof. now destruct record_access. Qed.
+
+Theorem clearing_observed_noatime_restores_read_policy now t bytes :
+  relatime_read_reply true false true false now t bytes =
+    (bytes, (false, read_time true false false Relative now t)).
+Proof. reflexivity. Qed.
+
+Print Assumptions observed_noatime_read_preserves_bytes_times_and_hint.
+Print Assumptions clearing_observed_noatime_restores_read_policy.
+
 (* Readlink observes the link inode, not the referent. Errors do not record
    access. The regular read policy governs a successfully read link. *)
 Definition readlink_times (succeeded writable : bool) p now (link referent : @stamp Z) :=
