@@ -87,3 +87,101 @@ Proof. simpl. destruct chosen, snapshot; intuition discriminate. Qed.
 
 Print Assumptions semantic_root_omission_excludes_current_and_snapshot.
 Print Assumptions same_durable_candidate_is_safe_across_publication.
+
+Module FixedWorkspace.
+
+Record span := Span { start : nat; width : nat }.
+
+Definition disjoint a b :=
+  (start a + width a <=? start b) || (start b + width b <=? start a).
+
+Definition funds_reclaim (image_bytes unheld : nat) scratch returning protected :=
+  (0 <? image_bytes) && (image_bytes <=? width scratch) &&
+  (width scratch <=? unheld) && disjoint scratch returning &&
+  forallb (disjoint scratch) protected.
+
+Theorem the_predicted_return_does_not_fund_scratch bytes unheld scratch returning protected :
+  funds_reclaim bytes unheld scratch returning protected = true -> bytes <= unheld.
+Proof.
+  unfold funds_reclaim. rewrite !andb_true_iff.
+  intros ((((_ & Fits) & Budget) & _) & _).
+  apply Nat.leb_le in Fits, Budget. lia.
+Qed.
+
+Lemma disjoint_excludes_shared_byte a b at_byte :
+  disjoint a b = true -> start a <= at_byte < start a + width a ->
+  ~ (start b <= at_byte < start b + width b).
+Proof.
+  unfold disjoint. rewrite orb_true_iff. intros [Before | After] InA InB.
+  - apply Nat.leb_le in Before. lia.
+  - apply Nat.leb_le in After. lia.
+Qed.
+
+Theorem staging_cannot_write_into_the_return bytes unheld scratch returning protected at_byte :
+  funds_reclaim bytes unheld scratch returning protected = true ->
+  start scratch <= at_byte < start scratch + width scratch ->
+  ~ (start returning <= at_byte < start returning + width returning).
+Proof.
+  unfold funds_reclaim. rewrite !andb_true_iff. intros [[_ Separate] _].
+  now apply disjoint_excludes_shared_byte.
+Qed.
+
+Theorem staging_avoids_every_protected_span bytes unheld scratch returning protected at_byte held :
+  funds_reclaim bytes unheld scratch returning protected = true -> In held protected ->
+  start scratch <= at_byte < start scratch + width scratch ->
+  ~ (start held <= at_byte < start held + width held).
+Proof.
+  unfold funds_reclaim. rewrite !andb_true_iff. intros [_ Separate] InHeld.
+  apply forallb_forall with (x := held) in Separate; [|exact InHeld].
+  now apply disjoint_excludes_shared_byte.
+Qed.
+
+(* A split may be resolvable by repair, but until then the old allocation
+   view may survive and the new image may already be reachable. *)
+Inductive observed := OldSettled | Split | ReclaimSettled | Unproved.
+
+Definition may_stage view quote_exact custody_ended :=
+  match view with
+  | OldSettled => quote_exact && custody_ended
+  | _ => false
+  end.
+
+Theorem recovery_does_not_restage_a_reachable_image view exact ended :
+  may_stage view exact ended = true -> view = OldSettled.
+Proof. destruct view; simpl; congruence. Qed.
+
+Definition may_return view completion_exact custody_ended unpinned window_exact :=
+  match view with
+  | ReclaimSettled => completion_exact && custody_ended && unpinned && window_exact
+  | _ => false
+  end.
+
+Theorem return_needs_settled_window_and_no_pin view exact ended unpinned window :
+  may_return view exact ended unpinned window = true ->
+  view = ReclaimSettled /\ exact = true /\ ended = true /\ unpinned = true /\ window = true.
+Proof.
+  destruct view; simpl; try discriminate.
+  rewrite !andb_true_iff. tauto.
+Qed.
+
+(* The returned range contributes to exactly one admission ledger. *)
+Inductive disposition := Unavailable | AppendWindow | ProtectedWorkspace.
+
+Definition credit (bytes : nat) where_to :=
+  match where_to with
+  | Unavailable => (0, 0)
+  | AppendWindow => (bytes, 0)
+  | ProtectedWorkspace => (0, bytes)
+  end.
+
+Theorem return_does_not_fund_two_owners bytes where_to :
+  let '(append, workspace) := credit bytes where_to in append + workspace <= bytes.
+Proof. destruct where_to; simpl; lia. Qed.
+
+Print Assumptions the_predicted_return_does_not_fund_scratch.
+Print Assumptions staging_cannot_write_into_the_return.
+Print Assumptions staging_avoids_every_protected_span.
+Print Assumptions recovery_does_not_restage_a_reachable_image.
+Print Assumptions return_needs_settled_window_and_no_pin.
+Print Assumptions return_does_not_fund_two_owners.
+End FixedWorkspace.

@@ -246,9 +246,10 @@ serve unrelated writers while it drains.
 4. **Serve only after exact retirement.** Verify the assigned completion
    and durable retirement and establish that prior I/O custody ended.
    Release only the unused completion credit; keep occupied and retained
-   ranges charged. Enable ordinary writes on this same owner and resume
-   both queues as bounded work from the resulting frontier. Do not rescan
-   the member or assume the queues finished because open succeeded.
+   ranges charged. For the first reserved reclaim trial, finish that
+   turn before enabling ordinary writes on this same owner. Resume both
+   queues as bounded work from the resulting frontier. Do not rescan the
+   member or assume the queues finished because open succeeded.
 
 The current raw checkpoint admission refuses while any Pool deletion
 handoff is pending. Reusing that blanket check would deadlock at exact
@@ -836,7 +837,8 @@ the next open. Do not try this for a prefix with an uncovered suffix.
    Staged bodies reused by the final mapping are live data, not retired
    log space.
    Fund that physical cleanup and its control writes separately; it
-   cannot depend on first spending the space it is about to recover.
+   cannot depend on first spending the space it is about to recover. Use
+   the [reserved inventory turn](#reserve-the-inventory-that-returns-the-log).
    Any later root that drops a reference must either carry forward the
    charge or have exact evidence of physical reuse authority. Reuse an
    address only with a fresh stream birth. The first carrier need not
@@ -872,6 +874,100 @@ without losing cross-root retention. Charge the retained bytes, the
 admission pause and eventual physical reclaim when comparing with
 matched OpenZFS/Ceph. Do not count logical retirement as recovered
 capacity or an equal-guarantee speedup.
+
+### Reserve the inventory that returns the log
+
+For the first singleton, choose one no-copy span checkpoint for physical
+reclaim. Keep the completion receipt and root selected throughout. The
+reclaim inventory `I2` drops only exact dead log births and changes the
+span view that excludes their ranges. It does not publish another Pool
+root, mint a receipt generation, or append per-record tombstones.
+
+The current raw checkpoint provides the selection mechanism, not the
+reservation. At `tidefs/tidefs@e96667912`, `checkpoint_staging_gaps` covers
+the active replay prefix through its stop, not the full append window.
+`plan_raw_checkpoint_with_omissions` can also decide to copy retained
+records. A normal checkpoint quote or a sum of dead bytes therefore does
+not promise this reclaim. Reject a layout that needs relocation for the
+first trial. Do not change ordinary checkpoint planning.
+
+Before a replayable reply, identify the aligned log range the turn will
+return and reserve a separate scratch range for the `I2` descriptor and
+inventory. Keep that scratch out of live frames, the log, `I1`'s metadata,
+and the full append windows of every relevant recoverable view. The
+successor window must also exclude the scratch it will select. Charge
+scratch alongside the prepare space, not against the bytes reclaimed
+later. The raw format charges an aligned descriptor block plus the
+padded encoded inventory: for an aligned base,
+`align_up(ALIGN + encoded_bytes, ALIGN)`. Use the existing encoder's
+bound for the maximum admitted retained rows, including the completion,
+and the existing format limit. Check exact addresses as well as bytes.
+Do not claim space from the allocator's recovery floor or pending sibling
+obligations. Reserve the bounded work and service for staging, readback,
+selector publication and recovery. No copy of reused live payload is in
+this quote.
+
+Use the frozen assignment to bind the reclaim addresses and deterministic
+inputs to the exact closed head and member geometry. Do not embed the
+successor inventory's digest in the completion root it must retain.
+Before admitting the assignment, show that no retained view needs the
+log-only births after completion. Pin that conclusion through selection: old
+roots must not be able to gain a fresh reader, snapshot or clone that
+requires the retiring bytes. Revalidate under the recovered owner. Keep
+the selected completion, its exact dependencies, and every unrelated
+pin or handoff. Do not interpret dropping a log reference as retiring
+a staged body the final mapping still uses. Both startup cleanup queues
+must leave the reserved ranges and plan alone; run the reclaim turn before
+opening ordinary admission on this first carrier.
+
+With settled `I1` and the exact completing receipt, stage the entire
+`I2` image in its reserved range, seal and reread it, then use the existing
+two-copy span activation. Keep all old log bytes intact while `I1` could
+still be chosen. If cold recovery finds only the exact predecessor, it
+can rewrite the same unreachable scratch after custody ends. A surviving
+`I2` must instead be verified and settled by repairing its mate; never
+rewrite its selected image. Refuse an inconsistent choice. The recovered
+view must establish the exact reclaim from its selected inventory, without
+requiring the dropped log births to remain readable. After settlement,
+verify the `I2` window and the unchanged completing receipt and closure.
+Derive the returned ranges from the selected geometry, not by adding a
+refund on every open. The `I2` scratch is now selected metadata and is
+still occupied, not part of the return.
+
+In the first trial, return one exact aligned range through the settled
+ordinary append window. Do not also count it as protected workspace.
+To reserve it for a later assignment instead would require keeping it
+outside every ordinary append window. Count only bytes available after
+accounting for the raw stop and existing floors. To admit another
+protected interval, quote fresh scratch while the current descriptor is
+still retained. A return that cannot fund another full cycle does not
+qualify a recurring ingest path.
+
+[RawReclaimInventory.FixedWorkspace](../../proofs/local-root/RawReclaimInventory.v)
+checks that the scratch cannot be paid with the predicted return, that a
+recoverable predecessor or pin blocks reuse, and that recovery cannot
+restage an installed inventory. It assumes verified geometry and exact
+observations; it does not prove that the current allocator offers them.
+
+Try this on the disposable raw singleton with a typed completion root,
+both cleanup queues pending, and an exact-fit scratch reservation. Refuse
+one allocation unit short or the same free byte count split into unusable
+gaps before any replayable reply. Repeat short inventory writes, cut
+before and after each selector write, and reopen without growing the
+record frontier or receipt ceiling. Keep a guard and a reused live body
+exact; a retained pin must prevent the return. After settlement, let an
+ordinary allocation cross the returned interval while preserving the
+selected descriptor. Then test a second funded cycle rather than assuming
+the occupied `I2` scratch is back in reserve. These tests are open.
+
+**Is this good enough?** A no-copy reclaim still writes a member-wide
+inventory and waits for two selector writes. At equal durability,
+reject it for small groups, fragmented cheap devices without room for
+both images, or workloads where closure and reclaim stall the next sync.
+Do not serialize a wide Pool on this singleton turn. Compare through the
+next funded interval with direct TideFS and matched OpenZFS/Ceph, including
+reopen, bytes temporarily withheld and checkpoint tail latency. Keep
+replayable replies disabled until the whole cycle works on a real carrier.
 
 ## Check the recovery boundary on the carrier
 

@@ -19507,9 +19507,11 @@ selects exact coverage and closure together. Recovery need not append
 another root to retire the log. It still charges the old ranges until
 custody, retention and funded physical reclaim permit reuse.
 
-**Taken — snajpagent: fund the first singleton's closed-ingest workspace return.**
-Choose a bounded, retryable physical reclaim turn without changing
-ordinary raw checkpoint planning or the mixed-carrier work.
+**Design — reserve a no-copy inventory to return a closed ingest log.**
+Fund an aligned reclaim image before acknowledging. A cold retry can
+restage only unreachable scratch or settle the selected image, without
+spending the range being returned. The [singleton design](design/recovered-ingest-drain.md#reserve-the-inventory-that-returns-the-log)
+does not change ordinary checkpoint planning or qualify recurring ingest.
 
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen
