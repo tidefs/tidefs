@@ -386,8 +386,9 @@ async fn failed_checkpoint_keeps_writer_waiting_until_same_worker_retries() {
         panic!("writer bypassed reader")
     };
 
-    // Only the worker writes here. A regular checkpoint file cannot replace
-    // a directory, even when the guest runs as root. No permission or clock race.
+    // The outbox rejects this directory before creating a temporary file,
+    // even as root. Watch its permanent lock marker instead: each attempt
+    // opens it read-only and closes it after checking the destination.
     let marker = fs::read_dir(reader_dir.path())
         .unwrap()
         .next()
@@ -398,17 +399,16 @@ async fn failed_checkpoint_keeps_writer_waiting_until_same_worker_retries() {
     let slot = marker.with_extension("returned");
     fs::create_dir(&slot).unwrap();
     let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
-    inotify::add_watch(&watch, reader_dir.path(), WatchFlags::DELETE).unwrap();
+    // Include OPEN so the kernel cannot coalesce consecutive close events.
+    inotify::add_watch(&watch, &marker, WatchFlags::OPEN | WatchFlags::CLOSE_NOWRITE).unwrap();
     let failures = async {
         let mut buf = [MaybeUninit::uninit(); 512];
         let mut events = inotify::Reader::new(watch, &mut buf);
         for _ in 0..2 {
             loop {
                 match events.next() {
-                    Ok(event) => {
-                        assert_eq!(event.events(), ReadFlags::DELETE);
-                        break;
-                    }
+                    Ok(event) if event.events() == ReadFlags::CLOSE_NOWRITE => break,
+                    Ok(event) => assert_eq!(event.events(), ReadFlags::OPEN),
                     Err(rustix::io::Errno::AGAIN) => sleep(Duration::from_millis(10)).await,
                     Err(e) => panic!("checkpoint directory watch failed: {e}"),
                 }
