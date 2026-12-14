@@ -792,6 +792,18 @@ Proof. reflexivity. Qed.
 
 Print Assumptions busy_inventory_connection_preserves_rows_and_records_error.
 
+(* A full queue is not evidence that a same-name owner is absent. Any
+   matching busy probe prevents selection, even with one reachable UUID. *)
+Definition name_only_owner_selection matching_busy (reachable : list nat) :=
+  if matching_busy : bool then None
+  else match reachable with cons id nil => Some id | _ => None end.
+
+Theorem busy_name_only_lookup_never_selects_sibling reachable :
+  name_only_owner_selection true reachable = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions busy_name_only_lookup_never_selects_sibling.
+
 (* A connected owner's exchange has one deadline. Completion at or after
    the deadline records an error without adding a row. *)
 Definition inventory_reply_step (now deadline rows errors : nat) :=

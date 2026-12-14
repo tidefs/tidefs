@@ -1958,7 +1958,24 @@ fn unique_reachable_owner_uuid_by_pool_at(
             continue;
         }
         cached_match = true;
-        if !manifest_has_reachable_interface(&manifest) {
+        let reachable = if manifest_owner_kind(&manifest) == Some("kernel") {
+            manifest_has_reachable_interface(&manifest)
+        } else if let Ok(socket) = manifest_socket_path(&manifest) {
+            match try_connect_owner_socket(&socket) {
+                Ok(_) => true,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    // This owner cannot be ruled out. Don't select a sibling.
+                    return Err(NamedOwnerLookupError::Unavailable(format!(
+                        "connect {}: live owner connection queue is full; retry name-only lookup",
+                        socket.display()
+                    )));
+                }
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
+        if !reachable {
             continue;
         }
         let pool_uuid = manifest_pool_uuid_bytes(&manifest).ok_or_else(|| {
