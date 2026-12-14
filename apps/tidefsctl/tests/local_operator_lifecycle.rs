@@ -5699,6 +5699,42 @@ enum RetainedScrubObject {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn live_committed_volume_scrub_reports_the_exact_volume_without_writes() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "committed-volume-scrub");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let volume = format!("{}/data", pool.name);
+    json(ctl().args(["filesystem", "create", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB", "--devices"]).arg(&pool.member));
+    pool.mount_again(&["--read-only"]);
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let check = |target: &str, pass: bool| {
+        let output = ctl().args(["volume", "scrub", target, "--json"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(i32::from(!pass)), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["pool_name"], pool.name, "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["target"], target, "{report}");
+        assert_eq!(report["scope"], "committed-volume", "{report}");
+        assert_eq!(report["pass"], pass, "{report}");
+        assert_eq!(report["repair_attempted"], false, "{report}");
+        if pass {
+            assert!(report["scan_error"].is_null() && report["volume_generation"].is_u64(), "{report}");
+        } else {
+            assert!(report["scan_error"].as_str().is_some_and(|error| !error.is_empty()), "{report}");
+        }
+    };
+    check(&volume, true);
+    check(&format!("{}/missing", pool.name), false);
+    assert_eq!(digest(), before);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn snapshot_get_requires_the_captured_volume_root_for_every_property() {
     use std::os::unix::fs::FileExt;
     use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};

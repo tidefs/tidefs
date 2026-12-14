@@ -156,6 +156,59 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_volume_scrub_checks_pool_target_scope_and_verdict() {
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::VolumeScrub,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["volume", "scrub", "exact/child/vol"], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, value)
+    };
+    let clean = json!({
+        "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "target": "exact/child/vol", "scope": "committed-volume", "state_source": "live-owner",
+        "repair_attempted": false, "pass": true, "scan_error": null, "volume_generation": 7,
+    });
+    let mut failed = clean.clone();
+    failed["pass"] = json!(false);
+    failed["scan_error"] = json!("could not verify volume");
+    failed["volume_generation"] = Value::Null;
+    let mut wrong_volume = failed.clone();
+    wrong_volume["target"] = json!("exact/child/other");
+    let mut wrong_pool = clean.clone();
+    wrong_pool["pool_uuid"] = json!(WRONG_UUID);
+    let mut wrong_scope = clean.clone();
+    wrong_scope["scope"] = json!("retained-volume-snapshot");
+    for (reply, code, reason) in [
+        (&wrong_pool, 0, "requested Pool name and UUID"),
+        (&wrong_volume, 1, "requested volume"),
+        (&wrong_scope, 0, "read-only committed-volume scan"),
+        (&clean, 1, "verdict did not match"),
+        (&failed, 0, "verdict did not match"),
+    ] {
+        let (output, report) = run(LivePoolAdminResponse::command_report_machine_json(code, reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("pass").is_none(), "{report}");
+    }
+    for (reply, code) in [(&clean, 0), (&failed, 1)] {
+        let (output, report) = run(LivePoolAdminResponse::command_report_machine_json(code, reply.to_string()));
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert_eq!(&report, reply);
+    }
+    let (output, report) = run(LivePoolAdminResponse::error_machine_json(1, "scan refused", clean.to_string()));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(report.get("pass").is_none(), "{report}");
+    let (output, report) = run(LivePoolAdminResponse::error(1, "scan refused"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "scan refused", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_dataset_get_checks_pool_object_type_and_property() {
     let run = |kind: &str, target: &str, property: &str, response| {
         let root = tempfile::tempdir().unwrap();
