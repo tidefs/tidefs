@@ -1837,6 +1837,17 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             fi
             consumer direct-sweep /dev/ublkb0 "$count" || fail 'prime exact warm data blocks'
             echo "CUT-WINDOW-ARM $(cat "$sys/queue/max_sectors_kb")"
+            if [ "${read_window_timing:-0}" = 1 ]; then
+                for batch in 1 2 3; do
+                    IFS= read -r action </dev/ttyS0 && [ "$action" = "TIME-WIDE-$batch" ] || fail 'missing timing command'
+                    read -r ios merged sectors rest < "$sys/stat" || fail 'read disk counters before batch'
+                    consumer time-wide /dev/ublkb0 "$count" || fail 'timed range batch'
+                    read -r end_ios merged end_sectors rest < "$sys/stat" || fail 'read disk counters after batch'
+                    kill -0 "$pid" && [ "$(cat "$sys/diskseq")" = "$diskseq" ] || fail 'batch changed device'
+                    echo "CUT-WIDE-DONE $batch $((end_ios - ios)) $((end_sectors - sectors))"
+                done
+                read_window_order=
+            fi
             for kind in $read_window_order; do
                 IFS= read -r action </dev/ttyS0 && [ "$action" = "WINDOW-$kind" ] || fail 'missing read window command'
                 read -r ios merged sectors rest < "$sys/stat" || fail 'read disk counters before window'

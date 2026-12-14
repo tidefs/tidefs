@@ -157,30 +157,51 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
 }
 /* FIRST follows a hole at the aligned start of this 128 KiB window. */
-static int read_window(const char *disk, unsigned long populated, int wide, size_t total) {
-    enum { BLOCKS = 32, BYTES = BLOCKS * BLOCK };
+enum { WINDOW_BLOCKS = 32, WINDOW_BYTES = WINDOW_BLOCKS * BLOCK, WINDOW_SAMPLES = 64 };
+static void expected_window(unsigned char *want, unsigned long populated) {
+    memset(want, 0, WINDOW_BYTES);
+    for (unsigned long i = 0; i < populated; i++) {
+        pattern(FIRST + i);
+        memcpy(want + (i + 1) * BLOCK, expected, BLOCK);
+    }
+}
+static uint64_t window_sample(int fd, unsigned char *page, const unsigned char *want,
+                              size_t total, size_t step) {
     const uint64_t first = FIRST - 1;
     const off_t offset = first * BLOCK;
-    _Alignas(BLOCK) unsigned char page[BYTES];
-    unsigned char want[BYTES] = {0};
-    if (populated >= BLOCKS || first % BLOCKS) return 2;
-    for (unsigned long i = 1; i <= populated; i++) {
-        pattern(first + i);
-        memcpy(want + i * BLOCK, expected, BLOCK);
-    }
-    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
-    if (fd < 0) fail("open read window", first);
-    const size_t step = wide ? total : BLOCK;
-    uint64_t start = monotonic_ns();
+    memset(page, 0x55, total);
+    const uint64_t start = monotonic_ns();
     for (size_t i = 0; i < total; i += step) {
         if (pread(fd, page + i, step, offset + i) != (ssize_t)step)
             fail("read window", first + i / BLOCK);
     }
     const uint64_t elapsed = monotonic_ns() - start;
     if (memcmp(page, want, total)) { errno = EILSEQ; fail("window contents", first); }
-    printf("CUT-WINDOW-NS %s %llu\n", wide ? "wide" : "split", (unsigned long long)elapsed);
-    if (close(fd)) fail("close read window", first);
-    return 0;
+    return elapsed;
+}
+static int read_window(const char *disk, unsigned long populated, int wide, size_t total,
+                       unsigned samples) {
+    _Alignas(BLOCK) unsigned char page[WINDOW_BYTES];
+    unsigned char want[WINDOW_BYTES];
+    uint64_t ns[WINDOW_SAMPLES];
+    if (populated >= WINDOW_BLOCKS || (FIRST - 1) % WINDOW_BLOCKS ||
+        samples == 0 || samples > WINDOW_SAMPLES) return 2;
+    expected_window(want, populated);
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open read window", FIRST);
+    const size_t step = wide ? total : BLOCK;
+    const uint64_t start = monotonic_ns();
+    for (unsigned i = 0; i < samples; i++) ns[i] = window_sample(fd, page, want, total, step);
+    const uint64_t elapsed = monotonic_ns() - start;
+    if (close(fd)) fail("close read window", FIRST);
+    if (samples == 1) {
+        printf("CUT-WINDOW-NS %s %llu\n", wide ? "wide" : "split", (unsigned long long)ns[0]);
+    } else {
+        printf("CUT-WIDE-BATCH %u %llu", samples, (unsigned long long)elapsed);
+        for (unsigned i = 0; i < samples; i++) printf(" %llu", (unsigned long long)ns[i]);
+        putchar('\n');
+    }
+    return fflush(stdout) == EOF;
 }
 static int time_direct_reads(const char *disk, unsigned long blocks, unsigned samples) {
     uint64_t block = FIRST + blocks - 1;
@@ -558,13 +579,14 @@ int main(int argc, char **argv) {
         return time_direct_reads(argv[2], blocks, !strcmp(argv[1], "time-direct-first") ? 1 : 16);
     }
     if (argc == 4 && (!strcmp(argv[1], "window-wide") || !strcmp(argv[1], "window-split") ||
-                      !strcmp(argv[1], "range-exact"))) {
+                      !strcmp(argv[1], "range-exact") || !strcmp(argv[1], "time-wide"))) {
         char *end;
         unsigned long blocks = strtoul(argv[3], &end, 10);
         if (*end || blocks != 2) return 2;
         const int range = !strcmp(argv[1], "range-exact");
         return read_window(argv[2], blocks, strcmp(argv[1], "window-split") != 0,
-                           (range ? 8 : 32) * BLOCK);
+                           (range ? 8 : 32) * BLOCK,
+                           !strcmp(argv[1], "time-wide") ? WINDOW_SAMPLES : 1);
     }
     if (argc == 4 && !strcmp(argv[1], "range-refuse")) {
         _Alignas(BLOCK) unsigned char page[8 * BLOCK];

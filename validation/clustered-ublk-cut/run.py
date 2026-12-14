@@ -477,6 +477,8 @@ def stage(opts, report, tmp):
                     role_env.write('read_window_range=1\n')
                 if opts.read_window_late_miss:
                     role_env.write('read_window_late_miss=1\n')
+                if opts.read_window_timing:
+                    role_env.write('read_window_timing=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -3132,7 +3134,27 @@ def run(opts, tmp, expiry_window):
                     print('CUT-RANGE-RECOVERED: fetched all four fragments; refused range kept none', flush=True)
                 lab.wait('warm read window armed', lambda: lab.has(6, 'CUT-WINDOW-ARM '), 90)
                 [limit] = [line.split()[1] for line in lab.lines[6] if line.startswith('CUT-WINDOW-ARM ')]
-                order = ('wide', 'split') if opts.read_window_order == 'wide-first' else ('split', 'wide')
+                if opts.read_window_timing:
+                    require(int(limit) == 32, 'range queue did not expose a 32 KiB limit')
+                    for batch in range(1, 4):
+                        start = len(lab.lines[6])
+                        rx, control = lab.roce.copy(), lab.traffic.copy()
+                        lab.vm[6].stdin.write(f'TIME-WIDE-{batch}\n'.encode())
+                        lab.vm[6].stdin.flush()
+                        marker = f'CUT-WIDE-DONE {batch} '
+                        lab.wait(marker, lambda: lab.has(6, marker), 120, holders=(6,))
+                        [done] = [line for line in lab.lines[6][start:] if line.startswith(marker)]
+                        [raw] = [line for line in lab.lines[6][start:] if line.startswith('CUT-WIDE-BATCH ')]
+                        count, elapsed, *ns = map(int, raw.split()[1:])
+                        ios, sectors = map(int, done.split()[2:])
+                        require(count == len(ns) == 64 and sum(ns) <= elapsed and min(ns) > 0,
+                                'invalid or incomplete timing samples')
+                        require(ios == 256 and sectors == 16384 and lab.roce == rx and
+                                sum(lab.traffic[s, 6] - control[s, 6] for s in votes) > 0,
+                                'wrong I/O counts, peer payload, or absent voter traffic')
+                        print(f'WIDE-SAMPLES ublk {batch} {elapsed} ' + ' '.join(map(str, ns)), flush=True)
+                order = () if opts.read_window_timing else (
+                    ('wide', 'split') if opts.read_window_order == 'wide-first' else ('split', 'wide'))
                 for kind in order:
                     start = len(lab.lines[6])
                     rx, control = lab.roce.copy(), lab.traffic.copy()
@@ -3739,6 +3761,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--read-window-timing', action='store_true',
+                        help='time three 64-read warm batches for the kernel RBD reference')
     parser.add_argument('--read-window-late-miss', action='store_true',
                         help='withhold a later pair after one fragment reaches a cold range')
     parser.add_argument('--read-window-queue', choices=['single', 'range'], default='single',
@@ -4006,12 +4030,14 @@ def main():
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
     require(opts.read_window_queue == 'single' or opts.read_window_order,
             '--read-window-queue range requires --read-window-order')
+    require(not opts.read_window_timing or (opts.read_window_queue == 'range' and not opts.read_window_late_miss
+            and opts.member_mib == 2048), '--read-window-timing requires a 2 GiB range run without a late miss')
     require(not opts.read_window_late_miss or opts.read_window_queue == 'range',
             '--read-window-late-miss requires --read-window-queue range')
     if opts.read_window_order:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
-                not any(value is True and name not in ('warm_minority_read', 'read_window_late_miss')
+                not any(value is True and name not in ('warm_minority_read', 'read_window_late_miss', 'read_window_timing')
                         for name, value in vars(opts).items()),
                 '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
     if opts.peer_resident_bytes:
