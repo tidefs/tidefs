@@ -6193,6 +6193,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact live Pool property result JSON.**
+Require value-bearing rows on success and reject property values on
+failure. Keep text, offline Pool operations, and snapshot queries separate.
+
 **Live device property JSON confirms the member and property selector.**
 The report includes the resolved runtime path when available. The CLI
 checks the requested GUID or path and the property selection before
