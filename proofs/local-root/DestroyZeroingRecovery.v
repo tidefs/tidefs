@@ -45,3 +45,15 @@ Print Assumptions unsupported_label_fences_witnessed_zeroing.
 Print Assumptions invalid_label_layout_fences_witnessed_zeroing.
 Print Assumptions zero_preserves_terminal_refusal.
 Print Assumptions cut_after_any_zero_prefix_preserves_intent.
+
+(* A verified retry can report the admitted identity even when no discovery
+   label remains. A refused or incomplete operation has no success receipt. *)
+Definition destroy_receipt (confirmed : option nat) (completed : bool) :=
+  if completed then confirmed else None.
+
+Theorem destroy_receipt_carries_only_completed_identity confirmed completed uuid :
+  destroy_receipt confirmed completed = Some uuid <->
+  completed = true /\ confirmed = Some uuid.
+Proof. destruct completed; cbn; intuition discriminate. Qed.
+
+Print Assumptions destroy_receipt_carries_only_completed_identity.

@@ -2285,15 +2285,17 @@ fn handle_pool_destroy(
             "pool", "destroy", &pool_name, uuid, active, json, live_args,
         );
         let lock_dir = PathBuf::from("/run/tidefs/import");
-        tidefs_pool_import::pool_destroy(&devices, &lock_dir, uuid, &pool_name, zero_superblock)
+        tidefs_pool_import::pool_destroy(&devices, &lock_dir, uuid, &pool_name, zero_superblock)?;
+        Ok(uuid)
     })();
     match result {
-        Ok(()) => {
+        Ok(pool_uuid) => {
             if json {
                 let out = serde_json::json!({
                     "ok": true,
                     "operation": "destroy",
                     "pool_name": pool_name,
+                    "pool_uuid": hex_guid(&pool_uuid),
                     "device_count": devices.len(),
                     "zero_superblock": zero_superblock,
                     "redundant_label_areas_zeroed": zero_superblock,
