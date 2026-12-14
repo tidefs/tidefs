@@ -28,6 +28,7 @@ fn main() -> std::io::Result<()> {
     struct Selection {
         devices: Vec<PathBuf>,
         pool: [u8; 16],
+        pool_name: String,
         name: String,
         dataset: [u8; 16],
         minimum_generation: u64,
@@ -89,6 +90,7 @@ fn main() -> std::io::Result<()> {
         locks: Path::new("/run/tidefs/import"),
         metadata: &Path::new("/run/tidefs/pools").join(id),
         pool: s.pool,
+        pool_name: &s.pool_name,
         name: &s.name,
         dataset: s.dataset,
         minimum_generation: s.minimum_generation,

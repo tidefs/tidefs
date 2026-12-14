@@ -47,7 +47,7 @@ def provision(cli, directory, files):
     require(dataset['ok'] and dataset['name'] == name and dataset['pool'] == pool
             and dataset['type'] == kind, 'bad dataset selection')
     export = {'Filesystem': dict(uid=0, gid=0, read_only=False)} if files else {'Volume': dict(read_only=False)}
-    selection = dict(devices=[str(member)], pool=list(UUID(label['pool_guid']).bytes),
+    selection = dict(devices=[str(member)], pool=list(UUID(label['pool_guid']).bytes), pool_name=pool,
                      name=name, dataset=list(UUID(dataset['id']).bytes), minimum_generation=1,
                      card=[2, 0, 0, 0, 0, base], owner=[2, 0, 0, 0, 0, base + 1],
                      attachment=0x42 + files, export=export)

@@ -10,7 +10,8 @@ use tidefs_local_filesystem::RootAuthenticationKey;
 use tidefs_local_member::{linux_block_sectors, DatasetId};
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
 use tidefs_pool_import::{
-    pool_import_owned_for_filesystem_mount, pool_import_owned_for_fixed_roster, PoolImportOwner,
+    pool_import_owned_for_filesystem_mount, pool_import_owned_for_named_fixed_roster,
+    PoolImportOwner,
 };
 use tidefs_pool_runtime::{PoolRuntime, PoolVolume};
 use tidefs_posix_filesystem_adapter_daemon::{
@@ -24,6 +25,7 @@ pub struct Target<'a> {
     pub locks: &'a Path,
     pub metadata: &'a Path,
     pub pool: [u8; 16],
+    pub pool_name: &'a str,
     pub name: &'a str,
     pub dataset: [u8; 16],
     pub minimum_generation: u64,
@@ -144,8 +146,13 @@ impl Target<'_> {
         ready: impl FnOnce(Geometry, u64) -> io::Result<Grant>,
         mut observe: impl FnMut(u8, u64, usize),
     ) -> io::Result<u64> {
-        let mut owner = pool_import_owned_for_fixed_roster(self.devices, self.locks, self.pool)
-            .map_err(error)?;
+        let mut owner = pool_import_owned_for_named_fixed_roster(
+            self.devices,
+            self.locks,
+            self.pool,
+            self.pool_name,
+        )
+        .map_err(error)?;
         let result = (|| {
             let probe = self.disk(&mut owner, AdmittedPoolOpen::VolumeProbe)?;
             if probe.read_only() != read_only {
@@ -219,7 +226,7 @@ impl Target<'_> {
             self.devices,
             self.locks,
             read_only,
-            Some(self.pool),
+            Some((self.pool, self.pool_name)),
         )
         .map_err(error)?;
         // An explicitly restricted claim can only open a read-only view.

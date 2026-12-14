@@ -475,9 +475,9 @@ on stdin and a private, full-duplex Unix stream on stdout. Diagnostics go
 to stderr. The [local manager](linux/manager.py) follows this sequence:
 
 - Send the 32-bit little-endian size of the JSON `Selection` (1–65,536
-  bytes), then the selection, a fresh 32-byte session key and, only for a
-  filesystem, its 32-byte root authentication key. Prepare the metadata
-  directory under `/run/tidefs/pools` using the lowercase Pool UUID without
+  bytes), then the selection (Pool name and UUID), a fresh 32-byte session
+  key and, for a filesystem, its 32-byte root authentication key. Prepare
+  the metadata directory under `/run/tidefs/pools` using the lowercase Pool UUID without
   dashes. Never pass the root key to the card.
 - Wait for a 37-byte ready record: two little-endian 64-bit values for
   generation and sector count, the 20-byte serial and a byte for read-only
