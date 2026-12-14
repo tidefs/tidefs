@@ -3119,6 +3119,8 @@ def run(opts, tmp, expiry_window):
             lab.wait('interrupted seed and refusal to reuse it', lambda: 1 not in lab.vm, 90, holders=(1,))
             require(lab.has(1, 'CUT-SEED-INTERRUPTED') and len(lab.boot_ids) == 1,
                     'no verified interruption and refusal through the installed CLI')
+            if opts.seed_install_interrupt == 'stdout-full':
+                require(lab.has(1, 'CUT-SEED-STDOUT-FULL'), 'no classified seed output failure')
             lab.spawn(1, 'seed-resume')
             lab.wait('verified resume of the same block member', lambda: 1 not in lab.vm, 90, holders=(1,))
             require(lab.has(1, 'CUT-SEED-RESUMED') and len(lab.boot_ids) == 2,
@@ -4283,8 +4285,8 @@ def main():
     parser.add_argument('--geometry-local', action='store_true', help='check offline local resize and snapshot refusal and original quorum recovery')
     parser.add_argument('--linux-zeroout', action='store_true',
                         help='check Linux discard refusal and zeroout across a cold voter restart')
-    parser.add_argument('--seed-install-interrupt', nargs='?', const='payload', choices=('payload', 'backup', 'receipt'),
-                        help='cut the installed seed CLI at payload sync, after the backup label, or before the receipt')
+    parser.add_argument('--seed-install-interrupt', nargs='?', const='payload', choices=('payload', 'backup', 'receipt', 'stdout-full'),
+                        help='interrupt seed installation or lose the completed report on full stdout')
     parser.add_argument('--rxe-root', type=Path, help='guest tree with RXE provider, userspace tools and any required modules')
     parser.add_argument('--rxe-driver', choices=['module', 'builtin'], default='module',
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')

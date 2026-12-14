@@ -9,7 +9,8 @@ Follow [initial voter provisioning](../validation/clustered-ublk-cut/README.md#p
 to issue host-owned credentials, verify an exported seed, and generate
 the public deployment bundle. Use your own keys, addresses, and dedicated
 blank member disks. You do not need the test runner or its credentials.
-If seed installation is interrupted or its report is lost, repeat
+If seed installation is interrupted or the command reports that it could not
+print the completed report, repeat
 `cluster volume-install-seed` with `--resume`, using the same offline
 source, trusted report, and dedicated target before enrollment. The command
 syncs and verifies the entire payload. If both label regions match the

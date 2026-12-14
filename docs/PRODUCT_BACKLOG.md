@@ -53351,10 +53351,22 @@ power-cut result.
 | Installed CLI | `35c0bf07d9eba4ab57deb0dfc2c4435c9ecb80bb68d36609226ee5b1c17d0735` |
 | Both candidate cut consoles | `83ea27a5b904f1b11c306596cd2c3d2e7bebd25fad4eda7cafd69498358cca9a` |
 
-**Taken — session nine, report an installed block seed when stdout fails.**
-On installed Linux, full stdout makes the CLI panic after publishing both
-labels. Report that installation completed and point to exact `--resume`.
-Do not change device custody, label order, or the resume write rules.
+**Fixed — report an installed block seed when stdout fails.**
+The old CLI panicked on full stdout after installing the seed.
+`volume-install-seed` now identifies the installed target on stderr,
+exits 1, and tells the operator to retry with the same inputs and `--resume`
+before enrollment. Device checks, label order, and resume writes are unchanged.
+The [installed Linux check](../validation/clustered-ublk-cut/README.md#clustered-ublk-all-voter-machine-cut)
+rebooted the completed member and recovered the original report without any
+disk writes. Payload, backup, and receipt cut controls passed, as did normal
+three-voter provisioning and exact readback after all three restarted. The
+Rocq check passed. This does not qualify physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Previous CLI panic and exact resume after reboot | `73307b300d0002cc724f76bf825b97eb7344a4c0fe137c9bc15a0faaf3fa13f6` |
+| Installed candidate CLI | `8656294b5ae1b096eac5d416a805d3682b31813eb0bd819622f7a591eec2878e` |
+| Five installed fault and control runs | `b4eb8d449d7b9db63ad875a329695a91dc36961b2ae75fc881530dfba04a169e` |
 
 **Fixed — confirm an installed block seed after a lost receipt.**
 Before enrollment, rerun `cluster volume-install-seed --resume` with the

@@ -102,6 +102,12 @@ After reboot, the retry must return the same report without writing the
 member. This also checks refusal when the payload, either label, or the
 required write order does not match the seed.
 
+Use `--seed-install-interrupt stdout-full --blocks 1 --member-mib 192` to
+send the completed report to `/dev/full`. The command must report the
+installed target on stderr and exit 1. After reboot, retry with `--resume`
+and the same source, report, and target. The test checks that this retry
+returns the original report without any disk write and reopens the exact seed.
+
 ### Unused reader return with a full stderr pipe
 
 Run with `--rxe-root RXE_TREE --idle-reader-return --idle-reader-pipe-full

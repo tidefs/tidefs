@@ -281,6 +281,21 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
             tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
                 --seed-report "$report" --target-device /dev/vdb "$@"
         }
+        if [ "$mode" = seed-interrupt ] && [ "$seed_cut" = stdout-full ]; then
+            [ -c /dev/full ] || fail 'missing full stdout device'
+            status=0
+            install_seed /seed-report.json >/dev/full 2>/lost-receipt || status=$?
+            cat /lost-receipt
+            if [ "$status" != 1 ] || grep -Fq 'panicked' /lost-receipt ||
+                ! grep -Fq 'seed installed on /dev/vdb; could not deliver its report to stdout' /lost-receipt ||
+                ! grep -Fq -- '--resume using the same source, trusted report, and target' /lost-receipt; then
+                fail 'did not report completed seed installation with an undelivered report'
+            fi
+            busybox cmp /dev/vdc /dev/vdb || fail 'published target does not match the seed'
+            echo 'CUT-SEED-STDOUT-FULL'
+            echo 'CUT-SEED-INTERRUPTED'
+            poweroff -f
+        fi
         if [ "$mode" = seed-interrupt ] && [ "$seed_cut" = receipt ]; then
             # Kill before the receipt write, after the primary has been synced.
             status=0
@@ -353,7 +368,7 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
                     fail 'confirm did not sync the target and report without a disk write'
                 fi
             }
-            if [ "$seed_cut" = receipt ]; then
+            if [ "$seed_cut" = receipt ] || [ "$seed_cut" = stdout-full ]; then
                 busybox cmp /dev/vdc /dev/vdb || fail 'completed seed did not survive reboot'
                 echo 'CUT-SEED-COMPLETE'
                 confirm_seed
@@ -379,7 +394,7 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
                 busybox sha256sum /dev/vdb > /after || fail 'hash after seed refusal'
                 busybox cmp /before /after || fail 'refused resume changed disk'
             }
-            if [ "$seed_cut" = receipt ]; then
+            if [ "$seed_cut" = receipt ] || [ "$seed_cut" = stdout-full ]; then
                 busybox sha256sum /dev/vdb > /before || fail 'hash before blank install refusal'
                 if install_seed /seed-report.json >/refusal 2>&1 ||
                     ! grep -Fq 'target is not entirely blank' /refusal; then
@@ -413,7 +428,7 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
                 busybox dd if=/last-byte of=/dev/vdb bs=1 seek="$backup_end" conv=notrunc 2>/dev/null || fail 'restore backup padding'
             fi
 
-            if [ "$seed_cut" = receipt ]; then
+            if [ "$seed_cut" = receipt ] || [ "$seed_cut" = stdout-full ]; then
                 busybox dd if=/dev/vdb of=/primary bs=4096 count=2 2>/dev/null || fail 'save primary'
                 busybox dd if=/primary of=/last-byte bs=1 skip=8191 count=1 2>/dev/null || fail 'read primary padding'
                 if grep -Fq x /last-byte; then different=y; else different=x; fi
