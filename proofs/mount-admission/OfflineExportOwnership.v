@@ -207,6 +207,16 @@ Proof. reflexivity. Qed.
 
 Print Assumptions failed_inspection_and_release_report_both_without_facts.
 
+(* An offline extraction hands its private stage to the publisher only
+   after this gate returns it. A release error discards even a complete stage. *)
+Theorem failed_release_withholds_successful_inspection
+    {fact failure : Type} (value : fact) (release : failure) :
+  finish_read_only_inspection (inl value) (Some release) =
+  inr (None, Some release).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_release_withholds_successful_inspection.
+
 (* A reachable owner answers for the discovered Pool. It cannot authorize
    unused inputs, overlapping ranges, or backing shorter than declared. *)
 Definition live_inspection_admitted supplied selected reachable disjoint capacity_fits :=

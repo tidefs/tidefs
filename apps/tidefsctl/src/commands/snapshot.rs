@@ -3437,23 +3437,28 @@ fn extract_exported_snapshot_file(args: &SnapshotExtractArgs, members: &[PathBuf
     let key = RootAuthenticationKey::from_environment().map_err(|error| error.to_string())?;
     let metadata_dir = super::offline_pool::metadata_dir("snapshot", "extract", &selected.pool_uuid);
     let options = StoreOptions::default();
-    let extracted = tidefs_pool_import::with_exported_pool(
+    use tidefs_pool_import::ImportError;
+    let stage = |opened: tidefs_local_object_store::pool::Pool| -> Result<StagedSnapshotOutput, String> {
+        if opened.config().name != pool {
+            return Err("opened member name no longer matches the requested Pool".into());
+        }
+        if opened.topology_status().missing_members != 0 {
+            return Err("snapshot extract requires the complete exported Pool roster".into());
+        }
+        let filesystem = LocalFileSystem::open_mounted_on_pool(
+            opened, &source, options.clone(), LocalStorageAllocatorPolicy::default(), key,
+            RecoveryPolicy::ReadOnly,
+        ).map_err(|error| format!("open snapshot filesystem '{source}': {error}"))?;
+        filesystem.stage_snapshot_file(snapshot, &path, args.output.as_deref())
+            .map_err(|error| error.to_string())
+    };
+    let extracted = tidefs_pool_import::try_with_exported_pool(
         members, Path::new("/run/tidefs/import"), selected.pool_uuid, &metadata_dir, &options,
-        |opened| -> Result<StagedSnapshotOutput, String> {
-            if opened.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
-            }
-            if opened.topology_status().missing_members != 0 {
-                return Err("snapshot extract requires the complete exported Pool roster".into());
-            }
-            let filesystem = LocalFileSystem::open_mounted_on_pool(
-                opened, &source, options.clone(), LocalStorageAllocatorPolicy::default(), key,
-                RecoveryPolicy::ReadOnly,
-            ).map_err(|error| format!("open snapshot filesystem '{source}': {error}"))?;
-            filesystem.stage_snapshot_file(snapshot, &path, args.output.as_deref())
-                .map_err(|error| error.to_string())
-        },
-    ).map_err(|error| format!("offline Pool inspection refused: {error}"))??;
+        |opened| stage(opened).map_err(|msg| ImportError::Inspection { msg }),
+    ).map_err(|error| match error {
+        ImportError::Inspection { msg } => msg,
+        error => format!("offline Pool inspection refused: {error}"),
+    })?;
 
     // Expose no final file or stdout before releasing the Pool claim.
     match args.output.as_deref() {
