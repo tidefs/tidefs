@@ -6,6 +6,7 @@
 //! live-owner facts, and unavailable placeholders are labeled separately so a
 //! bundle is not mistaken for storage authority or validation evidence.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
 
@@ -20,12 +21,17 @@ pub fn handle_diag(output_dir: Option<PathBuf>, device_paths: &[PathBuf], json: 
     let bundle = build_diag_bundle(device_paths);
 
     if json {
-        match serde_json::to_string_pretty(&bundle) {
-            Ok(raw) => println!("{raw}"),
+        let raw = match serde_json::to_string_pretty(&bundle) {
+            Ok(raw) => raw,
             Err(err) => {
                 eprintln!("tidefsctl diag: failed to format support bundle: {err}");
                 process::exit(1);
             }
+        };
+        let mut stdout = io::stdout().lock();
+        if let Err(err) = writeln!(stdout, "{raw}").and_then(|()| stdout.flush()) {
+            eprintln!("tidefsctl diag: failed to write support bundle to stdout: {err}");
+            process::exit(1);
         }
         return;
     }
