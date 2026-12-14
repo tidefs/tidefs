@@ -3822,10 +3822,12 @@ Read-only and writable imports now refuse that mismatch without changing
 member bytes or taking a claim. A matching request still imports. Import
 also checks the UUID on the opened handles before recovery or activation.
 
-**Taken — snajpagent 065d, restore the clustered Pool TCP fixtures.**
-Replace undersized development members in the storage-node create/import
-TCP tests. Verify the refusal controls reach import and preserve the
-media. Leave the product minimum and protocol unchanged.
+**Clustered Pool TCP fixtures exercise create, import, and restart again.**
+Seven of nine Linux tests stopped at creation with undersized fixtures.
+The tests now use the standard development image size. Restart checks
+recover each node's own committed root over TCP in both startup orders;
+unlabeled and mixed-Pool selections are refused without writes or claims.
+All nine pass in serial and in parallel. No product behavior changed.
 
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
