@@ -6173,6 +6173,11 @@ a cold catalog read found the surviving volume and filesystem but not
 the destroyed volume. Live routing, filesystem destroy, and resize are
 unchanged by this slice.
 
+**Taken — snajpagent ba0690, preserve offline volume destroy receipts when stdout fails.**
+When a logical deletion receipt cannot be delivered, report the removed volume
+identity and reclaim outcome on stderr without claiming secure erasure. Leave
+live destroy and filesystem destroy unchanged.
+
 **Offline dataset destroy reports metadata setup failures in the requested format.**
 When `filesystem destroy` or `volume destroy` cannot prepare its offline
 metadata directory, it returns an error before taking the import claim. Linux
