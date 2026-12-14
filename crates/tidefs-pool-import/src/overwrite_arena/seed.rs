@@ -19,6 +19,7 @@ struct Seed<'a> {
     file: &'a File,
     dataset: DatasetId,
     next: u64,
+    first_sequence: u64,
 }
 
 impl Seed<'_> {
@@ -26,7 +27,7 @@ impl Seed<'_> {
         let slot = self.next;
         self.next += 1;
         let mut frame = [0; FRAME_BYTES];
-        let reference = encode(ArenaRef { slot, epoch: 1, sequence: slot + 3, digest: [0; 32] }, &mut frame)?;
+        let reference = encode(ArenaRef { slot, epoch: 1, sequence: slot + self.first_sequence, digest: [0; 32] }, &mut frame)?;
         self.file.write_all_at(&frame, Geometry::page_offset(slot).expect("fixed seed closure")).map_err(device)?;
         Ok(reference)
     }
@@ -75,6 +76,12 @@ fn device(error: io::Error) -> super::ImportError { refusal(format!("seed arena 
 /// This is deliberately not a Pool create/replace or migration interface.
 pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, dataset: DatasetId,
     key: &[u8; 32], grains: u64) -> Result<()> {
+    create_disposable_layout(path, pool_name, identity, dataset, key, grains, false)
+}
+
+/// The wide layout adds an initialized second alpha grain without moving beta.
+pub fn create_disposable_layout(path: &Path, pool_name: &str, identity: Identity, dataset: DatasetId,
+    key: &[u8; 32], grains: u64, wide_alpha: bool) -> Result<()> {
     if !(4..=MAX_SEED_GRAINS).contains(&grains) || identity.pool == [0; 16] || identity.member == [0; 16]
         || dataset.0 == [0; 16] || *key == [0; 32] || !pool_name.starts_with("arena-qa-")
         || pool_name.len() > 63 || !pool_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -103,25 +110,30 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
     file.write_all_at(&labels, bytes - POOL_LABEL_SIZE as u64).map_err(device)?;
 
     let names = [Name { inode: InodeKey(2, 1), name: b"alpha" }, Name { inode: InodeKey(3, 1), name: b"beta" }];
-    let mut seed = Seed { file, dataset, next: 0 };
+    let initialized = if wide_alpha { 3 } else { 2 };
+    let mut seed = Seed { file, dataset, next: 0, first_sequence: initialized + 1 };
     let namespace = seed.page(|r, frame| encode_namespace(dataset, r, &names, frame)
         .map_err(|error| refusal(format!("encode arena seed namespace: {error:?}"))))?;
     let mut inode_rows = [[0; 104]; 2];
-    let mut logical_rows = [[0; 88]; 2];
+    let mut logical_rows = Vec::with_capacity(initialized as usize);
     let mut physical_rows = Vec::with_capacity(grains as usize);
     let mut body = vec![0; GRAIN_BYTES as usize];
     for (index, name) in names.into_iter().enumerate() {
-        let grain = index as u64;
-        let birth = (1, grain + 1);
-        body.fill(0x41 + grain as u8);
-        file.write_all_at(&body, geometry.data_offset(grain).expect("seed grain")).map_err(device)?;
-        logical_rows[index] = logical_row(((name.inode, 0), Locator { grain, birth, digest: *blake3::hash(&body).as_bytes() }));
-        physical_rows.push(range_row(grain, Allocation { birth, introduced: 1, death: 0 }));
+        let count = if index == 0 && wide_alpha { 2 } else { 1 };
+        for ordinal in 0..count {
+            let grain = if ordinal == 0 { index as u64 } else { 2 };
+            let birth = (1, grain + 1);
+            body.fill(0x41 + grain as u8);
+            file.write_all_at(&body, geometry.data_offset(grain).expect("seed grain")).map_err(device)?;
+            logical_rows.push(logical_row(((name.inode, ordinal), Locator { grain, birth, digest: *blake3::hash(&body).as_bytes() })));
+            physical_rows.push(range_row(grain, Allocation { birth, introduced: 1, death: 0 }));
+        }
         inode_rows[index] = inode_row(name.inode, &Inode { name: Vec::new(), mode: 0o100644,
-            size: GRAIN_BYTES, uid: 0, gid: 0, data_version: 1, metadata_version: 1,
+            size: count * GRAIN_BYTES, uid: 0, gid: 0, data_version: 1, metadata_version: 1,
             times_ns: [0; 4], subtree_revision: 1 });
     }
-    physical_rows.extend((2..grains).map(|g| row(&[g])));
+    physical_rows.sort_unstable_by_key(|row| u64::from_le_bytes(row[..8].try_into().expect("physical row key")));
+    physical_rows.extend((initialized..grains).map(|g| row(&[g])));
     let inode = seed.tree(Tree::Inode, &inode_rows.concat())?;
     let logical = seed.tree(Tree::LogicalGrain, &logical_rows.concat())?;
     let mut root = Root { dataset, namespace, inode, logical,

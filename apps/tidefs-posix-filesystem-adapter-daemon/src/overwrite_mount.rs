@@ -21,6 +21,7 @@ pub struct Mount {
     pub dataset: DatasetId,
     pub key: [u8; 32],
     pub live_write: bool,
+    pub probe_wide_write: bool,
 }
 
 const ROOT: u64 = 1;
@@ -51,6 +52,7 @@ struct Arena {
     writes: [Option<Write>; WRITE_LIMIT],
     broken: bool,
     live_write: bool,
+    probe_wide_write: bool,
     control: Control,
     selecting: Option<Selecting>,
     waiting: VecDeque<BlockedWrite>,
@@ -301,7 +303,8 @@ impl Arena {
 
 impl Filesystem for Arena {
     fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<(), i32> {
-        config.set_max_write(GRAIN_BYTES as u32).map_err(|_| libc::EINVAL)?;
+        let grains = if self.probe_wide_write { 2 } else { 1 };
+        config.set_max_write((grains * GRAIN_BYTES) as u32).map_err(|_| libc::EINVAL)?;
         let _ = config.add_capabilities(crate::fusewire::init_flags::FUSE_ASYNC_DIO);
         Ok(())
     }
@@ -444,7 +447,8 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
         }
     };
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
-        reads: [None, None], writes: [None, None], broken: false, live_write: config.live_write, control,
+        reads: [None, None], writes: [None, None], broken: false, live_write: config.live_write,
+        probe_wide_write: config.probe_wide_write, control,
         selecting: None, waiting: VecDeque::with_capacity(WRITE_LIMIT), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];

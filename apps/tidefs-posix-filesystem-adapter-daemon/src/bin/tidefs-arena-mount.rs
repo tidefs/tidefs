@@ -27,6 +27,7 @@ fn main() -> Result<(), String> {
         locks: PathBuf::from(locks), sockets: PathBuf::from(sockets), pool_name: pool_name.clone(),
         identity: Identity { pool: id(pool)?, member: id(member_id)? }, dataset: DatasetId(id(dataset)?),
         live_write: std::env::var_os("TIDEFS_ARENA_QA_LIVE_WRITE").as_deref() == Some(std::ffi::OsStr::new("1")),
+        probe_wide_write: std::env::var_os("TIDEFS_ARENA_QA_PROBE_WIDE_WRITE").as_deref() == Some(std::ffi::OsStr::new("1")),
         key: key.try_into().map_err(|_| "arena key must have exactly 32 bytes")?,
     }))
 }
