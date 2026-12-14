@@ -26,19 +26,27 @@ fn main() -> Result<(), String> {
                 DatasetId(parse_id(ds)?), &key, grains, delta, tree_seed_bytes).map_err(|e| e.to_string())?;
         }
         [cmd, sockets, locks, cap, gate @ ..] if matches!(cmd.as_str(), "read" | "write") => {
-            let gate = match gate {
-                [] => None,
-                [pool, dev, grain, dir] => Some((Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
-                    grain.parse::<u64>().map_err(|e| e.to_string())?, Path::new(dir))),
-                _ => return Err("compact gate requires <pool> <dev> <grain> <dir>".into()),
-            };
+            if gate.len() % 4 != 0 || gate.len() > 16 {
+                return Err("compact media accepts up to four <pool> <dev> <grain> <dir> gates".into());
+            }
+            let mut gates = Vec::new();
+            for args in gate.chunks_exact(4) {
+                let [pool, dev, grain, dir] = args else { unreachable!() };
+                let id = Identity { pool: parse_id(pool)?, member: parse_id(dev)? };
+                let grain = grain.parse::<u64>().map_err(|e| e.to_string())?;
+                let path = Path::new(dir);
+                if gates.iter().any(|&(other, slot, saved)| (id == other && grain == slot) || path == saved) {
+                    return Err("compact gates require distinct addresses and directories".into());
+                }
+                gates.push((id, grain, path));
+            }
             let cap = cap.parse::<usize>().map_err(|e| e.to_string())?;
             let (lane, workers) = if cmd == "read" { (Lane::Read, 3) }
                 else { (Lane::Write, if cap == 1 { 2 } else { 3 }) };
-            serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, gate)
+            serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates)
                 .map_err(|e| e.to_string())?;
         }
-        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or <read|write> <sockets> <locks> <cap> [<gate>]".into()),
+        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or <read|write> <sockets> <locks> <cap> [<gate> ...]".into()),
     }
     Ok(())
 }

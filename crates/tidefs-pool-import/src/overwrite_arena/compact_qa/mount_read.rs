@@ -20,9 +20,9 @@ pub fn serve_lane(
     lane: Lane,
     workers: usize,
     cap: usize,
-    gate: Option<(Identity, u64, &Path)>,
+    gates: &[(Identity, u64, &Path)],
 ) -> io::Result<()> {
-    host::serve_compact_lane(directory, locks, lane, workers, cap, gate)
+    host::serve_compact_lane(directory, locks, lane, workers, cap, gates)
 }
 
 pub struct Reader {

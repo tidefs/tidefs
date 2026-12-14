@@ -38,11 +38,11 @@ pub(super) fn serve_compact_test_lane(directory: &Path, locks: &Path, gate: &Pat
 }
 
 #[cfg(feature = "compact-arena-qa")]
-pub(super) fn serve_compact_lane(directory: &Path, locks: &Path, lane: Lane, workers: usize, cap: usize, gate: Option<(Identity, u64, &Path)>) -> io::Result<()> {
+pub(super) fn serve_compact_lane(directory: &Path, locks: &Path, lane: Lane, workers: usize, cap: usize, gates: &[(Identity, u64, &Path)]) -> io::Result<()> {
     service::serve_with(directory, locks, lane, workers, cap, |lane, work, member, body, bytes| {
         let member = io_grain::reopen_request(lane, member)?;
         let (_, geometry) = super::compact_qa::inspect_stamp(&member, work.first.identity)?;
-        if let Some((_, _, gate)) = gate.filter(|(id, grain, _)| *id == work.first.identity && *grain == work.first.grain) {
+        if let Some((_, _, gate)) = gates.iter().find(|(id, grain, _)| *id == work.first.identity && *grain == work.first.grain) {
             File::create(gate.join("started"))?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
             while !gate.join("release").exists() {

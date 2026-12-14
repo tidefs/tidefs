@@ -259,3 +259,27 @@ Print Assumptions next_flight_starts_after_predecessor_root.
 Print Assumptions ready_tail_does_not_overtake.
 Print Assumptions only_idle_unfenced_head_may_issue.
 Print Assumptions pending_body_grain_is_not_a_free_destination.
+
+(* One host READ limit counts every Pool. Owning a free local slot does
+   not authorize work while the sum of charged grains fills the host. *)
+Definition admit_single_read host per_pool own other :=
+  (own + other <? host) && (own <? per_pool).
+
+Theorem full_read_host_refuses_despite_local_credit host cap own other :
+  host <= own + other -> admit_single_read host cap own other = false.
+Proof.
+  intros H. unfold admit_single_read. apply Nat.ltb_ge in H. now rewrite H.
+Qed.
+
+Theorem release_other_read_restores_credit host cap own other :
+  own + S other = host -> own < cap ->
+  admit_single_read host cap own (S other) = false /\
+  admit_single_read host cap own other = true.
+Proof.
+  intros H L. split.
+  - apply full_read_host_refuses_despite_local_credit. lia.
+  - unfold admit_single_read. apply andb_true_iff. split; apply Nat.ltb_lt; lia.
+Qed.
+
+Print Assumptions full_read_host_refuses_despite_local_credit.
+Print Assumptions release_other_read_restores_credit.
