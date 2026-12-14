@@ -142,6 +142,50 @@ fn canonical_create_preserves_outcome_when_json_stdout_fails() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn canonical_create_preserves_genesis_when_text_stdout_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let create = ["pool", "create", POOL, "--devices", "member", "--file-devices",
+        "--canonical-member", MEMBER, "--member-bytes", "4194304", "--units", "raw"];
+    let full = fs::File::options().write(true).open("/dev/full").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .current_dir(dir.path()).args(create).stdout(std::process::Stdio::from(full))
+        .output().unwrap();
+    let status = report(cli(dir.path(), &["pool", "status", POOL, "--devices", "member",
+        "--canonical-member", MEMBER, "--minimum-generation", "1", "--json"]));
+    assert_eq!(status["generation"], 1, "{status}");
+    assert_eq!(status["pool_id"], POOL, "{status}");
+    assert_eq!(status["member_id"], MEMBER, "{status}");
+    assert_eq!(status["root_copies_match"], true, "{status}");
+    let digest = status["root_digest"].as_str().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&format!("Created canonical Pool {POOL} on member {MEMBER} (generation 1, root digest {digest})")), "{stderr}");
+    assert!(stderr.contains("failed to write text create report to stdout:") && !stderr.contains("panicked"), "{stderr}");
+
+    let before = fs::read(&path).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let refusal = cli(dir.path(), &create);
+    assert_eq!(refusal.status.code(), Some(1), "{refusal:?}");
+    assert!(refusal.stdout.is_empty(), "{refusal:?}");
+    let machine = cli(dir.path(), &[&create[..], &["--json"]].concat());
+    assert_eq!(machine.status.code(), Some(1), "{machine:?}");
+    let report: Value = serde_json::from_slice(&machine.stdout).unwrap();
+    let reason = report["error"].as_str().unwrap();
+    assert_eq!(String::from_utf8_lossy(&refusal.stderr), format!("tidefsctl pool create: {reason}\n"));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+
+    let mut fresh = create;
+    fresh[4] = "another-member";
+    let output = cli(dir.path(), &fresh);
+    assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout),
+        format!("Created canonical pool {POOL} on member {MEMBER} (4194304), generation 1\n"));
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     let dir = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| cli(dir.path(), args);
