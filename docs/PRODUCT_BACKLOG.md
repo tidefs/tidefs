@@ -53025,6 +53025,10 @@ The leader still needed a fresh majority and had applied the overwrite.
 One voter alone refused sync. This explains a controlled failure, not
 all intermittent write or sync errors.
 
+**Taken — session 6952, report the first failed clustered FUSE sync.**
+Distinguish a failed pending-edit confirmation from a failed final
+quorum check. Do not change the file sync result, retries, or handback.
+
 **Clustered FUSE write failures.** After unmount and the grant-return
 attempt, `filesystem-mount` reports the first write `EIO` at the inode
 check or edit step. The first failed edit route now includes the phase
