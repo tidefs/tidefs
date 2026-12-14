@@ -900,7 +900,7 @@ pub(crate) fn report_inventory(
                 _ => Err(format!("owner returned exit code {}", response.exit_code)),
             }
         } else if list_pools {
-            parse_pool_status_reply(&response.body, &route).map(|_| {
+            parse_identified_status_reply(&response.body, &route).map(|_| {
                 if json {
                     rows.push(serde_json::json!({"pool_name": pool, "pool_uuid": hex_uuid(&uuid)}));
                 } else {
@@ -948,7 +948,7 @@ pub(crate) fn report_inventory(
     }
 }
 
-fn parse_pool_status_reply(
+fn parse_identified_status_reply(
     body: &LivePoolAdminResponseBody,
     route: &LivePoolRoute<'_>,
 ) -> Result<serde_json::Value, LiveOwnerRequestError> {
@@ -972,7 +972,7 @@ fn append_inventory_json(
     rows: &mut Vec<serde_json::Value>,
 ) -> Result<(), String> {
     let mut value = if live_owner_status_scope(route).is_some() {
-        parse_pool_status_reply(&body, route).map_err(request_error_message)?
+        parse_identified_status_reply(&body, route).map_err(request_error_message)?
     } else {
         let LivePoolAdminResponseBody::MachineJson(body) = body else {
             return Err("unexpected owner inventory response".into());
@@ -1041,7 +1041,7 @@ fn launched_owner_ready_at(
             body,
             ..
         }) => {
-            let Ok(value) = parse_pool_status_reply(&body, &route) else {
+            let Ok(value) = parse_identified_status_reply(&body, &route) else {
                 return false;
             };
             value.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(pid))
@@ -1118,13 +1118,15 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
-    let checked_status = if exit_code == 0 && live_owner_status_scope(route).is_some() {
-        let value = parse_pool_status_reply(&response.body, route)?;
+    let checked_status = if exit_code == 0
+        && matches!((route.command, route.operation), ("pool" | "device", "status"))
+    {
+        let value = parse_identified_status_reply(&response.body, route)?;
         if !route.json {
             let text = value.get("text").and_then(serde_json::Value::as_str)
                 .filter(|text| !text.is_empty())
                 .ok_or_else(|| live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                    "live Pool status reply is missing its human report",
+                    "live status reply is missing its human report",
                 )))?;
             print_live_owner_status_classification(route);
             println!("{text}");

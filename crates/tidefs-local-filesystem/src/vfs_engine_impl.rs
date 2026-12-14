@@ -4210,8 +4210,9 @@ impl SharedPoolDatasetOwner {
 
     fn live_device_status(&self, wants_json: bool) -> LivePoolAdminResponse {
         let fs = self.borrow();
-        let topology = fs.store.pool().topology_status();
-        let replacement = fs.store.pool().device_replacement_status_result();
+        let pool = fs.store.pool();
+        let topology = pool.topology_status();
+        let replacement = pool.device_replacement_status_result();
         let state_name = |state| match state {
             tidefs_local_object_store::pool::ReplacementRebuildStatusState::Pending => "pending",
             tidefs_local_object_store::pool::ReplacementRebuildStatusState::Resuming => "resuming",
@@ -4265,6 +4266,8 @@ impl SharedPoolDatasetOwner {
             });
             return LivePoolAdminResponse::ok_machine_json(
                 json!({
+                    "pool_name": pool.config().name,
+                    "pool_uuid": guid(&pool.pool_guid()),
                     "health": format!("{:?}", topology.health),
                     "access": if topology.read_only { "ReadOnly" } else { "ReadWrite" },
                     "members_expected": topology.expected_members,
@@ -4324,7 +4327,11 @@ impl SharedPoolDatasetOwner {
                     .unwrap_or_else(|| "Missing".to_string()),
             );
         }
-        live_admin_ok_text(message)
+        LivePoolAdminResponse::ok_machine_json(json!({
+            "pool_name": pool.config().name,
+            "pool_uuid": guid(&pool.pool_guid()),
+            "text": message,
+        }).to_string())
     }
 
     fn live_device_administrative_state(
