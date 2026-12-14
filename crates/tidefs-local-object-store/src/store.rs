@@ -13127,6 +13127,13 @@ impl LocalObjectStore {
     ) -> Result<()> {
         let span = self.check_ingest_workspace_hold(&hold)?;
         if span.checkpoint_identity() != Some(inventory) {
+            if span.held_checkpoint_parent() == Some(inventory) {
+                span.verify_settled_selectors(&self.current_file, &self.root)?;
+                self.verify_raw_receipt_selector()?;
+                return Err(StoreError::InvalidOptions {
+                    reason: "ingest landing successor links to the assigned inventory but is not verified",
+                });
+            }
             return Err(StoreError::InvalidOptions {
                 reason: "ingest landing requires the assigned predecessor inventory",
             });

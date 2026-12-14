@@ -21,7 +21,7 @@ pub(super) const CHECKPOINT_PREDECESSOR_CHANGED: &str = "raw checkpoint predeces
 
 pub(super) use super::raw_span_wire::{MAX_CHECKPOINT_BYTES, TARGET};
 use super::raw_span_wire::{
-    inventory_end, select_pair, successor, valid_window, Chain, Selector, Step, DESCRIPTOR_LEN,
+    descriptor_parent, inventory_end, select_pair, successor, valid_window, Chain, Selector, Step, DESCRIPTOR_LEN,
     SELECTOR_LEN,
 };
 
@@ -32,6 +32,13 @@ fn invalid(reason: &'static str) -> StoreError {
     StoreError::InvalidOptions { reason }
 }
 
+fn selector_seal(selection: Selector, id: BlockStoreIdentity) -> Option<[u8; 32]> {
+    if selection.generation <= 1 || selection.tip.offset == 0 {
+        return None;
+    }
+    selection.encode(id).last_chunk::<32>().copied()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Active {
     id: BlockStoreIdentity,
@@ -39,6 +46,7 @@ pub(super) struct Active {
     pub start: u64,
     pub end: u64,
     checkpoint_metadata_end: Option<u64>,
+    held_checkpoint_parent: Option<[u8; 32]>,
     hold: Option<(u64, u64)>,
     repair_copy: Option<u64>,
 }
@@ -143,6 +151,7 @@ impl Active {
         let mut chain = Chain::new(id, selection, predecessor, limit);
         let mut checkpoint = None;
         let mut checkpoint_metadata_end = None;
+        let mut held_checkpoint_parent = None;
         let mut hold = None;
         let mut active_end = limit;
         while let Some(offset) = chain.descriptor_offset().map_err(invalid)? {
@@ -167,6 +176,10 @@ impl Active {
                         return Err(invalid("selected raw checkpoint digest differs"));
                     }
                     hold = super::raw_inventory::decode_hold(&payload, offset..metadata_end, start..end, limit)?;
+                    if hold.is_some() && selection.generation > 2 {
+                        let parent = Selector { generation: selection.generation - 1, tip: descriptor_parent(&bytes) };
+                        held_checkpoint_parent = selector_seal(parent, id);
+                    }
                     active_start = start;
                     active_end = end;
                     checkpoint_metadata_end = Some(metadata_end);
@@ -200,6 +213,7 @@ impl Active {
                 start: active_start,
                 end: active_end,
                 checkpoint_metadata_end,
+                held_checkpoint_parent,
                 hold,
                 repair_copy: copies
                     .iter()
@@ -232,7 +246,11 @@ impl Active {
         self.checkpoint_metadata_end?;
         // The seal binds the generation and exact descriptor pointer to
         // this member. The descriptor in turn authenticates the inventory.
-        self.selection.encode(self.id).last_chunk::<32>().copied()
+        selector_seal(self.selection, self.id)
+    }
+
+    pub(super) fn held_checkpoint_parent(self) -> Option<[u8; 32]> {
+        self.held_checkpoint_parent
     }
 
     pub(super) fn excludes_checkpoint_range(self, range: &Range<u64>, limit: u64) -> bool {
@@ -449,6 +467,7 @@ impl Active {
                 start: window.start,
                 end: window.end,
                 checkpoint_metadata_end,
+                held_checkpoint_parent: hold.and_then(|_| selector_seal(self.selection, self.id)),
                 hold,
                 repair_copy: None,
             },

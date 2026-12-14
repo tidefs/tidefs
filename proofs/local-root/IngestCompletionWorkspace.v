@@ -317,6 +317,24 @@ Definition retry_before_receipt span predecessor_exact landing :=
     (match landing with Installed => true | _ => false end)
     (match landing with Unused => true | _ => false end).
 
+(* An authenticated parent can explain a refusal without proving a completion. *)
+Inductive predecessor_observation := Assigned | LinkedButUnverified | Unrelated.
+
+Definition observe_predecessor assigned current previous settled :=
+  if assigned =? current then Assigned
+  else if (assigned =? previous) && settled then LinkedButUnverified
+  else Unrelated.
+
+Theorem linked_observation_requires_the_exact_settled_parent assigned current parent settled :
+  observe_predecessor assigned current parent settled = LinkedButUnverified ->
+  assigned <> current /\ assigned = parent /\ settled = true.
+Proof.
+  unfold observe_predecessor. destruct (assigned =? current) eqn:Here; try discriminate.
+  destruct (_ && _) eqn:Parent; try discriminate. intros _.
+  apply andb_true_iff in Parent as [Parent Settled].
+  apply Nat.eqb_neq in Here. apply Nat.eqb_eq in Parent. auto.
+Qed.
+
 Theorem conflict_never_rewrites_or_selects span predecessor_exact :
   retry_before_receipt span predecessor_exact Conflict = OrderedPublication.Refuse.
 Proof. destruct span, predecessor_exact; reflexivity. Qed.
@@ -336,4 +354,5 @@ Print Assumptions unused_binds_the_exact_inventory.
 Print Assumptions conflict_never_rewrites_or_selects.
 Print Assumptions installed_never_rewrites.
 Print Assumptions only_the_successor_with_both_closures_can_select.
+Print Assumptions linked_observation_requires_the_exact_settled_parent.
 End InstalledPrepare.

@@ -118,6 +118,11 @@ fn number(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(bytes.try_into().unwrap())
 }
 
+/// Extract the link after the caller has authenticated the descriptor.
+pub(crate) fn descriptor_parent(bytes: &[u8; DESCRIPTOR_LEN]) -> Pointer {
+    Pointer::decode(&bytes[32..72])
+}
+
 fn digest(id: BlockStoreIdentity, bytes: &[u8]) -> [u8; DIGEST_LEN] {
     let mut hash = blake3::Hasher::new();
     hash.update(&id.pool_guid);
@@ -259,7 +264,7 @@ impl Chain {
         }
         let start = number(&bytes[16..24]);
         let end = number(&bytes[24..32]);
-        let previous = Pointer::decode(&bytes[32..72]);
+        let previous = descriptor_parent(bytes);
         let checkpoint_len = number(&bytes[72..80]);
         let checkpoint_digest = &bytes[80..DESCRIPTOR_BODY_LEN];
         if first && self.split_predecessor.is_some_and(|p| p.tip != previous) {
