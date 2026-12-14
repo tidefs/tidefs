@@ -489,6 +489,23 @@ and direct I/O, writeback policy, cluster mounts and attached datasets
 unchanged. Check exact bytes across a writable reimport, overwrite and
 truncate before relying on a reduction in owner reads.
 
+### Reuse a completed listing on a fixed Linux import
+
+A successful directory open on a fixed local read-only import can request
+kernel listing retention with FUSE 7.28 or later. Use `FOPEN_CACHE_DIR`
+to collect entries through EOF and `FOPEN_KEEP_CACHE` to keep those pages
+across opens. Linux can reclaim them and request the listing again. The
+owner makes the same permission decision and allocates and releases the
+same directory handle on every open. Reusing directory entry bytes does not
+refresh attributes or create lookup references.
+
+Use the existing fixed host gate: no guest transport, strict or writeback
+mode, writable import, snapshot export, or attached dataset. A new mount
+starts with a new cache. The retained pages are kernel-managed memory, not
+Pool-owned resident bytes or owner cache hits. Verify exact rows and seek
+cookies, a warm private listing refused to another user, and a writable
+rename followed by a fresh read-only import.
+
 ### Close a clean reader without a synchronous flush
 
 At `tidefs/tidefs@f267c41c9`, an open, read and close can hit in Linux

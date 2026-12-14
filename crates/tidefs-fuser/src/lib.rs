@@ -203,6 +203,8 @@ pub struct KernelConfig {
     requested: u32,
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     no_flush_supported: bool,
+    #[cfg(all(target_os = "linux", feature = "abi-7-28"))]
+    cache_dir_supported: bool,
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     syncfs_offered: bool,
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
@@ -228,6 +230,9 @@ impl KernelConfig {
             #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
             no_flush_supported: _kernel.major() == ll::fuse_abi::FUSE_KERNEL_VERSION
                 && _kernel.minor() >= 35,
+            #[cfg(all(target_os = "linux", feature = "abi-7-28"))]
+            cache_dir_supported: _kernel.major() == ll::fuse_abi::FUSE_KERNEL_VERSION
+                && _kernel.minor() >= 28,
             #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
             syncfs_offered: false,
             #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
@@ -313,6 +318,12 @@ impl KernelConfig {
         }
         self.requested |= capabilities_to_add;
         Ok(())
+    }
+
+    /// Can an OPENDIR reply request kernel listing retention?
+    #[cfg(all(target_os = "linux", feature = "abi-7-28"))]
+    pub fn supports_cache_dir(&self) -> bool {
+        self.cache_dir_supported
     }
 
     /// Can an open omit FLUSH without bypassing writeback or remote locks?

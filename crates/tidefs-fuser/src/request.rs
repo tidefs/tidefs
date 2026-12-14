@@ -1251,6 +1251,16 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "abi-7-28"))]
+    #[test]
+    fn cache_dir_requires_fuse_7_28() {
+        let config = |major, minor| KernelConfig::new(0, 4096, ll::Version(major, minor));
+        assert!(!config(7, 27).supports_cache_dir());
+        assert!(!config(8, 28).supports_cache_dir());
+        assert!(config(7, 28).supports_cache_dir());
+        assert!(config(7, 39).supports_cache_dir());
+    }
+
     #[test]
     fn request_new_valid_init() {
         let ch = dummy_channel();

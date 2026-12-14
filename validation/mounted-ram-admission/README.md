@@ -806,6 +806,29 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Reuse completed directory listings
+
+Use `fixed-listing.py` in the same [private Linux runtime](#verify-on-linux-fuse).
+It creates and exports a disposable Pool, then mounts it read-only and
+reads a 512-entry directory through EOF. Small `getdents64` buffers check
+names, inode numbers, types, and cookies across a rewind and a seek on a
+fresh descriptor. Warm a separate mode-0700 directory as root and verify
+that another user still gets `EACCES`. The script also checks a writable
+rename and its result on a fresh read-only import.
+
+Run `fixed-listing.py TIDEFSCTL SCRATCH before --reads 16 --trace` with
+`tidefs/tidefs@a060ef55f`, and use `retained` instead of `before` with the
+build that enables listing retention. On Linux 6.8.0-147, the baseline
+owner handled 256 `READDIR` and 16 `READDIRPLUS` requests. The candidate
+handled none. Both owners handled 16 `OPENDIR` and 16 `RELEASEDIR` requests.
+
+Run without `--trace` and with `--reads 64` for timing. In before, after,
+after, before order, the median listing latency for each batch was
+4.23, 0.55, 0.64, and 3.47 ms. The median of batch p95s went from
+5.89 to 0.91 ms. This measures repeated listings on one fixed Linux
+import. It does not measure a writable directory, ordinary file reads,
+or performance against another filesystem.
+
 ### Reuse fixed attributes on warm reopens
 
 With Linux `6.8.0-147-generic`, a trace counted two `GETATTR` requests

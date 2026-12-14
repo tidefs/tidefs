@@ -3299,6 +3299,8 @@ pub struct FuseVfsAdapter {
     local_read_retention: LocalReadRetention,
     #[cfg(target_os = "linux")]
     kernel_reader_locks: bool,
+    #[cfg(target_os = "linux")]
+    cache_dir_supported: bool,
     /// Atime update policy: StrictAtime, RelativeAtime (default), or NoAtime.
     timestamp_policy: TimestampPolicy,
     /// Suppress automatic atime updates for directory lookup/read access.
@@ -3408,6 +3410,8 @@ impl FuseVfsAdapter {
             local_read_retention: LocalReadRetention::Disabled,
             #[cfg(target_os = "linux")]
             kernel_reader_locks: false,
+            #[cfg(target_os = "linux")]
+            cache_dir_supported: false,
             timestamp_policy,
             suppress_dir_atime: false,
             notifier: notifier.clone(),
@@ -4082,6 +4086,16 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn can_use_kernel_reader_locks(&self, no_flush_supported: bool) -> bool {
         no_flush_supported && self.fixed_host_reader()
+    }
+
+    fn fuse_opendir_reply_flags(&self) -> u32 {
+        #[cfg(target_os = "linux")]
+        if self.cache_dir_supported && self.fixed_host_reader() {
+            // CACHE_DIR collects a full listing. KEEP_CACHE preserves
+            // its pages across authorized opens on this fixed import.
+            return fuser::consts::FOPEN_CACHE_DIR | fuser::consts::FOPEN_KEEP_CACHE;
+        }
+        0
     }
 
     fn fuse_open_flags_with_read_state(
@@ -9894,6 +9908,7 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         {
             self.kernel_reader_locks = kernel_locks;
+            self.cache_dir_supported = config.supports_cache_dir();
             if config.request_syncfs() {
                 eprintln!("tidefs-vfs: requested mount-wide FUSE sync");
             }
@@ -10559,7 +10574,7 @@ impl Filesystem for FuseVfsAdapter {
         let _p5_02 =
             Self::classify_fuse_opendir(req.unique(), ino, req.uid(), req.gid(), req.pid());
         match self.dispatch_opendir(&ctx, ino) {
-            Ok(dh) => reply.opened(dh.dh_id.get(), 0),
+            Ok(dh) => reply.opened(dh.dh_id.get(), self.fuse_opendir_reply_flags()),
             Err(errno) => reply.reply_errno(errno),
         }
     }
@@ -21473,6 +21488,36 @@ mod tests {
             .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict);
         assert!(!adapter.can_use_kernel_reader_locks(true));
         assert!(!no_flush(&adapter, libc::O_RDONLY));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vfs_adapter_cache_flags_only_fixed_host_directories_keep_listings() {
+        let mut adapter = fresh_test_adapter()
+            .with_writeback_cache_disabled()
+            .with_timestamp_policy(TimestampPolicy::NoAtime)
+            .with_local_read_cache_retention(false);
+        adapter.cache_dir_supported = true;
+        assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
+        adapter.set_read_only();
+        assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
+        let mut adapter = adapter.with_local_read_cache_retention(true);
+        let flags = fuser::consts::FOPEN_CACHE_DIR | fuser::consts::FOPEN_KEEP_CACHE;
+        assert_eq!(adapter.fuse_opendir_reply_flags(), flags);
+        adapter.cache_dir_supported = false;
+        assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
+        adapter.cache_dir_supported = true;
+        adapter.guest_transport = true;
+        assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
+        adapter.guest_transport = false;
+        let adapter = adapter.with_timestamp_policy(TimestampPolicy::RelativeAtime);
+        assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
+        let adapter = adapter.with_timestamp_policy(TimestampPolicy::NoAtime)
+            .with_writeback_cache_enabled();
+        assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
+        let adapter = adapter.with_writeback_cache_disabled()
+            .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict);
+        assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Arith.
+From Stdlib Require Import List Arith Bool.
 Import ListNotations.
 
 (* This models a plain directory page, not READDIRPLUS.  A captured view is
@@ -70,3 +70,39 @@ Print Assumptions mismatched_handle_no_read.
 Print Assumptions handoff_keeps_one_view.
 Print Assumptions emitted_prefix_resumes_exactly.
 Print Assumptions move_changes_parent_only_for_the_next_capture.
+
+(* The kernel holds derived rows for one inode on one mount. OPENDIR
+   performs the authorization check even if a completed listing is cached.
+   A fixed mount supplies the same directory view until it is destroyed. *)
+Definition listing_enabled (fixed negotiated host_noatime_buffered : bool) :=
+  fixed && negotiated && host_noatime_buffered.
+
+Definition list_after_open {Row : Type} (enabled authorized : bool)
+    (inode : nat) (resident : option (nat * list Row)) (live : list Row) :=
+  if authorized then
+    match resident with
+    | Some (owner, rows) => if enabled && (inode =? owner) then Some rows else Some live
+    | None => Some live
+    end
+  else None.
+
+Theorem listing_cache_cannot_authorize_open {Row} enabled inode history (live : list Row) :
+  list_after_open enabled false inode history live = None.
+Proof. reflexivity. Qed.
+
+Theorem fixed_listing_keeps_exact_rows {Row} fixed negotiated host inode history (live : list Row) :
+  (forall rows, fixed = true -> history = Some (inode, rows) -> rows = live) ->
+  list_after_open (listing_enabled fixed negotiated host) true inode history live = Some live.
+Proof.
+  intros Same. unfold list_after_open, listing_enabled.
+  destruct history as [[owner rows]|] eqn:Resident; [|reflexivity].
+  destruct (fixed && negotiated && host && (inode =? owner)) eqn:Enabled; [|reflexivity].
+  apply andb_true_iff in Enabled as [Gate Match].
+  apply andb_true_iff in Gate as [Gate _].
+  apply andb_true_iff in Gate as [Fixed _].
+  apply Nat.eqb_eq in Match. subst owner.
+  now rewrite (Same rows Fixed eq_refl).
+Qed.
+
+Print Assumptions listing_cache_cannot_authorize_open.
+Print Assumptions fixed_listing_keeps_exact_rows.
