@@ -1897,7 +1897,12 @@ fn dispatch_request(
             snapshot_extract(&request, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::SnapshotList => {
-            snapshot_list(&request, admin, export_completion, shutdown)
+            snapshot_inventory(&request, admin, export_completion, shutdown)
+        }
+        LivePoolAdminCommand::SnapshotHolds
+            if matches!(request.args.0.get("name"), None | Some(LivePoolAdminArg::Null)) =>
+        {
+            snapshot_inventory(&request, admin, export_completion, shutdown)
         }
         #[cfg(feature = "replication-io")]
         LivePoolAdminCommand::SnapshotSend => match admin {
@@ -2175,7 +2180,7 @@ enum SnapshotSourceKind {
     Volume,
 }
 
-fn snapshot_list(
+fn snapshot_inventory(
     request: &LivePoolAdminRequest,
     admin: &LiveOwnerAdmin,
     completion: &PoolExportCompletion,
@@ -2193,11 +2198,18 @@ fn snapshot_list(
         if !mounts.mounts.is_empty() {
             let table = match fs::read("/proc/self/mountinfo") {
                 Ok(table) => table,
-                Err(error) => return LivePoolAdminResponse::error(1, format!("snapshot list: read mountinfo: {error}")),
+                Err(error) => {
+                    let (_, operation) = request.command.parts();
+                    return LivePoolAdminResponse::error(1, format!("snapshot {operation}: read mountinfo: {error}"));
+                }
             };
             visible.extend(mounts.visible_secondary_mounts(&table).map(|mount| mount.dataset_id));
         }
-        return pool_owner.live_snapshot_list(&visible, request.output.wants_json(), request.byte_units);
+        return if request.command == LivePoolAdminCommand::SnapshotHolds {
+            pool_owner.live_snapshot_holds(&request.args, &visible)
+        } else {
+            pool_owner.live_snapshot_list(&visible, request.output.wants_json(), request.byte_units)
+        };
     }
     let _ = (completion, shutdown);
     delegate_admin_request(request, admin)

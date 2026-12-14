@@ -1400,6 +1400,7 @@ impl VfsLocalFileSystem {
             }
             LivePoolAdminCommand::DatasetDefrag => self.live_dataset_defrag(pool, &request.args),
             LivePoolAdminCommand::SnapshotPrune => self.live_snapshot_prune(&request.args),
+            LivePoolAdminCommand::SnapshotHolds => self.fs.live_snapshot_holds(&request.args, &[]),
             command => {
                 let args = live_admin_args_to_json(&request.args);
                 if matches!(
@@ -1454,7 +1455,6 @@ impl VfsLocalFileSystem {
                     LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease => {
                         self.live_change_snapshot_hold(*command, &args)
                     }
-                    LivePoolAdminCommand::SnapshotHolds => self.live_snapshot_holds(&args),
                     LivePoolAdminCommand::SnapshotBookmarkCreate
                     | LivePoolAdminCommand::SnapshotBookmarkDelete => {
                         self.live_change_snapshot_bookmark(*command, &args)
@@ -3005,39 +3005,6 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn live_snapshot_holds(&self, args: &Value) -> LivePoolAdminResponse {
-        let fs = self.fs.borrow();
-        let (name, qualified) = if args.get("target").is_some() || !matches!(args.get("name"), None | Some(Value::Null)) {
-            match live_hold_name(&fs, args) {
-                Ok((name, qualified)) => (Some(name), qualified),
-                Err(response) => return response,
-            }
-        } else {
-            (None, None)
-        };
-        let mut holds = match fs.checked_live_snapshot_holds(name) {
-            Ok(holds) => holds,
-            Err(error) => return live_admin_error(1, format!(
-                "snapshot holds: could not verify retained snapshot authority: {error}"
-            )),
-        };
-        drop(fs);
-        if let (Some(row), Some(target)) = (holds.first_mut(), qualified) {
-            row.snapshot_name = target.to_owned();
-        }
-        if holds.is_empty() {
-            return live_admin_ok_text("no snapshot holds");
-        }
-        holds.sort_by(|a, b| a.snapshot_name.cmp(&b.snapshot_name));
-        live_admin_ok_text(
-            holds
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    }
-
     fn live_snapshot_destroy(
         &self,
         args: &Value,
@@ -3365,6 +3332,46 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
+    /// Report named or unfiltered holds from the selected mounted engines.
+    /// A caller supplying secondary IDs must retain their mount registry.
+    pub fn live_snapshot_holds(
+        &self,
+        args: &LivePoolAdminArgs,
+        secondary: &[[u8; 16]],
+    ) -> LivePoolAdminResponse {
+        let args = live_admin_args_to_json(args);
+        let fs = self.borrow();
+        let (name, qualified) = if args.get("target").is_some() || !matches!(args.get("name"), None | Some(Value::Null)) {
+            match live_hold_name(&fs, &args) {
+                Ok((name, qualified)) => (Some(name), qualified),
+                Err(response) => return response,
+            }
+        } else {
+            (None, None)
+        };
+        let mut holds = match fs.checked_live_snapshot_holds(name, secondary) {
+            Ok(holds) => holds,
+            Err(error) => return live_admin_error(1, format!(
+                "snapshot holds: could not verify retained snapshot authority: {error}"
+            )),
+        };
+        drop(fs);
+        if let (Some(row), Some(target)) = (holds.first_mut(), qualified) {
+            row.snapshot_name = target.to_owned();
+        }
+        if holds.is_empty() {
+            return live_admin_ok_text("no snapshot holds");
+        }
+        holds.sort_by(|a, b| a.snapshot_name.cmp(&b.snapshot_name));
+        live_admin_ok_text(
+            holds
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
     /// Report from the mounted engines while the caller retains their registry.
     pub fn live_snapshot_list(&self, secondary: &[[u8; 16]], wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
         let fs = self.borrow();

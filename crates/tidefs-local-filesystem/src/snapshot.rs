@@ -1388,18 +1388,40 @@ impl LocalFileSystem {
     }
 
     /// Validate every selected hold row before returning any from a live owner.
-    pub(crate) fn checked_live_snapshot_holds(&self, name: Option<&str>) -> Result<Vec<HoldInfo>> {
+    pub(crate) fn checked_live_snapshot_holds(&self, name: Option<&str>, secondary: &[[u8; 16]]) -> Result<Vec<HoldInfo>> {
         let runtime = self.pool_runtime();
-        let source = self.mounted_dataset_path();
-        let dataset_id = DatasetId::from_bytes(self.mounted_dataset_id());
-        let checked = |record: &SnapshotRecord| {
+        let checked = |engine: &crate::FilesystemDatasetEngine, record: &SnapshotRecord| {
+            let source = &engine.mounted_dataset_path;
+            let dataset_id = DatasetId::from_bytes(engine.mounted_dataset_id);
             check_retained_snapshot_authority(runtime, record, source, dataset_id)?;
             Ok(snapshot_hold_info(record))
         };
         if let Some(name) = name {
-            return checked(self.snapshot_record_for_hold(name)?).map(|row| vec![row]);
+            return checked(&self.filesystem, self.snapshot_record_for_hold(name)?).map(|row| vec![row]);
         }
-        self.state.snapshots.values().filter(|record| record.hold_count > 0).map(checked).collect()
+        let mut holds = Vec::new();
+        let mut append = |engine: &crate::FilesystemDatasetEngine, qualify| -> Result<()> {
+            for record in engine.state.snapshots.values().filter(|record| record.hold_count > 0) {
+                let mut row = checked(engine, record)?;
+                if qualify {
+                    row.snapshot_name = format!("{}@{}", engine.mounted_dataset_path, row.snapshot_name);
+                }
+                holds.push(row);
+            }
+            Ok(())
+        };
+        append(&self.filesystem, false)?;
+        for id in secondary {
+            if *id == self.mounted_dataset_id() {
+                // A managed primary may also appear in the mount registry.
+                continue;
+            }
+            let engine = self.parked_filesystems.get(id).ok_or(FileSystemError::CorruptState {
+                reason: "mounted filesystem is missing from the Pool owner",
+            })?;
+            append(engine, true)?;
+        }
+        Ok(holds)
     }
 
     fn snapshot_record_for_hold(&self, name: &str) -> Result<&SnapshotRecord> {

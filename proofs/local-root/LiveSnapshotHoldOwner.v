@@ -80,3 +80,18 @@ Proof.
 Qed.
 
 Print Assumptions live_hold_report_requires_verified_rows.
+
+(* An unfiltered report includes positive counts from visible secondary
+   mounts. A named lookup is not subject to the positive-count filter. *)
+Definition secondary_hold_counts (visible : bool) (counts : list nat) :=
+  if visible then filter (fun count => 0 <? count) counts else nil.
+
+Theorem secondary_hold_requires_visible_mount_and_positive_count visible counts count :
+  In count (secondary_hold_counts visible counts) -> visible = true /\ 0 < count.
+Proof.
+  destruct visible; cbn; [|contradiction].
+  intro listed. apply filter_In in listed as [_ positive].
+  split; [reflexivity|now apply Nat.ltb_lt].
+Qed.
+
+Print Assumptions secondary_hold_requires_visible_mount_and_positive_count.
