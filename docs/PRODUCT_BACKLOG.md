@@ -3698,6 +3698,10 @@ Linux checks covered both member orders, matching roots at different
 locations, and a later unambiguous TXG. Ordinary Store composition evidence
 continues to use the selected receipt, not this segment-format scan.
 
+**Taken — snajpagent ba0690, report diagnostic inputs without valid labels.**
+Retain checked Pool evidence, but do not mark `diag --devices` fully available
+when supplied members were omitted because no valid TideFS label was found.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
