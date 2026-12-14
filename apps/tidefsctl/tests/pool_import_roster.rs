@@ -1828,6 +1828,58 @@ fn offline_pool_property_reads_preserve_errors_when_claim_release_fails() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_pool_set_reports_no_change_when_claim_release_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let name = "property-noop-claim-release";
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let ctl = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TMPDIR", work.path())
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32));
+        command
+    };
+    let created = ctl()
+        .args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let library = import_claim_unlink_fault(work.path());
+    let set = |assignment, fail_release| {
+        let mut command = ctl();
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        command.args(["pool", "set", name, assignment, "--devices"])
+            .arg(&member).output().unwrap()
+    };
+    let configured = set("perf.write-workers=3", false);
+    assert!(configured.status.success(), "{configured:?}");
+    let fingerprint = || (digest(&member), fs::metadata(&member).unwrap().modified().unwrap());
+    let before = fingerprint();
+    for assignment in ["perf.write-workers=3", "perf.parity-workers=-"] {
+        let failed = set(assignment, true);
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+        fs::remove_file(&claim).unwrap();
+        assert_eq!(fingerprint(), before);
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+        assert!(failed.stdout.is_empty(), "{failed:?}");
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(error.contains("release import lock"), "{error}");
+        assert!(error.contains("property unchanged"), "{error}");
+        assert!(!error.contains("property committed") && !error.contains("labels verified"), "{error}");
+
+        let retry = set(assignment, false);
+        assert!(retry.status.success() && !retry.stdout.is_empty(), "{retry:?}");
+        assert!(!claim.exists());
+        assert_eq!(fingerprint(), before);
+    }
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_conflicting_selected_pool_names() {
     let work = tempfile::tempdir().unwrap();
