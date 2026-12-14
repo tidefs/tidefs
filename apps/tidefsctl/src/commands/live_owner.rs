@@ -3542,6 +3542,53 @@ mod tests {
     }
 
     #[test]
+    fn filesystem_carrier_receipts_require_the_exact_request() {
+        for operation in ["mount", "unmount"] {
+            let route = LivePoolRoute {
+                command: "filesystem",
+                operation,
+                pool: "tank",
+                pool_uuid: Some([0x42; 16]),
+                json: true,
+                args: live_admin_args([
+                    ("dataset", LivePoolAdminArg::String("child".into())),
+                    ("mountpoint", LivePoolAdminArg::String("/mnt/child".into())),
+                    ("read_only", LivePoolAdminArg::Bool(true)),
+                ]),
+            };
+            let expected_dataset = if operation == "mount" { "child" } else { "tank/child" };
+            let report = serde_json::json!({
+                "ok": true, "operation": operation, "dataset": expected_dataset,
+                "pool_name": "tank", "pool_uuid": hex_uuid(&[0x42; 16]),
+                "mountpoint": "/mnt/child", "read_only": true,
+            });
+            let reply = LivePoolAdminResponse::ok_machine_json(report.to_string());
+            assert_eq!(parse_live_filesystem_carrier_receipt(&reply.body, &route).unwrap(), report);
+            let mut cases = vec![
+                ("pool_uuid", serde_json::json!(hex_uuid(&[0x43; 16]))),
+                ("dataset", serde_json::json!("other")),
+                ("operation", serde_json::json!("status")),
+            ];
+            if operation == "mount" {
+                cases.extend([
+                    ("mountpoint", serde_json::json!("/mnt/other")),
+                    ("read_only", serde_json::json!(false)),
+                ]);
+            }
+            for (field, wrong) in cases {
+                let mut value = report.clone();
+                value[field] = wrong;
+                assert!(print_live_owner_response(
+                    LivePoolAdminResponse::ok_machine_json(value.to_string()), &route,
+                ).is_err(), "accepted mismatched {field} for {operation}");
+            }
+            assert!(print_live_owner_response(
+                LivePoolAdminResponse::command_report_machine_json(1, report.to_string()), &route,
+            ).is_err(), "accepted a receipt on failed {operation}");
+        }
+    }
+
+    #[test]
     fn snapshot_scrub_rejects_another_pools_report_even_after_a_failed_scan() {
         let route = LivePoolRoute {
             command: "snapshot",

@@ -1954,7 +1954,12 @@ fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
     refuse(&non_utf8, &[], "mountpoint must be valid UTF-8");
     let status = json(ctl().args(["pool", "status", &pool.name]));
     assert_eq!(status["pid"], imported["pid"]);
-    assert_eq!(mount_child()["mountpoint"], mount.to_string_lossy().as_ref());
+    let mounted = mount_child();
+    assert_eq!(mounted["mountpoint"], mount.to_string_lossy().as_ref());
+    assert_eq!(mounted["pool_uuid"], imported["pool_uuid"], "mount receipt omitted the selected Pool UUID");
+    assert_eq!(mounted["pool_name"], pool.name);
+    assert_eq!(mounted["operation"], "mount");
+    assert_eq!(mounted["dataset"], "parent/child");
     let payload = mount.join("data");
     fs::write(&payload, b"owned child filesystem").unwrap();
     let other = work.path().join("other");
@@ -1993,7 +1998,11 @@ fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
     assert!(String::from_utf8_lossy(&busy.stderr).to_ascii_lowercase().contains("busy"), "{busy:?}");
     assert_eq!(fs::read(&payload).unwrap(), b"owned child filesystem");
     drop(held);
-    assert_eq!(json(ctl().args(["fs", "umount", &child]))["dataset"], child);
+    let unmounted = json(ctl().args(["fs", "umount", &child]));
+    assert_eq!(unmounted["dataset"], child);
+    assert_eq!(unmounted["pool_uuid"], imported["pool_uuid"]);
+    assert_eq!(unmounted["pool_name"], pool.name);
+    assert_eq!(unmounted["operation"], "unmount");
     assert!(!payload.exists());
     let status = json(ctl().args(["pool", "status", &pool.name]));
     assert_eq!(status["pid"], imported["pid"]);
