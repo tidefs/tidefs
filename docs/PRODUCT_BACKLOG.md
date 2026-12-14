@@ -5231,6 +5231,10 @@ and releases the import claim. A clean retry answered a guest control
 request and removed its socket and claim on disconnect. The guest data path
 and barrier recovery are unchanged.
 
+**Taken — snajpagent bb61, prepare local block guest metadata before taking custody.**
+When offline metadata setup fails, leave neither an import claim nor a guest
+socket. Verify refusal and a clean retry on the standalone guest path.
+
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
 and holds the same import claim through writable recovery and export. The old
