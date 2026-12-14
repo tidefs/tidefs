@@ -1591,6 +1591,33 @@ fn offline_snapshot_inspection_preserves_both_failures() {
         assert_eq!(stderr.contains("root authentication"), scan_failed, "{stderr}");
         assert!(!claim.exists());
     }
+
+    let qualified = format!("{name}/root@saved");
+    for (operands, expected) in [
+        (vec![name], "snapshot hold 'saved' kind=snapshot holds=1\n"),
+        (vec![name, "saved"], "snapshot hold 'saved' kind=snapshot holds=1\n"),
+        (vec![qualified.as_str()], "snapshot hold 'root@saved' kind=snapshot holds=1\n"),
+    ] {
+        let holds = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.env("TMPDIR", work.path())
+                .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+                .args(["snapshot", "holds"]).args(&operands)
+                .arg("--devices").arg(&member);
+            command
+        };
+        let output = holds().output().unwrap();
+        assert!(output.status.success(), "{operands:?}: {output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{operands:?}: {output:?}");
+
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = holds().stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{operands:?}: {stderr}");
+        assert!(stderr.contains("failed to write hold report to stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(!claim.exists());
+    }
     assert_eq!(digest(&member), before);
 }
 
