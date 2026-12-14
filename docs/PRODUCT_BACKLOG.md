@@ -28932,6 +28932,10 @@ address-space limit. A second process took the Pool claim while the pipe
 was not being drained. A temporary-file write failure returned no stdout
 bytes. Named output still refuses replacement; live extraction is unchanged.
 
+**Taken — Pool cache delivery: charge auxiliary placement maps to host RAM.**
+Bound the installed map and replacement plan together before retaining
+rows. Check optional bypass and live isolation on real Linux block exports.
+
 **Experimental — limit auxiliary pack placement-map rows.**
 On `tidefs/tidefs@d88dbf184`, `--pack-map-max-rows` checks the selected
 volume's frame count before copying the map. A view that exceeds the limit
