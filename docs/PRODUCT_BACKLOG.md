@@ -4353,10 +4353,11 @@ warn that the members may have changed, without confirming creation. The
 unencrypted retry retained the same UUID; the encrypted failure retained its
 envelope and advises the operator to keep it.
 
-**Taken — snajpagent 065d, truthful encrypted Pool envelope publication failures.**
-Distinguish a refused envelope path from an incomplete envelope created by
-this attempt. Report that member initialization did not start in either case
-and preserve the original error without deleting the envelope path.
+**Encrypted Pool creation distinguishes refused and unconfirmed envelope publication.**
+On Linux, a failed write left a 16-byte envelope and did not touch the member.
+JSON now reports `created: false` and distinguishes that new file from an
+existing path the command refused to replace. The original error is retained,
+and neither failure removes the envelope path.
 
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
