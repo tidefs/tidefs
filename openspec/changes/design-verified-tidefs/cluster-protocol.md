@@ -1123,7 +1123,7 @@ leader step down. The first cold read reached the gap and returned `EIO`.
 Keeping the cut through the first cold read worked. A second holder roster
 pass did not reliably cover the gap and is not part of the fix.
 
-Use the Raft engine's native pre-vote. Before it increments its term, an
+TideFS uses the Raft engine's native pre-vote. Before it increments its term, an
 eligible candidate must collect matching, authenticated indications from its
 election quorum. Recipients check the currently effective voting membership,
 leader lease and log freshness without recording a vote. Pre-vote is not a
@@ -1134,13 +1134,14 @@ separate message for pre-vote. Do not ship with the network trait's default
 affirmative pre-vote response. An extra election round affects leader-loss
 recovery but does not add a quorum round to ordinary I/O.
 
-The OpenRaft 0.10 port must keep single-term leaders, exact journal fields,
-and the existing block transition through a committed joint configuration
-under the same maintenance hold. Do not use any uniform one-step shortcut
-for replacement. Preserve storage sync and applied-publication ordering when
-changing the apply callback. Start the new voters together on the existing
-journals; reject mixed consensus protocols instead of running an old election
-path. No rolling upgrade or downgrade guarantee follows from this design.
+The OpenRaft 0.10 port keeps single-term leaders, the existing journal format,
+and the block transition through a committed joint configuration under the
+same maintenance hold. The membership append checks the exact last applied
+membership ID; there is no one-step shortcut. Storage acknowledges append
+after sync, and the apply responder runs after the entry is published. Stop
+all old voters before starting the new package on the existing journals.
+The consensus protocol rejects mixed versions. No rolling upgrade or
+downgrade is supported by this cutover.
 
 Reject the change unless the installed Linux carrier gives exact first-cold
 bytes over RXE on the same descriptor in the rejoin test, after real minority
@@ -1335,9 +1336,9 @@ majority can resume the waiting ticket. Restart does not return the read grant.
 
 ### Implemented voter TCP transport
 
-[`VoterNet`](../../../crates/tidefs-pool-log/src/transport.rs) carries vote
-and append calls between the three fixed voters. Each side requires TLS 1.3
-and ALPN `tidefs-voter/2`. Configure one distinct leaf and incarnation per
+[`VoterNet`](../../../crates/tidefs-pool-log/src/transport.rs) carries pre-vote, vote
+and append calls between admitted voters. Each side requires TLS 1.3 and
+ALPN `tidefs-voter/4`. Configure one distinct leaf and incarnation per
 voter, plus its socket address and expected TLS server name. A CA-valid
 certificate or a matching DNS name alone is insufficient. Addresses route
 the connection; the enrolled leaf identifies the voter. The read/write
@@ -1347,7 +1348,8 @@ private keys exclusive. This version does not implement key rotation.
 
 Each connection carries sequential length-delimited requests and replies with
 at most one call in flight. The `TDRP` 1.0 envelope uses types `0x0201/2` for
-vote/request-reply and `0x0203/4` for append. The sender ID is its u64 voter
+vote/request-reply, `0x0203/4` for append, and `0x0209/0x020a` for pre-vote.
+The sender ID is its u64 voter
 number followed by eight zero bytes. The rest of the envelope binds sender
 incarnation, call correlation, request term and fixed configuration 1. Each
 body starts with the 16-byte dataset and 32-byte provisioned root and is

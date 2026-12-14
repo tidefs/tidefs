@@ -2407,6 +2407,36 @@ voter response. The test then checks cold refusal after source return,
 an exact warm read, and a successor write. Use `--pair-refill fifo-control`
 with the old binary to require one peer fetch on each of the two rereads.
 
+### Native pre-vote at source rejoin
+
+On December 14, 2026, the CLI-only Nix package from the pre-vote port passed
+both `--source-raft-split` cases on Linux `7.0.0-44-generic`. Use the command
+above with `--minority-read --mixed-zero-head local --blocks 2 --member-mib
+192 --rxe-root "$RXE_ROOT" --source-raft-split until-warm --switch-trace
+"$TRACE"`. Use fresh output and trace paths for `until-cold`. Do not add a
+retry to the cold read.
+
+Both runs refused warm and cold reads in true minority without moving peer
+payload. In `until-warm`, the first cold read after reconnect returned exact
+bytes over RXE on the same ublk descriptor. In `until-cold`, the first cold
+read was also exact, with Raft packets still dropped during that read. Both
+runs confirmed grant returns and a new writer's exact read, synced write and
+readback. `--block-replace --blocks 2 --member-mib 192` separately kept the
+old-only quorum from completing joint replacement after a whole-kernel cut.
+The successor majority read the old blocks and synced a new block.
+
+The same CLI passed mounted FUSE `--mounted --overwrite --sync-minority`.
+A separate filesystem run stopped all OpenRaft 0.9.26 voters before reopening
+all three original journals with the candidate; the new voters elected and
+passed the mounted check. This does not test a rolling or reverse upgrade,
+the separate unexplained TLS EOF, the signed package kernel, or physical RDMA.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `bb999bd061d0ad9659cf9610be4cafa9992a2c8bd15203f17430bddc2865c7b2` |
+| ublk and FUSE run | `efdd44be4e38df909e2e72b53b421e39da778ccd3dcb27aeef00bf24b1fc54b6` |
+| Filesystem cold package switch | `94a0083080f5dc96ffdeabe324eea8a763d8d7334cec1a1ef6cbb3e1a407ec5a` |
+
 ### Check the 128 KiB peer-cache cell
 
 With `--rxe-root`, use `--blocks 32 --warm-minority-read --reader-host-ram

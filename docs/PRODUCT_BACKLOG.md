@@ -6894,40 +6894,32 @@ exact bytes on its original read. Only an endpoint confirmed still in INIT
 can repeat route setup, once, within the original control deadline. The
 reason for the spontaneous kernel routing error remains unknown.
 
-**Taken — session nine, read-pair lookup during leadership recovery.**
-On the stock Linux carrier without a deliberate source Raft split, the
-original descriptor recovered the warm read. Its next cold read reached
-the frame source, then returned `EIO` before the source sent a route
-reply. Two separate stock Linux runs released an explicit source Raft cut
-after the warm read. Both missed every voter during a leadership change:
-one at the source's pre-TLS pair lookup, the other at the sink's next
-per-frame pair lookup. Voters rejected both passes at the read barrier,
-not with a checked absent pair. An unlanded candidate added one fresh
-read-only roster pass after 250 ms, within the original time budget. Both
-rejoin trials still returned `EIO` at sector 16400 on the first cold read;
-the held-cut and ordinary recovery controls passed. The first failing trace
-shows the second pass also ended without a checked reply. A separate
-logging-only Linux build caught the source's higher, uncommitted vote in
-the retained leader's AppendEntries reply path. The leader stepped down;
-the rejoin failed when the read reached the gap and passed when the next
-election completed in time. Keep real votes and read barriers intact.
-Session nine owns the [native pre-vote cutover](../openspec/changes/design-verified-tidefs/cluster-protocol.md#prevent-a-minority-campaign-from-interrupting-rejoin)
-in `tidefs-pool-log`, including the shared voter transport and preservation
-of the block replacement and filesystem voting rules. Do not extend holder
-lookup deadlines to hide the transition. The original source failure after
-TLS still lacks a voter-stage diagnosis. Standby and signed qualification
-are outside this slice. Repeat with the [source Raft split](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff).
+**Fixed on the installed Linux carrier — source Raft rejoin after minority.**
+An isolated frame-source voter could advance its term before getting a vote
+from another voter. On reconnect, its higher vote made the serving leader
+step down. The first cold read could hit that gap and return `EIO` at sector
+16400. A second holder lookup did not prevent that leadership change.
+
+The [native pre-vote cutover](../openspec/changes/design-verified-tidefs/cluster-protocol.md#prevent-a-minority-campaign-from-interrupting-rejoin)
+asks the election quorum before advancing the term. The Linux quorum test
+observed two isolated pre-vote rounds with a byte-identical journal, a fresh
+barrier at the original leader after rejoin, and a new leader after real
+leader loss. On the [packaged CLI](../validation/clustered-ublk-cut/README.md#native-pre-vote-at-source-rejoin),
+the first cold read returned exact bytes over RXE on the original descriptor
+in both the rejoin and held-cut control. The joint-replacement and mounted
+FUSE checks passed on that CLI. The separate unexplained source failure
+after TLS remains open, as do signed qualification and physical RDMA.
 
 **Fixed — OpenRaft 0.9 commit-quorum and membership fixes.** `tidefs-pool-log`
-uses OpenRaft 0.9.26 without changing the TideFS journal, wire codec or read
-barriers. On installed Linux 7.0.0-44, `--minority-read --mixed-zero-head local`
+first moved to OpenRaft 0.9.26 without changing the TideFS journal, wire
+codec or read barriers. The native pre-vote cutover supersedes this pin. On installed Linux 7.0.0-44, `--minority-read --mixed-zero-head local`
 recovered exact ublk data over RXE after minority refusal. `--block-replace`
 refused the old majority during joint membership and after full restart;
 the successor majority read the old bytes and committed new data. Both runs
 used two blocks and 192 MiB members. Mounted FUSE `--mounted --overwrite
 --sync-minority` refused sync in minority and recovered the acknowledged edits
 on the same descriptor. These checks do not qualify a mixed-version cluster.
-This update does not add pre-vote or close the source rejoin failure.
+The 0.9.26 update itself did not add pre-vote.
 
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
