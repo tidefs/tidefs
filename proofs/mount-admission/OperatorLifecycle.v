@@ -1308,6 +1308,24 @@ Proof. destruct written, flushed, errors; simpl; intuition discriminate. Qed.
 
 Print Assumptions live_pool_list_text_output_failure_preserves_diagnostics.
 
+(* Aggregate status also writes separators. A failure at any of these
+   output boundaries leaves all owner diagnostics available. *)
+Definition aggregate_pool_status_text_delivery {Error : Type}
+    (errors : list Error) reports separators flushed :=
+  live_pool_list_text_delivery errors (reports && separators) flushed.
+
+Theorem aggregate_pool_status_text_failure_preserves_diagnostics {Error : Type}
+    (errors : list Error) reports separators flushed :
+  reports = false \/ separators = false \/ flushed = false ->
+  aggregate_pool_status_text_delivery errors reports separators flushed = (false, errors).
+Proof.
+  unfold aggregate_pool_status_text_delivery.
+  intros [-> | [-> | ->]]; apply live_pool_list_text_output_failure_preserves_diagnostics;
+    try (left; reflexivity); try (left; apply andb_false_r); now right.
+Qed.
+
+Print Assumptions aggregate_pool_status_text_failure_preserves_diagnostics.
+
 Definition live_direct_status_available now deadline identified :=
   Nat.ltb now deadline && identified.
 

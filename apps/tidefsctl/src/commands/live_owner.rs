@@ -981,9 +981,10 @@ pub(crate) fn report_inventory(
     pools.sort_unstable();
     pools.dedup();
     let list_pools = command == "pool" && operation == "list";
+    let status_pools = command == "pool" && operation == "status";
     let mut rows = Vec::new();
     let mut found = false;
-    let mut list_output = Ok(());
+    let mut text_output = Ok(());
     for uuid in pools {
         let manifest = match read_manifest_if_exists(&owner_manifest_path(&root, &uuid)) {
             Ok(Some(manifest)) => manifest,
@@ -1065,9 +1066,9 @@ pub(crate) fn report_inventory(
             parse_identified_status_reply(&response.body, &route).map(|_| {
                 if json {
                     rows.push(serde_json::json!({"pool_name": pool, "pool_uuid": hex_uuid(&uuid)}));
-                } else if list_output.is_ok() {
+                } else if text_output.is_ok() {
                     // Output failure must not stop discovery or replace an owner error.
-                    list_output = (|| {
+                    text_output = (|| {
                         let mut stdout = io::stdout().lock();
                         if !found {
                             writeln!(stdout, "{:<24} POOL UUID", "NAME")?;
@@ -1078,6 +1079,22 @@ pub(crate) fn report_inventory(
             }).map_err(request_error_message)
         } else if json {
             append_inventory_json(&route, response.body, &mut rows)
+        } else if status_pools {
+            parse_identified_status_reply(&response.body, &route)
+                .and_then(|value| {
+                    let text = live_status_text(&value)?;
+                    if text_output.is_ok() {
+                        text_output = (|| {
+                            let mut stdout = io::stdout().lock();
+                            if found {
+                                writeln!(stdout)?;
+                            }
+                            write_live_status_text(&mut stdout, &route, text)
+                        })();
+                    }
+                    Ok(())
+                })
+                .map_err(request_error_message)
         } else {
             if found {
                 println!();
@@ -1109,8 +1126,8 @@ pub(crate) fn report_inventory(
             }
             process::exit(1);
         }
-    } else if list_pools {
-        let output = list_output.and_then(|()| {
+    } else if list_pools || status_pools {
+        let output = text_output.and_then(|()| {
             let mut stdout = io::stdout().lock();
             if !found && errors.is_empty() {
                 writeln!(stdout, "No live pools.")?;
@@ -1119,10 +1136,10 @@ pub(crate) fn report_inventory(
         });
         let mut stderr = io::stderr().lock();
         if let Err(error) = &output {
-            let _ = writeln!(stderr, "tidefsctl pool list: failed to write live inventory text to stdout: {error}");
+            let _ = writeln!(stderr, "tidefsctl {command} {operation}: failed to write live inventory text to stdout: {error}");
         }
         for error in &errors {
-            let _ = writeln!(stderr, "tidefsctl pool list: {error}");
+            let _ = writeln!(stderr, "tidefsctl {command} {operation}: {error}");
         }
         if output.is_err() {
             process::exit(1);
@@ -1805,17 +1822,10 @@ fn print_live_owner_response(
             annotate_live_owner_status_json(route, &mut value);
             write_live_report_json_or_exit(route, &value, "status", None);
         } else {
-            let text = value.get("text").and_then(serde_json::Value::as_str)
-                .filter(|text| !text.is_empty())
-                .ok_or_else(|| live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                    "live status reply is missing its human report",
-                )))?;
+            let text = live_status_text(&value)?;
             let delivery = (|| {
                 let mut stdout = io::stdout().lock();
-                for line in live_owner_status_human_lines(route) {
-                    writeln!(stdout, "{line}")?;
-                }
-                writeln!(stdout, "{text}")?;
+                write_live_status_text(&mut stdout, route, text)?;
                 stdout.flush()
             })();
             if let Err(error) = delivery {
@@ -2498,6 +2508,21 @@ fn live_owner_machine_json_human_lines(
         route.command, route.operation
     ));
     lines
+}
+
+fn live_status_text(value: &serde_json::Value) -> Result<&str, LiveOwnerRequestError> {
+    value.get("text").and_then(serde_json::Value::as_str)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| live_admin_error_to_request_error(LivePoolAdminError::malformed(
+            "live status reply is missing its human report",
+        )))
+}
+
+fn write_live_status_text(out: &mut impl Write, route: &LivePoolRoute<'_>, text: &str) -> io::Result<()> {
+    for line in live_owner_status_human_lines(route) {
+        writeln!(out, "{line}")?;
+    }
+    writeln!(out, "{text}")
 }
 
 fn live_owner_status_human_lines(route: &LivePoolRoute<'_>) -> Vec<String> {
