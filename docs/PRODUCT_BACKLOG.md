@@ -20423,9 +20423,12 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
-**Taken — snajpagent bb61, retain local snapshot send file confirmations when stdout fails.**
-Report the published stream path, size, and format on stderr. Leave remote
-push, live-owner routing, and stream publication unchanged.
+**Local snapshot send retains the file confirmation when stdout fails.**
+On Linux, offline VFSSEND1 and VFSSEND2 sends to new files returned status 1
+when stdout was unwritable. Stderr named the published stream, its size and
+format, and the output error. Both files retained the expected payload,
+and a retry refused to replace them. The source and claim were unchanged
+after the send completed. Remote push and live-owner routing are unchanged.
 
 **Name-only snapshot send refuses ambiguous live ownership.** With two
 same-name Linux FUSE Pools reachable, the command refused without creating
