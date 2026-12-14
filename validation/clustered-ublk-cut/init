@@ -1233,7 +1233,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1263,9 +1263,16 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
-    if [ "$mode" = write-late-host-refusal ]; then
+    if [ "$mode" = write-late-host-refusal ] || [ "$mode" = write-late-pipe ]; then
         [ -c /dev/ublk-control ] || fail 'valid control device required before preflight'
-        (writer) >/holder.log 2>&1 &
+        if [ "$mode" = write-late-pipe ]; then
+            busybox mkfifo -m 600 /writer-stderr || fail 'make writer stderr pipe'
+            exec 4<>/writer-stderr
+            consumer fill-source-pipe || fail 'fill writer stderr pipe'
+            (writer) 2>/writer-stderr 4>&- &
+        else
+            (writer) >/holder.log 2>&1 &
+        fi
         pid=$!
         IFS= read -r action </dev/ttyS0 && [ "$action" = MASK-CONTROL ] || fail 'missing control mask command'
         [ -S "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'writer already exposed a device'
@@ -1274,6 +1281,32 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         [ -f /dev/ublk-control ] && [ ! -c /dev/ublk-control ] || fail 'failed to mask ublk control'
         grant_view CUT-WRITER-LATE-BEFORE
         echo 'CUT-WRITER-CONTROL-MASKED'
+        if [ "$mode" = write-late-pipe ]; then
+            attempts=0
+            while kill -0 "$pid" && [ "$attempts" -lt 8 ]; do
+                attempts=$((attempts+1))
+                sleep 1
+            done
+            consumer check-source-pipe || fail 'stderr changed during the unused writer return'
+            [ -z "$(ls /sys/class/ublk-char)" ] || fail 'refused writer allocated a device'
+            if kill -0 "$pid"; then
+                cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fq 'pipe_write' || fail 'writer did not block on stderr'
+                grant_view CUT-WRITER-LATE-AFTER
+                echo 'CUT-WRITER-LATE-PIPE-BLOCKED'
+                poweroff -f
+                exit 0
+            fi
+            status=0
+            wait "$pid" || status=$?
+            [ "$status" = 1 ] && [ ! -S "$socket" ] || fail 'writer did not exit with a clean refusal'
+            set -- /state/private/*.returned
+            [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing drained writer checkpoint'
+            busybox umount /dev/ublk-control || fail 'restore ublk control'
+            grant_view CUT-WRITER-LATE-AFTER
+            echo 'CUT-WRITER-LATE-HOST-REFUSED'
+            poweroff -f
+            exit 0
+        fi
         status=0
         wait "$pid" || status=$?
         cat /holder.log

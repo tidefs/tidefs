@@ -965,6 +965,12 @@ the host refusal, remove the socket without exposing a device, and return
 the exact grant through quorum. A third writer verifies both original
 blocks, syncs a third, reads all three back, and returns its grant.
 
+Add `--late-writer-pipe-full` to run the same check with the second
+writer's stderr pipe full, blocking and unread. The writer must exit with
+status 1 without a device or socket and leave the drained checkpoint.
+`volume-status` must confirm the grant is gone before the third writer
+attaches. The stderr message is not a return receipt.
+
 This covers failure before Linux attempts device allocation. To check a
 live writer is not released while Linux still has an opener, use
 `--writer-handoff --blocks 2 --member-mib 192` separately.

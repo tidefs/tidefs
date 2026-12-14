@@ -658,7 +658,7 @@ class Lab:
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'read-source-name',
                                     'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
-                'write-late-host-refusal',
+                'write-late-host-refusal', 'write-late-pipe',
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
                 'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority',
                 'cancel-writer-ticket', 'check-abandoned-ticket')
@@ -1235,7 +1235,7 @@ def writer_host_refusal(lab, leader):
 
     if lab.opts.late_writer_host_refusal:
         lab.writer_acquire_voter = leader()
-        lab.spawn(5, 'write-late-host-refusal')
+        lab.spawn(5, 'write-late-pipe' if lab.opts.late_writer_pipe_full else 'write-late-host-refusal')
         lab.wait('withheld writer acquisition reply', lambda: lab.writer_acquire_reply is not None, 60, holders=(5,))
         commands = lab.vm[5].stdin
         commands.write(b'MASK-CONTROL\n')
@@ -1251,10 +1251,13 @@ def writer_host_refusal(lab, leader):
         lab.writer_acquire_voter = None
         lab.wire[5].send(frame)
         lab.wait('late host refusal and exact grant return', lambda: 5 not in lab.vm, 60, holders=(5,))
+        require(not lab.has(5, 'CUT-WRITER-LATE-PIPE-BLOCKED'),
+                'a full stderr pipe retained the unused writer grant')
         require(lab.has(5, 'CUT-WRITER-LATE-HOST-REFUSED'), 'missing late host refusal')
         after = report_for('CUT-WRITER-LATE-AFTER')
         require(not after['grants'] and after['applied_index'] > before['applied_index'] and
-                lab.has(5, 'writer grant returned at committed index'), f'unused grant was not returned: {after}')
+                (lab.opts.late_writer_pipe_full or lab.has(5, 'writer grant returned at committed index')),
+                f'unused grant was not returned: {after}')
     else:
         lab.spawn(5, 'write-host-refusal')
         lab.wait('writer preflight refusal with quorum up', lambda: 5 not in lab.vm, 90, holders=(5,))
@@ -4157,6 +4160,8 @@ def main():
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--writer-host-refusal', action='store_true',
                         help='refuse an incompatible writer without spending its activation, grant or ticket')
+    parser.add_argument('--late-writer-pipe-full', action='store_true',
+                        help='with --late-writer-host-refusal, leave writer stderr full and blocking')
     parser.add_argument('--late-writer-host-refusal', action='store_true',
                         help='return an unused writer grant when ublk control fails after acquisition')
     parser.add_argument('--writer-machine-cut', action='store_true',
@@ -4427,10 +4432,12 @@ def main():
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'consensus_reissue', 'linux_zeroout')
                           if getattr(opts, name)), None)
+    require(not opts.late_writer_pipe_full or opts.late_writer_host_refusal,
+            '--late-writer-pipe-full requires --late-writer-host-refusal')
     if opts.writer_host_refusal or opts.late_writer_host_refusal:
         mode = 'late_writer_host_refusal' if opts.late_writer_host_refusal else 'writer_host_refusal'
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != mode}
+                       if type(value) is bool and value and name not in (mode, 'late_writer_pipe_full')}
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root,
                 f'--{mode.replace("_", "-")} requires the isolated two-block writer fixture')
     if opts.cancel_after_expiry:

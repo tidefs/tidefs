@@ -7626,9 +7626,22 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, unused writer return with full stderr.**
-After a committed grant and a pre-allocation Linux refusal, a full stderr
-pipe retained the writer grant. Check exact return without draining stderr.
+**Fixed — a full stderr pipe no longer strands an unused block writer grant.**
+The [installed Linux check](../validation/clustered-ublk-cut/README.md#return-an-unused-writer-grant-after-preflight)
+confirmed writer grant 2 at applied index 7. After Linux refused allocation,
+the prior CLI blocked in a pipe write and quorum still reported that grant.
+With the same full, unread pipe, the candidate saved the drained checkpoint,
+exited with status 1 without a device or socket, and left no grant at index 9.
+A distinct writer verified both original blocks, synced and verified a third,
+and returned. The ordinary late refusal and the live-opener handoff also
+passed. The Rocq check keeps the unused queue, checkpoint, and committed
+return requirements independent of stderr.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `5fea7b4b72884e3c33b78b266eecc535efdd054261d6c4e94d660e817de75450` |
+| Prior CLI console archive | `acf960f3fec461ef9775f28367fb281dfc4690756adc4af35cc49498cd48e953` |
+| Candidate console and switch archive | `de3581ffeab211e2703571de1783aef1f7bad3b18ce591b3e0e8bffe2747eb0c` |
 
 **Fixed — a full stderr pipe no longer strands an unused block reader grant.**
 In the [installed Linux check](../validation/clustered-ublk-cut/README.md#unused-reader-return-with-a-full-stderr-pipe),
