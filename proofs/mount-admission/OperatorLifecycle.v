@@ -288,6 +288,18 @@ Qed.
 
 Print Assumptions repeat_explicit_import_refuses_unused_path.
 
+(* A fresh launcher checks key syntax before creating a mountpoint. The
+   child still authenticates the root; reuse does not enter this arm. *)
+Definition may_launch_background_import owner_reachable key_present key_well_formed :=
+  negb owner_reachable && key_present && key_well_formed.
+
+Theorem missing_or_malformed_key_denies_launch owner present well_formed :
+  present = false \/ well_formed = false ->
+  may_launch_background_import owner present well_formed = false.
+Proof. destruct owner, present, well_formed; cbn; intuition discriminate. Qed.
+
+Print Assumptions missing_or_malformed_key_denies_launch.
+
 (* A zero unsupported mask and a supported transform are necessary for
    either route. They do not replace the child's retained-member checks. *)
 Definition selected_filesystem_features_supported unsupported encrypted :=

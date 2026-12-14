@@ -1271,6 +1271,14 @@ fn handle_pool_import(
         }
     }
 
+    // A new owner needs a key to authenticate its on-disk root. Check the
+    // environment before preparing a mountpoint; the child authenticates the root.
+    if let Err(error) = tidefs_local_filesystem::RootAuthenticationKey::from_environment() {
+        exit_pool_import_error(&pool_name, json, &format!(
+            "{error} (set {})", tidefs_local_filesystem::ROOT_AUTHENTICATION_ENV_VAR,
+        ));
+    }
+
     let launch = || -> Result<(u32, Option<PathBuf>), String> {
         let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid, !no_mount)?;
         let pid = mount.start(&pool_name, &devices, read_only)?;
