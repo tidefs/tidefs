@@ -1145,6 +1145,100 @@ fn offline_snapshot_edits_keep_exact_receipts_when_claim_removal_fails() {
 }
 
 #[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_bookmarks_keep_exact_receipts_when_claim_removal_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-bookmark-claim", work.path().file_name().unwrap().to_string_lossy());
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&member);
+        command
+    };
+    let created = json(&mut command(&["pool", "create", &pool, "--file-devices", "--no-mount"]));
+    let claim = Path::new("/run/tidefs/import").join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    // A blank, unmounted Pool does not yet have a root filesystem record.
+    let mut fs = tidefs_local_filesystem::LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path(), std::slice::from_ref(&member), &pool,
+        tidefs_local_object_store::PoolRedundancyPolicy::default(),
+        tidefs_local_object_store::StoreOptions::default(),
+        tidefs_local_filesystem::RootAuthenticationKey::from_bytes32([0x42; 32]),
+        tidefs_local_filesystem::RecoveryPolicy::default(),
+    ).unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+    let child = format!("{pool}/child");
+    json(&mut command(&["filesystem", "create", &child]));
+    for dataset in [&pool, &child] {
+        success(command(&["snapshot", "create", &format!("{dataset}@saved")]).output().unwrap());
+    }
+    let fault = work.path().join("fail-import-claim.so");
+    success(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&fault)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+        .output().unwrap());
+    let inspect = || json(&mut command(&["snapshot", "list", &pool]));
+    let before = inspect();
+    let named = format!("{child}@anchor");
+    for (operands, entry, origin) in [
+        (vec![pool.as_str(), "anchor"], "anchor", "saved"),
+        (vec![named.as_str()], "child@anchor", "child@saved"),
+    ] {
+        let run = |operation, fail_release| {
+            let mut args = vec!["snapshot", "bookmark", operation];
+            args.extend_from_slice(&operands);
+            if operation == "create" {
+                args.push("saved");
+            }
+            let mut cmd = command(&args);
+            if fail_release {
+                cmd.env("LD_PRELOAD", &fault).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+            }
+            cmd.output().unwrap()
+        };
+        let check_release = |output: Output| {
+            assert!(std::fs::symlink_metadata(&claim).unwrap().is_file(), "{output:?}");
+            // The child has exited; remove only its retained test claim.
+            std::fs::remove_file(&claim).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let scan = json(&mut command(&["pool", "scan"]));
+            assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+
+        let error = check_release(run("create", true));
+        let mut inventory = inspect();
+        let rows = inventory["snapshots"].as_array_mut().unwrap();
+        let bookmark = rows.remove(rows.iter().position(|row| row["name"] == entry).unwrap());
+        assert_eq!(bookmark["kind"], "bookmark", "{bookmark}");
+        assert_eq!(bookmark["origin"], origin, "{bookmark}");
+        assert_eq!(inventory, before);
+        let generations = format!("source tx={}, source gen={}, created gen={}",
+            bookmark["source_transaction_id"], bookmark["source_generation"], bookmark["created_at_generation"]);
+        assert!(error.contains(&format!("snapshot change committed: bookmark '{entry}' created from 'saved' ({generations}); Pool labels verified as Exported; release import claim:")), "{error}");
+
+        let duplicate = check_release(run("create", true));
+        assert!(duplicate.contains("snapshot already exists") && duplicate.contains("release refused import claim"), "{duplicate}");
+        assert!(!duplicate.contains("snapshot change committed"), "{duplicate}");
+
+        let error = check_release(run("delete", true));
+        assert_eq!(inspect(), before);
+        assert!(error.contains(&format!("snapshot change committed: bookmark '{entry}' deleted ({generations}); Pool labels verified as Exported; release import claim:")), "{error}");
+        assert!(error.contains("inspect the local import claim"), "{error}");
+
+        let text = String::from_utf8(success(run("create", false))).unwrap();
+        assert!(text.starts_with(&format!("bookmark '{entry}' created from 'saved' (source tx=")), "{text}");
+        let text = String::from_utf8(success(run("delete", false))).unwrap();
+        assert!(text.starts_with(&format!("bookmark '{entry}' deleted (source tx=")), "{text}");
+        assert_eq!(inspect(), before);
+        assert!(!claim.exists());
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/full and writable TideFS runtime directories"]
 fn offline_snapshot_prune_full_stdout_preserves_commit_and_noop() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
