@@ -7,8 +7,10 @@ import sys
 if sys.argv[2:] == ['packed-pair-owner']:
     backend = Path(sys.argv[1]) / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
     text = backend.read_text()
+    leader_wait = ('    let mut guard = lock_pool_runtime(runtime)?;\n    if let Some(mut peer) = leader.take_ready()'
+                   if 'leader.take_ready()' in text else '    let owner = lock_pool_runtime(runtime);')
     for statement, marker, condition in (
-        ('let owner = lock_pool_runtime(runtime);', 'leader-packed', 'early.is_some()'),
+        (leader_wait.lstrip(), 'leader-packed', 'early.is_some()'),
         ('*state = VolumeFlushHandoff::Offered(volume);', 'follower-offered',
          'matches!(&*state, VolumeFlushHandoff::Offered(parked) if parked.is_packed())'),
         ('let pinned = left.is_some() || right.is_some();' if 'let pinned = left.is_some() || right.is_some();' in text
