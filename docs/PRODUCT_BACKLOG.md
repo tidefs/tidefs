@@ -666,6 +666,12 @@ The Rocq suite also passed.
 | Rebuilt candidate CLI | `a2962fde02728421f96dd5159a71c0e1ebcc3346bc42e823940eb91b4c3cf543` |
 | Rebuilt candidate Linux consoles and switch trace | `30540b48494dd9c44dde4d1e7b46e9d5a70abcc7694e4a91cbf22e85e18cf3bc` |
 
+**Taken — session nine, successor election after the learner misses the joint commit.**
+Isolating slot 4 during final replacement reproduced the timeout after the
+originals committed final and restarted. Slot 4 had saved the joint entry
+but had not applied it. Verify the narrow voting path that lets an eligible
+original leader catch up slot 4 without letting a learner campaign or serve.
+
 **Open — one plain block replacement run did not elect a successor.**
 After all voters restarted, the stale pair correctly refused fresh status
 and resume, but the surviving pair timed out waiting for an election.
