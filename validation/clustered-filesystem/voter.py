@@ -220,6 +220,8 @@ def main():
                           help='stop voters after the kernel sends a plain RENAME')
     election.add_argument('--lookup-election', choices=('present', 'absent'),
                           help='look up a name immediately after leader loss')
+    election.add_argument('--lookup-minority', action='store_true',
+                          help='stop voters after the kernel sends LOOKUP and check the failure report')
     election.add_argument('--directory-election', action='store_true',
                           help='list a retained directory immediately after leader loss')
     election.add_argument('--return-cut', choices=('leader', 'minority', *RETURN_REPLIES),
@@ -370,7 +372,8 @@ def main():
                 or args.mount_refused or interruptions > 1):
             p.error('each interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
-    request_cut = args.open_election or args.opendir_election or args.rename_election
+    request_cut = (args.open_election or args.opendir_election or args.rename_election
+                   or ('minority' if args.lookup_minority else None))
     if (request_cut or args.mount_election) and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                      or args.cold_takeover or args.reclaim_follower or args.exhaust_overwrite
                      or args.reply_cut or args.observe_stream or args.shared_directories
@@ -1577,6 +1580,8 @@ def main():
                 env['TIDEFS_TEST_FUSE_OPENDIR'] = '1'
             elif args.rename_election:
                 env['TIDEFS_TEST_FUSE_RENAME'] = '1'
+            elif args.lookup_minority:
+                env['TIDEFS_TEST_FUSE_LOOKUP'] = '1'
         mount, client, log = start_mount(1, env=env)
         mounted.append((mount, client, log))
         def mirrored_generation(slot):
@@ -1588,18 +1593,27 @@ def main():
             with ExitStack() as files:
                 is_dir = args.opendir_election is not None
                 is_rename = args.rename_election is not None
-                opcode = 'RENAME' if is_rename else 'OPENDIR' if is_dir else 'OPEN'
+                is_lookup = args.lookup_minority
+                opcode = 'LOOKUP' if is_lookup else 'RENAME' if is_rename else 'OPENDIR' if is_dir else 'OPEN'
                 path = mount if is_dir else mount / 'source'
                 flags = os.O_RDONLY | (os.O_DIRECTORY if is_dir else 0)
                 before = path.stat()
-                node = mount.stat().st_ino if is_rename else before.st_ino
+                node = mount.stat().st_ino if is_rename or is_lookup else before.st_ino
                 destination = mount / 'renamed'
+                missing = mount / 'never-created'
                 retained = None
+                if is_lookup:
+                    fail_with(errno.ENOENT, lambda: os.close(os.open(mount / 'absent-before-cut', os.O_PATH)),
+                              'healthy quorum did not verify absence')
                 if is_rename:
                     retained = os.open(path, os.O_RDONLY)
                     files.callback(os.close, retained)
 
                 def perform():
+                    if is_lookup:
+                        # Resolve only the name; do not request an OPEN or a later GETATTR.
+                        os.close(os.open(missing, os.O_PATH))
+                        return None
                     if is_rename:
                         os.rename(path, destination)
                         return retained
@@ -1632,6 +1646,9 @@ def main():
                             if request_cut == 'minority':
                                 fail_with(errno.EIO, operation.result, f'single voter confirmed {opcode}')
                                 print(f'minority {opcode} refused after {time.monotonic() - started:.3f}s', flush=True)
+                                if is_lookup:
+                                    require('first lookup EIO' not in log.read_text(),
+                                            'lookup diagnostic written while mounted')
                             else:
                                 try:
                                     fd = operation.result()
@@ -1649,9 +1666,12 @@ def main():
                 for slot in SLOTS:
                     if slot not in running:
                         start('open-rejoin', slot)
-                wait_for(lambda: ready(0) and common_leader([boundary(s) for s in SLOTS]) is not None,
+                wait_for(lambda: ready(term if is_lookup else 0)
+                         and common_leader([boundary(s) for s in SLOTS]) is not None,
                          f'voters did not recover after {opcode}')
                 if request_cut == 'minority':
+                    if is_lookup:
+                        fail_with(errno.ENOENT, perform, 'recovered quorum did not verify absence')
                     fd = retained if is_rename else os.open(path, flags)
                     if not is_rename:
                         files.callback(os.close, fd)
@@ -1660,6 +1680,16 @@ def main():
                 os.fsync(fd)
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'writer did not return after {opcode}: {log.read_text()}')
+            if is_lookup:
+                lines = [line for line in log.read_text().splitlines() if 'first lookup EIO' in line]
+                prefix = 'cluster filesystem-mount: first lookup EIO during LOOKUP '
+                pattern = re.escape(prefix) + rf'\([A-Za-z]+\); first failed route: voter {leader} \(ConnectionRefused\)'
+                require(len(lines) == 1 and re.fullmatch(pattern, lines[0]),
+                        f'wrong lookup failure report: {lines!r}')
+                for slot in SLOTS:
+                    member, checksum = seeded[slot][1]
+                    require(fingerprint(member) == checksum, 'LOOKUP changed a member')
+                print(lines[0], flush=True)
             histories = [filesystem_decisions(journal(s), committed_only=False) for s in SLOTS]
             if is_rename and request_cut == 'majority':
                 edits = committed_edits(journal(SLOTS[0]), 1)

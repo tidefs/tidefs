@@ -2318,6 +2318,13 @@ the first failed `LOOKUP`. It includes the error kind and the first
 failed voter route when available, but not the filename. A verified
 missing name still returns `ENOENT` without producing a report.
 
+Run `voter.py CLI NEW_WORK_DIR --mounted --lookup-minority` in the same
+private namespaces as the other mounted checks. The request gate waits
+for `LOOKUP` so that an earlier root `GETATTR` failure cannot satisfy the
+test. The fixture checks the refusal, confirms the missing name and
+the original bytes after quorum returns, and requires one lookup report
+after unmount. The older CLI without this report fails that final check.
+
 In the matched Linux trials, the fixture held a kernel `LOOKUP` before
 dispatch, stopped two voters, and resumed the request. The kernel
 received `EIO` with and without the report. With the report enabled,

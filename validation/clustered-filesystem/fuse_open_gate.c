@@ -40,6 +40,8 @@ ssize_t read(int fd, void *buf, size_t count)
     memcpy(&header, buf, sizeof(header));
     int rename = getenv("TIDEFS_TEST_FUSE_RENAME") != NULL;
     unsigned opcode = getenv("TIDEFS_TEST_FUSE_OPENDIR") ? FUSE_OPENDIR : FUSE_OPEN;
+    if (getenv("TIDEFS_TEST_FUSE_LOOKUP"))
+        opcode = FUSE_LOOKUP;
     int match = rename ? header.opcode == FUSE_RENAME || header.opcode == FUSE_RENAME2
                        : header.opcode == opcode;
     if (!match || header.len != (size_t)n ||
