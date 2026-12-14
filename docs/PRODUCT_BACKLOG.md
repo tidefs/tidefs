@@ -57938,6 +57938,12 @@ Retire only the block function, expand its named volume, and let Linux
 reprobe it on the same card. Check the original bytes, the expanded range,
 and continued virtio-fs access while the volume is offline.
 
+**Taken — FPGA gateware maintainer: install the SUME storage launcher.**
+Ship the trusted launcher and its modules with the existing card owner in
+the offline profile. Check cold admission and handback of both Linux
+devices through the installed launcher and owner, without loading Python
+modules or running owner binaries from a checkout.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
