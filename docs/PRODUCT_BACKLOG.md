@@ -7323,6 +7323,11 @@ volume and confirms one logical deletion, not secure erasure. The Linux
 mount and reopen test verified that the other volume kept its original ID.
 Reclamation, filesystem destroy, and offline behavior are unchanged.
 
+**Taken — snajpagent deeb, preserve live dataset creation and resize text confirmations when stdout fails.**
+Check the write and flush after a successful owner reply for filesystem
+creation, volume creation, or volume resize. Retain the confirmation on
+stderr and leave JSON, refusals, destroy, and offline routes unchanged.
+
 **Live dataset creation and resize report outcomes when JSON stdout fails.**
 If writing or flushing a filesystem creation, volume creation, or volume
 resize receipt fails, the CLI exits 1 and reports the confirmed change or
