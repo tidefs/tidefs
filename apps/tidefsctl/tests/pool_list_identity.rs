@@ -542,6 +542,52 @@ fn pool_import_reuse_requires_an_exact_receipt() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_import_reuse_requires_the_requested_modes() {
+    for json in [true, false] {
+        for (flag, read_only, mountpoint, error) in [
+            ("--read-only", false, None, Some("requested read-only mode")),
+            ("--no-mount", false, Some("/owner/mount"), Some("requested no-mount mode")),
+            ("--read-only", true, Some("/owner/mount"), None),
+            ("--no-mount", false, None, None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let response = LivePoolAdminResponse::ok_machine_json(json!({
+                "pool_name": "exact", "pool_uuid": EXACT, "state": "Active", "operation": "import",
+                "already_owned": true, "owner_kind": "fuse", "pid": 4800, "read_only": read_only,
+                "mountpoint": mountpoint,
+            }).to_string());
+            let server = serve_reply(
+                root.path(), "exact", EXACT, LivePoolAdminCommand::PoolImport,
+                LivePoolAdminOutput::MachineJson, response,
+            );
+            let output = run_command(root.path(), &["pool", "import", "exact", flag], json);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(output.status.code(), Some(if error.is_some() { 2 } else { 0 }), "{output:?}");
+            if json {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+                if let Some(error) = error {
+                    assert_eq!(receipt["ok"], false, "{receipt}");
+                    assert!(receipt.get("already_owned").is_none(), "{receipt}");
+                    assert!(receipt["error"].as_str().unwrap().contains(error), "{receipt}");
+                } else {
+                    assert_eq!(receipt["already_owned"], true);
+                    assert_eq!(receipt["read_only"], read_only);
+                    assert_eq!(receipt["mountpoint"], json!(mountpoint));
+                }
+            } else if let Some(error) = error {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(error), "{output:?}");
+            } else {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stdout).starts_with("pool already imported: exact\n"), "{output:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_export_requires_an_exact_completed_receipt() {
     let identity = Some("requested Pool name and UUID");
     let incomplete = Some("completed shutdown and export");
