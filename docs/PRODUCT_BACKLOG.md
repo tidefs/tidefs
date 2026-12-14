@@ -4017,10 +4017,11 @@ or changing either image. Named-only and exact-device requests still reuse
 the same PID. A background startup still refuses a different Pool with the
 same name. Foreground admission and mountpoint cleanup are unchanged.
 
-**Taken — snajpagent bb61, identify unlabeled paths in background Pool import.**
-Name each supplied path without a selected label and report its scan result
-in text and JSON before launching or reusing an owner. Keep assembly and
-foreground admission unchanged for labeled members.
+**Background Pool import identifies rejected member paths.**
+Text and JSON errors name each supplied path without a selected label and
+distinguish blank images from invalid labels. Linux tests verify that refusals
+leave the images and live claim unchanged, and an exact member still reuses
+the same owner. Foreground admission is unchanged.
 
 **Background Pool import refuses overlapping ranges before owner reuse.**
 On Linux, two valid labels on overlapping file-backed loop ranges previously
