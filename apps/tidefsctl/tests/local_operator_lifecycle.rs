@@ -5234,7 +5234,7 @@ fn live_snapshot_holds_require_a_readable_captured_root() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn live_snapshot_hold_refuses_an_unreadable_captured_root() {
+fn live_snapshot_hold_and_release_refuse_an_unreadable_captured_root() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -5275,10 +5275,28 @@ fn live_snapshot_hold_refuses_an_unreadable_captured_root() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("referenced immutable object is missing"), "{refused:?}");
     assert_eq!(success(admin("holds")), before);
     assert_eq!(success(admin("hold")), b"snapshot hold 'saved' kind=snapshot holds=1 held\n");
+
+    let release = || ctl().args(["snapshot", "release", &pool.name, "saved", "--devices"])
+        .arg(&pool.member).output().unwrap();
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    raw.write_all_at(&[bytes[0] ^ 1], offset).unwrap();
+    raw.sync_all().unwrap();
+    let damaged = digest();
+    let refused = release();
+    let after_refusal = digest();
+    raw.write_all_at(&bytes[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("referenced immutable object is missing"), "{refused:?}");
+    assert_eq!(after_refusal, damaged);
+    assert_eq!(success(admin("holds")), b"snapshot hold 'saved' kind=snapshot holds=1\n");
+    assert_eq!(success(release()), b"snapshot hold 'saved' kind=snapshot holds=0 released\n");
+
     pool.export();
     let exported = ctl().args(["snapshot", "holds", &pool.name, "saved", "--devices"])
         .arg(&pool.member).output().unwrap();
-    assert_eq!(success(exported), b"snapshot hold 'saved' kind=snapshot holds=1\n");
+    assert_eq!(success(exported), before);
 }
 
 #[test]
