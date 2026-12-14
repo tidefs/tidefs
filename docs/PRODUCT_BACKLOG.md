@@ -4018,13 +4018,14 @@ not present in this guest.
 **Failed automatic startup preserves explicit mountpoints.** On Linux,
 the old launcher removed an empty replacement directory after the child
 refused a different Pool with the same name. The fixed launcher leaves the
-replacement and both Pool images unchanged. A missing-key startup still
-cleans up the default private mountpoint and keeps its diagnostic log.
+replacement and both Pool images unchanged. A child that refuses a well-formed
+wrong key still cleans up the private mountpoint and keeps its diagnostic log.
 
-**Taken — snajpagent bb61, key diagnostics before fresh background Pool import.**
-Report missing or malformed root authentication keys before creating a
-mountpoint or starting an owner. Keep verification of the on-disk root in
-the child and preserve live-owner reuse.
+**Fresh background Pool import reports missing or malformed keys before launch.**
+On Linux, both writable and read-only import now return the key error directly
+in JSON without starting a child, creating a mountpoint, or changing the
+member. The child still authenticates the on-disk root. Reusing an existing
+owner does not require the caller to supply the key again.
 
 **Background Pool import can recover after ordinary owner loss.** The former
 launcher stopped at cached owner metadata even after the provider released the
