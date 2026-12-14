@@ -3776,9 +3776,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, configure storage-node snapshot transport trust through JSON.**
-Give `tidefs-storage-node server --config` the same provisioned peer admission
-as the flag-based launch and refuse an incomplete trust pair before startup.
+**Storage-node JSON configuration supports provisioned snapshot transport trust.**
+JSON and flag launches validate the same credential and peer identity files.
+On Linux loopback, the configured receiver reopened the exact data; the wrong
+peer was refused, and incomplete or invalid trust stopped startup before
+creating the store. Omitting both fields preserves unprovisioned mode, which
+refuses snapshot receive. See the [loopback test](../validation/remote-snapshot-receipt/README.md).
 
 **Remote filesystem snapshot receive requires provisioned peer trust.**
 Both `tidefsctl snapshot send --target-addr` and the storage-node `receive`
