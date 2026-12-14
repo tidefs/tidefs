@@ -156,6 +156,68 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_device_get_checks_exact_member_and_property_selection() {
+    let guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let path = "/dev/fixture-member";
+    let run = |member, property, response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DeviceGet,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["device", "get", "exact", member, property], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    let one = json!({
+        "ok": true, "operation": "get", "type": "device", "pool": "exact", "pool_name": "exact",
+        "pool_uuid": EXACT, "name": guid, "member_path": path, "property": "state.present", "value": true,
+    });
+    for (member, field, wrong, reason) in [
+        (guid, "name", json!(WRONG_UUID), "requested member"),
+        (path, "member_path", json!("/dev/other"), "requested member"),
+        (path, "member_path", Value::Null, "requested member"),
+        (guid, "property", json!("state.health"), "requested property selection"),
+        (guid, "items", json!([]), "requested property selection"),
+    ] {
+        let mut reply = one.clone();
+        reply[field] = wrong;
+        let (output, report) = run(member, "state.present", LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("value").is_none() && report.get("items").is_none(), "{report}");
+    }
+    for member in [guid, path, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {
+        let (output, report) = run(member, "state.present", LivePoolAdminResponse::ok_machine_json(one.to_string()));
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(report, one);
+    }
+    let mut all = one.clone();
+    all.as_object_mut().unwrap().remove("property");
+    all.as_object_mut().unwrap().remove("value");
+    all["items"] = json!([{"property": "identity.guid", "value": guid}, {"property": "identity.path", "value": path}]);
+    let (output, report) = run(path, "all", LivePoolAdminResponse::ok_machine_json(all.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, all);
+    all["items"][0]["value"] = json!(WRONG_UUID);
+    let (output, report) = run(path, "all", LivePoolAdminResponse::ok_machine_json(all.to_string()));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(report.get("items").is_none(), "{report}");
+    for reply in [
+        LivePoolAdminResponse::command_report_machine_json(1, one.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "get failed", one.to_string()),
+    ] {
+        let (output, report) = run(guid, "state.present", reply);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("value").is_none(), "{report}");
+    }
+    let (output, report) = run(path, "state.present", LivePoolAdminResponse::error(1, "member not found"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "member not found", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_dataset_set_checks_pool_target_and_typed_assignment() {
     let run = |assignment, response| {
         let root = tempfile::tempdir().unwrap();

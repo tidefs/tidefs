@@ -9059,6 +9059,38 @@ fn cluster_status_distinguishes_an_unsupported_request_from_no_owner() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_device_get_reports_the_selected_mirror_member() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "device-property-member");
+    let mirror = work.path().join("mirror.img");
+    File::create(&mirror).unwrap().set_len(256 << 20).unwrap();
+    json(pool.create().arg(&mirror).args(["--redundancy", "replicated=2", "--no-mount"]));
+    pool.mount_again_on(&[], &[&mirror]);
+    let status = json(ctl().args(["device", "status", &pool.name]));
+    let members = status["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2, "{status}");
+    assert_ne!(members[0]["device_guid"], members[1]["device_guid"], "{status}");
+    for member in members {
+        let guid = member["device_guid"].as_str().unwrap();
+        let locator = member["runtime_locator"].as_str().unwrap();
+        let get = |selector, property| json(ctl().args(["device", "get", &pool.name, selector, property]));
+        for selector in [guid, locator] {
+            let identity = get(selector, "identity.guid");
+            assert_eq!(identity["value"], guid, "{identity}");
+            assert_eq!(identity["name"], guid, "{identity}");
+            assert_eq!(identity["pool_uuid"], status["pool_uuid"], "{identity}");
+            assert_eq!(identity["member_path"], locator, "{identity}");
+        }
+        let all = get(locator, "all");
+        assert_eq!(all["member_path"], locator, "{all}");
+        assert!(all["items"].as_array().unwrap().iter()
+            .any(|row| row["property"] == "identity.path" && row["value"] == locator), "{all}");
+    }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_device_commands_refuse_two_owners_with_the_same_name() {
     let work = tempfile::tempdir().unwrap();
     let first = Pool::new(work.path(), "device-first");
