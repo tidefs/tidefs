@@ -15211,7 +15211,8 @@ impl PoolDatasetOwner {
         retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("truncate file by inode")?;
-        let kind = self.inode(inode_id)?.kind();
+        let record = self.inode(inode_id)?;
+        let kind = record.kind();
         if kind != NodeKind::File {
             if kind == NodeKind::Dir {
                 return Err(FileSystemError::IsDirectory {
@@ -15225,6 +15226,31 @@ impl PoolDatasetOwner {
         }
         let _new_len =
             usize::try_from(size).map_err(|_| FileSystemError::SizeOverflow { requested: size })?;
+        if size == record.size {
+            // Same-EOF truncate changes only the allocation map. Keep the
+            // content birth and pending prefix writes, including their intents.
+            let length = u64::MAX - size;
+            let (data, reserved) = self.accounted_extent_bytes(inode_id, size, length);
+            if reserved == 0 {
+                return Ok(record);
+            }
+            if data != 0 {
+                return Err(FileSystemError::CorruptState {
+                    reason: "same-size truncate found data allocation beyond the live EOF",
+                });
+            }
+            let opened_group = self.filesystem.mutation_delta.is_none();
+            let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
+            self.begin_mutation("truncate same-size file reservation")?;
+            if let Err(error) = self.release_truncated_allocation(inode_id, size, length, 0, reserved) {
+                self.refuse_staged_range_mutation(0, opened_group, was_recorded);
+                return Err(error);
+            }
+            // fdatasync must publish the new allocation map and its counters
+            // even though the file's logical bytes were not modified.
+            self.mark_inode_content_dirty(inode_id);
+            return self.commit_mutation(record);
+        }
         // The path and inode entrypoints must both isolate zero truncates:
         // even an empty rewrite can fail before root selection. Drain only
         // earlier acknowledged work, before this request can join its delta.
@@ -15333,24 +15359,31 @@ impl PoolDatasetOwner {
         }
         self.begin_mutation("truncate file")?;
         if freed_bytes != 0 {
-            self.extent_allocator.free_extent(inode_id.0, size, length)
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "could not remove accounted truncated extents",
-                })?;
+            self.release_truncated_allocation(inode_id, size, length, data_bytes, reserved_bytes)?;
             if data_bytes != 0 && truncates_committed_record {
                 self.record_reclaim_delta(inode_id, data_bytes);
             }
-            self.filesystem.state.dirty_extent_maps.insert(inode_id);
-            self.filesystem.dataset_capacity.record_free(freed_bytes);
-            self.filesystem.state.space_accounting
-                .accumulate_delta(SpaceDelta::new_punch_hole(data_bytes, reserved_bytes));
-            self.filesystem.state.space_accounting.track_physical_free(data_bytes);
         }
         // The fsync fast path must not replay pre-truncation writes.
         self.filesystem.intent_log.remove_entries_for_inode_from_store(
             inode_id, self.store.pool_mut().raw_primary_store_mut(),
         );
         Ok(freed_bytes != 0)
+    }
+
+    fn release_truncated_allocation(
+        &mut self, inode_id: InodeId, size: u64, length: u64, data: u64, reserved: u64,
+    ) -> Result<()> {
+        self.extent_allocator.free_extent(inode_id.0, size, length)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "could not remove accounted truncated extents",
+            })?;
+        self.filesystem.state.dirty_extent_maps.insert(inode_id);
+        self.filesystem.dataset_capacity.record_free(data.saturating_add(reserved));
+        self.filesystem.state.space_accounting
+            .accumulate_delta(SpaceDelta::new_punch_hole(data, reserved));
+        self.filesystem.state.space_accounting.track_physical_free(data);
+        Ok(())
     }
 
     /// Free extents in the given byte range for a block-level inode, updating

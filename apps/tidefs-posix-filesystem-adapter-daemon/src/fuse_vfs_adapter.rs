@@ -5273,7 +5273,7 @@ impl FuseVfsAdapter {
             if current_attr.kind == NodeKind::Dir {
                 return Err(Errno::EISDIR);
             }
-            if attr.size < current_attr.posix.size {
+            if attr.size <= current_attr.posix.size {
                 enforce_append_only_write_guard(current_attr.flags.to_raw_flags(), false)?;
             }
             if let Some(ref efh) = engine_fh {
@@ -5309,9 +5309,15 @@ impl FuseVfsAdapter {
                 result?;
             }
         }
-        let effective_attr = apply_setattr_privilege_mode_rules(attr, &current_attr, ctx);
-
-        let updated = e.setattr(inode_id, &effective_attr, engine_fh.as_ref(), ctx)?;
+        let mut effective_attr = apply_setattr_privilege_mode_rules(attr, &current_attr, ctx);
+        // The size operation above already ran. Sending it again after a
+        // growth would turn it into a same-EOF truncate and free reservations.
+        effective_attr.valid &= !FATTR_SIZE;
+        let updated = if effective_attr.valid == 0 {
+            e.getattr(inode_id, engine_fh.as_ref(), ctx)?
+        } else {
+            e.setattr(inode_id, &effective_attr, engine_fh.as_ref(), ctx)?
+        };
         // Capacity tracking for all size changes is handled by the engine's
         // CapacityAuthority during truncate dispatch (check_enospc for growth,
         // record_free for shrinkage).

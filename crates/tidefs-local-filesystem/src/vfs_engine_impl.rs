@@ -7460,10 +7460,8 @@ impl VfsEngine for VfsLocalFileSystem {
             // write that extended the file but hasn't been flushed yet.
             let logical_size = fs.effective_file_size(inode);
             let size_changed = attr.size != logical_size;
-            if size_changed {
-                fs.truncate_file_by_inode_with_manifest(inode, attr.size, retained.as_mut())
-                    .map_err(|e| map_errno(&e))?;
-            }
+            fs.truncate_file_by_inode_with_manifest(inode, attr.size, retained.as_mut())
+                .map_err(|e| map_errno(&e))?;
             Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr, size_changed)?;
         } else {
             Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr, false)?;

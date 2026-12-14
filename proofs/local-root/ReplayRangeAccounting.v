@@ -69,3 +69,24 @@ Print Assumptions shrink_releases_reservations_past_old_eof.
 Print Assumptions shrink_preserves_prefix.
 Print Assumptions refused_or_nonshrinking_request_keeps_charges.
 Print Assumptions shrink_replay_does_not_release_twice.
+
+(* An explicit same-EOF truncate selects a new allocation map without
+   replacing the inode's content. No ordinary metadata update implies it. *)
+Definition truncate_current_allocation (selected : bool) eof (old : nat -> Kind) i :=
+  if selected && (eof <=? i) then Hole else old i.
+
+Lemma same_eof_truncate_releases_reserved_tail eof old i :
+  eof <= i -> truncate_current_allocation true eof old i = Hole.
+Proof. intros H; unfold truncate_current_allocation; now rewrite (proj2 (Nat.leb_le _ _) H). Qed.
+
+Lemma same_eof_truncate_preserves_prefix selected eof old i :
+  i < eof -> truncate_current_allocation selected eof old i = old i.
+Proof. intros H; unfold truncate_current_allocation; now rewrite (proj2 (Nat.leb_gt _ _) H), andb_false_r. Qed.
+
+Lemma unselected_same_eof_truncate_preserves_allocation eof old i :
+  truncate_current_allocation false eof old i = old i.
+Proof. reflexivity. Qed.
+
+Print Assumptions same_eof_truncate_releases_reserved_tail.
+Print Assumptions same_eof_truncate_preserves_prefix.
+Print Assumptions unselected_same_eof_truncate_preserves_allocation.
