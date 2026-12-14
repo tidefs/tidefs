@@ -59,10 +59,12 @@ The separate checkpoint test found the new queue after a cold read-only
 reopen, verified a later snapshot after a reclaim attempt, and confirmed
 that a prepublication I/O failure left the old root and queue unchanged.
 
-The change covers root filesystems on single raw members with deduplication
-disabled when the full payload difference fits the existing bounded
-checkpoint. It does not fix reclaim for larger differences, mirrors, or
-destroyed named filesystems.
+The paired refill result covers root filesystems on single raw members with
+deduplication disabled when the full payload difference fits the existing
+bounded checkpoint. A separate mirror test verifies that a complete raw
+two-member mirror selects that bounded queue with the replacement root. It
+does not establish any mirror refill gain. Larger differences and destroyed
+named filesystems are outside these results.
 
 Paired log SHA-256:
 
