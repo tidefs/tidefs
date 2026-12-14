@@ -126,3 +126,17 @@ Theorem unconfirmed_destroy_retains_release_error_without_receipt
 Proof. reflexivity. Qed.
 
 Print Assumptions unconfirmed_destroy_retains_release_error_without_receipt.
+
+(* Report delivery cannot undo retirement or certify a failed operation.
+   A failed sink leaves the original outcome available for stderr. *)
+Definition deliver_destroy_report {outcome : Type} (observed : outcome)
+    (completed written flushed : bool) :=
+  if andb written flushed then (completed, None) else (false, Some observed).
+
+Theorem failed_destroy_output_preserves_observed_outcome {outcome : Type}
+    (observed : outcome) completed written flushed :
+  written = false \/ flushed = false ->
+  deliver_destroy_report observed completed written flushed = (false, Some observed).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_destroy_output_preserves_observed_outcome.

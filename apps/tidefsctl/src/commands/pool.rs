@@ -2452,30 +2452,37 @@ fn handle_pool_destroy(
     })();
     match result {
         Ok(pool_uuid) => {
-            if json {
-                let out = serde_json::json!({
-                    "ok": true,
-                    "operation": "destroy",
-                    "pool_name": pool_name,
-                    "pool_uuid": hex_guid(&pool_uuid),
-                    "device_count": devices.len(),
-                    "zero_superblock": zero_superblock,
-                    "redundant_label_areas_zeroed": zero_superblock,
-                    "media_privacy_claimed": false,
-                    "secure_erase_claimed": false,
-                    "sanitization_claimed": false,
-                    "decommissioning_claimed": false,
-                });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                println!("pool destroyed: {pool_name}");
-                if zero_superblock {
-                    println!("  redundant label areas zeroed and verified: yes");
-                }
-                println!(
-                    "  media privacy, secure erase, sanitization, and decommissioning: not claimed"
-                );
-            }
+            let pool_uuid = hex_guid(&pool_uuid);
+            let label_state = if zero_superblock { "Zeroed" } else { "Destroyed" };
+            let limits = "media privacy, secure erase, sanitization, and decommissioning: not claimed";
+            write_pool_stdout(
+                "destroy",
+                Some(format_args!("Pool '{pool_name}' ({pool_uuid}): destroy completed; labels verified as {label_state}; import claim released; {limits}")),
+                |stdout| {
+                    if json {
+                        let report = serde_json::json!({
+                            "ok": true,
+                            "operation": "destroy",
+                            "pool_name": pool_name,
+                            "pool_uuid": pool_uuid,
+                            "device_count": devices.len(),
+                            "zero_superblock": zero_superblock,
+                            "redundant_label_areas_zeroed": zero_superblock,
+                            "media_privacy_claimed": false,
+                            "secure_erase_claimed": false,
+                            "sanitization_claimed": false,
+                            "decommissioning_claimed": false,
+                        });
+                        serde_json::to_writer_pretty(&mut *stdout, &report)?;
+                        return writeln!(stdout);
+                    }
+                    writeln!(stdout, "pool destroyed: {pool_name}")?;
+                    if zero_superblock {
+                        writeln!(stdout, "  redundant label areas zeroed and verified: yes")?;
+                    }
+                    writeln!(stdout, "  {limits}")
+                },
+            );
         }
         Err(tidefs_pool_import::ImportError::DestroyedLabelsClaimRelease {
             pool_uuid,
@@ -2485,8 +2492,9 @@ fn handle_pool_destroy(
             let pool_uuid = hex_guid(&pool_uuid);
             let label_state = if zeroed { "Zeroed" } else { "Destroyed" };
             let recovery = "inspect the local import claim before treating the destroy as complete";
+            let reason = format!("Pool '{pool_name}' ({pool_uuid}) labels verified as {label_state}, but the import claim was not released: {release}; {recovery}");
             if json {
-                println!("{}", serde_json::json!({
+                let report = serde_json::json!({
                     "ok": false,
                     "operation": "destroy",
                     "pool_name": pool_name,
@@ -2498,13 +2506,17 @@ fn handle_pool_destroy(
                     "redundant_label_areas_zeroed": zeroed,
                     "error": release.to_string(),
                     "recovery": recovery,
-                }));
+                });
+                write_pool_stdout("destroy", Some(format_args!("{reason}")), |stdout| {
+                    writeln!(stdout, "{report}")
+                });
             } else {
-                eprintln!("Pool '{pool_name}' ({pool_uuid}) labels verified as {label_state}, but the import claim was not released: {release}; {recovery}");
+                eprintln!("{reason}");
             }
             process::exit(1);
         }
         Err(err) => {
+            use std::fmt::Write as _;
             use tidefs_pool_import::ImportError;
 
             let (destroy, release) = match &err {
@@ -2523,6 +2535,15 @@ fn handle_pool_destroy(
                 (false, true) => Some("inspect the local import claim before retrying"),
                 (false, false) => None,
             };
+            let mut reason = format!("tidefsctl: pool destroy failed: {error}");
+            if let Some(release) = release {
+                write!(reason, "\nrelease import claim for recovery: {release}").unwrap();
+            }
+            if let Some((uuid, advice)) = unconfirmed.as_ref().zip(recovery) {
+                write!(reason, "\nPool '{pool_name}' ({uuid}) destroy label publication is unconfirmed; members may have changed; {advice}").unwrap();
+            } else if let Some(advice) = recovery {
+                write!(reason, "\n{advice}").unwrap();
+            }
             if json {
                 let mut out = serde_json::json!({
                     "ok": false,
@@ -2542,17 +2563,12 @@ fn handle_pool_destroy(
                 if let Some(advice) = recovery {
                     out["recovery"] = advice.into();
                 }
-                println!("{out:#}");
+                write_pool_stdout("destroy", Some(format_args!("{reason}")), |stdout| {
+                    serde_json::to_writer_pretty(&mut *stdout, &out)?;
+                    writeln!(stdout)
+                });
             } else {
-                eprintln!("tidefsctl: pool destroy failed: {error}");
-                if let Some(release) = release {
-                    eprintln!("release import claim for recovery: {release}");
-                }
-                if let Some((uuid, advice)) = unconfirmed.zip(recovery) {
-                    eprintln!("Pool '{pool_name}' ({uuid}) destroy label publication is unconfirmed; members may have changed; {advice}");
-                } else if let Some(advice) = recovery {
-                    eprintln!("{advice}");
-                }
+                eprintln!("{reason}");
             }
             process::exit(1);
         }
