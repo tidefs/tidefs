@@ -976,7 +976,7 @@ fn handle_pool_create(
         None => None,
         Some(mount) => {
             match mount.start(&outcome.pool_name, &devices, false) {
-                Ok(pid) => Some((pid, mount.mountpoint.clone().expect("create requested a mount"))),
+                Ok(owner) => Some((owner.pid, mount.mountpoint.clone().expect("create requested a mount"))),
                 Err(err) => {
                     if json {
                         println!(
@@ -1351,27 +1351,28 @@ fn handle_pool_import(
         ));
     }
 
-    let launch = || -> Result<(u32, Option<PathBuf>), String> {
+    let launch = || -> Result<_, String> {
         let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid, !no_mount)?;
-        let pid = mount.start(&pool_name, &devices, read_only)?;
-        Ok((pid, mount.mountpoint.clone()))
+        let owner = mount.start(&pool_name, &devices, read_only)?;
+        Ok((owner, mount.mountpoint.clone()))
     };
     match launch() {
-        Ok((pid, path)) if json => println!("{}", serde_json::json!({
+        Ok((owner, path)) if json => println!("{}", serde_json::json!({
             "pool_name": pool_name,
             "pool_uuid": config.pool_uuid.iter().map(|b| format!("{b:02x}")).collect::<String>(),
             "state": "Active",
             "owner_kind": "fuse",
             "mountpoint": path,
             "operation": "import",
-            "pid": pid,
+            "pid": owner.pid,
             "already_owned": false,
-            "read_only": read_only,
+            "read_only": owner.read_only,
         })),
-        Ok((pid, path)) => println!(
-            "pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}\n  import mode: {}",
+        Ok((owner, path)) => println!(
+            "pool imported: {pool_name}\n  owner:      fuse (pid {})\n  mountpoint: {}\n  import mode: {}",
+            owner.pid,
             path.as_deref().map_or_else(|| "not mounted".into(), |path| path.display().to_string()),
-            if read_only { "read-only" } else { "read-write" },
+            if owner.read_only { "read-only" } else { "read-write" },
         ),
         Err(error) => exit_pool_import_error(&pool_name, json, &error),
     }

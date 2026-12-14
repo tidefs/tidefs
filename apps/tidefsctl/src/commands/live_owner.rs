@@ -1014,25 +1014,29 @@ fn append_inventory_json(
     Ok(())
 }
 
-/// Readiness requires the new FUSE child itself to answer for the exact pool.
-pub(crate) fn launched_owner_ready(
+/// Return the new owner's effective read-only mode only after it is ready.
+pub(crate) fn launched_owner_read_only(
     pool: &str,
     uuid: [u8; 16],
     pid: u32,
     mountpoint: Option<&Path>,
+    requested_read_only: bool,
     deadline: Instant,
-) -> bool {
-    launched_owner_ready_at(&pool_runtime_root(), pool, uuid, pid, mountpoint, deadline)
+) -> Option<bool> {
+    launched_owner_read_only_at(
+        &pool_runtime_root(), pool, uuid, pid, mountpoint, requested_read_only, deadline,
+    )
 }
 
-fn launched_owner_ready_at(
+fn launched_owner_read_only_at(
     root: &Path,
     pool: &str,
     uuid: [u8; 16],
     pid: u32,
     mountpoint: Option<&Path>,
+    requested_read_only: bool,
     deadline: Instant,
-) -> bool {
+) -> Option<bool> {
     let route = LivePoolRoute {
         command: "pool",
         operation: "status",
@@ -1051,25 +1055,26 @@ fn launched_owner_ready_at(
             &live_owner_request(&route)?,
         )
     };
-    match request() {
-        Ok(LivePoolAdminResponse {
-            exit_code: 0, body, ..
-        }) => {
-            let Ok(value) = parse_identified_status_reply(&body, &route) else {
-                return false;
-            };
-            value.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(pid))
-                && value.get("owner_kind").and_then(serde_json::Value::as_str) == Some("fuse")
-                && match (mountpoint, value.get("mountpoint")) {
-                    (Some(expected), Some(serde_json::Value::String(actual))) => {
-                        Path::new(actual) == expected
-                    }
-                    (None, Some(serde_json::Value::Null)) => true,
-                    _ => false,
-                }
-                && Instant::now() < deadline
-        }
+    let LivePoolAdminResponse { exit_code: 0, body, .. } = request().ok()? else {
+        return None;
+    };
+    let value = parse_identified_status_reply(&body, &route).ok()?;
+    let mount_matches = match (mountpoint, value.get("mountpoint")) {
+        (Some(expected), Some(serde_json::Value::String(actual))) => Path::new(actual) == expected,
+        (None, Some(serde_json::Value::Null)) => true,
         _ => false,
+    };
+    if value["pid"].as_u64() != Some(u64::from(pid))
+        || value["owner_kind"].as_str() != Some("fuse")
+        || !mount_matches
+        || Instant::now() >= deadline
+    {
+        return None;
+    }
+    match value["access"].as_str() {
+        Some("ReadOnly") => Some(true),
+        Some("ReadWrite") if !requested_read_only => Some(false),
+        _ => None,
     }
 }
 

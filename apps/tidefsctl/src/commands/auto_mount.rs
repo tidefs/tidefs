@@ -20,6 +20,11 @@ pub(super) struct AutoMount {
     remove_failed_mountpoint: bool,
 }
 
+pub(super) struct StartedOwner {
+    pub(super) pid: u32,
+    pub(super) read_only: bool,
+}
+
 impl AutoMount {
     pub(super) fn prepare(mountpoint: Option<&Path>) -> Result<Self, String> {
         Self::prepare_inner(mountpoint, None, true)
@@ -130,7 +135,7 @@ impl AutoMount {
         pool: &str,
         devices: &[PathBuf],
         read_only: bool,
-    ) -> Result<u32, String> {
+    ) -> Result<StartedOwner, String> {
         let log_path = self.runtime.join("mount.log");
         let log = OpenOptions::new()
             .write(true)
@@ -190,15 +195,16 @@ impl AutoMount {
                     log_path.display()
                 ));
             }
-            if super::live_owner::launched_owner_ready(
+            if let Some(effective_read_only) = super::live_owner::launched_owner_read_only(
                 pool,
                 self.uuid,
                 pid,
                 self.mountpoint.as_deref(),
+                read_only,
                 deadline,
             ) {
                 self.remove_failed_mountpoint = false;
-                return Ok(pid);
+                return Ok(StartedOwner { pid, read_only: effective_read_only });
             }
             thread::sleep(Duration::from_millis(50));
         }

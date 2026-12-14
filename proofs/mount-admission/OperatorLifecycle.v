@@ -871,6 +871,28 @@ Qed.
 
 Print Assumptions launched_pool_ready_requires_matching_identity.
 
+(* Startup reports the access actually selected by the owner. A default
+   import can open read-only, but an explicit read-only request cannot
+   accept a writable owner. A missing or unready mode supplies no receipt. *)
+Inductive startup_access := StartupReadOnly | StartupReadWrite.
+
+Definition launched_pool_access (qualified requested_read_only : bool)
+    (reported : option startup_access) :=
+  if qualified then
+    match reported with
+    | Some StartupReadWrite => if requested_read_only then None else reported
+    | _ => reported
+    end
+  else None.
+
+Theorem launched_pool_access_reports_only_allowed_owner_mode qualified requested reported mode :
+  launched_pool_access qualified requested reported = Some mode ->
+  qualified = true /\ reported = Some mode /\
+  (requested = true -> mode = StartupReadOnly).
+Proof. destruct qualified, requested, reported as [[|]|]; simpl; intuition congruence. Qed.
+
+Print Assumptions launched_pool_access_reports_only_allowed_owner_mode.
+
 (* Progress on a socket does not create a new deadline. A complete reply
    received or qualified at the deadline cannot establish readiness. *)
 Definition timely_pool_ready qualified now deadline :=
