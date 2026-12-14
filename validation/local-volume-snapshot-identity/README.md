@@ -406,6 +406,47 @@ On healthy media require all 1,280 writes and the block flush to finish
 if both obligations were accepted. On an injected flush failure, require
 an error, no false clean export and exact recovery of acknowledged data.
 
+#### Run both sync orders through recovery
+
+Run each command separately in the isolated guest above. Each creates a
+fresh mirror, not a byte-identical copy of the other run's reservation.
+
+```sh
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-first
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-last
+```
+
+Both cases check the reopened 20 MiB reservation and read the whole file
+as zeros. Both issue the same direct 4 KiB overwrite **before** filling
+the file. `mirror-first` syncs it immediately. `mirror-last` syncs it
+after file close, even if a file write failed. The same block descriptor
+stays open across the file writes. Every 16 KiB of file data gets its own
+`fsync`. Neither case accepts a smaller grant or an early `ENOSPC`.
+
+`FILE-CONVERSION` reports bytes returned and synced separately. A fresh
+owner checks the synced prefix and the zeros beyond the returned bytes.
+It also checks the snapshot properties, catalog IDs, full source and
+clone, and the unspent reservation when the two counts agree. If the
+delayed flush fails, the test reports whether the old or new page
+survived. Neither outcome changes the failed sync into a pass. Require
+exit zero and `FILE-GRANT-PASS` in **both** orders.
+
+Both orders failed on `tidefs/tidefs@d2c3755d9` (optimized block-enabled
+build, Linux `7.0.0-44-generic`, ext4 member files, CLI SHA-256
+`60d051f24b850117aac9bcd5cf133e6fdbd14da68700310ed9768b1adb8d88c1`).
+FUSE returned `ENOSPC` on the next write in each case.
+
+| Volume sync | Synced file bytes | Still reserved | Block `fsync` | Labels at next import | Recovered page |
+| --- | ---: | ---: | --- | --- | --- |
+| First | 20,135,936 | 835,584 | Success | `EXPORTED` | New |
+| Last | 20,119,552 | 851,968 | `ENOSPC` | `ACTIVE` | Old |
+
+In the second case `volume detach` reported that the final writable flush
+did not complete. Both fresh owners verified the file prefix, zero tail,
+catalog, snapshot, source and unchanged clone and exported cleanly. The
+test still exited nonzero in both cases. These are separate fresh Pools,
+so the one-chunk difference cannot be attributed to sync order alone.
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file

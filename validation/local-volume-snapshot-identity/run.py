@@ -22,7 +22,7 @@ case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
-case.add_argument('--file-grant', choices=('balanced', 'uneven'),
+case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last'),
                   help='spend a reopened file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
@@ -71,7 +71,10 @@ def history(root):
     mnt.mkdir()
     source, renamed = f'{pool}/source', f'{pool}/renamed'
     snapshot = f'{source}@saved'
-    if args.file_grant:
+    mirror_grant = args.file_grant in ('mirror-first', 'mirror-last')
+    if mirror_grant:
+        sizes = (160, 160)
+    elif args.file_grant:
         sizes = (256, 192, 192) if args.file_grant == 'balanced' else (512, 64, 64)
     else:
         mirror = args.promote_mirror or args.equal_payload_scrub or args.volume_first
@@ -217,7 +220,8 @@ def history(root):
         path = mnt / 'reserved'
         clone = f'{pool}/copy'
         step = 1 << 20
-        length = 80 * step
+        length = (20 if mirror_grant else 80) * step
+        grain = 16384 if mirror_grant else step
 
         def chunk(offset):
             return hashlib.shake_256(b'fill-distinct-' + str(offset).encode()).digest(step)
@@ -234,15 +238,65 @@ def history(root):
                 with path.open('r+b', buffering=0) as f:
                     for off in range(0, length, step):
                         block = chunk(off)
-                        while returned < off + step:
-                            n = os.pwrite(f.fileno(), block[returned - off:], returned)
-                            assert n > 0, returned
-                            returned += n
-                        os.fsync(f.fileno())
-                        synced = returned
+                        for end in range(off + grain, off + step + 1, grain):
+                            while returned < end:
+                                n = os.pwrite(f.fileno(), block[returned - off:end - off], returned)
+                                assert n > 0, returned
+                                returned += n
+                            os.fsync(f.fileno())
+                            synced = returned
             except OSError as e:
                 return returned, synced, e
             return returned, synced, None
+
+        def reserved():
+            return json.loads(ctl('fs', 'get', pool, 'space.reserved', '--json').stdout)['value']
+
+        def verify_file(returned, synced):
+            check_size()
+            with path.open('rb', buffering=0) as f:
+                for off in range(0, synced, step):
+                    n = min(step, synced - off)
+                    assert f.read(n) == chunk(off)[:n], off
+                for off in range(returned, length, step):
+                    n = min(step, length - off)
+                    assert os.pread(f.fileno(), n, off) == bytes(n), off
+
+        def verify_volume(disk, *pages):
+            with disk.open('rb', buffering=0) as f:
+                first = f.read(4096)
+                assert first in pages, disk
+                for off in range(4096, 8 * step, step):
+                    n = min(step, 8 * step - off)
+                    assert f.read(n) == bytes(n), (disk, off)
+                assert not f.read(1), disk
+                return first
+
+        def spend(disk):
+            if not mirror_grant:
+                check(original, disk)
+                write(disk, modified)
+                return convert(), None
+
+            verify_volume(disk, original)
+            # Hold the same direct descriptor across all file syncs. Closing
+            # it earlier could flush the volume before the intended point.
+            fd = os.open(disk, os.O_RDWR | os.O_DIRECT | os.O_NOFOLLOW)
+            try:
+                with mmap.mmap(-1, 4096) as page:
+                    page[:] = modified
+                    assert os.pwrite(fd, page, 0) == len(page)
+                if args.file_grant == 'mirror-first':
+                    os.fsync(fd)
+                result = convert()
+                if args.file_grant == 'mirror-last':
+                    try:
+                        os.fsync(fd)
+                    except OSError as e:
+                        return result, e
+                return result, None
+            finally:
+                os.close(fd)
 
         with imported('reserve'):
             with attach(source) as disk:
@@ -255,36 +309,65 @@ def history(root):
                 try:
                     os.posix_fallocate(f.fileno(), 0, length)
                 except OSError as e:
-                    if e.errno != errno.ENOSPC or args.file_grant == 'balanced':
+                    if e.errno != errno.ENOSPC or args.file_grant != 'uneven':
                         raise
                     length = 0
                 os.fsync(f.fileno())
             check_size()
+            if mirror_grant:
+                assert reserved() == length
             print('FILE-GRANT', args.file_grant, length, flush=True)
 
-        with imported('convert'):
-            check_size()
-            with attach(source) as disk:
-                check(original, disk)
-                write(disk, modified)
-                returned, synced, failure = convert()
-                print('FILE-CONVERSION', returned, synced, failure, flush=True)
-                check(modified, disk)
+        block_error = shutdown_error = None
+        try:
+            with imported('convert'):
+                check_size()
+                if mirror_grant:
+                    assert catalog() == rows and describe(snapshot) == captured
+                    assert reserved() == length
+                    verify_file(0, 0)
+                with attach(source) as disk:
+                    (returned, synced, failure), block_error = spend(disk)
+                    print('FILE-CONVERSION', returned, synced, failure, flush=True)
+                    if mirror_grant:
+                        print('BLOCK-SYNC', args.file_grant, block_error or 'OK', flush=True)
+                    if block_error is None:
+                        check(modified, disk)
+        except AssertionError as e:
+            if block_error is None:
+                raise
+            # The failed FLUSH can prevent clean detach or export. Check the
+            # last acknowledged state before reporting both errors.
+            shutdown_error = e
+            print('SHUTDOWN-ERROR', str(e), flush=True)
+            assert not os.path.ismount(mnt) and not disk.exists()
 
         with imported('verify'):
             assert catalog() == rows and describe(snapshot) == captured
+            if mirror_grant:
+                labels = [line.split(': ', 1)[1] for line in (root / 'verify.owner.log').read_text().splitlines()
+                          if line.strip().startswith('admitted label state: ')]
+                print('MIRROR-IMPORT', labels, flush=True)
+                if shutdown_error is None:
+                    assert labels == ['EXPORTED'], labels
+                elif 'label export withheld' in (root / 'convert.owner.log').read_text():
+                    assert labels == ['ACTIVE'], labels
             with attach(source) as disk:
-                check(modified, disk)
+                # Failed sync gives no guarantee which complete page survived.
+                allowed = (modified, original) if block_error else (modified,)
+                live = verify_volume(disk, *allowed)
             with attach(clone) as disk:
-                check(original, disk)
-            check_size()
-            with path.open('rb', buffering=0) as f:
-                for off in range(0, synced, step):
-                    assert f.read(step) == chunk(off), off
-                for off in range(returned, length, step):
-                    n = min(step, length - off)
-                    assert os.pread(f.fileno(), n, off) == bytes(n), off
+                verify_volume(disk, original)
+            verify_file(returned, synced)
+            if mirror_grant:
+                remaining = reserved()
+                print('MIRROR-RECOVERED', 'new' if live == modified else 'old',
+                      'reserved', remaining, flush=True)
+                if returned == synced:
+                    assert remaining == length - synced
         print('FILE-RECOVERED', synced, 'ZERO-TAIL', length - returned, flush=True)
+        if block_error is not None:
+            raise block_error from shutdown_error
         if failure is not None:
             raise failure
         assert synced == length
