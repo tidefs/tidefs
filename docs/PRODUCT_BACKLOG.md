@@ -14711,11 +14711,14 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
-**Taken — snajpagent a013, release reservations when a mounted file shrinks.**
-Check Linux FUSE against an ext4 control. On an actual shrink, release unwritten
-reservations above the new EOF, including beyond the old EOF; preserve the
-remaining prefix and verify allocation after reopen. Growth and same-size
-requests are outside this slice.
+**Linux FUSE shrink releases the allocated suffix, including past the old EOF.**
+After an 8 KiB file with a `KEEP_SIZE` reservation shrank to 4 KiB, the
+baseline reported 56 blocks and the patched carrier reported 8, matching
+ext4 on Linux `6.8.0-147-generic`. The [FUSE fixture](../validation/fuse-zero-range-growth/)
+verified the original prefix, zero-filled regrowth, and no restored charges.
+An injected member read error preserved the original bytes and allocation
+after reopen. A receipted truncate replay applied twice kept the correct
+data and reservation counters. Physical power loss was not tested.
 
 **Linux FUSE hole punch releases unwritten reservations past EOF.**
 Before the fix, a punch succeeded but left all 64 reported 512-byte blocks
