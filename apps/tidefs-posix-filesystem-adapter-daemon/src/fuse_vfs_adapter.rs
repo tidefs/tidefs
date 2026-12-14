@@ -37931,6 +37931,36 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dispatch_setattr_utimens_equal_values_advance_only_ctime() {
+        let fixture = adapter_fixture();
+        let adapter = &fixture.adapter;
+        let ctx = root_ctx();
+        let (inode, _, _) = create_adapter_file_handle(
+            adapter,
+            &ctx,
+            b"equal-utimens.bin",
+            libc::O_RDWR as u32,
+        );
+        let getattr = || adapter.engine.lock().unwrap().getattr(inode, None, &ctx).unwrap();
+        let before = getattr();
+        let mut set = SetAttr::new();
+        set.valid = FATTR_ATIME | FATTR_MTIME;
+        set.atime_ns = before.posix.atime_ns;
+        set.mtime_ns = before.posix.mtime_ns;
+        adapter.dispatch_fuse_setattr(&ctx, 5602, inode.get(), &set, None).unwrap();
+        let after = getattr();
+        assert_eq!(after.posix.atime_ns, before.posix.atime_ns);
+        assert_eq!(after.posix.mtime_ns, before.posix.mtime_ns);
+        assert!(after.posix.ctime_ns > before.posix.ctime_ns);
+
+        set.valid |= FATTR_CTIME;
+        set.ctime_ns = before.posix.ctime_ns;
+        adapter.dispatch_fuse_setattr(&ctx, 5603, inode.get(), &set, None).unwrap();
+        assert_eq!(getattr().posix.ctime_ns, before.posix.ctime_ns);
+    }
+
     #[test]
     fn dispatch_setattr_utimens_atime_now_mtime_now() {
         let (adapter, _root) = attr_test_adapter();

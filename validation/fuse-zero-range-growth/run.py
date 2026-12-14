@@ -332,6 +332,64 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print(f'{label} of existing metadata advanced only ctime by path and descriptor', flush=True)
 
+    def equal_timestamp_updates():
+        class Timespec(ctypes.Structure):
+            _fields_ = [('sec', ctypes.c_long), ('nsec', ctypes.c_long)]
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.utimensat.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.POINTER(Timespec), ctypes.c_int]
+        libc.futimens.argtypes = [ctypes.c_int, ctypes.POINTER(Timespec)]
+        omit = (1 << 30) - 2
+        atime, mtime = (1, 123_456_789), (2, 987_654_321)
+        options = ('--options', 'noatime')
+        data = hashlib.shake_256(b'equal timestamp updates').digest(PAGE)
+        failures = []
+        for writeback in (False, True):
+            phase = f'equal-timestamps-{writeback}'
+            policy = options + (('--writeback-cache',) if writeback else ())
+            start(phase, options=policy)
+            expected = {}
+            for operation, directory in (('fd', False), ('path', False), ('fd', True), ('path', True)):
+                path = mount / f'{phase}-{operation}-{directory}'
+                if directory:
+                    path.mkdir()
+                else:
+                    path.write_bytes(data)
+                fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if directory else 0))
+                try:
+                    os.fsync(fd)
+                    os.utime(fd, ns=(1_123_456_789, 2_987_654_321))
+                    before = os.fstat(fd)
+                    assert (before.st_atime_ns, before.st_mtime_ns) == (1_123_456_789, 2_987_654_321)
+                    for label, a, m in (('both', atime, mtime), ('atime', atime, (0, omit)),
+                                        ('mtime', (0, omit), mtime), ('omit', (0, omit), (0, omit))):
+                        times = (Timespec * 2)(Timespec(*a), Timespec(*m))
+                        time.sleep(.025)
+                        rc = (libc.futimens(fd, times) if operation == 'fd' else
+                              libc.utimensat(-100, os.fsencode(path), times, 0))
+                        assert rc == 0, (path.name, label, ctypes.get_errno())
+                        after = os.fstat(fd)
+                        assert (after.st_atime_ns, after.st_mtime_ns) == (before.st_atime_ns, before.st_mtime_ns)
+                        if label == 'omit':
+                            assert after.st_ctime_ns == before.st_ctime_ns, path.name
+                        elif after.st_ctime_ns <= before.st_ctime_ns:
+                            failures.append((path.name, label))
+                        before = after
+                    os.fsync(fd)
+                    expected[path] = (after.st_atime_ns, after.st_mtime_ns, after.st_ctime_ns)
+                finally:
+                    os.close(fd)
+            stop()
+            start(f'reopen-{phase}', options=policy)
+            for path, want in expected.items():
+                st = path.stat()
+                assert (st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns) == want, path.name
+                if path.is_file():
+                    assert path.read_bytes() == data
+            stop()
+        assert not failures, failures
+        print('equal explicit timestamp updates advanced only ctime; both-omit kept all timestamps', flush=True)
+
     def truncate_times(change_size=False):
         # (operation, old EOF in pages, new EOF in pages, reserve the suffix)
         cases = (
@@ -771,6 +829,7 @@ def run(cli, scratch, mode):
              'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
              'chmod-times': ownership_or_mode_times,
              'chown-times': lambda: ownership_or_mode_times(chown=True),
+             'equal-timestamp-updates': equal_timestamp_updates,
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'relatime-noatime-read': relatime_noatime_read,
@@ -873,6 +932,8 @@ if __name__ == '__main__':
                       help='check ctime after setting the current mode explicitly')
     mode.add_argument('--chown-times', dest='mode', action='store_const', const='chown-times',
                       help='check ctime after setting the current UID or GID explicitly')
+    mode.add_argument('--equal-timestamp-updates', dest='mode', action='store_const',
+                      const='equal-timestamp-updates', help='check ctime after assigning existing atime or mtime')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',
