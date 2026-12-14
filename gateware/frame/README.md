@@ -336,6 +336,10 @@ Run `--file-sync-loss` to drop the successful reply to a file `fsync` and
 the reply to its identical fetch retry. Linux must receive `EIO` and still
 be able to sync the independent block device. The file owner cannot certify
 handback; open the file again only after approving the exact Pool root.
+Run `--paired-file-sync-loss` for two writable datasets on one Pool import.
+The block sync still succeeds, but neither attachment has a clean handback.
+The next Linux boot checks both payloads after approval of the same Pool
+root for both sessions.
 
 Run `--provision-tap` to exercise the trusted SUME launcher with Ethernet
 forwarding. Use the same isolated TAP pairs described below. The fixture

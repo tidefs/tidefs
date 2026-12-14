@@ -413,13 +413,11 @@ def paired_root_probe(peer, raw, member, attachments, *, probe=False, fence=b'R'
         return ROOT.pack(candidate['generation'], bytes.fromhex(candidate['digest']))
 
 
-def paired_recovery(kernel, initrd, card, peer, live, raw, member):
-    run_guest(kernel, initrd, card, peer, live, 'recovery-write', 1, None,
-              cut=True, board_map=raw, configured=True, paired=True)
+def approve_pair(peer, live, raw, member, *, mixed_history=False):
     for selection, _, history, _ in live:
         with history.open('rb') as state:
             last, _, busy = load_history(state.fileno(), binding(selection))
-            require(last == 1 and busy, 'worker loss did not leave both histories busy')
+            require(last == 1 and busy, 'incomplete paired handback did not leave both histories busy')
     retired = [(dict(selection, retired_session=1), key, history, None)
                for selection, key, history, _ in live]
 
@@ -437,22 +435,50 @@ def paired_recovery(kernel, initrd, card, peer, live, raw, member):
     selection, key, history, _ = approved[0]
     without_board([(dict(selection, retired_session=0), key, history, token), approved[1]],
                   reason=b'SUME launcher stopped (ValueError)')
-    # Model interruption between the two durable writes without altering
-    # the real cut histories. The clean side can still be enrolled at zero.
-    selection, key, _, _ = live[0]
-    mixed = history.with_name('before-first-paired-grant')
-    enroll(mixed, selection, 0)
-    mixed_retired = [(dict(selection, retired_session=0), key, mixed, None), retired[1]]
-    require(without_board(mixed_retired, probe=True) == token, 'mixed histories selected a different root')
+    if mixed_history:
+        # Model interruption between the two durable writes without altering
+        # the real cut histories. The clean side can still be enrolled at zero.
+        selection, key, _, _ = live[0]
+        mixed = history.with_name('before-first-paired-grant')
+        enroll(mixed, selection, 0)
+        mixed_retired = [(dict(selection, retired_session=0), key, mixed, None), retired[1]]
+        require(without_board(mixed_retired, probe=True) == token, 'mixed histories selected a different root')
+    return approved
+
+
+def check_returned_pair(approved):
+    floors = []
+    for selection, _, history, token in approved:
+        generation, _ = ROOT.unpack(token)
+        with history.open('rb') as state:
+            last, floor, busy = load_history(state.fileno(), binding(selection))
+            require(last == 2 and floor >= generation and not busy, 'paired recovery did not close both histories')
+            floors.append(floor)
+    require(floors[0] == floors[1], 'paired histories do not name the same closing generation')
+
+
+def paired_recovery(kernel, initrd, card, peer, live, raw, member):
+    run_guest(kernel, initrd, card, peer, live, 'recovery-write', 1, None,
+              cut=True, board_map=raw, configured=True, paired=True)
+    approved = approve_pair(peer, live, raw, member, mixed_history=True)
     print('PASSED paired recovery refusals and read-only probe, including a clean/busy history split', flush=True)
     run_guest(kernel, initrd, card, peer, approved, 'paired-read', 2,
               b'PASSED Linux read both datasets after the shared Pool was reopened',
               board_map=raw, configured=True, paired=True)
-    for selection, _, history, _ in live:
-        with history.open('rb') as state:
-            last, floor, busy = load_history(state.fileno(), binding(selection))
-            require(last == 2 and floor >= generation and not busy, 'paired recovery did not close both histories')
+    check_returned_pair(approved)
     print('PASSED paired successors read both synced datasets after a real owner loss')
+
+
+def paired_file_sync_loss(kernel, initrd, card, peer, live, raw, member):
+    passed = b'PASSED Linux checked the file sync and independent block payload'
+    run_guest(kernel, initrd, card, peer, live, 'file-sync-loss', 1, passed,
+              board_map=raw, configured=True, paired=True)
+    approved = approve_pair(peer, live, raw, member)
+    print('PASSED failed shared handback kept both histories busy and required one exact root', flush=True)
+    run_guest(kernel, initrd, card, peer, approved, 'file-sync-recover', 2, passed,
+              board_map=raw, configured=True, paired=True)
+    check_returned_pair(approved)
+    print('PASSED cold shared Pool recovered the committed file and later synced block write')
 
 
 def paired_replacement(kernel, initrd, card, peer, live, raw, member):
@@ -570,6 +596,9 @@ def shared_pool(kernel, initrd, card, peer, cli, work, mode):
     if mode == '--recover-paired':
         paired_recovery(kernel, initrd, card, peer, live, raw, member)
         return
+    if mode == '--paired-file-sync-loss':
+        paired_file_sync_loss(kernel, initrd, card, peer, live, raw, member)
+        return
     for wrong in (0, 1):
         selection, key, _, _ = live[wrong]
         wrong_id = list(selection['dataset'])
@@ -596,7 +625,8 @@ def run(kernel, initrd, card, peer, cli, mode=None):
         require(len(packet_fds) == len(set(packet_fds)) == 7 and min(packet_fds) >= 3,
                 'expected seven distinct fixture sockets')
     with tempfile.TemporaryDirectory() as work:
-        if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots', '--replace-pair'):
+        if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots', '--replace-pair',
+                    '--paired-file-sync-loss'):
             shared_pool(kernel, initrd, card, peer, cli, Path(work), mode)
             return
         live, members = [], []

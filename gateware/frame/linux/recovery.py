@@ -95,8 +95,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
     file_sync_loss = mode == 'file-sync-loss'
-    partial_return = bridge_loss or file_sync_loss
-    require(not file_sync_loss or (configured and not paired), 'file failure needs independent owners')
+    failed_return = bridge_loss or file_sync_loss
+    require(not file_sync_loss or (configured and board_map is not None),
+            'file failure requires configured serial management')
     require(not bridge_loss or tap, 'bridge loss requires TAP')
     sessions = (session, session) if isinstance(session, int) else session
     with ExitStack() as stack:
@@ -139,7 +140,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             owners.append((child, setup, errors, token))
         blk, fs = ports
         controls = () if configured else (blk[3], fs[3])
-        broker = None
+        broker = broker_errors = None
         if board_map is not None:
             app, slave = pty.openpty()
             stack.callback(os.close, app)
@@ -181,10 +182,12 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 if replace_pair:
                     args.insert(-1, '--replace-pair')
                 reports = stack.enter_context(tempfile.TemporaryFile())
+                if paired and file_sync_loss:
+                    broker_errors = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
                 supervisor_input, fence_input = pair()
-                broker = launch(args, stdin=supervisor_input, stdout=reports, pass_fds=fds)
+                broker = launch(args, stdin=supervisor_input, stdout=reports, stderr=broker_errors, pass_fds=fds)
                 supervisor_input.close()
                 for channel in links:
                     if channel is not None:
@@ -312,8 +315,11 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             fence_input.sendall(device)
                         if replace_pair:
                             fence_input.shutdown(socket.SHUT_WR)
-                        require((broker.wait(timeout=120) != 0) == partial_return,
+                        require((broker.wait(timeout=120) != 0) == failed_return,
                                 'wrong configured management outcome')
+                        if broker_errors is not None:
+                            require(b'incomplete paired handback' in os.pread(broker_errors.fileno(), 65536, 0),
+                                    'shared owner did not refuse incomplete handback')
                         fences.close()  # Keep the MAC descriptors live until the owners return.
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
                     if cut_retirement_reply:
@@ -332,11 +338,12 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             require(len(actual) == 6 and all(item['opened'] >= actual[1]['closed'] for item in actual[4:]),
                                     'paired rebind lost the durable generation floor')
                             actual = actual[3:]
-                        require(len(actual) == 3 - int(partial_return) and actual[0] == dict(event='admitted',
+                        healthy = (() if paired and file_sync_loss else (0,) if file_sync_loss
+                                   else (1,) if bridge_loss else (0, 1))
+                        require(len(actual) == 1 + len(healthy) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')
-                        if paired:
+                        if paired and healthy:
                             require(actual[1]['closed'] == actual[2]['closed'], 'paired export returned different roots')
-                        healthy = ((1,) if bridge_loss else (0,) if file_sync_loss else (0, 1))
                         for index, report in zip(healthy, actual[1:], strict=True):
                             name, successor = ('block', 'file')[index], sessions[index]
                             token = attachments[index][3]
@@ -365,6 +372,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
         finally:
             sys.stdout.buffer.write(os.pread(serial.fileno(), 1 << 20, 0))
             sys.stdout.buffer.flush()
+            if broker_errors is not None:
+                sys.stderr.buffer.write(os.pread(broker_errors.fileno(), 65536, 0))
             for _, _, errors, _ in owners:
                 errors.seek(0)
                 sys.stderr.buffer.write(errors.read())
