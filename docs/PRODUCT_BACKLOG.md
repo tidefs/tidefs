@@ -7330,6 +7330,11 @@ confirms the survivor topology was committed, without claiming secure erase.
 Incomplete evacuation still reports that the member remains attached and
 allocation-fenced. Human output and the removal operation are unchanged.
 
+**Taken — snajpagent deeb, preserve live device topology confirmations when text stdout fails.**
+Check the write and flush after successful removal, replacement, or rebuild,
+retaining the owner's confirmation on stderr. Leave JSON, refusals, device
+state changes, and offline routes unchanged.
+
 **Live device topology commands report outcomes when JSON stdout fails.**
 If writing or flushing a removal, replacement, or rebuild receipt fails,
 the CLI exits 1 and reports the confirmed change or owner error on stderr.
