@@ -40457,6 +40457,12 @@ layout receipt through a three-second idle window and clean export. The
 secondary mount does not register idle reclaim. Neither check measures
 allocatable capacity or guarantees a reclaim deadline.
 
+**Taken — session e384, give attached writable filesystems bounded idle reclaim turns.**
+Use the existing local raw singleton FUSE scheduler and Pool owner, not a
+worker per child. Verify that a mounted child retires its exact discarded
+receipt after reopen without changing a retained snapshot. Keep the
+in-flight singleton manifest read changes and the allocator out of scope.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
