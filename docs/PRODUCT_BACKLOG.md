@@ -13546,6 +13546,14 @@ closed and measure the remaining per-extent cost before changing verification.
 Run evidence SHA-256:
 `0fe32e175e4134b544b3056ecfe46220a7de66a5ccab4689b5e178e40d7be02a`.
 
+**Taken — session three, shorten cold verified extent fills on native VFS.**
+Measure kernel member reads and each integrity pass on clean native cache
+misses. Keep the selected object identity and envelope checks on every fresh
+fill, with a genuine damaged-body and damaged-envelope rejection. Compare exact
+cold/warm bytes and timings against the clean-cache control before landing.
+Do not change writable or active-intent mounts, native block publication,
+checkpoint admission or the on-disk format in this slice.
+
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
 listed a 161-entry directory created by host FUSE, opened files across its
