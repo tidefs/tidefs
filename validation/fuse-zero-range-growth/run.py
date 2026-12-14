@@ -65,6 +65,52 @@ def run(cli, scratch, mode):
         finally:
             os.close(fd)
 
+    def allocation_times():
+        cases = (
+            ('allocate-inside', 0, PAGE, 3 * PAGE, 16),
+            ('allocate-existing', 0, 0, 3 * PAGE, 8),
+            ('allocate-grow', 0, 4 * PAGE, 5 * PAGE, 16),
+            ('reserve-beyond', KEEP_SIZE, 4 * PAGE, 3 * PAGE, 16),
+            ('reserve-inside', KEEP_SIZE, PAGE, 3 * PAGE, 16),
+            ('reserve-existing', KEEP_SIZE, 0, 3 * PAGE, 8),
+        )
+        payload = hashlib.shake_256(b'allocation timestamps').digest(PAGE)
+
+        def times(st):
+            return (st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns)
+
+        start('allocate-times')
+        expected = {}
+        for label, flags, offset, size, blocks in cases:
+            path = mount / label
+            with path.open('x+b', buffering=0) as f:
+                fd = f.fileno()
+                assert f.write(payload) == len(payload)
+                os.ftruncate(fd, 3 * PAGE)
+                os.utime(fd, ns=(1_000_000_000, 1_000_000_000))
+                os.fsync(fd)
+                before = os.fstat(fd)
+                if label == 'reserve-beyond':
+                    assert fallocate(fd, flags, offset, 0) == -1 and ctypes.get_errno() == errno.EINVAL
+                    assert times(os.fstat(fd)) == times(before)
+                assert fallocate(fd, flags, offset, PAGE) == 0, ctypes.get_errno()
+                after = os.fstat(fd)
+                assert (after.st_size, after.st_blocks) == (size, blocks), label
+                assert after.st_atime_ns == before.st_atime_ns, label
+                assert after.st_mtime_ns > before.st_mtime_ns and after.st_ctime_ns > before.st_ctime_ns, (
+                    label, times(before), times(after))
+                os.fsync(fd)
+                expected[path] = (size, blocks, times(after))
+        sync_dir()
+        stop()
+        start('reopen-after-allocation')
+        for path, (size, blocks, timestamps) in expected.items():
+            st = path.stat()
+            assert (st.st_size, st.st_blocks, times(st)) == (size, blocks, timestamps), path.name
+            assert path.read_bytes() == payload.ljust(size, b'\x00'), path.name
+        stop()
+        print('ordinary allocation and KEEP_SIZE advanced mtime and ctime without changing atime', flush=True)
+
     def punch_reservations():
         start('initial')
         payload = hashlib.shake_256(b'bytes preserved by KEEP_SIZE punch').digest(2 * PAGE)
@@ -436,7 +482,8 @@ def run(cli, scratch, mode):
     try:
         ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
         if mode is not None:
-            {'allocate-eio': allocate_fault, 'punch': punch_reservations, 'punch-eio': punch_fault,
+            {'allocate-eio': allocate_fault, 'allocation-times': allocation_times,
+             'punch': punch_reservations, 'punch-eio': punch_fault,
              'shrink': shrink_reservations, 'same-size': same_size_truncate,
              'hole-copy-eio': partial_hole_copy, 'unlinked-hole-copy': unlinked_hole_copy,
              'unlinked-dest-hole-copy': lambda: unlinked_hole_copy(unlink_destination=True)}[mode]()
@@ -519,6 +566,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--allocate-eio', dest='mode', action='store_const', const='allocate-eio',
                       help='check ordinary allocation with an injected member read error')
+    mode.add_argument('--allocation-times', dest='mode', action='store_const', const='allocation-times',
+                      help='check ordinary allocation and KEEP_SIZE timestamps after reopen')
     mode.add_argument('--punch', dest='mode', action='store_const', const='punch',
                       help='check unwritten reservation release past EOF')
     mode.add_argument('--punch-eio', dest='mode', action='store_const', const='punch-eio',
