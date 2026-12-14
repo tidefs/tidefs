@@ -507,6 +507,23 @@ return the saved answer before comparing generations. [The lane model](../../pro
 assumes authenticated tags identify requests. It doesn't prove the Rust
 parser or filesystem durability.
 
+### Attach an immutable snapshot
+
+Create a snapshot through the Pool's ordinary administration path. For
+its private card selection, set `name` to the relative `dataset@snapshot`
+path and `dataset` to the snapshot UUID (the `identity.guid` from
+`snapshot get`), not the source dataset UUID. Request `read_only` for
+either export. Enroll a distinct attachment history. A snapshot with the
+same name but a different UUID does not satisfy the selection.
+
+Virtio-blk reports the captured capacity, a distinct serial, and
+read-only access. Virtio-fs uses the authenticated snapshot mount and
+refuses writes even if the guest mounts it read-write. Both
+use the selected Pool generation for attachment freshness; neither
+opens the live dataset for writes. `linux/check.sh --snapshots` seeds
+both sources, creates the snapshots, changes the live heads, then checks
+captured bytes and write refusals in Linux.
+
 ### Restart the local manager
 
 Use one history file per attachment on trusted local storage outside the
