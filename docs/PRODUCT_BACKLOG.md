@@ -4027,10 +4027,13 @@ owner's catalog. Both now refuse without changing the catalog, import claim,
 or replacement file. Exact members still work for live requests and exported
 inventory. Name-only routing is unchanged.
 
-**Taken — snajpagent 1c37, expose typed JSON for Pool export.**
-Add `pool export --json` across userspace-owner, explicit offline-device, and
-kernel-owner routes. Preserve drain, selected-roster, label, and force behavior;
-return structured pre-routing and offline errors in the requested format.
+**Pool export exposes JSON results in the selected route.** On Linux, an
+unmanaged child mount returned a JSON refusal and left both sibling mounts
+serving. Retry reported completed userspace shutdown and preserved the data
+on reimport. Offline roster refusal wrote no labels; exact offline export
+reported its label result without claiming shutdown. Kernel option refusal
+returned JSON without touching the userspace owner. The kernel success path
+still depends on the kernel control device and was not exercised here.
 
 **Explicit live Pool commands check the reopened member identity.**
 On Linux, replacing a discovered member with a same-size blank file used to
