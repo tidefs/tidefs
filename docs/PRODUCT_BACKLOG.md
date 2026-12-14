@@ -20723,10 +20723,11 @@ startup; that startup refused because the filesystem had no committed root.
 The initialized baseline evidence manifest SHA-256 is
 `b399cd7fb3801ae383fbf1ec47e312b9bbe28df0fbd87e3981d81df4fcdb9e43`.
 
-**Taken — snajpagent 065d, offline Pool destroy publication outcomes.**
-Distinguish a refusal from an unconfirmed offline label or zeroing write.
-Keep exact roster admission and retry rules. Verify a Linux partial backup
-label write and an exact dry-fixture retry with ordinary CLI output.
+**Offline Pool destroy reports unconfirmed label publication.**
+On Linux, partial tombstone and zeroing writes to a backup label returned
+the underlying I/O error and the attempted Pool UUID, without claiming
+completion. Text and JSON warn that members may have changed. Exact retries
+completed; conflicting labels and unsupported features still refused.
 
 The offline `.#default` install from exact
 `tidefs/tidefs@fd5f9fbd89e6e7c8d66ccde37f24a31369e35294` on Linux
