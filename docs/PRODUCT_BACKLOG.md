@@ -5412,11 +5412,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent 065d, distinct Pool identities for replay-roster fixtures.**
-Give independently provisioned CLI fixtures their own name and UUID so
-parallel export, import, and volume tests cannot share custody or clean up
-another fixture. Keep deterministic member GUID collisions and existing
-assertions. Verify the Linux roster tests at normal test concurrency.
+**Replay-roster fixtures use distinct Pool identities.** Two Linux export
+tests previously failed in parallel with a false `already imported` because
+independent images shared a Pool UUID. Each fixture now has its own UUID and
+name for claims and cleanup. All 27 roster tests passed, including background
+import and the separate direct-custody test. Member GUID collisions are unchanged.
 
 **Live owner manifests have a 64 KiB limit.**
 The CLI rejects an oversized `owner.json` before parsing and keeps verified
