@@ -6647,10 +6647,11 @@ either mirror member. The update after release survived exact offline
 readback and the Pool reported `EXPORTED`. Pool, volume and live setters
 are unchanged.
 
-**Taken — snajpagent 326b, preserve offline dataset set receipts on stdout failure.**
-After `filesystem set` or `volume set` completes on exported members, report
-the exact target and property outcome on stderr when text or JSON stdout
-cannot be delivered. Keep live routing, refusals, and normal output unchanged.
+**Offline dataset setters report completed property changes when stdout fails.**
+On Linux, `filesystem set` and `volume set` now exit 1 and report the exact
+target and property outcome on stderr when a text or JSON receipt cannot be
+delivered. Cold reads verified set and clear operations on exported members
+and release of the Pool claim. Normal output, refusals, and live routing are unchanged.
 
 **Unchanged offline filesystem property updates do not write members.**
 Linux verified unchanged bytes and modification time when clearing an
