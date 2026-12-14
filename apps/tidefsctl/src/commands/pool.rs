@@ -1908,7 +1908,12 @@ fn handle_pool_integrity_check(
         tidefs_vfs_engine::integrity_check_limit_error(has_record_limit, has_byte_limit)
     {
         if json {
-            println!("{}", serde_json::json!({"pool": pool, "pass": false, "error": error}));
+            let report = serde_json::json!({"pool": pool, "pass": false, "error": error});
+            if let Err(output_error) = try_write_pool_stdout(|stdout| writeln!(stdout, "{report}")) {
+                let mut stderr = io::stderr().lock();
+                let _ = writeln!(stderr, "tidefsctl: {error}");
+                let _ = writeln!(stderr, "tidefsctl pool integrity-check: failed to write JSON limit refusal to stdout: {output_error}");
+            }
         } else {
             eprintln!("tidefsctl: {error}");
         }
