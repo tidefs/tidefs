@@ -2711,12 +2711,24 @@ skips a check required of the other.
 
 The Rocq model checks slot separation, exact predecessor tokens, the
 acknowledged generation floor under its copy assumptions, retirement
-holds, and page arithmetic. It does not check the wire format, actual
-recovery, or backing-device ordering. Before a mounted performance
-trial, exercise the encoder and cold reader on a disposable image at
-every reachable persistence prefix, including partial bank switches,
-wrong attempts, committed damage, and takeover with old custody held.
-Then compare full write, fold, sync, and reopen cycles against the
+holds, and page arithmetic. The model does not check the wire format,
+actual recovery, or backing-device ordering.
+
+The branch-only encoder and cold reader use the existing selector and
+a separate key domain. The test image has no Pool label or mount path.
+Nine Linux file-image tests exercised exact live and retained bytes,
+all 16 present-or-missing subsets of the next checkpoint's four pages,
+wrong predecessor digests, and reuse of a historical data birth. A
+bad staged payload fenced the publisher before it wrote either normal
+copy. A corrupted selected delta caused refusal; the same damage in an
+unselected tail did not prevent access. Removing digest verification
+made the wrong-attempt test fail.
+
+These are file-image recovery cases, not a power-cut test. Before a
+mounted performance trial, bind the format to exclusive custody and
+test takeover with old custody held. The epoch-change case tested the
+wire transition but did not exercise external fencing. Then compare
+full write, fold, sync, and reopen cycles against the
 immediate-tree control and matched OpenZFS. Require exact retained and
 live bytes, no added barrier, and lower metadata I/O over complete
 cycles. Count checkpoint turns in latency and lost or refused work.
@@ -2745,6 +2757,8 @@ keep it off the runtime path.
 | 12 corrected mixed readiness run summaries | `b9f81d0808edf2025978488b42265e14ce994b9e23ce0c26f994586af659a6eb` |
 | Compact checkpoint and replay model | `b72a12ac0d40c32264fb30d6a44ccb64a3da1063` |
 | Rocq compile and kernel check; 14 closed results | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
+| Compact file-image oracle on `experiment/arena-compact-checkpoint` | `7d598b3c9ee820157100c2f917beaec95c3ee908` |
+| Linux oracle, digest-removal control and focused regressions | `20fe6cde663037611942d7ad2f90a9a1b955f73be91280b704f4acb0e70a9235` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
