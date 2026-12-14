@@ -22964,10 +22964,11 @@ its result entry. Resume it in its original lane without fresh ingress
 credit. The real encode and decode path, saturation and owner-loss tests,
 and same-contract timings remain open.
 
-**Taken — Pavel Snajdr, shared primitive worker turnover model.** Check
-that growth stays within the Pool and node limits after reserving base
-pipeline capacity. Keep retiring workers charged until join. This covers
-the design and proof, not the runtime or demand thresholds.
+**Open — shared primitive worker turnover.** The
+[worker grant model](design/local-fuse-concurrency.md#charge-shared-primitive-workers-until-join)
+checks Pool and node bounds after base reservations. It keeps retiring
+workers charged until the exact join. Actual shared grant admission,
+demand thresholds and the two-Pool Linux trial remain open.
 
 **Open — shared memory pool and owner cache.** Coordinate with current
 cache delivery owners. Test physical page sharing, byte accounting,

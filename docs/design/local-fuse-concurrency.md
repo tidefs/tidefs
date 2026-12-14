@@ -261,6 +261,43 @@ checks contention, inline fallback, normal return and return after owner
 loss. Clustered coverage requires its own CLI owner test after the
 [storage fencing prerequisite](locking-audit-checkpoint-and-recovery.md#mounted-posix-lease-expiry-is-not-a-storage-fence).
 
+## Charge shared primitive workers until join
+
+Reserve base capacity for READ, WRITE and the separate maintenance lanes
+before admitting optional primitive workers. Use one ledger per node for
+these worker grants; do not treat each Pool owner's local cap as a node
+cap. A live Pool owner reports admitted work, the primitive backlog and
+the pipeline workers ready or busy. Check the owner incarnation and
+policy revision at admission. Use demand to propose growth, not to
+create a grant. When demand drops, stop assigning jobs to excess workers
+and let them finish their current work. Do not pin CPUs by default.
+
+Charge a grant to the Pool and the node before spawning the worker. Use
+an exact node incarnation, slot and use generation for start and join
+notifications. Keep starting, running and retiring workers charged. A
+failed spawn can return its grant only when no thread can start from it.
+A stop request or late notification cannot free a grant. On a lower limit,
+stop growth that would violate the requested limit and report it as
+pending until enough exact joins complete. Unrelated Pool admission must
+not wait for the retiring owner when its own capacity still fits.
+
+This worker grant does not cover input, codec workspace or the result
+entry. Charge those under the continuation and lane budgets before
+posting. Release the worker when it joins, but retain any result still
+owned by the original READ or WRITE lane until collection or discard.
+Do not use a worker join to infer member I/O completion or publication.
+
+[PrimitiveWorkerTurnover.v](../../proofs/local-root/PrimitiveWorkerTurnover.v)
+checks one optional grant against current Pool and node counts, including
+base reservations. It assumes serialized admission and true terminal
+notifications. It does not choose demand thresholds or establish Linux
+fairness. In a two-Pool trial, hold one worker at retirement, change the
+limit and ask the peer to grow. Check that the peer cannot spend the held
+slot, both base lanes still do useful work, and an exact join allows a new
+grant. Repeat with failed spawn and stale notifications. Measure queue
+age and throughput against fixed-width execution, and reject growth that
+raises foreground tails without improving completed work.
+
 ## Return from a shared transform without new ingress credit
 
 Give each admitted foreground request a continuation entry in its original
