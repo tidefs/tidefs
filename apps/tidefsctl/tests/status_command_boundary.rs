@@ -1708,6 +1708,9 @@ fn live_device_rebuild_cli_requires_and_uses_recovery_only_owner() {
         serde_json::from_slice(&scrubbed.stdout).expect("parse rebuilt scrub JSON");
     assert_eq!(scrub["pass"], true, "rebuilt CLI topology scrub: {scrub}");
     assert_eq!(scrub["state_source"], "live-owner");
+    assert_eq!(scrub["pool"], pool_name);
+    assert_eq!(scrub["pool_name"], pool_name);
+    assert_eq!(scrub["pool_uuid"], hex_guid(&pool_uuid));
     assert!(scrub["blocks_scanned"]
         .as_u64()
         .is_some_and(|count| count > 0));

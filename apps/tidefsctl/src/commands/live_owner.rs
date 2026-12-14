@@ -2570,6 +2570,9 @@ mod tests {
         let response = LivePoolAdminResponse::command_report_machine_json(
             1,
             serde_json::json!({
+                "pool": "tank",
+                "pool_name": "tank",
+                "pool_uuid": hex_uuid(&[0x42; 16]),
                 "pass": false,
                 "state_source": "live-owner",
                 "blocks_scanned": 1,

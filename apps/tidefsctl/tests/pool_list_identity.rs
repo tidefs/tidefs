@@ -355,3 +355,41 @@ fn pool_export_requires_an_exact_completed_receipt() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_scrub_json_attributes_clean_and_failed_reports_to_the_exact_pool() {
+    for exit in [0, 1] {
+        for (name, uuid, legacy, exact) in [
+            ("other", EXACT, "exact", false),
+            ("exact", WRONG_UUID, "exact", false),
+            ("exact", EXACT, "other", false),
+            ("exact", EXACT, "exact", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let report = json!({
+                "pool": legacy, "pool_name": name, "pool_uuid": uuid,
+                "pass": exit == 0, "scope": "mounted-filesystem-content",
+                "findings": if exit == 0 { json!([]) } else { json!([{"outcome": {"kind": "corrupt"}}]) },
+            });
+            let server = serve_reply(
+                root.path(), "exact", EXACT, LivePoolAdminCommand::PoolScrub,
+                LivePoolAdminOutput::MachineJson,
+                LivePoolAdminResponse::command_report_machine_json(exit, report.to_string()),
+            );
+            let output = run_command(root.path(), &["pool", "scrub", "exact"], true);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(output.status.code(), Some(if exact { exit } else { 2 }), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            if exact {
+                assert_eq!(result, report);
+            } else {
+                assert_eq!(result["ok"], false, "{result}");
+                assert!(result.get("findings").is_none(), "{result}");
+                assert!(result["error"].as_str().unwrap()
+                    .contains("did not confirm the requested Pool name and UUID"), "{result}");
+            }
+        }
+    }
+}

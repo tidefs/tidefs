@@ -11081,6 +11081,14 @@ mod tests {
         let clean = live_pool_admin(&engine, "scrub", json!({}), true);
         assert_eq!(clean["ok"], true, "clean scrub response: {clean}");
         let clean_report = &clean["json"];
+        let pool_identity = {
+            let fs = engine.fs.borrow();
+            let pool = fs.store.pool();
+            (pool.config().name.clone(), live_admin_hex_encode(&pool.pool_guid()))
+        };
+        assert_eq!(clean_report["pool"], pool_identity.0);
+        assert_eq!(clean_report["pool_name"], pool_identity.0);
+        assert_eq!(clean_report["pool_uuid"], pool_identity.1);
         assert_eq!(clean_report["pass"], true);
         assert_eq!(clean_report["scope"], "mounted-filesystem-content");
         assert_eq!(clean_report["state_source"], "live-owner");
@@ -11096,6 +11104,9 @@ mod tests {
         let failed = live_pool_admin(&engine, "scrub", json!({}), true);
         assert_eq!(failed["ok"], false, "corrupt scrub response: {failed}");
         let failed_report = &failed["json"];
+        assert_eq!(failed_report["pool"], pool_identity.0);
+        assert_eq!(failed_report["pool_name"], pool_identity.0);
+        assert_eq!(failed_report["pool_uuid"], pool_identity.1);
         assert_eq!(failed_report["pass"], false);
         assert_eq!(failed_report["scope"], "mounted-filesystem-content");
         assert_eq!(failed_report["state_source"], "live-owner");
