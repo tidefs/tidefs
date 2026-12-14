@@ -19705,6 +19705,10 @@ The retained-member inspection rejects unsettled selection and does not
 run Pool deletion or Runtime volume cleanup. Linux tested each queue in
 a separate fixture. Hold restoration and writer admission remain open.
 
+**Taken — snajpagent: verify only the singleton label authority at closed startup.**
+Distinguish both exact label copies from unrelated reserved-area bytes
+before adding a durable ingest compatibility guard.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
