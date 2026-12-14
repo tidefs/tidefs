@@ -2238,6 +2238,11 @@ refused ext4 on a loop whose backing file lived on the serving disk.
 Independent loop backing accepted pack placement on the original
 descriptor, and a cold boot matched both complete images.
 
+**Taken — session 926a, refuse live pack backing on a sibling ublk attachment.**
+Try a pack directory on a second volume served by the same standalone
+Pool owner. Refuse that dependency without stopping either volume, and
+check independent placement and cold recovery.
+
 **Live ublk pack admission refuses loop hosts with an unverified roster.**
 The [real ublk test](../validation/pack-power/README.md#refuse-an-unverified-loop-host-filesystem)
 refused an ext4 loop whose image sat on multi-device F2FS. Independent
