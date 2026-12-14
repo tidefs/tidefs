@@ -4167,6 +4167,11 @@ Linux invocations each preserved their own Pool evidence at the path reported
 on stderr. `diag --json` still writes to stdout. Directory-entry persistence
 across power loss is not claimed.
 
+**Taken — snajpagent ba0690, sync the Linux diagnostic bundle directory after publication.**
+Keep one output directory for staging, publication, and the final sync. If
+the directory sync fails after naming the file, report that path without a
+success receipt. Leave diagnostic JSON stdout and other platforms unchanged.
+
 **Diagnostics report JSON stdout write failures without panicking.**
 On Linux, `diag --json` directed to `/dev/full` now exits 1 with a clear
 error instead of panicking. Normal output is still redacted JSON, and the
