@@ -17883,6 +17883,12 @@ directory syncs. Two full trace attempts did not complete TideFS's cut and
 readback. This is diagnostic evidence, not a close-policy change or full
 performance acceptance.
 
+**Taken — snajpagent a013, open directory after local mounted `rmdir`.**
+Compare a held directory descriptor with ext4 after successful `rmdir` and
+name reuse. Preserve exact inode identity through descriptor stat, listing,
+and sync without restoring the removed name. Keep replacement rename and
+clustered sync semantics outside this slice.
+
 **Done: sync open directories by their retained inode.**
 `fsyncdir` uses the validated directory handle, even when rename displaces
 its inode. It keeps `ENOENT` when `rmdir` destroys the inode and preserves
