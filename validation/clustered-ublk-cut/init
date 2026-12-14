@@ -1823,6 +1823,18 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         if [ -n "${read_window_order:-}" ]; then
             sys=/sys/class/block/ublkb0
             diskseq=$(cat "$sys/diskseq") || fail 'read window disk identity'
+            if [ "${read_window_late_miss:-0}" = 1 ]; then
+                echo CUT-RANGE-COLD-ARM
+                IFS= read -r action </dev/ttyS0 && [ "$action" = RANGE-LATE-MISS ] || fail 'missing range fault command'
+                busybox dmesg -n 3 || fail 'set console log level'
+                consumer range-refuse /dev/ublkb0 "$count" || fail 'late miss published data'
+                busybox dmesg -n 4 || fail 'restore console log level'
+                echo CUT-RANGE-LATE-EIO
+                IFS= read -r action </dev/ttyS0 && [ "$action" = RANGE-RESTORE ] || fail 'missing range restore command'
+                consumer range-exact /dev/ublkb0 "$count" || fail 'restored range did not complete'
+                kill -0 "$pid" && [ "$(cat "$sys/diskseq")" = "$diskseq" ] || fail 'range restore changed device'
+                echo CUT-RANGE-RECOVERED
+            fi
             consumer direct-sweep /dev/ublkb0 "$count" || fail 'prime exact warm data blocks'
             echo "CUT-WINDOW-ARM $(cat "$sys/queue/max_sectors_kb")"
             for kind in $read_window_order; do

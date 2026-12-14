@@ -475,6 +475,8 @@ def stage(opts, report, tmp):
                 role_env.write(f"read_window_order='{order}'\n")
                 if opts.read_window_queue == 'range':
                     role_env.write('read_window_range=1\n')
+                if opts.read_window_late_miss:
+                    role_env.write('read_window_late_miss=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -943,7 +945,7 @@ class Lab:
                         if self.frame_fault and segment and self.cut_frame_control(slot, dest, segment):
                             continue
                         if ((self.opts.reader_cache_frames == 1 or self.opts.fragment_control_cut or self.opts.fragment_recall or
-                             self.opts.fragment_leader_cut) and slot == 6 and
+                             self.opts.fragment_leader_cut or self.opts.read_window_late_miss) and slot == 6 and
                                 segment and self.observe_fragment_cut(dest, segment)):
                             continue
                         if tcp and self.opts.reader_acquire_cut and self.cut_reader_acquire_reply(slot, dest, tcp):
@@ -3102,6 +3104,31 @@ def run(opts, tmp, expiry_window):
                 commands.write(b'VERIFY-LEADER-RECOVERY\n')
         if opts.warm_minority_read:
             if opts.read_window_order:
+                if opts.read_window_late_miss:
+                    lab.wait('cold range armed', lambda: lab.has(6, 'CUT-RANGE-COLD-ARM'), 90)
+                    before = lab.roce.copy()
+                    lab.fragment_demands.clear()
+                    lab.fragment_before = before[source, 6]
+                    lab.fragment_cut = True
+                    commands = lab.vm[6].stdin
+                    try:
+                        commands.write(b'RANGE-LATE-MISS\n')
+                        commands.flush()
+                        lab.wait('range refused without publishing a prefix',
+                                 lambda: lab.has(6, 'CUT-RANGE-LATE-EIO'), 15, holders=(6,))
+                        require(len(lab.fragment_demands) == 1 and lab.fragment_pairs_dropped and
+                                lab.roce[source, 6] > before[source, 6],
+                                'expected one settled peer fragment and a later pair cut')
+                    finally:
+                        lab.fragment_cut = False
+                    lab.fragment_demands.clear()
+                    commands.write(b'RANGE-RESTORE\n')
+                    commands.flush()
+                    lab.wait('complete range read on the original device',
+                             lambda: lab.has(6, 'CUT-RANGE-RECOVERED'), 90, holders=(6,))
+                    require(len(lab.fragment_demands) == 2,
+                            f'failed range cached its prefix, or recovery did extra fetches: {lab.fragment_demands}')
+                    print('CUT-RANGE-RECOVERED: restored both peer fragments; refused range retained neither', flush=True)
                 lab.wait('warm read window armed', lambda: lab.has(6, 'CUT-WINDOW-ARM '), 90)
                 [limit] = [line.split()[1] for line in lab.lines[6] if line.startswith('CUT-WINDOW-ARM ')]
                 order = ('wide', 'split') if opts.read_window_order == 'wide-first' else ('split', 'wide')
@@ -3711,6 +3738,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--read-window-late-miss', action='store_true',
+                        help='withhold a later pair after one fragment reaches a cold range')
     parser.add_argument('--read-window-queue', choices=['single', 'range'], default='single',
                         help='opt into the 32 KiB request witness under the window probe')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
@@ -3976,10 +4005,13 @@ def main():
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
     require(opts.read_window_queue == 'single' or opts.read_window_order,
             '--read-window-queue range requires --read-window-order')
+    require(not opts.read_window_late_miss or opts.read_window_queue == 'range',
+            '--read-window-late-miss requires --read-window-queue range')
     if opts.read_window_order:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
-                not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
+                not any(value is True and name not in ('warm_minority_read', 'read_window_late_miss')
+                        for name, value in vars(opts).items()),
                 '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
     if opts.peer_resident_bytes:
         require(opts.warm_minority_read and opts.reader_host_ram == 'free' and opts.blocks == 32 and
