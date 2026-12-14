@@ -311,7 +311,7 @@ impl Directory {
         if !private(&current) || (current.dev(), current.ino()) != (locked.dev(), locked.ino()) {
             return Err(err(io::Error::other("configured path no longer names the locked pack directory")));
         }
-        self.backing.verify_write_barriers().map_err(err)
+        self.backing.verify_custody_policy().map_err(err)
     }
 
     fn custody(&self, create: bool) -> io::Result<File> {

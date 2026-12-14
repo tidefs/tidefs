@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded observation of the block graph below a held pack directory.
 
+use super::named_pack_dm::verify_snapshot_policy;
 use super::{linux_btrfs_block_nodes, linux_loop_pack_dependencies, linux_pack_filesystem_backing};
 use rustix::fs::{major, minor, open, statx, AtFlags, Mode, OFlags, StatxFlags};
 use std::{
@@ -18,6 +19,7 @@ pub struct LinuxPackBacking {
     dependencies: HashSet<PathBuf>,
     ext4_mount_options: HashSet<PathBuf>,
     btrfs_mount_id: Option<u64>,
+    dm_nodes: Vec<PathBuf>,
 }
 
 /// The verified filesystem hosting a directory or a loop image. A loop
@@ -58,10 +60,17 @@ impl LinuxPackBacking {
             }
         };
         let dependencies = block_dependencies(nodes, &mut ext4_mount_options)?;
+        let mut dm_nodes = Vec::new();
+        for node in &dependencies {
+            if node.join("dm").try_exists()? {
+                dm_nodes.push(node.clone());
+            }
+        }
         Ok(Self {
             dependencies,
             ext4_mount_options,
             btrfs_mount_id,
+            dm_nodes,
         })
     }
 
@@ -94,12 +103,12 @@ impl LinuxPackBacking {
                 "pack directory depends on a volatile RAM block device",
             ));
         }
-        self.verify_write_barriers()
+        self.verify_custody_policy()
     }
 
-    /// Check the current barrier policy of the filesystems in the held graph.
-    /// A remount between maintenance turns need not change its inode or disk.
-    pub fn verify_write_barriers(&self) -> io::Result<()> {
+    /// Recheck effective policies that can change without changing an inode.
+    pub fn verify_custody_policy(&self) -> io::Result<()> {
+        verify_snapshot_policy(&self.dm_nodes)?;
         const OPTIONS_LIMIT: u64 = 4096;
         let mut options = Vec::new();
         for path in &self.ext4_mount_options {

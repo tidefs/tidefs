@@ -931,6 +931,25 @@ Redirect "named-pack-btrfs-barriers-on" Eval vm_compute in
   "!options.split(|&byte| byte == b',').any(|option| option == b""nobarrier"")"%string.
 Print Assumptions admitted_pack_btrfs_mount_has_no_nobarrier.
 
+(* Linux reports zero metadata sectors for a transient snapshot. A valid
+   persistent snapshot reports its header and exception metadata sectors.
+   Assume a complete status response for the active device and no reload
+   during custody; generic DM status is not a full hardware certificate. *)
+Definition pack_snapshot_metadata_present (metadata : option nat) : bool :=
+  match metadata with Some n => 0 <? n | None => false end.
+
+Theorem admitted_dm_snapshot_reports_persistent_metadata metadata :
+  pack_snapshot_metadata_present metadata = true ->
+  exists n, metadata = Some n /\ 0 < n.
+Proof.
+  destruct metadata as [n|]; simpl; [|discriminate].
+  intros positive. exists n. split; [reflexivity|now apply Nat.ltb_lt].
+Qed.
+
+Redirect "named-pack-dm-snapshot" Eval vm_compute in
+  "metadata_sectors.is_some_and(|sectors| sectors > 0)"%string.
+Print Assumptions admitted_dm_snapshot_reports_persistent_metadata.
+
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.
 

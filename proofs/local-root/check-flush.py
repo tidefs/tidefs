@@ -191,6 +191,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-ram-dependency', 'tidefs-pool-scan/src/named_pack_ram_dependency.inc'),
             ('named-pack-ext4-barriers-on', 'tidefs-pool-scan/src/named_pack_ext4_barriers_on.inc'),
             ('named-pack-btrfs-barriers-on', 'tidefs-pool-scan/src/named_pack_btrfs_barriers_on.inc'),
+            ('named-pack-dm-snapshot', 'tidefs-pool-scan/src/named_pack_dm_snapshot.inc'),
             ('named-pack-instance', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_instance.inc')):
         emitted = Path(work, rule + '.out').read_text()
         # Rocq prints literal double quotes doubled inside a string.

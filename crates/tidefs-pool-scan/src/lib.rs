@@ -18,6 +18,8 @@ pub mod committed_root;
 pub mod label;
 pub mod label_writer;
 #[cfg(target_os = "linux")]
+mod named_pack_dm;
+#[cfg(target_os = "linux")]
 mod named_pack_graph;
 #[cfg(target_os = "linux")]
 pub use named_pack_graph::LinuxPackBacking;
