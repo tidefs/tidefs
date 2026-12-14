@@ -3902,6 +3902,10 @@ lifecycle sequence numbers previously received a live owner receipt. Both
 device orders now return a JSON refusal without changing the copies or the
 live claim. The actual mirror still reuses its owner and reads synced data.
 
+**Taken — snajpagent deeb, exact live Pool import reuse receipt.**
+Check the name and UUID in the existing owner's import receipt before
+returning success, including in human output. Keep fresh import unchanged.
+
 **Name-only Pool import requires one reachable Pool UUID.**
 On Linux, two live Pools with the same name previously returned one owner's
 receipt. The command now reports both UUIDs and returns no receipt. Explicit
