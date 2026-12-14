@@ -712,7 +712,9 @@ fn exit_owner_error(
         }
         annotate_live_owner_status_refusal_json(&route, detail, &mut out);
         if is_direct_status_route(&route) {
-            write_direct_status_json_or_exit(&route, &out, Some(message));
+            write_live_report_json_or_exit(&route, &out, "status", Some(message));
+        } else if is_property_read_route(&route) {
+            write_live_report_json_or_exit(&route, &out, "property", Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -730,9 +732,10 @@ fn exit_owner_error(
     process::exit(if exit_code == 0 { 1 } else { exit_code });
 }
 
-fn write_direct_status_json_or_exit(
+fn write_live_report_json_or_exit(
     route: &LivePoolRoute<'_>,
     value: &serde_json::Value,
+    report: &str,
     refusal: Option<&str>,
 ) {
     let result = {
@@ -741,9 +744,10 @@ fn write_direct_status_json_or_exit(
     };
     if let Err(error) = result {
         let command = route.command;
-        eprintln!("tidefsctl {command} status: failed to write live status JSON to stdout: {error}");
+        let operation = route.operation;
+        eprintln!("tidefsctl {command} {operation}: failed to write live {report} JSON to stdout: {error}");
         if let Some(message) = refusal {
-            eprintln!("tidefsctl {command} status: {message}");
+            eprintln!("tidefsctl {command} {operation}: {message}");
         }
         process::exit(1);
     }
@@ -1571,7 +1575,7 @@ fn print_live_owner_response(
     if dataset_get_json {
         if exit_code == 0 {
             let value = parse_live_dataset_property_report(&response.body, route)?;
-            println!("{value:#}");
+            write_live_report_json_or_exit(route, &value, "property", None);
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -1584,7 +1588,7 @@ fn print_live_owner_response(
     if pool_get_json {
         if exit_code == 0 {
             let value = parse_live_pool_property_report(&response.body, route)?;
-            println!("{value:#}");
+            write_live_report_json_or_exit(route, &value, "property", None);
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -1597,7 +1601,7 @@ fn print_live_owner_response(
     if device_get_json {
         if exit_code == 0 {
             let value = parse_live_device_property_report(&response.body, route)?;
-            println!("{value:#}");
+            write_live_report_json_or_exit(route, &value, "property", None);
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -1610,7 +1614,7 @@ fn print_live_owner_response(
     if snapshot_get_json {
         if exit_code == 0 {
             let value = parse_live_snapshot_property_report(&response.body, route)?;
-            println!("{value:#}");
+            write_live_report_json_or_exit(route, &value, "property", None);
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -1631,7 +1635,7 @@ fn print_live_owner_response(
         let mut value = parse_identified_status_reply(&response.body, route)?;
         if route.json {
             annotate_live_owner_status_json(route, &mut value);
-            write_direct_status_json_or_exit(route, &value, None);
+            write_live_report_json_or_exit(route, &value, "status", None);
         } else {
             let text = value.get("text").and_then(serde_json::Value::as_str)
                 .filter(|text| !text.is_empty())
@@ -2000,6 +2004,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_property_read_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("pool" | "device" | "dataset" | "snapshot", "get"))
 }
 
 fn is_direct_status_route(route: &LivePoolRoute<'_>) -> bool {
