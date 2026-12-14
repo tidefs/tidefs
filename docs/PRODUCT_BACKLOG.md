@@ -27927,10 +27927,16 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
-**Taken — Pool cache delivery: a bounded witness for one managed ublk request.**
-Try one fresh check for at most 32 KiB on the reader's existing grant and
-selected root. Keep the 4 KiB and source routes unchanged. Prove complete
-publication and test the original device, late misses and minority refusal.
+**Measured — an experimental range witness reduces warm managed ublk requests.**
+In three installed Linux RXE runs, the 32 KiB queue reduced a warm aligned
+128 KiB read from 32 completions to four without peer payload. A later
+pair cut refused a cold range without publishing or retaining a prefix;
+restoring the route fetched all four material fragments on the same disk.
+In minority one 32 KiB request returned `EIO` without changing the user
+buffer. The runtime remains off `master` at `tidefs/tidefs@d722102f5`.
+The [range-witness experiment](../validation/clustered-ublk-cut/README.md#try-a-bounded-witness-per-linux-request)
+needs a matched kernel RBD run and sibling latency under voter load before
+promotion. It does not change cache budgets.
 
 **Measured — Linux splits a warm 128 KiB managed read into 32 requests.**
 On three separate boots, one aligned 128 KiB direct read and 32 separate

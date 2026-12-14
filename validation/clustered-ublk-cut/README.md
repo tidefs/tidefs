@@ -1034,6 +1034,51 @@ witness counts. The elapsed times (wide/split: 306/313, 223/237, and
 minority read did not return within the runner's 30-second deadline;
 only the single-block minority refusal is established here.
 
+### Try a bounded witness per Linux request
+
+Use the CLI and runner from `tidefs/tidefs@d722102f5`
+(`experiment/clustered-range-witness`). With the same options as the
+128 KiB probe above, pass `--read-window-queue range --read-window-late-miss`
+for the experimental run. Omit those two options for the 4 KiB control.
+Both use the same binary. Use a fresh output directory for each run. The
+experiment uses one fresh voter check per request up to 32 KiB. Cache
+misses still check the pair before each receive. The sink shares one
+deadline through voter lookup, transport setup, and receive polling.
+It does not reuse witness authority across requests.
+
+These six runs used Linux `7.0.0-44-generic`, real ublk, software RXE,
+and three enrolled voters. Both arms checked the same 128 KiB of exact
+bytes and sent no warm peer payload. A single aligned read completed
+four requests in range mode and 32 in the control. Thirty-two separate
+4 KiB syscalls completed 32 requests in both modes. Packet counts include
+transport traffic and are not counts of protocol calls.
+
+| Run (in execution order) | Wide / split (ms) | Wide voter packets, out/in | Log SHA-256 |
+| --- | ---: | ---: | --- |
+| 1 — 4 KiB | 211.052 / 229.465 | 274 / 245 | `27807dab4e81cc62d2f8a6cf32cfaf6f6e1bd90b56e6524bd90e418578376928` |
+| 1 — 32 KiB | 30.926 / 233.685 | 40 / 35 | `2b9bf6fd16cf4f3cb5b34e156783adb867d7b5bb6f7041c8f2f71f9d07e4e288` |
+| 2 — 32 KiB | 28.942 / 202.621 | 37 / 36 | `2b02da2247f598234ba1814feda773257c63e0bc716bcb485e085f7bb8fefbed` |
+| 2 — 4 KiB | 240.199 / 238.177 | 270 / 251 | `62c7da0c6ca2cf484d52496c5d8962115cc86dafe59e2bfbae14da56945e4b02` |
+| 3 — 4 KiB | 406.246 / 723.527 | 284 / 261 | `052fcd15360974171501b0c580c3ad823ee56132bff95f5c3ae2355b1a7833ac` |
+| 3 — 32 KiB | 32.468 / 261.681 | 42 / 36 | `ed90716e5a8e3a7d95c3c18b8a0a4eeb8ad5849a55080899b54d92d91269477a` |
+
+In each range run, the harness let the first fragment arrive, then cut
+only the next sink pair lookup. The cold 32 KiB read returned `EIO`
+without writing to the application buffer. After restoring the route,
+the same disk fetched all four material fragments and returned exact
+bytes. With only one voter, a warm 32 KiB read also returned `EIO`
+without changing the buffer or sending peer payload. The cache tests
+independently reject a late bad fragment and recall after preparation;
+the `CanonicalBlockWitness` model checks the bound and complete publish.
+
+The optimized CLI built from `tidefs/tidefs@09b85b058` had SHA-256
+`8b17e7bb5941e6ab40526ed9a2b36d8c80c5efafb830c5f42526cb5ed5da4d03`.
+The timings vary by more than the acceptance allowance, and these are
+not latency distributions or a kernel RBD comparison. The range can
+hold the voter's Pool owner longer than the detached 4 KiB read. Measure
+sibling p95 before promotion. This does not qualify 128 KiB minority
+refusal, physical RDMA, or a new node or cluster limit.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from
