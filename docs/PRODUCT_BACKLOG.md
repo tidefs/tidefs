@@ -30078,6 +30078,11 @@ verified Pool-wide, bare-name, and qualified reports with a full stdout
 destination, with and without explicit members. The CLI reports a local
 output error, not an owner refusal. Hold counts and normal output are unchanged.
 
+**Taken — snajpagent 326b, preserve live hold and release receipts on stdout failure.**
+When a live owner confirms a `snapshot hold` or `snapshot release`, keep the
+confirmed count on stderr if writing or flushing the receipt fails. Leave
+the mutation, routing, normal receipt, and offline behavior unchanged.
+
 **Explicit members distinguish same-name Pools for qualified live holds.**
 Linux placed, inspected, and released independent holds on `child@saved` in
 two same-name Pools. Name-only requests refused the ambiguity. After export,
