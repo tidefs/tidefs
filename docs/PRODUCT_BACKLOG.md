@@ -17911,11 +17911,12 @@ reversed. Keep the existing serial close path; this result does not cover
 session three's separate work on avoiding old payload reads for fully
 covered, previously allocated chunks.
 
-**Taken — snajpagent (archive), retain the compact file body on sparse growth.**
-Try one verified object for a complete short dense file and reference its
-original placement when the file grows into later chunks. Keep close-time
-errors, strict reads, exact recovery and an old-writer refusal. See the
-[design and rejection gate](design/adaptive-storage.md#retain-the-first-compact-file-body-on-sparse-growth).
+**Not shipped — compact file body retained on sparse growth.** The matched
+32,768-file prefix passed both post-cut passes in all six arms, but the
+marked format took 3.81% longer through final sync in the median paired
+result and did not improve both read passes. Fewer sectors did not remove
+the close-time flushes. Keep the existing chunked layout; see the
+[design and comparison](design/adaptive-storage.md#retain-the-first-compact-file-body-on-sparse-growth).
 
 **Deferred — dense small-file content:** do not enable the legacy inline
 encoding for normal mounted writes. It removes one chunk and receipt on the

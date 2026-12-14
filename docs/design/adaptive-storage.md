@@ -148,6 +148,40 @@ pairs, the quietest pair confirms the direction, and the remaining phases
 do not materially regress. The product parity and complete recovery gates
 remain separate and mandatory.
 
+**Trial result: keep the chunked layout.** The same optimized CLI
+(`tidefs/tidefs@d8fc7b72`, a private trial) ran control, marked, marked,
+control, control, marked. The only arm difference was a required feature
+in both Pool labels on the initial write. Each arm attached a fresh 12 GiB
+raw member on an identical two-vCPU, 2 GiB Linux 6.8.0-147 guest, with QEMU
+`cache=none` and `aio=threads`. It ran ordinary buffered FUSE with `noatime`.
+The last directory `fsync` was followed by an exact owner kill (exit 137)
+and then a guest kill. A fresh writable import verified all 34,582 paths,
+eight symlink targets, and 239,782,833 bytes in 32,768 files in each of two
+passes. Modification times matched before the cut and on both passes.
+All six arms exported cleanly. This was guest loss, not physical power loss.
+
+| Phase | Control median (s) | Marked median (s) | Median paired change |
+| --- | ---: | ---: | ---: |
+| Extract through file and directory sync | 173.63 | 181.89 | 3.81% slower |
+| First list, `lstat`, and read | 48.03 | 47.19 | 1.74% faster |
+| Warm list, `lstat`, and read | 45.17 | 46.98 | 3.55% slower |
+| Fresh writable import to readiness | 10.04 | 9.17 | 7.84% faster |
+
+The quietest adjacent pair, selected by the lowest share of host CPU ticks
+spent in steal across both arms, also took longer through
+sync (173.08 vs. 179.67 s). During extraction the guest completed fewer
+reads (median 27,258 vs. 23,720) and wrote fewer sectors (1,018,544 vs.
+965,568), but still completed about 33,000 flushes in both arms. These are
+guest block counters, not physical device commands. The separate 128-file
+smoke found the new frame on disk and showed the older unmodified CLI
+refusing the marked Pool without changing either label or issuing a write
+or flush. It did not qualify mounted sparse mutation, clone/snapshot pins,
+or eventual reclaim. The marked format did not meet the prefix gate, so no
+full-archive or format qualification followed. No runtime change shipped.
+
+Paired run log SHA-256:
+`64c59ac4dac185e3f81932483ade624fc1e361ffe784c4e04f8e09b57f56fe18`.
+
 ### Data, memory, and execution
 
 | Unit | Start with | Change when | Preserve |
