@@ -231,13 +231,15 @@ write_coalesce_pressure() {
         packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
         key=$(ls /backing/packs/.selected | grep -Fxv -f /tmp/before)
         [ "${#key}" = 64 ]
+        [ "$(stat -c %s "/backing/packs/.selected/$key")" = 65536 ]
         if [ "$first" = 2097152 ]; then
             printf '%s\n' "$key" >/backing/victims
-            skip=11
         else
             printf '%s\n' "$key" >/backing/subset-keep
-            skip=10
         fi
+    done
+    for first in 2097152 2162688; do
+        if [ "$first" = 2097152 ]; then skip=11; else skip=10; fi
         dd if="/tmp/pressure.$first" of="/tmp/tail.$first" bs=4096 skip="$skip"
         head -c "$((skip*4096))" /dev/urandom >"/tmp/head.$first"
         fd-check write "$first" "/tmp/head.$first"
@@ -260,7 +262,7 @@ write_coalesce_pressure() {
             touch /named-pack-selector /coalesce-selector /cut-selector
             case "$pack_case" in *-before) touch /cut-before-selection;; esac
             touch /arm
-            packs coalesce 2 --instance "$inst" >/result 2>&1 &
+            (packs coalesce 2 --instance "$inst" || { cat /client.log; echo PACK-PRESSURE-CUT-REFUSED; }) &
             while :; do sleep 60; done;;
     esac
     if ! packs coalesce 2 --instance "$inst" >/tmp/compacted 2>&1; then

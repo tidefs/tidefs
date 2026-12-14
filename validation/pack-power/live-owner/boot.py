@@ -68,6 +68,8 @@ try:
             assert vm.wait(10) == -9
             print(f'Killed guest at verified {selector}', flush=True)
             break
+        if 'PACK-PRESSURE-CUT-REFUSED' in log:
+            raise RuntimeError(log[-6000:])
         if barrier_case and 'PACK-BARRIER-DISABLED-ACCEPTED' in log:
             raise RuntimeError('stock CLI selected a pack with no flush on the accepting mount')
         if m := re.search(r'(?m)^PACK-LIVE-CUT diskseq=(\d+)$', log):
