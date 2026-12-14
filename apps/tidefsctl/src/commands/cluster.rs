@@ -333,7 +333,7 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Ok(0) => (),
             Ok(code) => process::exit(code),
             Err(e) => {
-                eprintln!("cluster volume-retire-holder: {e}");
+                cluster_message(format_args!("cluster volume-retire-holder: {e}"));
                 process::exit(1);
             }
         },

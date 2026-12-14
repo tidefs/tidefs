@@ -330,6 +330,22 @@ Theorem exact_retirement_retry_returns_first_receipt next index receipt :
   retire_holder true true index next = (next, Some receipt).
 Proof. intros E. unfold retire_holder. simpl. now rewrite E. Qed.
 
+(* The receipt is written after retirement, without mutating admission. *)
+Definition retirement_output (delivered : bool) (receipt : nat) : nat * nat :=
+  (if delivered then 0 else 1, receipt).
+
+Theorem failed_retirement_output_preserves_receipt s index next receipt retry_index :
+  retire_holder true true index s = (next, Some receipt) ->
+  retirement_output false receipt = (1, receipt) /\
+  holder_may_acquire next = false /\
+  retire_holder true true retry_index next = (next, Some receipt).
+Proof.
+  intro R. apply retirement_receipt_precludes_new_grant in R as [Denied Saved].
+  repeat split; auto using exact_retirement_retry_returns_first_receipt.
+Qed.
+
+Print Assumptions failed_retirement_output_preserves_receipt.
+
 (* One committed reservation projection. An index is never reused; a fresh
    quorum read can report the projection but does not reserve anything. *)
 Record maintenance_state := Maintenance {

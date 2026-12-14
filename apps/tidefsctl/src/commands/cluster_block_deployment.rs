@@ -1298,6 +1298,7 @@ pub(in crate::commands::cluster) fn cancel_writer_ticket(args: CancelWriterTicke
 #[cfg(feature = "block-volume")]
 pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io::Result<i32> {
     use crate::commands::quorum_holder::route;
+    use std::io::Write;
     use tidefs_pool_log::write_rpc::Retirement;
 
     let _local = crate::commands::authz::require_local_only("cluster volume-retire-holder");
@@ -1317,7 +1318,13 @@ pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io:
     let inc = scope.incarnation;
     Ok(match result {
         Ok((slot, Retirement::Retired(index))) => {
-            println!("retirement confirmed: holder {holder} incarnation {inc} retired at index {index} (voter {slot})");
+            let receipt = format!("retirement confirmed: holder {holder} incarnation {inc} retired at index {index} (voter {slot})");
+            let mut out = io::stdout().lock();
+            writeln!(out, "{receipt}")
+                .and_then(|()| out.flush())
+                .map_err(|error| io::Error::other(format!(
+                    "{receipt}; could not deliver retirement receipt to stdout: {error}; retry with the same enrolled identity"
+                )))?;
             0
         }
         Ok((_, Retirement::Busy)) => {
