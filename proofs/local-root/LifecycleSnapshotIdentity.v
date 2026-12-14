@@ -31,6 +31,20 @@ Theorem damaged_recovered_source_map_cannot_be_captured inspected :
   can_capture_volume inspected (Some false) = false.
 Proof. unfold can_capture_volume. simpl. apply andb_false_r. Qed.
 
+(* Capturing a volume advances its selected root and therefore requires
+   writable access in both the inspected and recovered catalogs. *)
+Definition can_capture_writable_volume inspected recovered :=
+  negb inspected && negb recovered.
+
+Theorem read_only_source_refuses_snapshot inspected :
+  can_capture_writable_volume inspected true = false.
+Proof. unfold can_capture_writable_volume. simpl. apply andb_false_r. Qed.
+
+Theorem volume_snapshot_needs_both_writable_views inspected recovered :
+  can_capture_writable_volume inspected recovered = true ->
+  inspected = false /\ recovered = false.
+Proof. destruct inspected, recovered; simpl; intuition discriminate. Qed.
+
 (* One source filesystem keyspace, held by its exclusive Pool writer. The
    occupancy predicate is true if any transaction key it would write is
    already present (including a receipt or a partial preparation). This

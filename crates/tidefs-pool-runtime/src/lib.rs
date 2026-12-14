@@ -2516,6 +2516,9 @@ impl PoolRuntime {
             ));
         }
         self.ensure_volume_not_exported(volume.dataset_id, "creating a volume snapshot")?;
+        if volume_read_only_from_catalog(&self.root.catalog, source_path)? {
+            return Err(PoolRuntimeError::InvalidVolume("volume is read-only"));
+        }
         if self.root.catalog.contains(path) {
             return Err(PoolRuntimeError::InvalidSnapshot(
                 "snapshot target already exists",
