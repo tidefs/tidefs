@@ -49594,10 +49594,12 @@ passed for aliases, occupied targets, name reuse and lost edit replies.
 A warm rename with three names used 28 fewer observation bytes overall.
 The verification walk and the edit format are unchanged.
 
-**Taken — session 6952, ordinary clustered FUSE open at leader loss.**
-Cut the current leader after the kernel sends `OPEN` but before the
-mount handles it. Check the first non-truncating open, retained bytes,
-and minority refusal independently of pathname lookup.
+**Ordinary clustered FUSE open after leader loss.** A
+[mounted test](../validation/clustered-filesystem/README.md#open-an-existing-file-during-a-leader-election)
+cuts the leader after the kernel sends `OPEN`. Before the change all
+three first calls failed. With the bounded inode check, all three first
+opens recovered the right file. A minority still returns `EIO`; the
+separate `O_TRUNC` path and edit history are unchanged.
 
 **Clustered FUSE file attributes after leader loss.** A file `GETATTR`
 can now wait for a new leader after a connection refusal and two closed

@@ -1530,6 +1530,23 @@ all three first calls reported the correct size and inode in 1.776,
 history, cold readback and grant return also passed. These measurements
 do not establish a failover time bound.
 
+### Open an existing file during a leader election
+
+Run `--mounted --open-election majority`. The test holder pauses after
+reading the kernel's `OPEN` request, so the pathname and permission
+checks have already finished. Stop the current leader before releasing
+the request. Check the first `open()` without `O_TRUNC`, read the exact
+bytes from the surviving pair, and verify grant return and an empty edit
+history. Use `--open-election minority` to stop a second voter at the
+same point. That first open must return `EIO`.
+
+Before the change, three majority trials returned `EIO` in 16–249 ms.
+With the [bounded wait](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#open-an-existing-file-after-leader-loss),
+all three first opens succeeded in 1.795–2.587 seconds. One followed a
+split vote. The minority run still refused, and a new open after quorum
+returned read the original bytes. These runs used one Linux VM and do
+not establish a failover time bound.
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one
