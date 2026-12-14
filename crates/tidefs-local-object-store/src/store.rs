@@ -8867,7 +8867,7 @@ impl LocalObjectStore {
             })?;
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_checksums_dirty = false;
-            activation.verify_witness(&self.current_file, &self.root)?;
+            let activation = activation.verify_prepared(&self.current_file, &self.root)?;
             self.prepared_receipt_activation = Some(activation);
             Ok(())
         })();
@@ -8891,7 +8891,7 @@ impl LocalObjectStore {
             // No selector repair can overwrite the staged witness: the
             // receipt choice was settled under this same Store owner.
             self.sync_strict_pool_authority()?;
-            activation.verify_witness(&self.current_file, &self.root)?;
+            let activation = activation.verify_prepared(&self.current_file, &self.root)?;
             self.prepared_receipt_activation = Some(activation);
             Ok(())
         })();
@@ -8903,7 +8903,7 @@ impl LocalObjectStore {
 
     fn stage_raw_checkpoint_receipt_witness(
         &self, birth: u64, payload: &[u8],
-    ) -> Result<raw_receipt_selection::PreparedActivation> {
+    ) -> Result<raw_receipt_selection::WrittenWitness> {
         let selection = self.raw_receipt_selection.filter(|choice| !choice.needs_repair())
             .filter(|_| self.prepared_receipt_activation.is_none())
             .ok_or(StoreError::InvalidOptions {
@@ -8911,7 +8911,7 @@ impl LocalObjectStore {
             })?;
         let parent = selection.receipt().map_or(0, |previous| previous.sequence);
         let expected = raw_receipt_selection::ReceiptBirth::from_record(birth, parent, true, payload);
-        raw_receipt_selection::PreparedActivation::write_witness(
+        raw_receipt_selection::WrittenWitness::write_witness(
             selection, &self.current_file, &self.root, Some(expected), RawPositionedIo::SingleAttempt,
         )
     }
@@ -9485,8 +9485,17 @@ impl LocalObjectStore {
         &mut self,
         birth: Option<raw_receipt_selection::ReceiptBirth>,
     ) -> Result<()> {
+        let activation = self.prepared_receipt_activation.take();
+        self.activate_raw_receipt(birth, activation)
+    }
+
+    fn activate_raw_receipt(
+        &mut self,
+        birth: Option<raw_receipt_selection::ReceiptBirth>,
+        activation: Option<raw_receipt_selection::PreparedActivation>,
+    ) -> Result<()> {
         let selection = self.raw_receipt_selection.as_mut().expect("raw receipt selector");
-        let result = match self.prepared_receipt_activation.take() {
+        let result = match activation {
             Some(activation) => selection.activate_prepared(&self.current_file, &self.root, birth, activation),
             None => selection.activate(&self.current_file, &self.root, birth),
         };

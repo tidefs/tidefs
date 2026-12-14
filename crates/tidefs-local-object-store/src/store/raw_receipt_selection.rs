@@ -14,13 +14,18 @@ pub(super) struct Selection {
     repair_mask: u8,
 }
 
-/// A candidate has no authority until it was verified across the prepare
-/// barrier, and both of its ordinary selector copies are durably installed.
+/// The witness write alone does not permit the bounded normal publication.
 #[derive(Debug)]
-pub(super) struct PreparedActivation {
+pub(super) struct WrittenWitness {
     predecessor: Selection,
     next: Choice,
 }
+
+/// The caller has completed the prepare barrier and exact placement or
+/// prefix checks. The matching witness has been read back, but neither
+/// normal choice has changed yet.
+#[derive(Debug)]
+pub(super) struct PreparedActivation(WrittenWitness);
 
 /// Constructed only after verifying all three durable copies of the choice.
 struct VerifiedActivation {
@@ -28,7 +33,7 @@ struct VerifiedActivation {
     next: Choice,
 }
 
-impl PreparedActivation {
+impl WrittenWitness {
     pub(super) fn write_witness(
         predecessor: Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>,
         write: RawPositionedIo,
@@ -40,7 +45,14 @@ impl PreparedActivation {
         Ok(Self { predecessor, next })
     }
 
-    pub(super) fn verify_witness(&self, file: &File, path: &Path) -> Result<()> {
+    /// The caller must complete its prepare barrier before handing over
+    /// this witness. This verifies bytes, not whether the device honored sync.
+    pub(super) fn verify_prepared(self, file: &File, path: &Path) -> Result<PreparedActivation> {
+        self.verify_witness(file, path)?;
+        Ok(PreparedActivation(self))
+    }
+
+    fn verify_witness(&self, file: &File, path: &Path) -> Result<()> {
         Selection::verify_written_copy(file, path, WITNESS, &self.next.encode(self.predecessor.id))
     }
 
@@ -49,9 +61,8 @@ impl PreparedActivation {
         let bytes = self.next.encode(predecessor.id);
         let first = self.next.first_normal();
         if prepared_barrier {
-            // Until this point the witness was not allowed to publish on
-            // its own. It now covers a joint tear of the two live writes.
-            // Confirm all three observations still belong to this transition.
+            // Recheck the two live choices and witness before changing
+            // either normal. Only serial recovery can use a lone witness.
             predecessor.verify_predecessor(file, path, 1 << WITNESS)?;
             self.verify_witness(file, path)?;
             Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
@@ -197,13 +208,14 @@ impl Selection {
 
     pub fn activate(&mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<()> {
         self.repair(file, path)?;
-        let activation = PreparedActivation::write_witness(*self, file, path, receipt, RawPositionedIo::Recovery)?;
+        let activation = WrittenWitness::write_witness(*self, file, path, receipt, RawPositionedIo::Recovery)?;
         self.accept(activation.execute(file, path, false)?)
     }
 
     pub(super) fn activate_prepared(
         &mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, activation: PreparedActivation,
     ) -> Result<()> {
+        let PreparedActivation(activation) = activation;
         if *self != activation.predecessor || activation.next.receipt != receipt {
             return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
         }
@@ -270,7 +282,7 @@ mod tests {
         Selection::initialize(file, path, id).unwrap();
         let mut current = Selection::recover(file, path, id).unwrap();
         let predecessor = current;
-        let verified = PreparedActivation::write_witness(predecessor, file, path, receipt, RawPositionedIo::Recovery).unwrap().execute(file, path, false).unwrap();
+        let verified = WrittenWitness::write_witness(predecessor, file, path, receipt, RawPositionedIo::Recovery).unwrap().execute(file, path, false).unwrap();
         assert_eq!(current, predecessor);
         assert_eq!(Selection::recover(file, path, id).unwrap().receipt(), receipt);
 
@@ -284,7 +296,7 @@ mod tests {
         current.accept(verified).unwrap();
         assert_eq!(current, Selection::recover(file, path, id).unwrap());
         let selected = [Selection::read_slot(file, 0), Selection::read_slot(file, 1)];
-        assert!(PreparedActivation::write_witness(predecessor, file, path, None, RawPositionedIo::Recovery).is_err());
+        assert!(WrittenWitness::write_witness(predecessor, file, path, None, RawPositionedIo::Recovery).is_err());
         assert_eq!([Selection::read_slot(file, 0), Selection::read_slot(file, 1)], selected);
     }
 
@@ -300,9 +312,9 @@ mod tests {
         let reopen = || Selection::recover(file, path, id).unwrap();
         let mut current = reopen();
         current.activate(file, path, Some(old)).unwrap();
-        let activation = PreparedActivation::write_witness(current, file, path, Some(new), RawPositionedIo::SingleAttempt).unwrap();
+        let activation = WrittenWitness::write_witness(current, file, path, Some(new), RawPositionedIo::SingleAttempt).unwrap();
         Selection::sync_choices(file, path).unwrap();
-        activation.verify_witness(file, path).unwrap();
+        let activation = activation.verify_prepared(file, path).unwrap();
         assert_eq!(reopen().receipt(), Some(old));
         let old_bytes = Selection::read_slot(file, 0);
         Selection::overwrite_slot(file, 0, &[0; LEN]);
@@ -312,8 +324,9 @@ mod tests {
         assert_eq!(reopen().receipt(), Some(old));
         reopen().repair(file, path).unwrap();
 
-        let activation = PreparedActivation::write_witness(current, file, path, Some(new), RawPositionedIo::SingleAttempt).unwrap();
+        let activation = WrittenWitness::write_witness(current, file, path, Some(new), RawPositionedIo::SingleAttempt).unwrap();
         Selection::sync_choices(file, path).unwrap();
+        let activation = activation.verify_prepared(file, path).unwrap();
         current.activate_prepared(file, path, Some(new), activation).unwrap();
         for slot in 0..WITNESS {
             Selection::overwrite_slot(file, slot, &[0; LEN]);
