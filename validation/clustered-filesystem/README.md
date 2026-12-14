@@ -1502,14 +1502,38 @@ stopped at least one run. One slot-one trial instead elected voter 2.
 Waiting for both enrollment listeners before bootstrap, in a disposable
 fixture copy, did not make the other reply-cut cases reach the cut.
 These runs do not establish why startup stalled. No product or fixture
-defaults changed, and lost release and minority return remain unverified
-on this build.
+defaults changed. Minority return and a live holder's recovery of a lost
+recall reply remain unverified on this build.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | Tested CLI | `b8fc4aa8a4f5bc9e26432fa59f08c4cf1339e9ce4e59df6613716c65f311a825` |
 | Confirmed handback log | `dda0c1b1328f4d4a13d270580e1f639a9c6ac50b07f7bba8394f3513283e194b` |
 | Recall-only custody and diagnostic failure log | `1792d1f4a292516cb174438644354af6b69d9c5c7fab5bb124a28d167fb2fb0d` |
+
+#### Confirm a lost release reply after leader loss
+
+On OpenRaft `0.10.2`, a holder opened the renamed file on copies of the
+stopped cluster's members and journals. During unmount, a relay withheld
+192 encrypted reply bytes. The fixture stopped voter 1 before the holder
+received the reply. Voter 1 had committed the recall at index 10
+and release at index 11 in term 4. The holder confirmed the original
+release 3.950 seconds after unmount began. The surviving pair agreed on
+the exact release, including the grant, recall, and writer certificate,
+without appending another release for that grant.
+
+A third writer mounted with voter 1 still down, read the renamed file,
+and returned its own grant. Both survivor journals retained the original
+commands and added only that writer's acquire, recall, and release. The
+member bytes did not change. Two other trials did not reach the cut:
+one stopped at grant acquisition, and one at the first election. This
+run confirms recovery from a lost reply with the original holder alive.
+It does not test killing that holder during release.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Successful lost-release log | `f8c70a4526057da79fdeda1fd3d730986ee65c0741a461ae51cb01470ebaf327` |
 
 #### Distinguish a failed reservation status request
 

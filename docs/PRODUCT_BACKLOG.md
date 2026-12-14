@@ -51679,17 +51679,18 @@ the CLI distinguishes a [failed status request](../validation/clustered-filesyst
 from a response without a verified view. The refusal, request count,
 and authorization are unchanged. Only a verified view names the grant.
 
-**Taken — session 6952, verify a lost clustered FUSE release reply with pre-vote.**
-Start from copies of the stopped cold-cutover members. Withhold the
-release reply, stop the leader, and check that the surviving pair
-confirms the original release without appending another one.
+**Clustered FUSE lost release reply with pre-vote.** A
+[mounted handback](../validation/clustered-filesystem/README.md#confirm-a-lost-release-reply-after-leader-loss)
+confirmed the original release after the leader stopped. The surviving
+pair did not append another release for that grant. A third writer read
+the exact bytes and returned its own grant while the leader was down.
 
 **Clustered FUSE grant return with pre-vote.** The
 [mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)
 passed after leader loss. After holder death with the recall reply
 withheld, the cold pair preserved the recall and refused a successor,
-but the refusal did not identify the grant. The remaining return cuts
-did not reach handback and are still unverified on this build. Offline
+but the refusal did not identify the grant. Minority return and a live
+holder's lost-recall recovery remain unverified on this build. Offline
 replay of the cold pair's agreed prefix recovered the exact `Busy`
 attempt and returned the recalled grant for that attempt. After fixing
 the standalone probe's loopback setup, the copied pair elected and
