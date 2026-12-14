@@ -3607,6 +3607,10 @@ change either the healthy or damaged member and disclosed no member path.
 This verifies the selected composition record, not all of its descendants
 or the filesystem's latest transaction.
 
+**Taken — snajpagent ba0690, preserve existing import claims during diagnostics.**
+Do not let `diag --devices` replace a dead owner's recovery record. Keep
+the idle Pool's checked read-only composition path and existing owners' records.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
