@@ -15,6 +15,7 @@ from pathlib import Path
 
 from boot import launch_guest, stop
 from manager import REPORT, ROOT, enroll, receive
+from packet import open_packet
 from storage import manager, member_state, provision, refused, require
 from tap import open_tap
 
@@ -38,13 +39,27 @@ def kill_owner(child):
         os.close(pidfd)
 
 
-def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind=None):
+def check_unprivileged(process):
+    pids = [process.pid]
+    for pid in pids:
+        info = Path(f'/proc/{pid}/status').read_text().splitlines()
+        values = {line.partition(':')[0]: line.partition(':')[2].strip() for line in info}
+        require(values['Uid'].split() == [str(os.getuid())]*4 and
+                all(int(values[cap], 16) == 0 for cap in ('CapInh', 'CapPrm', 'CapEff', 'CapAmb')) and
+                values['NoNewPrivs'] == '1', 'raw port capability leaked into TideFS deployment')
+        pids.extend(map(int, Path(f'/proc/{pid}/task/{pid}/children').read_text().split()))
+    require(len(pids) == 5, 'expected launcher, both managers and both storage workers')
+
+
+def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind=None, open_ports=False):
     config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'deployment.json'
     spec = dict(peer=peer, serial=serial, map=json.loads(board_map))
-    fds = tuple(sock.fileno() for sock in links)
+    fds = tuple(sock.fileno() for sock in links) if not open_ports else (None, None)
     for name, (selection, root, history, token), frame_fd in zip(
             ('block', 'file'), attachments, fds, strict=True):
-        port = dict(selection=selection, history=str(history), frame_fd=frame_fd)
+        port = dict(selection=selection, history=str(history))
+        if not open_ports:
+            port['frame_fd'] = frame_fd
         if frame_kind is not None:
             port[frame_kind] = OWNER_TAPS[name == 'file']
         if token is not None:
@@ -57,16 +72,20 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
                 credential.write(root)
             port['root_fd'] = read_key
         spec[name] = port
+    args = [sys.executable, '-B', Path(__file__).with_name('sume_launch.py')]
+    if open_ports:
+        args.append('--open-ports')
+        fds = ()
     if 'root_fd' in spec['file']:
         fds += (spec['file']['root_fd'],)
     config.write_text(json.dumps(spec))
-    return [sys.executable, '-B', Path(__file__).with_name('sume_launch.py'), config], fds
+    return args + [config], fds
 
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
-              configured=False, block_ranges=None, tap=False, packet_fds=None):
-    frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds else None
+              configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False):
+    frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds or open_ports else None
     require(not frame_kind or (configured and board_map is not None),
             'Ethernet interfaces require the configured launcher')
     bridge_loss = mode == 'bridge-loss'
@@ -87,6 +106,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             if tap:
                 mac = open_tap(stack, CARD_TAPS[index])
                 ethernet = open_tap(stack, OWNER_TAPS[index])
+            elif open_ports:
+                mac, ethernet = open_packet(stack, CARD_TAPS[index]), None
             elif packet_fds:
                 mac, ethernet = [stack.enter_context(os.fdopen(os.dup(fd), 'r+b', buffering=0))
                                  for fd in packet_fds[2*index:2*index+2]]
@@ -144,7 +165,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             fences.settimeout(None)
             reports = None
             if configured:
-                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, frame_kind)
+                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, frame_kind, open_ports)
                 reports = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
@@ -152,7 +173,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 broker = launch(args, stdin=supervisor_input, stdout=reports, pass_fds=fds)
                 supervisor_input.close()
                 for channel in links:
-                    channel.close()
+                    if channel is not None:
+                        channel.close()
                 if any(token is not None for *_, token in attachments):
                     fence_input.sendall(b'R')
             else:
@@ -170,6 +192,13 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 if replace is not None:
                     supervisor.close()
                 fences.close()
+        if open_ports:
+            until = time.monotonic() + 120
+            while not os.pread(reports.fileno(), 4096, 0).endswith(b'\n'):
+                require(broker.poll() is None and time.monotonic() < until,
+                        'bootstrap did not admit both raw ports')
+                time.sleep(0.1)
+            check_unprivileged(broker)
         guest_input = sp.DEVNULL
         if replace is not None:
             guest_input, guest_output = pair()

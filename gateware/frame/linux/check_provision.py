@@ -179,6 +179,28 @@ def refuse_packets(peer, board_map, live, members, packet_fds):
     print('PASSED raw Ethernet binding, protocol and outgoing-copy refusals', flush=True)
 
 
+def refuse_open_ports(peer, board_map, live, members):
+    before = [(entry[2].read_bytes(), member_state(member))
+              for entry, member in zip(live, members, strict=True)]
+    with ExitStack() as stack:
+        master, slave = pty.openpty()
+        stack.callback(os.close, master)
+        stack.callback(os.close, slave)
+        args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, live, (),
+                                  'frame_interface', open_ports=True)
+        config = json.loads(args[-1].read_bytes())
+        config['file']['frame_interface'] = 'no-tide-port'
+        args[-1].write_text(json.dumps(config))
+        failed = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=30)
+        require(failed.returncode != 0 and not failed.stdout and b'SUME launcher stopped (OSError)' in failed.stderr,
+                'missing interface did not prevent launch')
+        require(not select.select([master], [], [], 0)[0], 'failed bootstrap sent a board command')
+    require(before == [(entry[2].read_bytes(), member_state(member))
+                       for entry, member in zip(live, members, strict=True)],
+            'failed bootstrap changed a history or Pool member')
+    print('PASSED missing second interface left both attachments untouched', flush=True)
+
+
 def refuse_degraded(peer, selection, root, history, primary, absent):
     before = history.read_bytes(), member_state(primary), member_state(absent)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as wire:
@@ -364,6 +386,15 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--open-ports':
+            refuse_open_ports(peer, raw, live, members)
+            for session, method, marker in (
+                    (1, 'snapshot-seed', b'PASSED Linux wrote both snapshot sources'),
+                    (2, 'packet-read', b'PASSED Linux read both retained payloads through raw Ethernet')):
+                run_guest(kernel, initrd, card, peer, live, method, session, marker,
+                          board_map=raw, configured=True, open_ports=True)
+            print('PASSED raw startup dropped capabilities and carried both devices across cold handback')
+            return
         if packet_fds:
             refuse_packets(peer, raw, live, members, packet_fds)
             # The card makes its descriptors nonblocking; the owner sockets
