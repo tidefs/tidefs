@@ -38,6 +38,77 @@ fn assert_no_member_writes(members: &[PathBuf], run: impl FnOnce()) {
 }
 
 #[test]
+fn offline_snapshot_setup_failure_does_not_leave_an_import_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let name = format!(
+        "cli-{}-snapshot-setup",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("member.img")];
+    File::create(&members[0])
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let created = json(
+        ctl()
+            .args([
+                "pool",
+                "create",
+                &name,
+                "--file-devices",
+                "--no-mount",
+                "--devices",
+            ])
+            .args(&members),
+    );
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let volume = format!("{name}/vol");
+    let snapshot = format!("{volume}@saved");
+    let blocked = work.path().join("not-a-directory");
+    File::create(&blocked).unwrap();
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").args(&members);
+        command
+    };
+    success(
+        offline(&["volume", "create", &volume, "--size", "8MiB"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!claim.exists());
+    let create = || offline(&["snapshot", "create", &snapshot]);
+    let mut stale_claim = false;
+    assert_no_member_writes(&members, || {
+        let output = create().env("TMPDIR", &blocked).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("cannot create offline pool metadata dir"),
+            "{output:?}"
+        );
+        stale_claim = claim.exists();
+    });
+    // Retry before asserting so the baseline's ordinary stale claim is cleaned
+    // up by the same exported-Pool operation, not by the test unlinking it.
+    success(create().output().unwrap());
+    assert!(!claim.exists());
+    assert!(
+        !stale_claim,
+        "snapshot metadata setup left a stale import claim"
+    );
+    let result = json(&mut offline(&[
+        "snapshot",
+        "get",
+        &snapshot,
+        "space.capacity",
+    ]));
+    assert_eq!(result["value"], 8 << 20);
+}
+
+#[test]
 fn offline_volume_rollback_refuses_voter_bound_volume_before_writes() {
     use tidefs_dataset_lifecycle::{DatasetFlags, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
