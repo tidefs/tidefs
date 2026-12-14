@@ -270,3 +270,10 @@ scratch reads with an opt-in single read per WRITE pair. Use
 `pair-read-phase` with `--compact-trace` to compare worker execution
 and use single-grain requests as a diagnostic control. Both arms
 verify both destinations and digests before either member write.
+
+`compare.py --compare-compact admission-phase --compact-trace <library>`
+compares WRITE traces with and without admission subintervals. It
+separates packet decode, custody of the exact import record, record
+read and decode, broker scope refresh, owner start lookup, and credit
+accounting. `compact-write.py --write-trace` checks that the broker
+rejects a stale process start after accepting the same peer once.

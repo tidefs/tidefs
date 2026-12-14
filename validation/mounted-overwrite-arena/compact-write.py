@@ -68,7 +68,8 @@ class Case:
         cap = 1 if self.pair and not self.overlap and lane == "write" else 2
         env = self.cut_env(0, stage) if stage else None
         if lane == "write" and self.write_trace:
-            env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(self.path / "write.rows"))
+            env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(self.path / "write.rows"),
+                       TIDEFS_COMPACT_QA_ADMISSION_TRACE="1")
         worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gate, env=env)
         until(lambda: (self.sockets / f"arena-{lane}.sock").exists(), f"{lane} lane startup")
         return worker
@@ -203,11 +204,14 @@ def progress(case):
         until(lambda: (case.path / "write.rows").stat().st_size == 3 * decoder["BROKER"].size,
               "missing broker gate records")
         busy, other, held_row = decoder["broker_rows"](case.path / "write.rows")
-        assert [row[-1] for row in (busy, other, held_row)] == [2, 1, 1]
+        assert [row[13] for row in (busy, other, held_row)] == [2, 1, 1]
         for row, idx, owner in ((busy, 1, b), (other, 1, b), (held_row, 0, a)):
             assert row[:3] == (*map(bytes.fromhex, case.ids[idx][:2]), owner.pid)
         assert busy[7] == 2 and busy[9:12] == (0, 0, 0)
         assert other[7] == 1 and held_row[7] == 2
+        for row in (busy, other, held_row):
+            bounds = [row[8], *row[14:], row[9] or row[12]]
+            assert bounds == sorted(bounds) and all(t > 0 for t in bounds)
         assert held_row[10] <= held_start <= busy[8] <= other[10] <= other[11] <= release <= held_row[11]
         print("PASS WRITE trace distinguishes a held worker, cross-Pool progress, and a Busy without execution", flush=True)
     turn = 3 if case.pair else 2
@@ -553,6 +557,34 @@ def damage_metadata(case, target):
     case.stop(0, owner)
     print(f"PASS {target} metadata damage refuses before either normal moves", flush=True)
 
+
+def stale_import_owner(case):
+    case.lane("read")
+    case.lane("write")
+    owner = case.mount(0)
+    exact(case.alpha(0, ord("W")), b"")
+    before = case.choices(0)
+    record = case.locks / case.ids[0][0]
+    exact_record = record.read_bytes()
+    pid, start, *scope = exact_record.split()
+    assert int(pid) == owner.pid and len(scope) == 3
+    bad_record = b" ".join((pid, str(int(start) + 1).encode(), *scope)) + b"\n"
+    # Keep the same inode and process. Only the recorded start is stale.
+    # The first WRITE proved that this peer was previously accepted.
+    record.write_bytes(bad_record)
+    try:
+        fails(case.alpha(0, ord("X")), errno.EIO)
+        assert case.choices(0) == before
+        case.grain(0, 5, 0)
+        case.grain(0, 6, 0)
+    finally:
+        record.write_bytes(exact_record)
+    case.stop(0, owner, clean=False)
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("W"))
+    case.stop(0, owner)
+    print("PASS WRITE broker rechecks the owner start after prior success; exact old bytes reopen", flush=True)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
@@ -588,7 +620,7 @@ def main():
         if args.closure:
             entries = ("new-delta", "prior-delta", "checkpoint", "retained", "fold-leaf")
         if args.write_trace:
-            entries = ("progress",)
+            entries = ("progress", "stale-import-owner")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
@@ -615,6 +647,8 @@ def main():
                         overlap(case, stage, 4 if entry.startswith("first-") else 5, die=True)
                 elif entry == "progress":
                     progress(case)
+                elif entry == "stale-import-owner":
+                    stale_import_owner(case)
                 elif entry == "last-worker":
                     last_worker(case)
                 elif entry == "short-second":
