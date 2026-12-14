@@ -3442,3 +3442,45 @@ replacement, mixed-version deployment, physical NVMe, or performance.
 | Guest script | `5406f7413e466ac346b83e9209e5c5a8d2eff84868014d27ffab356d3e4c0d06` |
 | Runner | `4db39057d2a23239804929d3fb3c5bd79eafe920372b640f93d6efde94444831` |
 | Rocq audit | `b0682dd8dfe272169841a8b25b499d1bb5953556b98f47c9380f1e911ac222e9` |
+
+### Disk surrender enrollment compatibility
+
+Use `experiment/disk-surrender-fence` at `tidefs/tidefs@014576b6a`
+and the [disk surrender fixture](#surrender-disk-credit-without-detaching-the-reader).
+Pass `--legacy-surrender-cli` with the full pre-surrender CLI from
+`tidefs/tidefs@10d5d6a25`. The new deployment has to opt in at enrollment
+with `--disk-surrender` and a positive disk slot limit. Without that option,
+the voter domain and `TIDERA01` journal format are unchanged. The enabled
+form binds the option to the authenticated voter domain and uses `TIDERA02`.
+Neither form can reopen the other's journal.
+
+- **Legacy enrollment (`--live-disk-surrender held`):** After NVMe loss,
+  the original ublk reader stayed attached and served exact bytes over
+  RXE while keeping its cluster credit. An actual older voter reopened
+  the same journal alongside newer voters, supplied exact peer bytes to
+  another reader, and returned its grant. The contender could not take
+  the still-charged credit.
+- **Opted-in enrollment (`--live-disk-surrender reuse`):** A new leader
+  committed surrender at index 15. The older binary refused the new
+  deployment schema. With only the option removed from the deployment,
+  both binaries refused to reopen the enabled journal. Each refused boot
+  preserved the image, entries, and member bytes. A new voter with the
+  original deployment reopened the journal and supplied the contender's
+  cold read. The contender then hit the only 64 KiB disk extent, with
+  16 disk sectors and no RXE payload on each warm read. Both readers
+  served exact bytes and returned their grants.
+
+The Linux journal tests and cluster-delegation Rocq audit passed. These
+runs cover legacy interoperability and local startup fencing. They do
+not test an incompatible voter already running with an independent
+legacy journal, conversion of an existing enrollment, member replacement,
+or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate full CLI | `9e5368dd1ad9313bd4516b21ddd5055685444df6efd4542c9ac11489df4b86d5` |
+| Pre-surrender full CLI | `b9d3f8e9a85806c607272a1b989978cb478124b829596fa977c8bced58d02949` |
+| Mixed legacy enrollment transcript | `8e036026bb46805623550cf3fa4ebc0e7d146405e9510cc5def264876a842b6f` |
+| Enabled enrollment transcript | `417132900d62f8439bf252dece39f7e030cc26c5e72b7c2ecbcbfd13aa51f275` |
+| Linux journal test log | `ea28dccca04d98914385ab76efbc08285052a3074bfb1d16b8218c352eb72755` |
+| Rocq audit | `6a48773a992dddc5f8ca02828030106c65cdb2e53d1cb48bb8899a379549a5af` |

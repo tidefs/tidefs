@@ -31148,9 +31148,11 @@ the Linux ublk reader served exact peer reads and released its node pages.
 The cluster allowance remained held until the grant returned. The runtime
 remains experimental; physical media and performance were not qualified.
 
-**Taken — fence disk surrender to a compatible voter enrollment.**
-Keep old disk-credit deployments readable by both builds. Ensure a voter
-without the surrender decoder cannot open or join a surrender enrollment.
+**Verified experimentally — fence disk surrender to a compatible voter enrollment.**
+[Linux ublk runs](../validation/clustered-ublk-cut/README.md#disk-surrender-enrollment-compatibility)
+showed that an older voter could reopen the legacy enrollment but not the
+surrender-enabled journal. The enabled quorum still reused the sole disk
+credit after election. This does not migrate existing deployments.
 
 **Verified experimentally — replay the exact disk surrender receipt after reply loss.**
 [The Linux ublk run](../validation/clustered-ublk-cut/README.md#recover-a-lost-disk-surrender-reply)
