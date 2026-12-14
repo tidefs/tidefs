@@ -26,6 +26,8 @@ READERS = ['a4' * 16, 'b5' * 16, 'c6' * 16, 'd7' * 16, 'e8' * 16, 'f9' * 16]
 SOURCE_SLOT = 2
 SECOND_SOURCE = 3
 SUCCESSOR_SOURCE = 1
+DISK_OWNER = 6
+DISK_CONTENDER = 7
 SOURCE_TEST_IP = '192.0.2.22'
 
 
@@ -130,6 +132,10 @@ def certificate_end(path):
     return int(datetime.strptime(end, '%b %d %H:%M:%S %Y GMT').replace(tzinfo=timezone.utc).timestamp())
 
 
+def tier_guest(opts, slot):
+    return opts.peer_disk and (slot == DISK_OWNER or (opts.off_node_disk_credit and slot == DISK_CONTENDER))
+
+
 def stage(opts, report, tmp):
     pool, dataset = (report[k] for k in ('pool_id', 'dataset_id'))
     base, certs = tmp / 'base', tmp / 'certs'
@@ -214,7 +220,7 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram else 2
+    reader_count = 6 if opts.same_dataset_peer_ram or opts.off_node_disk_credit else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
@@ -345,7 +351,8 @@ def stage(opts, report, tmp):
     deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
         WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
-        disk_slots=1 if opts.peer_disk else None, ram_slots=0 if opts.cluster_disk_credit else None)
+        disk_slots=opts.off_node_disk_credit or (1 if opts.peer_disk else None),
+        ram_slots=0 if opts.cluster_disk_credit or opts.off_node_disk_credit else None)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -353,11 +360,13 @@ def stage(opts, report, tmp):
         readers = ''
         if opts.rxe_root:
             target = 7 if opts.replacement_reader else 6
-            routes = [(1, '192.0.2.1', 1, 2)] if opts.replacement_reader else [(SOURCE_SLOT, source_ip, 1, 2)]
-            if opts.same_dataset_peer_ram:
-                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4),
-                               (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6)))
-            for src, addr, sender, sink in routes:
+            routes = ([(1, '192.0.2.1', 1, 2, target)] if opts.replacement_reader
+                      else [(SOURCE_SLOT, source_ip, 1, 2, target)])
+            if opts.same_dataset_peer_ram or opts.off_node_disk_credit:
+                paired_target = DISK_CONTENDER if opts.off_node_disk_credit else target
+                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, paired_target),
+                               (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, paired_target)))
+            for src, addr, sender, sink, target in routes:
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
                     source = {'source': READERS[sender-1], 'private_key': f'/cert/r{sender}.key',
@@ -474,7 +483,7 @@ def stage(opts, report, tmp):
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram == "initialize-guard" or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.off_node_disk_credit or opts.replacement_reader or opts.reader_host_ram == "initialize-guard" or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
@@ -488,8 +497,9 @@ def stage(opts, report, tmp):
                 role_env.write('pair_refill=1\n')
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
-            if opts.peer_disk and slot == 6:
+            if tier_guest(opts, slot):
                 role_env.write(f'peer_disk={opts.peer_disk}\ncluster_disk_credit={opts.cluster_disk_credit or ""}\n')
+                role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
                 role_env.write(f'other_pool={"a1" * 16}\nother_dataset={"b2" * 16}\n')
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
@@ -654,8 +664,8 @@ class Lab:
             disks = [self.opts.out / f'state-{slot}.raw']
             if slot <= 3 or ((self.opts.block_learner or self.opts.block_replace) and slot == 6):
                 disks.append(self.opts.out / f'pool-{slot}.raw')
-            if slot == 6 and self.opts.peer_disk:
-                disks.append(self.opts.out / 'tier-6.raw')
+            if tier_guest(self.opts, slot):
+                disks.append(self.opts.out / f'tier-{slot}.raw')
                 if self.opts.peer_disk in ('node-full', 'node-room', 'node-drain'):
                     disks.append(self.opts.out / 'pack-6.raw')
             for i, path in enumerate(disks):
@@ -669,7 +679,7 @@ class Lab:
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
-                                    'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
+                                    'handoff-fragment', 'read-same-dataset-ram', 'read-off-node-disk', 'read-held-recall', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-late-host-refusal',
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
@@ -2191,6 +2201,74 @@ def return_recovery(lab, original_leader, expiry_window):
     print(f'PASS: exact return receipt {indices[0]} recovered after writer kernel cut; successor exact', flush=True)
 
 
+def off_node_disk_credit(lab, votes):
+    def command(slot, text):
+        serial = lab.vm[slot].stdin
+        serial.write(f'{text}\n'.encode())
+        serial.flush()
+
+    def ready(slot, admitted):
+        lab.wait(f'reader {slot} disk admission', lambda: lab.has(slot, 'CUT-OFF-NODE-READY'), 90)
+        rows = [line.split()[1:] for line in lab.lines[slot] if line.startswith('CUT-OFF-NODE-READY ')]
+        require(rows == [['admitted', '73728', '81920', '0:15']] if admitted
+                else rows == [['denied', '8192', '16384', '-']], f'reader {slot}: wrong admission {rows}')
+
+    def read(slot, source, hit):
+        start = len(lab.lines[slot])
+        rx, control = lab.roce.copy(), lab.traffic.copy()
+        marker = 'CUT-OFF-NODE-READ '
+        command(slot, 'READ')
+        lab.wait(f'reader {slot} verified read',
+                 lambda: any(line.startswith(marker) for line in lab.lines[slot][start:]), 90)
+        [sectors] = [int(line.removeprefix(marker)) for line in lab.lines[slot][start:] if line.startswith(marker)]
+        forward = lab.roce[source, slot] - rx[source, slot]
+        reverse = lab.roce[slot, source] - rx[slot, source]
+        require(sectors == (16 if hit else 0) and ((forward == reverse == 0) if hit else (forward > 0 and reverse > 0)),
+                f'reader {slot}: wrong cache route sectors={sectors} RXE={forward}/{reverse}')
+        require(any(lab.traffic[s, slot] > control[s, slot] for s in votes), 'missing fresh voter response')
+        print(f'OFF-NODE reader={slot} source={source} sectors={sectors} RXE={forward}/{reverse}', flush=True)
+
+    def stop(slot, kind):
+        with lab.vm[slot].stdin as serial:
+            serial.write(f'STOP-{kind}\n'.encode())
+        lab.wait(f'{kind} {slot} committed return', lambda: slot not in lab.vm, 90, holders=(slot,))
+        marker = 'CUT-OFF-NODE-DRAINED' if kind == 'READER' else 'CUT-SOURCE-DONE'
+        require(lab.has(slot, marker), f'{kind} {slot} did not return')
+        if kind == 'SOURCE':
+            require(lab.has(slot, 'cluster frame source: grant returned at committed index'), 'missing source receipt')
+
+    owner, contender = DISK_OWNER, DISK_CONTENDER
+    second_credit = lab.opts.off_node_disk_credit == 2
+    lab.spawn(owner, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-owner')
+    ready(owner, True)
+    read(owner, SOURCE_SLOT, False)
+    lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='disk-contender')
+    ready(contender, second_credit)
+    read(contender, SECOND_SOURCE, False)
+    read(owner, SOURCE_SLOT, True)
+    read(contender, SECOND_SOURCE, second_credit)
+    require({owner, contender}.issubset(lab.vm), 'both reader kernels must be alive during the probes')
+
+    # The independent voter is not a frame source yet. Stop its kernel while
+    # both readers are live; neither reader may change its decided admission.
+    lab.take_down(SUCCESSOR_SOURCE, cut=True)
+    read(contender, SECOND_SOURCE, second_credit)
+    read(owner, SOURCE_SLOT, True)
+    stop(owner, 'READER')
+    read(contender, SECOND_SOURCE, second_credit)
+    stop(contender, 'READER')
+    lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-cut')
+    lab.wait('new source reached quorum', lambda: lab.has(SUCCESSOR_SOURCE, 'cluster frame source: grant '), 90)
+    lab.spawn(contender, 'read-off-node-disk', SUCCESSOR_SOURCE, log_label='disk-successor')
+    ready(contender, True)
+    read(contender, SUCCESSOR_SOURCE, False)
+    read(contender, SUCCESSOR_SOURCE, True)
+    stop(contender, 'READER')
+    for src in (SOURCE_SLOT, SECOND_SOURCE, SUCCESSOR_SOURCE):
+        stop(src, 'SOURCE')
+    print(f'PASS: off-node ublk disk credit slots={lab.opts.off_node_disk_credit}; distinct reader kernels and exact returns', flush=True)
+
+
 def same_dataset_peer_ram(lab, source):
     def command(text):
         serial = lab.vm[6].stdin
@@ -2943,7 +3021,7 @@ def run(opts, tmp, expiry_window):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and lab.lone_acquire_fin and
                 lab.traffic[first, 5], 'no completed acquisition send and refusal at the lone voter')
         source = SOURCE_SLOT
-        if opts.same_dataset_peer_ram:
+        if opts.same_dataset_peer_ram or opts.off_node_disk_credit:
             lab.spawn(source, 'reopen')
             lab.wait('majority before paired sources', lambda: leader() is not None, 90)
             lab.spawn(SECOND_SOURCE, 'source')
@@ -3028,6 +3106,9 @@ def run(opts, tmp, expiry_window):
             return
         if opts.rxe_root:
             lab.wait('source grant', lambda: lab.has(source, 'cluster frame source: grant '), 60)
+        if opts.off_node_disk_credit:
+            off_node_disk_credit(lab, votes)
+            return
         mode = 'read'
         if opts.rxe_source_kill:
             mode = 'read-source-kill'
@@ -4052,6 +4133,8 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--off-node-disk-credit', type=int, choices=[1, 2],
+                        help='compare one or two cluster extents on two separate reader kernels')
     parser.add_argument('--cluster-disk-credit', choices=['return', 'loss'],
                         help='test one disk allowance with multiple readers across full voter replay')
     parser.add_argument('--peer-ram-all-voters', action='store_true',
@@ -4340,6 +4423,13 @@ def main():
         opts.peer_ram_all_voters = True
         opts.peer_ram_process_loss = opts.cluster_disk_credit == 'loss'
         opts.guests = 7
+    if opts.off_node_disk_credit:
+        require(opts.rxe_root and opts.blocks == 3 and not opts.peer_disk and not opts.cluster_disk_credit
+                and opts.reader_host_ram == 'none' and opts.reader_cache_frames is None
+                and not any(value is True for value in vars(opts).values()),
+                '--off-node-disk-credit requires an isolated RXE run with --blocks 3')
+        opts.peer_disk = 'disk-only'
+        opts.guests = DISK_CONTENDER
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
@@ -4398,7 +4488,7 @@ def main():
                 with pool_disk.open('xb') as f:
                     f.truncate(opts.member_mib << 20)
         if opts.peer_disk:
-            images = ['tier-6.raw']
+            images = [f'tier-{slot}.raw' for slot in range(1, opts.guests + 1) if tier_guest(opts, slot)]
             if opts.peer_disk in ('node-full', 'node-room', 'node-drain'):
                 images.append('pack-6.raw')
             for name in images:

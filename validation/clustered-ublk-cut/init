@@ -908,7 +908,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-off-node-disk|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1457,7 +1457,18 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 [ "$host_ram" != fuse-bound-runtime ] || source_dir="${alternate%/cache-ram}"
                 busybox mount --bind "$source_dir" "$covered" || fail 'install disposable bind mount';;
         esac
-        reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
+        if [ "$mode" = read-off-node-disk ]; then
+            case "$slot:$source" in
+                6:2) reader "$reader_2_holder" 2 /state/private "$source" >/holder.log 2>&1 &;;
+                7:3) reader "$reader_4_holder" 4 /state/private "$source" >/holder.log 2>&1 &;;
+                7:1) mkdir -m 700 /state/disk-successor
+                     socket=/state/disk-successor/block.sock
+                     reader "$reader_6_holder" 6 /state/disk-successor "$source" >/holder.log 2>&1 &;;
+                *) fail 'unexpected off-node reader route';;
+            esac
+        else
+            reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
+        fi
     fi
     pid=$!
     if [ "$mode" = read-late-host-refusal ]; then
@@ -1562,6 +1573,49 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
     if ! { [ -b "/dev/$peer_device" ] && [ "$(cat "/sys/class/block/$peer_device/size")" = 131072 ]; }; then
         cat /holder.log
         fail 'wrong Linux disk size'
+    fi
+    if [ "$mode" = read-off-node-disk ]; then
+        policy=/run/tidefs/cache-pack-pages
+        inode=$(stat -c %i "$policy") || fail 'missing page policy identity'
+        ranges() {
+            busybox awk -v inode="$inode" '$2 == "OFDLCK" && $4 == "WRITE" && $6 ~ (":" inode "$") {print $7 ":" $8}' /proc/locks
+        }
+        [ "$(stat -c %s "$policy")" = 32 ] && [ "$baseline_p" = '72 8192' ] &&
+            [ "$baseline_g" = '144 16384' ] || fail 'reader node cannot fit an extent'
+        [ "$(cat "/sys/class/block/$peer_device/ro")" = 1 ] || fail 'off-node reader is not read-only'
+        seq=$(cat "/sys/class/block/$peer_device/diskseq") || fail 'missing off-node disk identity'
+        grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log || fail 'RAM must be disabled'
+        if grep -Fxq 'cluster frame disk: admitted' /holder.log; then
+            result=admitted
+        elif grep -Fxq 'cluster frame disk: cluster admission bypassed' /holder.log; then
+            result=denied
+        else
+            cat /holder.log; fail 'not a cluster disk decision'
+        fi
+        set -- $(tier-quota /dev/vdb 21) $(tier-quota --group /dev/vdb 24601)
+        held=$(ranges)
+        echo "CUT-OFF-NODE-READY $result $2 $4 ${held:--}"
+        while IFS= read -r action </dev/ttyS0; do
+            case "$action" in
+                READ)
+                    before=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                    consumer direct-one "/dev/$peer_device" "$count" || { cat /holder.log; fail 'off-node exact read'; }
+                    after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                    kill -0 "$pid" && [ "$(cat "/sys/class/block/$peer_device/diskseq")" = "$seq" ] || fail 'off-node attachment changed'
+                    echo "CUT-OFF-NODE-READ $((after-before))";;
+                STOP-READER)
+                    kill -TERM "$pid" && wait "$pid" || { cat /holder.log; fail 'off-node drain'; }
+                    cat /holder.log
+                    check_reader_return
+                    [ ! -e "$socket" ] && [ ! -e "/sys/class/block/$peer_device" ] &&
+                        [ -z "$(ranges)" ] && [ "$(tier-quota /dev/vdb 21)" = "$baseline_p" ] &&
+                        [ "$(tier-quota --group /dev/vdb 24601)" = "$baseline_g" ] || fail 'off-node disk charge not returned'
+                    echo CUT-OFF-NODE-DRAINED
+                    poweroff -f;;
+                *) fail 'invalid off-node command';;
+            esac
+        done
+        fail 'missing off-node stop command'
     fi
     if [ "$mode" = read-held-recall ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'held-recall reader is not read-only'
