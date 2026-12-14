@@ -4303,6 +4303,12 @@ the exact source. A single writable root accepted name-only create and delete;
 read-only and imported-but-unmounted roots refused. The exported bookmark
 lifecycle still passed.
 
+**Taken — snajpagent 841f, bookmark edits on named live filesystems.**
+Accept a qualified bookmark target and local source entry. Route to the
+exact visible writable filesystem; refuse unmounted and read-only targets
+without changing the root or siblings. Keep legacy root and exported
+bookmark edits unchanged.
+
 **Offline bookmark edits retain the admitted entry identity.** Creation
 checks the source and deletion checks the bookmark again after writable
 recovery. A Linux test presented durable same-name replacements to both
