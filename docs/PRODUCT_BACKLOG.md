@@ -3988,10 +3988,10 @@ refusal without output under another claim, and retry after release. A wrong
 key and a missing snapshot also refused without output. Both member images
 stayed unchanged. Live routing and hold mutations are unchanged.
 
-**Taken — session e384, validate captured roots in offline hold reports.**
-Before a successful explicit-device `snapshot holds` report, check the
-retained catalog entries and typed roots it relies on. Keep live routing and
-hold mutation unchanged; qualified live holds are separate.
+**Offline hold inspection already refuses a damaged captured root.** On Linux,
+damage to one retained root blocked the complete inventory and both named
+queries before any hold row was printed. Inspection left the damaged member
+unchanged, and restoring the original byte made the reports work again.
 
 **Offline snapshot hold changes require exclusive Pool ownership.** With
 explicit devices, `snapshot hold` and `snapshot release` authenticate the
