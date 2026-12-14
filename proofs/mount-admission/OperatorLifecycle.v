@@ -210,6 +210,22 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_mutation_text_delivery_failure_preserves_receipt.
 
+(* A dataset property edit can succeed without its human receipt reaching
+   stdout. Fallback retains the subject and action, not the assigned value. *)
+Definition live_dataset_set_text_delivery {Subject Value : Type}
+    (subject : Subject) (clear : bool) (_value : Value) written flushed :=
+  live_export_json_delivery (subject, clear) 0 written flushed.
+
+Theorem live_dataset_set_text_failure_preserves_subject_and_action
+    {Subject Value : Type} (subject : Subject) (clear : bool) (value : Value)
+    written flushed :
+  written = false \/ flushed = false ->
+  live_dataset_set_text_delivery subject clear value written flushed =
+    (1, Some (subject, clear)).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_dataset_set_text_failure_preserves_subject_and_action.
+
 (* Path defrag obtains counts from the ioctl, not from a live admin reply.
    Preserve all the observed counts on delivery failure; the report does
    not certify that the extent changes have been durably written. *)

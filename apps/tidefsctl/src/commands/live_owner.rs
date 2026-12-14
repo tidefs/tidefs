@@ -1737,7 +1737,8 @@ fn print_live_owner_response(
             )));
         }
     }
-    let dataset_set_json = route.json && is_dataset_set_route(route);
+    let dataset_set = is_dataset_set_route(route);
+    let dataset_set_json = route.json && dataset_set;
     if dataset_set_json {
         if exit_code == 0 {
             let receipt = parse_live_dataset_property_receipt(&response.body, route)?;
@@ -1937,7 +1938,7 @@ fn print_live_owner_response(
         LivePoolAdminResponseBody::Text(text)
             if !route.json && (is_scrub_route(route) || is_pool_check_route(route)
                 || (exit_code == 0 && (filesystem_carrier || device_state
-                    || device_topology.is_some() || dataset_create_or_resize))) =>
+                    || device_topology.is_some() || dataset_create_or_resize || dataset_set))) =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();
@@ -1945,8 +1946,25 @@ fn print_live_owner_response(
             };
             if let Err(error) = result {
                 let mut stderr = io::stderr().lock();
-                let _ = writeln!(stderr, "tidefsctl {command} {operation}: failed to write live {operation} text to stdout: {error}");
-                let _ = writeln!(stderr, "{text}");
+                if dataset_set {
+                    let _ = writeln!(stderr, "tidefsctl dataset set: failed to write live property update text to stdout: {error}");
+                    // The human receipt can contain the assigned value. Identify
+                    // the completed request without copying that value to stderr.
+                    let args = &route.args.0;
+                    if let (
+                        Some(LivePoolAdminArg::String(kind)),
+                        Some(LivePoolAdminArg::String(name)),
+                        Some(LivePoolAdminArg::String(property)),
+                        Some(LivePoolAdminArg::Bool(clear)),
+                    ) = (args.get("type"), args.get("name"), args.get("property"), args.get("clear")) {
+                        let target = tidefs_dataset_lifecycle::qualified_dataset_name(route.pool, name);
+                        let action = if *clear { "cleared" } else { "set" };
+                        let _ = writeln!(stderr, "tidefsctl dataset set: property {property:?} {action} on {kind} {target:?}");
+                    }
+                } else {
+                    let _ = writeln!(stderr, "tidefsctl {command} {operation}: failed to write live {operation} text to stdout: {error}");
+                    let _ = writeln!(stderr, "{text}");
+                }
                 return Ok(1);
             }
             Ok(exit_code)
