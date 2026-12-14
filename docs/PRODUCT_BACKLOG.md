@@ -4599,10 +4599,12 @@ write. JSON now identifies the attempted UUID, separates the two errors,
 and does not claim export completed. Text diagnostics are unchanged.
 An ordinary no-write export and unrestricted forced retry still succeed.
 
-**Taken — snajpagent 065d, separate offline export label and claim outcomes.**
-When label export is verified but the exact claim cannot be released,
-report both facts and the selected Pool identity. Test the Linux CLI
-with a failed claim unlink. Leave live export and rollback unchanged.
+**Offline Pool export reports verified labels when claim release fails.**
+When Linux claim unlink failed after forced export, the old text and JSON
+reports did not distinguish verified labels from an unsuccessful export.
+Both now identify the Pool, report the verified `Exported` labels and the
+failed release, and still exit nonzero without a clean-export receipt.
+Live export and label rollback are unchanged.
 
 **Explicit live Pool commands check the reopened member identity.**
 On Linux, replacing a discovered member with a same-size blank file used to
