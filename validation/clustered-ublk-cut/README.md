@@ -2972,6 +2972,43 @@ performance. No runtime or formal model changed.
 | One | `de8aef4cd6c885ccb38993b9199c7cc7f67edcfacdecd71f50d4315609787d10` |
 | Two | `02921e890358a9099a0e4ed779614dea30eb7a254bef531bb4aa29c941a62f26` |
 
+## Remove a live clustered NVMe cache
+
+Use `experiment/cluster-nvme-loss` at `tidefs/tidefs@79daa8b0c`. Run
+`--off-node-disk-credit 1 --nvme-loss-modules DIRECTORY` with
+`--rxe-root`, `--blocks 3`, `--member-mib 192`, and matching quota modules.
+The Linux `7.0.0-44-generic` guest needs the extracted `hkdf.ko`,
+`nvme-auth.ko`, `nvme-keyring.ko`, `nvme-core.ko`, and `nvme.ko` in
+`DIRECTORY`. Omit `--nvme-loss-modules` for the virtio-blk control.
+
+The previous disk-credit CLI bypassed the guest's PCIe NVMe namespace
+because the kernel exposes its driver on the device that owns the
+controller, not on the controller itself. The candidate checks the
+controller transport, backing bus, and driver. It does not change the
+node reservation, ext4 quota, or ordered cluster allowance.
+
+The owner first read exact bytes over RXE, then read the same block from
+NVMe (16 device sectors, no RXE payload). After Linux removed the
+controller, the same ublk attachment served three verified reads over
+RXE. It rejected both previously populated disk frames and retained its
+node page range until return. A second reader with space on its own
+node received no disk allowance, including after a voter kernel cut.
+That reader stayed on RXE. After both readers returned, a fresh grant
+filled a disk extent over RXE and then hit disk. The virtio-blk control
+also passed, and the Rocq audit checked that loss of cache media does
+not alter the ordered credit model.
+
+The removed controller was emulated. This test does not qualify
+physical NVMe, NVMe over Fabrics, or competitive performance. The
+admission correction remains on the experimental branch.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `ece7362a258f2fcec268197d046f215a868be12d307aad69b91c29adb2af6dae` |
+| NVMe removal summary | `5a2bffad645c58c190382c4bc71a4ae3497e3ca7c4746a9ae5fc91e7406fe31d` |
+| Virtio-blk control summary | `d3da8ab5923707585fb88df4dce29cf16db11018edd097dc26e8e98772a8aa7f` |
+| Rocq audit | `b0682dd8dfe272169841a8b25b499d1bb5953556b98f47c9380f1e911ac222e9` |
+
 ## Isolate dataset disk credits on one node
 
 Use `experiment/distinct-dataset-disk` at `tidefs/tidefs@ba202cd19` and
