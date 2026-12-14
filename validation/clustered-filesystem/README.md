@@ -916,6 +916,17 @@ bytes changed during the stale attempt. The original guest can block
 instead of receiving an I/O error after backend disconnection. Its
 supervisor must stop or reset it before reusing that mount.
 
+#### x86 guest boot check
+
+The x86 KVM run with Linux `6.8.0-147-generic` and its matching virtiofs
+module did not reach guest attachment. The worker's setup deadline
+expired waiting for a control frame. All three journals ended at the
+initial commit, with no writer acquisition or edit. A separate boot
+without the virtiofs device also failed to reach the init marker. These
+runs do not establish whether the worker accepts the x86 memory layout
+or whether handback works on x86. Guest-memory and grant checks were
+unchanged.
+
 ## Dedicated Linux block members
 
 `cluster filesystem-seed`, `cluster filesystem-enroll`, and `cluster voter`

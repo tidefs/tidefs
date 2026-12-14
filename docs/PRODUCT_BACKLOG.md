@@ -54161,10 +54161,6 @@ batch time on loopback was 50.564 ms before and 51.686 ms with reuse. This
 removes repeated listing traffic but leaves the voter-side verification
 cost in place. It does not qualify performance or shared RAM limits.
 
-**Taken — session 6952, verify clustered virtiofs handback on x86 KVM.**
-Try the existing mounted guest workload on x86 without changing guest
-memory validation or the writer grant rules.
-
 **Clustered filesystem through virtiofs.** An authenticated Linux VMM
 handoff now serves the existing quorum namespace queue without opening a
 voter disk or staging a local copy. The guest worker stops publication
@@ -54179,6 +54175,8 @@ bytes through host FUSE and returned its own grant. This run used three
 voter processes and a full-feature development CLI, not an installed
 release candidate or a power cut. `GuestFilesystem.v` checks the mapping,
 in-flight turn and grant-return ordering under its synchronous-turn model.
+[x86 handback remains unverified](../validation/clustered-filesystem/README.md#x86-guest-boot-check):
+the guest did not reach attachment, and the worker acquired no grant.
 
 | Artifact | SHA-256 |
 | --- | --- |
