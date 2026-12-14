@@ -73,6 +73,13 @@ present chunk, the fixture verifies that native VFS refuses the mount
 rather than treating the chunk as another hole. FUSE repeats the checks
 after the fixture restores the chunk.
 
+Run `--live-read-damage-only` to isolate the clean read-only reread check.
+After mounting and reading a file, QEMU's host changes one byte of its
+selected chunk on a disposable member. The guest drops clean page-cache
+entries, then must fail the next read with `EUCLEAN` without copying
+bytes. The host checks that the read changed nothing, restores the byte,
+and boots again to verify the original file.
+
 The inline case also exercises the independent kernel owner. With the
 module loaded and the original FUSE owner stopped on a clean singleton
 block device, the fixture uses these commands (with the existing root

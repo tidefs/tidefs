@@ -238,6 +238,21 @@ native)
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-native-verified;;
+livedamagedread)
+    $bb insmod /vfs.ko
+    /bin/check-root "$f"
+    [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+    signal M3:frontier-ready
+    read -r go
+    [ "$go" = damaged ]
+    # The host changed the disposable backing member after this file was read.
+    echo 3 >/proc/sys/vm/drop_caches
+    if $bb dd if=/native/subdir/ordinary of=/read-result 2>/read-error; then exit 31; fi
+    $bb grep -F 'Structure needs cleaning' /read-error
+    [ ! -s /read-result ]
+    $bb umount /native
+    $bb rmmod tidefs_posix_vfs
+    echo M3:ordinary-named-livedamagedread-verified;;
 owned)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko

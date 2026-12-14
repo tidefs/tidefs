@@ -12,6 +12,7 @@ import time
 import sys
 from pathlib import Path
 
+live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
@@ -20,10 +21,10 @@ full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only:
+if live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--live-read-damage-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -1466,6 +1467,41 @@ if read_only_prefix_only:
     raise SystemExit(0)
 
 
+def damage_mounted_chunk(disk):
+    with disk.open('r+b', buffering=0) as f, mmap.mmap(f.fileno(), 0) as image:
+        targets = dict(fixture_targets(image, 'inline'))
+        offset = targets['content-chunk'] + 44  # The first byte after the VFS chunk header.
+        original = hashlib.sha256(image).digest()
+        saved = image[offset]
+        damaged = None
+
+        def damage():
+            nonlocal damaged
+            image[offset] ^= 0x80
+            image.flush()
+            os.fsync(f.fileno())
+            damaged = hashlib.sha256(image).digest()
+
+        try:
+            boot(disk, 'inline', 'livedamagedread', intervene=damage)
+            assert damaged is not None and hashlib.sha256(image).digest() == damaged
+        finally:
+            image[offset] = saved
+            image.flush()
+            os.fsync(f.fileno())
+        assert hashlib.sha256(image).digest() == original
+
+
+if live_read_only:
+    disk = work / 'live-read-damage.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    damage_mounted_chunk(disk)
+    boot(disk, 'inline', 'native')
+    raise SystemExit(0)
+
+
 for shape in (() if cross_only or link_only or unlink_only else ('inline', 'indexed', 'sparse')):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
@@ -1473,6 +1509,7 @@ for shape in (() if cross_only or link_only or unlink_only else ('inline', 'inde
     boot(disk, shape, 'seed')
     boot(disk, shape, 'native')
     if shape == 'inline':
+        damage_mounted_chunk(disk)
         boot(disk, shape, 'owned')
         if block is not None:
             native_block_publication(disk)

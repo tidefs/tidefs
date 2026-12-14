@@ -13370,17 +13370,30 @@ and the [foreign-namespace FUSE drain retry](../validation/mounted-volume-prepar
 on Linux `7.0.0-44-generic`. Combined log SHA-256:
 `2b19e43136123ef65de8c35328a92e81982f5c0da45c9445f83b354a705991f3`.
 
-**Taken — session three, bound clean native read-only payload retention.**
-The native filesystem mount limits resident verified content to 32 MiB,
-so a clean ordinary file exceeding that total can fail admission. On the
-existing clean read-only path, keep checked extent identity and verify
-one bounded payload at a time instead of retaining the whole file set.
-Verify the exact selected object again before returning uncached bytes.
-Check a real FUSE-created filesystem above the old limit, with sparse
-reads and damage refusal before mount and during a later uncached read.
-Preserve the writable and active intent paths, namespace, and xattr
-admission. Coordinate those adjacent paths with session b851; no new
-on-disk layout or consumer is part of this slice.
+**Bounded clean native read-only content.**
+Clean native read-only admission verifies every selected chunk but retains
+only its exact location and digest. A read verifies the same chunk through
+the held member before copying bytes. Holes, the resident extent budget,
+and the writable and active-intent paths keep their existing behavior.
+
+On Linux 7.3.8, the former module refused a checkpointed 128 MiB member
+with a FUSE-written 42 MiB regular file and a sparse file. The candidate
+mounted that same member through both `fsopen` and the kernel Pool owner,
+read both files byte-for-byte, and left the member unchanged. Selected
+chunk damage refused cold admission with `EUCLEAN`. A separate fault
+injected after mount and a successful read returned `EUCLEAN` with no bytes
+copied; the other file stayed readable. The focused regression also
+reproduced the older module serving its resident copy after that fault.
+Evidence SHA-256:
+`155e12620fe5723ecc18448b5cb8d65dbddcbd02f09e8385b57e13a0cdd2a3bc`
+(large-file and owned mounts) and
+`9051bc6aa3ab842214dc9ada6291853b37bb256bc6cb02f50b5d9d064c543d50`
+(live-damage regression).
+
+An uncheckpointed FUSE export with the same amount of data still hits the
+native 16 MiB raw replay horizon before content admission. Existing
+namespace and xattr restrictions remain, and repeated small reads can
+reverify a full chunk. This check does not establish read-performance parity.
 
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
