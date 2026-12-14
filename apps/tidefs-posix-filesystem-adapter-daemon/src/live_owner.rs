@@ -4805,6 +4805,36 @@ mod tests {
     use tidefs_block_volume_adapter_daemon::storage_backend::PoolRuntime;
     use tidefs_local_object_store::device::DeviceState;
 
+    #[test]
+    fn stalled_reply_writer_finishes_during_shutdown() {
+        use std::sync::mpsc;
+
+        let (mut owner, mut client) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&shutdown);
+        let (send, receive) = mpsc::channel();
+        let writer = thread::spawn(move || {
+            // More than the socket can buffer without a reader.
+            let reply = vec![b'x'; 8 * 1024 * 1024];
+            send.send(write_live_owner_reply(&mut owner, &reply, &stop)).unwrap();
+        });
+        let mut first = [0];
+        let first_read = client.read_exact(&mut first);
+        let while_active = receive.recv_timeout(Duration::from_millis(750));
+        shutdown.store(true, Ordering::Release);
+        let during_shutdown = receive.recv_timeout(Duration::from_secs(8));
+        // Release the baseline's blocked writer before asserting the outcome.
+        drop(client);
+        writer.join().unwrap();
+
+        first_read.unwrap();
+        assert_eq!(first, *b"x");
+        assert!(matches!(while_active, Err(mpsc::RecvTimeoutError::Timeout)));
+        let result = during_shutdown.expect("reply writer did not drain before the test cutoff");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
     fn manifest() -> LiveOwnerManifest {
         LiveOwnerManifest {
             protocol: "tidefs-live-owner-admin-v1".to_string(),
