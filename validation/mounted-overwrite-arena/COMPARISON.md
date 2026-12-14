@@ -419,3 +419,32 @@ former.
 | Persisted-subset test and model | `783d55d33a08282f87ea5745a12ea6c5ddb9808e` |
 | Focused Linux test transcript SHA-256 | `7b47f4abf0ee66d4cf603d4c29b2301da34f78339b54e9a588683ad4b39da854` |
 | Rocq compilation and check SHA-256 | `ac9d8b8db98a8a9708167448eaef4ee262511d0f235a8f3174ebbe5e1bd03158` |
+
+### Torn copies and missing data
+
+The expanded Linux oracle checks 216 materialized states from the same
+real overwrite. Each selector contains the authenticated predecessor, the
+authenticated successor, or a mixed frame with the successor fields and
+the predecessor tag. The fixture varies the successor root, logical page,
+and full data grain independently. It opens each state read-only.
+
+| Observation | States |
+| --- | ---: |
+| No authenticated selector; open refuses | 8 |
+| Successor selected with missing metadata; open refuses | 96 |
+| Predecessor selected with exact live and retained digests | 80 |
+| Successor selected with exact data and retained digest | 16 |
+| Successor metadata opens; selected data fails its digest check | 16 |
+
+A newer witness is authoritative only when neither normal authenticates.
+A surviving predecessor normal still wins over a newer witness alone.
+The last row asserts the selected locator and checks its body digest after
+metadata open. It is not a claim that import scrubs data or a mounted
+read test. The fixtures construct byte images; they do not simulate device
+tear probabilities, actual power loss, or loss of the retained grain.
+There is no selector or mount behavior change.
+
+| Item | Pin |
+| --- | --- |
+| Expanded cold oracle | `4c1bb959731723303d51a9d723e6cb9e73f799f2` |
+| Linux transcript, 209 library tests passed | `fd55980234c085aa538509c9295860d43133cf28b10997a85adbe30db6fcb777` |
