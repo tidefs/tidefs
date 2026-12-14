@@ -235,6 +235,8 @@ def main():
     edit.add_argument('--truncate-open', action='store_true', help='lose the reply to open with O_TRUNC')
     p.add_argument('--rename-preflight', action='store_true', help='check alias, occupied target and writes after name reuse')
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
+    p.add_argument('--directory-ram-pressure', choices=('control', 'bounded'),
+                   help='hold the host RAM slot through recovery of a lost truncating open')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--trace-overwrite', action='store_true',
@@ -285,6 +287,8 @@ def main():
     if refill and (not args.resize or args.mount_refused or args.observe_stream):
         p.error('--reply-cut refill needs its own --mounted --resize run')
     reopen = args.reply_cut == 'reopen'
+    if args.directory_ram_pressure and not (reopen and args.truncate_open and args.mounted):
+        p.error('--directory-ram-pressure needs --mounted --truncate-open --reply-cut reopen')
     if reopen and not args.truncate_open:
         p.error('--reply-cut reopen requires --truncate-open')
     if args.truncate_open:
@@ -388,6 +392,14 @@ def main():
     sp.run(['ip', 'link', 'set', 'lo', 'up'], check=True, timeout=5)
     os.umask(0o077)
     args.work.mkdir()
+    ram_slot = Path('/run/tidefs/cache-ram/slot-0')
+    if args.directory_ram_pressure:
+        require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+                and not ram_slot.parent.exists()
+                and sp.check_output(['findmnt', '-rnf', '-T', '/run', '-o', 'TARGET,FSTYPE,PROPAGATION'],
+                                    text=True).split() == ['/run', 'tmpfs', 'private'],
+                'directory RAM needs a fresh private tmpfs at /run')
+        sp.run([args.cli, 'pool', 'cache-ram-slots', '1', '--initialize'], check=True, timeout=10)
     lab = Lab(args.cli, args.work)
     certs = args.work / 'certs'
     certs.mkdir()
@@ -926,6 +938,12 @@ def main():
         else:
             raise RuntimeError(failure)
 
+    def directory_cell_locks():
+        inode = ram_slot.stat().st_ino
+        return [r for line in Path('/proc/locks').read_text().splitlines()
+                if (r := line.split())[1:4] == ['OFDLCK', 'ADVISORY', 'WRITE']
+                and int(r[5].rsplit(':', 1)[-1]) == inode]
+
     def recover_truncating_open(mount):
         with ExitStack() as recovery:
             def open_root():
@@ -1172,6 +1190,10 @@ def main():
     directory = ExitStack()
     extra_directories = []
     try:
+        blocker = None
+        if args.directory_ram_pressure:
+            blocker = stack.enter_context(ram_slot.open('rb'))
+            fcntl.flock(blocker, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if relay:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
             if isinstance(hold, (HeldReply, QueueReply)):
@@ -2262,6 +2284,12 @@ def main():
             opened = files.enter_context((mount / 'source').open(mode, buffering=0))
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if blocker:
+                if args.directory_ram_pressure == 'bounded':
+                    fail_with(errno.ENOMEM, lambda: os.listdir(mount), 'full node admitted directory capture')
+                else:
+                    require(os.listdir(mount) == initial, 'stock capture did not ignore the occupied slot')
+                require(not directory_cell_locks(), 'directory attach took a cell in a full node')
             if args.delay_read_reply:
                 delayed_read(opened.fileno())
             if args.measure_read:
@@ -2490,6 +2518,20 @@ def main():
                 if reopen:
                     via = 'fresh directory fsync'
                     recover_truncating_open(mount)
+                    if blocker:
+                        require(not directory_cell_locks(), 'sync-only handles took retention credit')
+                        fcntl.flock(blocker, fcntl.LOCK_UN)
+                        held = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+                        try:
+                            require(os.listdir(held) == initial, 'fresh capture lost the verified directory')
+                            credit = directory_cell_locks()
+                            require(len(credit) == (2 if args.directory_ram_pressure == 'bounded' else 0),
+                                    f'wrong live capture cell and dataset lock count: {credit}')
+                        finally:
+                            os.close(held)
+                        wait_for(lambda: not directory_cell_locks(), 'last capture did not return its cell')
+                        print(f'{args.directory_ram_pressure}: recovered through sync-only handles with full RAM; '
+                              f'fresh capture held {len(credit)} cell and dataset locks', flush=True)
                     require(os.listdir(mount) == initial, 'normal open did not resume after recovery')
                     opened = files.enter_context((mount / 'source').open(mode, buffering=0))
                 elif args.reply_cut == 'syncfs':
