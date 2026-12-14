@@ -1321,6 +1321,18 @@ Qed.
 
 Print Assumptions live_volume_destroy_requires_exact_logical_removal.
 
+(* An imported owner refuses destruction whether or not its filesystem
+   inventory is available. Report only the observed mount state. *)
+Definition live_pool_destroy_refusal (mounted : option bool) :=
+  (mounted, false, false). (* mounted, shutdown requested, labels changed *)
+
+Theorem live_pool_destroy_preserves_mount_observation_without_effects mounted reported shutdown labels :
+  live_pool_destroy_refusal mounted = (reported, shutdown, labels) ->
+  reported = mounted /\ shutdown = false /\ labels = false.
+Proof. unfold live_pool_destroy_refusal. intros H. now inversion H. Qed.
+
+Print Assumptions live_pool_destroy_preserves_mount_observation_without_effects.
+
 Definition live_dataset_set_receipt expected reply legacy_name object reported_object
     property reported_property value reported_value clear reported_clear success :=
   live_dataset_creation_receipt expected reply legacy_name object reported_object success &&

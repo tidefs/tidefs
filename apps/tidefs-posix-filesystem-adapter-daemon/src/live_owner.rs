@@ -1898,21 +1898,25 @@ fn dispatch_request(
     #[cfg(target_os = "linux")]
     let mut has_filesystem_mount = has_filesystem_mount;
     #[cfg(target_os = "linux")]
-    let current_manifest = if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::PoolImport) {
+    let current_manifest = if matches!(request.command,
+        LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::PoolImport | LivePoolAdminCommand::PoolDestroy
+    ) {
         if let Some(mounts) = &export_completion.state.secondary {
             match mounts.try_lock() {
                 Ok(mounts) => {
                     let status = request.command == LivePoolAdminCommand::PoolStatus;
                     if status {
                         cache_report = mounts.cache_report(admin);
-                    } else if matches!(request.args.0.get("no_mount"), Some(LivePoolAdminArg::Bool(true))) {
+                    } else if request.command == LivePoolAdminCommand::PoolDestroy
+                        || matches!(request.args.0.get("no_mount"), Some(LivePoolAdminArg::Bool(true)))
+                    {
                         // The reported mountpoint describes the root only.
-                        // Headless reuse also excludes a running child mount.
+                        // A child can keep a filesystem carrier active without it.
                         has_filesystem_mount = mounts.primary_mount.is_some()
                             || mounts.mounts.iter().any(|mount| !mount.session.guard.is_finished());
                     }
-                    // Report only a visible path, even when reusing an owner
-                    // by name. A hidden file system can still be mounted.
+                    // Report only a visible path. An owner with a hidden
+                    // carrier can still have mounted filesystems.
                     mounts.root_profile.map(|_| {
                         let mut current = manifest.clone();
                         current.mountpoint = mounts.mounts.iter()
@@ -1933,6 +1937,9 @@ fn dispatch_request(
                         current.mountpoint.clear();
                         Some(current)
                     })
+                }
+                Err(_) if request.command == LivePoolAdminCommand::PoolDestroy => {
+                    return pool_destroy_refused(&request, manifest, None);
                 }
                 Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
                 Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -1972,7 +1979,7 @@ fn dispatch_request(
             export_completion,
             shutdown,
         ),
-        LivePoolAdminCommand::PoolDestroy => pool_destroy_refused(&request, manifest),
+        LivePoolAdminCommand::PoolDestroy => pool_destroy_refused(&request, manifest, Some(has_filesystem_mount)),
         LivePoolAdminCommand::SnapshotPruneScheduled => {
             if let Err(error) = validate_request_arg_names(&request.args, &["action"]) {
                 return live_admin_typed_error(error);
@@ -4747,8 +4754,9 @@ fn pool_export(
 fn pool_destroy_refused(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
+    mounted: Option<bool>,
 ) -> LivePoolAdminResponse {
-    let details = match pool_destroy_refusal_details(request, manifest) {
+    let details = match pool_destroy_refusal_details(request, manifest, mounted) {
         Ok(details) => details,
         Err(err) => return live_admin_typed_error(err),
     };
@@ -4781,6 +4789,7 @@ fn live_admin_malformed(message: impl Into<String>) -> LivePoolAdminResponse {
 struct PoolDestroyRefusalDetails {
     force: bool,
     zero_superblock: bool,
+    mounted: Option<bool>,
     safe_path: String,
     shutdown_sequence: &'static str,
     label_superblock_action: &'static str,
@@ -4791,6 +4800,7 @@ struct PoolDestroyRefusalDetails {
 fn pool_destroy_refusal_details(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
+    mounted: Option<bool>,
 ) -> Result<PoolDestroyRefusalDetails, LivePoolAdminError> {
     validate_request_arg_names(&request.args, &["force", "zero_superblock"])?;
     let force = request_arg_bool(&request.args, "force")?.unwrap_or(false);
@@ -4808,8 +4818,9 @@ fn pool_destroy_refusal_details(
     Ok(PoolDestroyRefusalDetails {
         force,
         zero_superblock,
+        mounted,
         safe_path,
-        shutdown_sequence: "export or unmount the pool first, wait for live-owner shutdown, then destroy exported storage with explicit --devices",
+        shutdown_sequence: "export the Pool, wait for live-owner shutdown, then destroy exported storage with explicit --devices",
         label_superblock_action: "none",
         crash_retry: "no destructive live-owner action has started; retry after the pool is exported/offline",
         claim_boundary: "local-pool-device-lifecycle remains blocked until runtime/device evidence validates live-owner destroy behavior",
@@ -4827,16 +4838,17 @@ fn pool_destroy_refusal_json(
         "operation": "destroy",
         "pool_name": manifest.pool_name,
         "pool_uuid": manifest.pool_uuid,
-        "state": "DestroyRefusedLiveOwnerMounted",
+        "state": if details.mounted == Some(true) { "DestroyRefusedLiveOwnerMounted" } else { "DestroyRefusedLiveOwner" },
         "owner_kind": manifest.owner_kind,
         "pid": manifest.pid,
         "backing_dir": manifest.backing_dir,
-        "mountpoint": manifest.mountpoint,
+        "mountpoint": (!manifest.mountpoint.is_empty()
+            && (manifest.owner_kind != "fuse" || details.mounted == Some(true))).then_some(&manifest.mountpoint),
         "force_requested": details.force,
         "zero_superblock_requested": details.zero_superblock,
         "allowed_states": ["exported-offline-explicit-devices"],
         "force_semantics": "force cannot override an imported or mounted live-owner refusal; the existing offline explicit-device destroy path keeps its confirmation semantics",
-        "mounted_dataset_refusal": true,
+        "mounted_dataset_refusal": details.mounted,
         "shutdown_requested": false,
         "shutdown_sequence": details.shutdown_sequence,
         "label_superblock_action": details.label_superblock_action,
@@ -4854,9 +4866,14 @@ fn pool_destroy_refusal_message(
 ) -> String {
     let force = details.force;
     let zero_superblock = details.zero_superblock;
+    let mount_state = match details.mounted {
+        Some(true) => "filesystems are mounted",
+        Some(false) => "no filesystems are mounted",
+        None => "filesystem mount state is unknown",
+    };
     format!(
-        "live-owner pool destroy refused for imported pool '{}' (owner={} pid={} mountpoint={}): mounted/imported destruction is fail-closed; force_requested={force} cannot override this boundary; zero_superblock_requested={zero_superblock} is not applied while the owner is live; export or unmount the pool, wait for owner shutdown, then destroy exported storage with explicit --devices",
-        manifest.pool_name, manifest.owner_kind, manifest.pid, manifest.mountpoint
+        "live-owner pool destroy refused for imported pool '{}' (owner={} pid={}): {mount_state}; imported destruction is fail-closed; force_requested={force} cannot override this boundary; zero_superblock_requested={zero_superblock} is not applied while the owner is live; {}",
+        manifest.pool_name, manifest.owner_kind, manifest.pid, details.shutdown_sequence
     )
 }
 
@@ -6559,7 +6576,7 @@ mod tests {
         let manifest = manifest();
         let request = destroy_request(true);
 
-        let response = pool_destroy_refused(&request, &manifest);
+        let response = pool_destroy_refused(&request, &manifest, Some(true));
 
         assert_eq!(response.exit_code, 1);
         let LivePoolAdminResponseBody::Error {
@@ -6570,6 +6587,9 @@ mod tests {
             panic!("destroy refusal should carry machine JSON");
         };
         let value: serde_json::Value = serde_json::from_str(&machine_json).unwrap();
+        assert_eq!(value["state"], "DestroyRefusedLiveOwnerMounted");
+        assert_eq!(value["mounted_dataset_refusal"], true);
+        assert_eq!(value["mountpoint"], manifest.mountpoint);
         assert_eq!(
             value.get("code").and_then(serde_json::Value::as_str),
             Some("live-owner-pool-destroy-refused")
@@ -6620,6 +6640,22 @@ mod tests {
     }
 
     #[test]
+    fn pool_destroy_refusal_does_not_guess_when_the_mount_registry_is_unavailable() {
+        let response = pool_destroy_refused(&destroy_request(true), &manifest(), None);
+        assert_eq!(response.exit_code, 1);
+        let LivePoolAdminResponseBody::Error { message, machine_json: Some(body) } = response.body else {
+            panic!("expected a structured destroy refusal");
+        };
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["state"], "DestroyRefusedLiveOwner");
+        assert_eq!(value["mounted_dataset_refusal"], serde_json::Value::Null);
+        assert_eq!(value["mountpoint"], serde_json::Value::Null);
+        assert_eq!(value["shutdown_requested"], false);
+        assert_eq!(value["label_superblock_action"], "none");
+        assert!(message.contains("filesystem mount state is unknown"));
+    }
+
+    #[test]
     fn pool_destroy_unknown_arg_fails_closed() {
         let manifest = manifest();
         let mut request = destroy_request(false);
@@ -6628,7 +6664,7 @@ mod tests {
             .0
             .insert("unexpected".to_string(), LivePoolAdminArg::Bool(true));
 
-        let message = assert_typed_malformed(pool_destroy_refused(&request, &manifest));
+        let message = assert_typed_malformed(pool_destroy_refused(&request, &manifest, None));
 
         assert!(message.contains("unsupported argument 'unexpected'"));
     }
@@ -6683,7 +6719,7 @@ mod tests {
         let manifest = manifest();
         let request = destroy_request(false);
 
-        let response = pool_destroy_refused(&request, &manifest);
+        let response = pool_destroy_refused(&request, &manifest, Some(true));
 
         assert_eq!(response.exit_code, 1);
         let LivePoolAdminResponseBody::Error {
