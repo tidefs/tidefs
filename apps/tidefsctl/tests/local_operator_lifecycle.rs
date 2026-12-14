@@ -4906,7 +4906,8 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, DeviceClass, PoolLabelV1, PoolLifecycleKindV1, PoolLifecycleRecordV1, POOL_LABEL_SIZE,
+        features, DeviceClass, PoolLabelV1, PoolLifecycleKindV1, PoolLifecycleRecordV1, PoolState,
+        POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -4981,6 +4982,12 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             assert_eq!(fingerprints(), before);
         }
     };
+    assert_eq!(original.pool_state, PoolState::Exported);
+    assert_eq!(label.pool_state, original.pool_state);
+    refuse_before_launch(
+        PoolLabelV1 { pool_state: PoolState::Active, ..label.clone() },
+        &["pool_state", "ACTIVE", "EXPORTED"],
+    );
     assert_eq!(original.device_class, DeviceClass::Hdd);
     assert_eq!(label.device_class, original.device_class);
     refuse_before_launch(
