@@ -4375,11 +4375,11 @@ The child edit left root and sibling entries unchanged and survived remount.
 Unmounted, read-only, volume, and exported targets refused. Existing root
 and exported bookmark operations passed their regression tests.
 
-**Taken — snajpagent 841f, bookmark edits on named exported filesystems.**
-Extend the qualified bookmark command to explicit exported members. Require
-the same filesystem identity, bookmark/source identity, and writable policy
-on recovery; keep invalid requests write-free. Preserve live routing and
-the existing root commands.
+**Create and delete bookmarks on named exported filesystems.** Linux QA
+used explicit members of a Pool with no root filesystem. The selected
+child's bookmark persisted with the qualified origin; the other child's
+inventory stayed unchanged. Invalid and read-only requests left the
+member unchanged. The live and legacy root commands passed their checks.
 
 **Offline bookmark edits retain the admitted entry identity.** Creation
 checks the source and deletion checks the bookmark again after writable
