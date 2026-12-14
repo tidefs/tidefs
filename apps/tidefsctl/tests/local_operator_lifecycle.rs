@@ -11003,6 +11003,62 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
 
 #[cfg(feature = "block-volume")]
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn block_attach_refuses_a_blank_member_substituted_after_discovery() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "block-member-reopen");
+    json(pool.create().arg("--no-mount"));
+    let selected = work.path().join("selected.img");
+    let size = fs::copy(&pool.member, &selected).unwrap();
+    let replacement = work.path().join("replacement.img");
+    File::create(&replacement).unwrap().set_len(size).unwrap();
+    let digest = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let blank = digest(&replacement);
+
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let uuid = owner["pool_uuid"].as_str().unwrap();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let disk = Path::new("/run/tidefs/pools").join(uuid).join("ublk-disk");
+    let held = fs::read(&claim).unwrap();
+    let target = format!("{}/missing", pool.name);
+    let exact = ctl().args(["block", "attach", &target, "--devices"]).arg(&selected).output().unwrap();
+    assert_eq!(exact.status.code(), Some(1), "{exact:?}");
+    assert!(String::from_utf8_lossy(&exact.stderr).contains("live owner for imported pool"), "{exact:?}");
+
+    // Hold the first descriptor open until the name points at the blank file.
+    let trace = work.path().join("discovery.trace");
+    let mut child = Command::new("timeout").args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"])
+        .arg(&selected).args(["-e", "trace=lseek,close", "-e", "inject=close:delay_enter=2s:when=1", "-o"])
+        .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["block", "attach", &target, "--devices"]).arg(&selected)
+        .env(KEY, "42".repeat(32)).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::read_to_string(&trace).is_ok_and(|log| log.contains("SEEK_END")) {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            panic!("attach did not read the originally selected member: {:?}; trace: {}",
+                child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    if let Err(error) = fs::rename(&replacement, &selected) {
+        let _ = child.wait();
+        panic!("replace the discovery path: {error}");
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("decode label") && !error.contains("live owner for imported pool"), "{output:?}");
+    assert!(error.contains(selected.to_str().unwrap()), "{output:?}");
+    assert_eq!(digest(&selected), blank);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert!(!disk.exists());
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name]))["pid"], owner["pid"]);
+    pool.export();
+}
+
+#[cfg(feature = "block-volume")]
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn block_attach_refuses_unused_paths_before_contacting_the_owner() {
     let work = tempfile::tempdir().unwrap();
