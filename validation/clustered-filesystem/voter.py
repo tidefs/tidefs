@@ -156,6 +156,99 @@ def member_reads(label, count, traces, start, end):
     print(f'{count} {label}: {calls} member preads, {total} bytes', flush=True)
 
 
+def namespace_windows(mount, file, held, siblings):
+    existing, absent = mount / 'source', mount / 'absent'
+    expected = os.fstat(file)
+    names = sorted([*siblings, 'source'])
+
+    def attrs(info):
+        require((info.st_ino, info.st_size, info.st_nlink) ==
+                (expected.st_ino, expected.st_size, expected.st_nlink), 'file binding changed')
+
+    def miss():
+        try:
+            os.stat(absent)
+        except OSError as error:
+            require(error.errno == errno.ENOENT, f'wrong lookup result: {error}')
+        else:
+            raise AssertionError('absent name appeared')
+
+    def open_file():
+        os.close(os.open(existing, os.O_RDONLY | os.O_CLOEXEC))
+
+    def listing(source):
+        require(sorted(os.listdir(source)) == names, 'listing changed')
+
+    windows = {}
+    for name, run in (('path-stat', lambda: attrs(os.stat(existing))),
+                      ('held-fstat', lambda: attrs(os.fstat(file))),
+                      ('path-miss', miss), ('path-open', open_file),
+                      ('open-list', lambda: listing(mount)), ('held-list', lambda: listing(held))):
+        for _ in range(16):
+            run()
+        samples = []
+        for _ in range(128):
+            start = time.monotonic_ns()
+            run()
+            samples.append((start, time.monotonic_ns()))
+        windows[name] = samples
+        elapsed = sorted(end - start for start, end in samples)
+        print(f'NAMESPACE-WINDOW {name} {len(samples)} p95-us={elapsed[121] / 1000:.3f}', flush=True)
+    return windows
+
+
+def namespace_attribution(windows, log, traces):
+    def events(path):
+        for line in path.read_text().splitlines():
+            if line.startswith('NAMESPACE-TRACE '):
+                _, name, start, end = line.split()
+                start, end = int(start), int(end)
+                require(0 < start <= end, f'invalid holder clock: {line}')
+                yield start, end, name
+
+    def media():
+        for trace in traces.values():
+            for start, end, _, _, _, length, result, kind, _ in struct.iter_unpack('=6QqII', trace.read_bytes()):
+                if kind == 3:
+                    yield start, end, (length, result)
+
+    def window_events(samples, stream):
+        offset = 0
+        for start, end in samples:
+            while offset < len(stream) and stream[offset][0] < start:
+                offset += 1
+            matched = []
+            while offset < len(stream) and stream[offset][0] <= end:
+                a, b, payload = stream[offset]
+                require(b <= end, f'event crossed a syscall window: {a}..{b}')
+                matched.append((a, b, payload))
+                offset += 1
+            yield matched
+
+    holder = sorted(events(log))
+    reads = sorted(media())
+    require(0 < len(holder) < 4096 and reads, 'missing or truncated observation traces')
+    for name, samples in windows.items():
+        calls, count, size, confirmed, preads = {}, 0, 0, 0, 0
+        shapes = {}
+        for phases, io_rows in zip(window_events(samples, holder), window_events(samples, reads)):
+            shape = tuple(phase for _, _, phase in phases)
+            shapes[shape] = shapes.get(shape, 0) + 1
+            for start, end, phase in phases:
+                calls[phase] = calls.get(phase, 0) + 1
+                confirmed += end - start
+            for start, end, (want, got) in io_rows:
+                require(want == got, 'short voter member read')
+                count += 1
+                size += got
+                preads += end - start
+        total = sum(end - start for start, end in samples)
+        require(calls and count and confirmed <= total, f'missing causal evidence for {name}')
+        print(f'NAMESPACE-ATTRIBUTION {name} phases={calls} sequences={shapes} '
+              f'preads={count} bytes={size} confirmed-ns={confirmed} pread-ns={preads} syscall-ns={total}',
+              flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
@@ -241,6 +334,8 @@ def main():
                    help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
+    p.add_argument('--namespace-phases', choices=('time', 'trace'),
+                   help='split namespace calls and optionally attribute confirmations and voter preads')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -341,7 +436,11 @@ def main():
         p.error('--measure-read requires a plain mounted overwrite')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
-    if args.read_siblings and not (args.measure_read or args.measure_overwrite):
+    if args.namespace_phases and (not args.mounted or not args.overwrite or cut_leader or args.reply_cut
+                                   or args.observe_stream or args.measure_read or args.trace_overwrite
+                                   or args.mount_refused or waiter):
+        p.error('--namespace-phases requires its own plain mounted overwrite')
+    if args.read_siblings and not (args.measure_read or args.measure_overwrite or args.namespace_phases):
         p.error('--read-siblings requires --measure-read or --measure-overwrite')
     if args.stop_holder and args.return_cut not in RETURN_REPLIES:
         p.error('--stop-holder requires --return-cut recall or release')
@@ -493,7 +592,7 @@ def main():
 
     running = {}
     traces = {}
-    if args.measure_read == 'trace' or args.trace_overwrite:
+    if args.measure_read == 'trace' or args.trace_overwrite or args.namespace_phases == 'trace':
         trace = args.work / 'trace.so'
         source = Path(__file__).resolve().parents[1] / 'performance/hosted-singleton/trace.c'
         sp.run(['cc', '-O2', '-shared', '-fPIC', source, '-o', trace, '-ldl'], check=True)
@@ -1531,7 +1630,7 @@ def main():
             guest(args, ['cluster', 'filesystem-guest', *holder_options(1)], cut, restore, successor,
                   lost, recall if args.virtiofs_recall else None, retry)
             return
-        env = None
+        env = dict(os.environ, TIDEFS_TEST_NAMESPACE_TRACE='1') if args.namespace_phases == 'trace' else None
         if request_cut:
             arm = args.work / 'open-arm'
             held = args.work / 'open-held'
@@ -2262,6 +2361,10 @@ def main():
             opened = files.enter_context((mount / 'source').open(mode, buffering=0))
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.namespace_phases:
+                held_namespace = os.open(mount, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
+                directory.callback(os.close, held_namespace)
+                windows = namespace_windows(mount, opened.fileno(), held_namespace, siblings)
             if args.delay_read_reply:
                 delayed_read(opened.fileno())
             if args.measure_read:
@@ -2726,7 +2829,10 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
-            if streams is not None or args.lookup_election:
+            if args.namespace_phases:
+                fail_with(errno.EIO, lambda: os.fstat(opened.fileno()), 'minority served a retained inode')
+                fail_with(errno.EIO, lambda: os.listdir(held_namespace), 'minority served a held listing')
+            if streams is not None or args.lookup_election or args.namespace_phases:
                 fail_with(errno.EIO, lambda: os.stat(mount / dest), 'minority confirmed an existing name')
                 fail_with(errno.EIO, lambda: os.stat(mount / 'never-created'), 'minority confirmed an absent name')
             if args.rename_preflight:
@@ -2821,9 +2927,15 @@ def main():
                 print('cluster FUSE kept 64 directory handles bounded and preserved independent captures', flush=True)
             directory.close()
             print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
+        if args.namespace_phases:
+            require(sorted(os.listdir(held_namespace)) == sorted([*siblings, 'source']),
+                    'original directory handle did not recover through a cold quorum')
+            directory.close()
         check_size_warning(log)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
+        if args.namespace_phases == 'trace':
+            namespace_attribution(windows, log, traces)
         require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
         if args.cut_edit_connect:
             failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
