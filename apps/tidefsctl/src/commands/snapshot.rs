@@ -1485,7 +1485,8 @@ fn handle_scrub(args: SnapshotScrubArgs) {
     let inspected = inspect_exported_snapshot(
         &target, devices, "scrub", json, live_args,
         |runtime, options| {
-            Ok(match snapshot_source_type(&runtime, &target.source)? {
+            let pool_uuid = runtime.pool().pool_guid();
+            let (scope, result) = match snapshot_source_type(&runtime, &target.source)? {
                 DatasetType::Volume => ("retained-volume-snapshot",
                     scrub_exported_volume_snapshot(&runtime, &target.target)),
                 DatasetType::Filesystem => ("retained-filesystem-snapshot",
@@ -1495,11 +1496,12 @@ fn handle_scrub(args: SnapshotScrubArgs) {
                             .map_err(|error| error.to_string())),
                 ),
                 DatasetType::Snapshot => return Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
-            })
+            };
+            Ok((pool_uuid, scope, result))
         },
     );
-    let (scope, result) = match inspected {
-        Ok((scope, result)) => (Some(scope), result),
+    let (identity, result) = match inspected {
+        Ok((pool_uuid, scope, result)) => (Some((pool_uuid, scope)), result),
         Err(error) => (None, Err(error)),
     };
     let selector = if let Some(name) = target.target.strip_prefix("root@") {
@@ -1515,7 +1517,8 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             "state_source": "offline-explicit-devices",
             "repair_attempted": false,
         });
-        if let Some(scope) = scope {
+        if let Some((pool_uuid, scope)) = identity {
+            report["pool_uuid"] = serde_json::json!(super::pool::hex_guid(&pool_uuid));
             report["scope"] = serde_json::json!(scope);
         }
         match &result {
