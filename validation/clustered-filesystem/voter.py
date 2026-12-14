@@ -201,12 +201,16 @@ def root_metadata_targets(lab):
         member, _ = lab.member(slot)
         roots = root_slots(member)
         require(roots[:2] == roots[2:], 'expected two mirrored descriptor pairs')
-        tip = max(roots, key=root_generation)
-        # Physical catalog and allocator references in the published descriptor.
-        offsets = [int.from_bytes(tip[i:i + 8], 'little') for i in (136, 200)]
+        # Enrollment can carry the preceding catalog forward but append a
+        # lifecycle sector before its new allocator. Target a retained pair
+        # that the optimization actually reads as a unit.
+        offsets = [[int.from_bytes(root[i:i + 8], 'little') for i in (136, 200)]
+                   for root in sorted(roots[:2], key=root_generation, reverse=True)]
+        adjacent = [pair for pair in offsets if abs(pair[0] - pair[1]) == BLOCK]
+        require(adjacent, 'neither retained catalog and allocator pair is adjacent')
+        offsets = adjacent[0]
         require(all(LABEL_AREA <= at < member.stat().st_size - LABEL_AREA and at % BLOCK == 0
                     for at in offsets), 'invalid root metadata placement')
-        require(abs(offsets[0] - offsets[1]) == BLOCK, 'selected catalog and allocator are not adjacent')
         for targets, at in zip(results, offsets):
             targets.append((member, at + 64))
     return results
