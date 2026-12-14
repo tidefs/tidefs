@@ -789,27 +789,39 @@ fn route_dataset_devices<'a>(
     surface: &str,
     json: bool,
     live_args: LivePoolAdminArgs,
-) -> (&'a [PathBuf], tidefs_pool_scan::PoolConfig) {
+) -> (&'a [PathBuf], tidefs_pool_scan::PoolConfig, tidefs_pool_scan::SelectedLabels) {
     let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "dataset", operation, pool, json, live_args,
         );
     };
-    let config = scan_device_pool_config(pool, devs, surface, json);
-    // A live request passes the Pool UUID, not these paths. Check the
-    // selected ranges and capacities before direct routing or import fallback.
-    tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
-        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
-    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
+    let (config, selected) = scan_device_pool_config(pool, devs, surface, json);
+    super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "dataset",
         operation,
         pool,
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
         json,
-        live_args,
+        || {
+            // The live owner uses its own handles, not the supplied paths.
+            require_reopened_dataset_members(&config, &selected, surface, json);
+            live_args
+        },
     );
-    (devs, config)
+    tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
+    (devs, config, selected)
+}
+
+fn require_reopened_dataset_members(
+    config: &tidefs_pool_scan::PoolConfig,
+    selected: &tidefs_pool_scan::SelectedLabels,
+    surface: &str,
+    json: bool,
+) {
+    tidefs_pool_import::verify_live_selected_members(config, selected)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
 }
 
 fn read_dataset_properties(
@@ -823,7 +835,7 @@ fn read_dataset_properties(
 ) -> tidefs_local_filesystem::operator_properties::PropertyRows {
     let pool = &target.pool;
     let surface = object_type.command(operation);
-    let (devs, config) =
+    let (devs, config, selected) =
         route_dataset_devices(pool, devices, operation, surface, json, live_args.clone());
     let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
     let options = StoreOptions::default();
@@ -891,6 +903,7 @@ fn read_dataset_properties(
         Ok(Ok(rows)) => rows,
         Ok(Err(error)) => exit_dataset_error(surface, error, json),
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            require_reopened_dataset_members(&config, &selected, surface, json);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", operation, pool, pool_uuid, json, live_args,
             )
@@ -908,7 +921,7 @@ fn scan_device_pool_config(
     devices: &[PathBuf],
     surface: &str,
     json: bool,
-) -> tidefs_pool_scan::PoolConfig {
+) -> (tidefs_pool_scan::PoolConfig, tidefs_pool_scan::SelectedLabels) {
     let selected = tidefs_pool_scan::scan_labels_with_offsets(devices).unwrap_or_else(|err| {
         exit_dataset_error(surface, format!("pool label scan failed for '{pool}': {err}"), json)
     });
@@ -944,7 +957,7 @@ fn scan_device_pool_config(
         .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     tidefs_pool_import::verify_selected_pool_lifecycle(&selected)
         .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
-    config
+    (config, selected)
 }
 
 fn resize_exported_volume(
@@ -958,7 +971,7 @@ fn resize_exported_volume(
     use tidefs_types_pool_label_core::PoolState;
 
     let pool = &target.pool;
-    let (devices, config) = route_dataset_devices(
+    let (devices, config, selected) = route_dataset_devices(
         pool, Some(devices), "resize", "volume resize", json, live_args.clone(),
     );
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
@@ -966,6 +979,7 @@ fn resize_exported_volume(
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            require_reopened_dataset_members(&config, &selected, "volume resize", json);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", "resize", pool, pool_uuid, json, live_args,
             )
@@ -1039,7 +1053,7 @@ fn inspect_offline_catalog(
     json: bool,
     live_args: LivePoolAdminArgs,
 ) -> DatasetCatalog {
-    let config = scan_device_pool_config(pool, devices, surface, json);
+    let (config, selected) = scan_device_pool_config(pool, devices, surface, json);
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
     let metadata_dir = super::offline_pool::metadata_dir("dataset", "list", &config.pool_uuid);
@@ -1059,8 +1073,7 @@ fn inspect_offline_catalog(
         Ok(Err(error)) => exit_dataset_error(surface, error, json),
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
             // The live claim prevents offline admission from opening the roster.
-            tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
-                .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
+            require_reopened_dataset_members(&config, &selected, surface, json);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", "list", pool, pool_uuid, json, live_args,
             )
@@ -1673,7 +1686,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         ("sync", LivePoolAdminArg::String(args.sync.clone())),
     ]);
     let property_set = property_set_from_assignments(&properties);
-    let (devs, config) = route_dataset_devices(
+    let (devs, config, selected) = route_dataset_devices(
         &target.pool, devices_ref, "create", command, args.json, live_args.clone(),
     );
     let canonical_root = full_path == "root";
@@ -1685,6 +1698,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         ) {
             Ok(owner) => owner,
             Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+                require_reopened_dataset_members(&config, &selected, command, args.json);
                 super::live_owner::route_imported_with_format_and_args(
                     "dataset", "create", &target.pool, pool_uuid, args.json, live_args,
                 )
@@ -1950,7 +1964,7 @@ fn edit_offline_dataset<A, T>(
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
     let pool = &source.pool;
-    let (devices, config) = route_dataset_devices(
+    let (devices, config, selected) = route_dataset_devices(
         pool, Some(devices), operation, object_type.command(operation), json, live_args.clone(),
     );
     let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
@@ -1960,6 +1974,7 @@ fn edit_offline_dataset<A, T>(
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            require_reopened_dataset_members(&config, &selected, object_type.command(operation), json);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", operation, pool, pool_uuid, json, live_args,
             )
@@ -2131,7 +2146,7 @@ fn inspect_exported_feature_filesystem<T>(
     inspect: impl FnOnce(&LocalFileSystem) -> Result<T, String>,
 ) -> T {
     let pool = &target.pool;
-    let (devices, config) = route_dataset_devices(
+    let (devices, config, selected) = route_dataset_devices(
         pool,
         devices,
         "set-strategy",
@@ -2169,6 +2184,7 @@ fn inspect_exported_feature_filesystem<T>(
         Ok(Ok(report)) => report,
         Ok(Err(error)) => exit_dataset_error(command, error, false),
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            require_reopened_dataset_members(&config, &selected, command, false);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset",
                 "set-strategy",
@@ -2671,7 +2687,7 @@ fn update_offline_volume_properties(
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
     let pool = &target.pool;
-    let (devs, config) =
+    let (devs, config, selected) =
         route_dataset_devices(pool, devices, "set", "volume set", json, live_args.clone());
     let metadata_dir = super::offline_pool::metadata_dir("dataset", "set", &config.pool_uuid);
     let options = StoreOptions::default();
@@ -2682,6 +2698,7 @@ fn update_offline_volume_properties(
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            require_reopened_dataset_members(&config, &selected, "volume set", json);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", "set", pool, pool_uuid, json, live_args,
             )
@@ -2782,7 +2799,7 @@ fn with_offline_filesystem_mutation<T>(
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
     let surface = format!("filesystem {operation}");
-    let (devs, config) = route_dataset_devices(
+    let (devs, config, selected) = route_dataset_devices(
         pool,
         devices,
         operation,
@@ -2800,6 +2817,7 @@ fn with_offline_filesystem_mutation<T>(
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            require_reopened_dataset_members(&config, &selected, &surface, json);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", operation, pool, pool_uuid, json, live_args,
             )
