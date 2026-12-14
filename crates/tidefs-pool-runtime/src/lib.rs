@@ -5172,10 +5172,10 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     }
                     ([], [span]) if defer_pair_receipt => prepare_mirror_span(pool, span, VOLUME_CHUNK_SIZE, range, true),
                     ([a, b], []) if first_len == self.len => {
-                        prepare_mirror_span_pair(pool, [a, b], 0, range, defer_pair_receipt)
+                        prepare_mirror_span_pair(pool, [a, b], 0, range)
                     }
                     ([a], [b]) => {
-                        prepare_mirror_span_pair(pool, [a, b], VOLUME_CHUNK_SIZE, range, defer_pair_receipt)
+                        prepare_mirror_span_pair(pool, [a, b], VOLUME_CHUNK_SIZE, range)
                     }
                     _ => None,
                 };
@@ -5412,7 +5412,6 @@ fn prepare_mirror_span_pair(
     [left, right]: [&volume_ranges::Span; 2],
     right_leaf: usize,
     range: std::ops::Range<usize>,
-    allow_padding: bool,
 ) -> Option<VolumeReadPlan> {
     use volume_ranges::BLOCK;
     let left_start = usize::from(left.start) * BLOCK;
@@ -5429,9 +5428,6 @@ fn prepare_mirror_span_pair(
         before: start - range.start,
         after: range.end - stop,
     });
-    if padding.is_some() && !allow_padding {
-        return None;
-    }
     let bindings = [volume_span_read_binding(left)?, volume_span_read_binding(right)?];
     let plan = pool.prepare_mirror_payload_pair(bindings).ok().flatten()?;
     let first = usize::from(left.offset) * BLOCK + start - left_start;

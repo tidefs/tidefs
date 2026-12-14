@@ -1183,13 +1183,23 @@ Theorem mirror_padded_pair_partition start stop left_start left_end right_start 
     (right_start - left_end) + (last - right_start) + (stop - last).
 Proof. cbn. lia. Qed.
 
-(* Mounted admission can use the same pair only without outer padding. *)
-Definition mirror_pair_padding_allowed standalone before after :=
-  standalone || ((before =? 0) && (after =? 0)).
+(* Both carriers assemble the padded reply only after both allocations
+   verify using the existing pair of member pins. *)
+Definition mirror_padded_reply left_pin right_pin first second before gap after :=
+  match mirror_two_payloads left_pin right_pin first second with
+  | Some (a, b) => Some (repeat 0 before ++ a ++ repeat 0 gap ++ b ++ repeat 0 after)
+  | None => None
+  end.
 
-Theorem mounted_mirror_pair_requires_unpadded_edges before after :
-  mirror_pair_padding_allowed false before after = true <-> before = 0 /\ after = 0.
-Proof. cbn. now rewrite andb_true_iff, !Nat.eqb_eq. Qed.
+Theorem mirror_padded_reply_requires_both_allocations left_pin right_pin first second before gap after bytes :
+  mirror_padded_reply left_pin right_pin first second before gap after = Some bytes ->
+  exists a b, left_pin = true /\ right_pin = true /\ first = Some a /\ second = Some b /\
+    bytes = repeat 0 before ++ a ++ repeat 0 gap ++ b ++ repeat 0 after.
+Proof.
+  unfold mirror_padded_reply, mirror_two_payloads.
+  destruct left_pin, right_pin, first, second; cbn; intros H; try discriminate.
+  inversion H. do 2 eexists. repeat split.
+Qed.
 
 (* An offered pack can join. A private pack cannot block serial
    publication, but it does not free the slot for a new pair. *)
