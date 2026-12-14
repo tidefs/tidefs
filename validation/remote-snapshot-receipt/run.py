@@ -22,6 +22,9 @@ cli = args.cli.resolve(strict=True)
 node = args.storage_node.resolve(strict=True)
 work = args.artifacts.resolve()
 work.mkdir(mode=0o700)
+sync_fault = work / "fail-parent-sync.so"
+sp.run(["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", sync_fault,
+        Path(__file__).with_name("fail-parent-sync.c"), "-ldl"], check=True, timeout=30)
 source_key = secrets.token_hex(32)
 receiver_key = secrets.token_hex(32)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=source_key)
@@ -106,7 +109,7 @@ def reject_config(case, diagnostic, **trust_fields):
 
 def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None,
          stream_file=None, json_config=False, check_custody=False, dangling=False,
-         staging_entry=None):
+         staging_entry=None, fail_parent_sync=False):
     directory = work / case
     directory.mkdir()
     store = directory / "store"
@@ -140,7 +143,11 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
             if trust:
                 launch.extend(["--transport-node-credential", receiver_credential,
                                "--transport-trusted-peer-identity", sender_identity])
-        process = sp.Popen(launch, stdout=diagnostics, stderr=diagnostics, env=receiver_env)
+        launch_env = receiver_env
+        if fail_parent_sync:
+            launch_env = dict(receiver_env, LD_PRELOAD=str(sync_fault),
+                              TIDEFS_TEST_RECEIVE_PARENT=str(directory))
+        process = sp.Popen(launch, stdout=diagnostics, stderr=diagnostics, env=launch_env)
         try:
             deadline = time.monotonic() + 8
             while f"listening on {address}," not in log.read_text():
@@ -237,6 +244,15 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
         success(ctl("pool", "export", "tidefs", "--devices", received_member,
                     environment=receiver_env))
 
+    if fail_parent_sync:
+        assert "test: failed final receive parent sync" in log.read_text()
+        assert result.returncode == 1 and not result.stdout, result
+        assert f"receive directory was published at {received}".encode() in result.stderr, result.stderr
+        assert b"durability is unconfirmed; inspect the destination before retrying" in result.stderr, result.stderr
+        assert not local.exists() and not staging.exists()
+        print(f"{case}: exact data reopened, but the client did not receive a durable receipt", flush=True)
+        return None
+
     if stream_file is not None:
         assert result.returncode == int(full), (case, result.returncode, result.stderr)
         if full:
@@ -308,6 +324,8 @@ push("receive-staging-link", stream_file=stream_file, staging_entry="symlink")
 push("receive-staging-file", staging_entry="file")
 push("file-receive-dangling", stream_file=stream_file, dangling=True)
 push("snapshot-send-dangling", dangling=True)
+push("file-receive-parent-sync-failed", stream_file=stream_file, fail_parent_sync=True)
+push("snapshot-send-parent-sync-failed", fail_parent_sync=True)
 assert push("file-receive-full-stdout", full=True, stream_file=stream_file) == receive_report
 assert push("full-stdout", full=True) == normal
 assert push("full-stdout-existing-copy", full=True, overwrite=True) == b"existing local copy"

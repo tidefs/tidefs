@@ -48,6 +48,11 @@ dangling symlink before creating staging. Publication also refuses an entry
 created after the initial check. The local publication test covers an empty
 directory that appears just before the rename.
 
+The test uses `cc` to build a fault injector for the receiver's final
+directory sync. If the rename succeeds but the sync fails, both clients
+report that publication occurred but its durability is unconfirmed. The
+test reopens the exact data and checks that neither client reports success.
+
 With stdout redirected to `/dev/full`, the storage-node receive client must
 exit 1 and print the complete receipt on stderr. The receiver must still reopen
 with the exact data. Under the same condition, the snapshot sender
