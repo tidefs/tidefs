@@ -20292,14 +20292,34 @@ prepare, selection, and final sync took a combined median 4.32 ms of a
 6.90 ms callback. Reclaim and closure assembly took 1.03 ms. Faster
 encoding alone cannot close the OpenZFS gap. No runtime or replay change.
 
-**Taken — session b851, M3 read-only FUSE observation of acknowledged native file ranges.**
-Fix activation of the ordinary local FUSE filesystem on a member with a
-selected, unfolded filesystem intent prefix. A mounted view must not
-return predecessor bytes for an acknowledged in-place overwrite. First
-make the read-only admission fail closed if the prefix cannot be served;
-then check exact non-mutating observation against the installed native
-carrier. Keep offline committed-root inspection, writable recovery,
-format, clustered FUSE read completion, and new intent kinds separate.
+**M3 fixed for selected native overwrites of existing extents.** An ordinary
+local read-only FUSE mount now verifies the selected overwrite prefix and
+serves it without changing the saved root or adding dirty writeback state.
+It refuses unsupported or corrupt prefixes rather than exposing the
+predecessor. Offline inspection and writable replay are unchanged.
+
+The QA-signed package at `10da8c6ff1b5501fb86a53e6a36256778d658ee5`
+installed in a fresh offline Nix store with the kernel and both native
+modules. After 32 acknowledged native `O_DSYNC` writes and a QEMU kill,
+two cold read-only FUSE mounts and two cold native VFS mounts returned
+the exact acknowledged bytes and did not change the member. Buffered
+and aligned direct reads agreed. Changing only the last selected payload
+on a separate copy refused FUSE activation on its checksum error and
+left that copy unchanged. The clean and writable fold controls, receiver
+M2, and both installed interoperability rows passed. A separate install
+also passed the FUSE direct-read worker tests for fixed reads, overwrites,
+truncation, rollback, and inline fallback with zero worker credits.
+The tested patches were rebased unchanged. This covers the named inline
+fixture, not all extent layouts, the selected-root-before-retirement
+case, timestamp parity, clustered mounts or physical power loss.
+
+| QA evidence on `tidefs-dev-b851` | SHA-256 |
+| --- | --- |
+| `m3-native-log-ro-overlay-merged.KFdKx8` signed archive | `73bdf2974e0c1f80561dce3ce3068d74115ee6460415ffa058140054d30dd369` |
+| Same-member carrier checkset | `bdb0b1b7fa59aea0ef3de1a72688dd5c4a00c5034be3ecfaf23a6d3b5ec9a723` |
+| Offline install and receiver checkset | `80735387a27594f3e99ddc80ff756168ad3c2f325ffcc7b391f237133de40cd9` |
+| `m3-native-log-ro-overlay-direct-peer.Dj4P53` direct-read checkset | `fb501b013b18e8db1e96838ddadce0fae5ca6b7e44fb7ac6851c2793117ac60c` |
+| `m3-fuse-read-only-overlay-proof.kTTekW` abstract Coq check | `f96594c7e4dcf99ca9154e09933c5220bfb8649664a1b29b1becb52020738c14` |
 
 **Verified guard: refuse stale read-only FUSE activation.** The signed QA
 package built from `4a3cd3664e5fd9e61a46f8a3fc62b8b5a56c8a39` passed
