@@ -20660,10 +20660,12 @@ file and member-alias refusal, stdout extraction, and local live and offline
 send still pass. This does not qualify directory durability after power loss
 or cleanup of staging files left by a killed process.
 
-**Taken — snajpagent deeb, preserve live snapshot extraction file confirmations when stdout fails.**
-After the owner publishes a new destination file, check the text confirmation
-write and flush and retain the original confirmation on stderr. Leave raw
-stdout extraction, refusals, and offline extraction unchanged.
+**Live snapshot extraction reports the published file when stdout fails.**
+After the owner publishes a new destination file, the CLI checks the text
+confirmation write and flush. On failure it exits 1 and prints the output
+error and the original confirmation on stderr. Linux verified the exact
+snapshot bytes were still in the file and a retry refused to overwrite it.
+Extraction of raw bytes to stdout and offline extraction are unchanged.
 
 **Live snapshot extraction to stdout stages the file without buffering it.**
 On Linux, the old CLI failed to allocate 256 MiB under a 192 MiB address-space
