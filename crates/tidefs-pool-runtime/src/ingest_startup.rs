@@ -158,14 +158,15 @@ mod tests {
         let config = owner.pool.config().clone();
         let path = config.devices[0].path.clone();
         let options = StoreOptions::default();
-        let inspect = || {
+        let open_closed_pool = || {
             let file = fs::File::open(&path).unwrap();
             let mut selected_label = vec![0; POOL_LABEL_SIZE];
             file.read_exact_at(&mut selected_label, 0).unwrap();
             Pool::open_admitted(config.clone(), PoolProperties::default(), &options,
                 AdmittedPoolOpen::IngestStartupInspection,
-                [(path.clone(), AdmittedPoolMember { file, selected_label })].into()).unwrap()
+                [(path.clone(), AdmittedPoolMember { file, selected_label })].into())
         };
+        let inspect = || open_closed_pool().unwrap();
 
         let composition = owner.root.clone();
         let base = composition.dataset_roots[&dataset];
@@ -319,6 +320,69 @@ mod tests {
             let Err(error) = crate::PoolRuntime::open(inspect()) else { panic!("accepted a mismatched terminal record"); };
             assert!(error.to_string().contains(reason.unwrap()), "{error}");
             assert_eq!(image(), before);
+        }
+
+        let open_closed = || crate::PoolRuntime::open(open_closed_pool()?);
+        let predecessor = write_head(&mut owner.pool, 22, base, head_bytes, &[first, second]);
+        publish(&mut owner.pool, false, hold.clone(), 22, predecessor);
+        let selected = open_closed().unwrap().ingest_startup_root_identity().unwrap();
+
+        let candidate = write_head(&mut owner.pool, 23, base, head_bytes, &[first, second]);
+        let location = owner.pool.raw_primary_store().location_of(candidate.0).unwrap();
+        let disk = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let damage = [
+            ("header", location.record_offset),
+            ("payload", location.payload_offset),
+            ("footer", location.payload_offset + location.payload_len),
+        ].map(|(part, offset)| {
+            let mut original = [0];
+            disk.read_exact_at(&mut original, offset).unwrap();
+            (part, offset, original)
+        });
+        let set_byte = |offset, bytes: [u8; 1]| {
+            disk.write_all_at(&bytes, offset).unwrap();
+            disk.sync_data().unwrap();
+        };
+
+        // A torn ordinary tail is not a clean stop even when the fixed
+        // receipt still selects the predecessor. Do not waive that gate.
+        let (_, header, original) = damage[0];
+        set_byte(header, [original[0] ^ 1]);
+        let before = image();
+        let Err(error) = open_closed() else { panic!("accepted a torn ordinary stop"); };
+        assert!(error.to_string().contains("one exact settled canonical root"), "{error}");
+        assert_eq!(image(), before);
+        set_byte(header, original);
+
+        // Copy an image containing the whole candidate frame to the held
+        // workspace. This simulates retry residue, not publication there.
+        let mut staged = [0; 4096];
+        assert!(damage[2].1 - location.record_offset + 16 <= staged.len() as u64);
+        disk.read_exact_at(&mut staged, location.record_offset).unwrap();
+        disk.write_all_at(&staged, hold.start).unwrap();
+        disk.sync_data().unwrap();
+        for (part, offset, original) in damage {
+            let held_offset = hold.start + (offset - location.record_offset);
+            set_byte(held_offset, [original[0] ^ 1]);
+            let before = image();
+            let opened = open_closed().unwrap_or_else(|error| panic!("unselected held {part}: {error}"));
+            assert_eq!(opened.ingest_startup_root_identity(), Some(selected));
+            assert_eq!(image(), before);
+            set_byte(held_offset, original);
+        }
+
+        publish(&mut owner.pool, false, hold, 23, candidate);
+        drop(owner);
+        let successor = open_closed().unwrap().ingest_startup_root_identity().unwrap();
+        assert_ne!(successor, selected);
+        for (part, offset, original) in damage {
+            set_byte(offset, [original[0] ^ 1]);
+            let before = image();
+            let Err(error) = open_closed() else { panic!("accepted selected terminal with damaged {part}"); };
+            eprintln!("selected terminal {part}: {error}");
+            assert_eq!(image(), before);
+            set_byte(offset, original);
+            assert_eq!(open_closed().unwrap().ingest_startup_root_identity(), Some(successor));
         }
     }
 }
