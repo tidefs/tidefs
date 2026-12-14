@@ -5735,6 +5735,11 @@ a missing key before writing. Valid creations keep every member write inside
 one Pool claim and export cleanly. The exact volume capacity and an empty
 named filesystem were verified after reopen. Mounted creation is unchanged.
 
+**Taken — snajpagent bb61, prepare offline dataset creation metadata before the import claim.**
+On setup failure, `filesystem create` and `volume create` with explicit exported
+members must report the error in the requested format without acquiring a claim
+or writing a member. Verify that retrying each creation succeeds.
+
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
 Linux regression now refuses in that case on both a fresh and initialized
