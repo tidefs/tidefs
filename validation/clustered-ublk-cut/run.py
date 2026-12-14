@@ -104,7 +104,7 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
     return hosts
 
 
-def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False, *, disk_slots=None, ram_slots=None):
+def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False, *, disk_slots=None, ram_slots=None, disk_surrender=False):
     report_path = out.with_suffix('.seed.json')
     report_path.write_text(json.dumps(report))
     args = [cli, 'cluster', 'volume-create-deployment', out, '--volume', 'test',
@@ -112,6 +112,8 @@ def volume_deployment(cli, out, report, certs, consensus, services, writers, rea
     for option, slots in (('--peer-disk-slots', disk_slots), ('--peer-cache-slots', ram_slots)):
         if slots is not None:
             args += [option, str(slots)]
+    if disk_surrender:
+        args += ['--disk-surrender']
     if operator:
         args += ['--operator', certs / 'o1.der']
     for i, (peer, service) in enumerate(zip(consensus, services, strict=True), 1):
@@ -143,6 +145,8 @@ def stage(opts, report, tmp):
     for name in ('bin', 'dev', 'etc', 'proc', 'sys', 'run', 'state'):
         (base / name).mkdir()
     files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'), (HERE / 'init', 'init')]
+    if opts.legacy_surrender_cli:
+        files.append((opts.legacy_surrender_cli, 'bin/tidefsctl-legacy'))
     if opts.ublk != 'builtin':
         files.append((opts.ublk, 'ublk.ko'))
     if opts.nvme_loss_modules:
@@ -172,6 +176,9 @@ def stage(opts, report, tmp):
         p.chmod(0o755)
 
     cli_runtime = paths(opts.cli)
+    if opts.legacy_surrender_cli:
+        require(set(paths(opts.legacy_surrender_cli)) == set(cli_runtime),
+                'mixed carrier requires matching CLI library paths')
     for lib in cli_runtime:
         stage_runtime(lib)
     if opts.block_replace:
@@ -355,7 +362,8 @@ def stage(opts, report, tmp):
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
         WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
         disk_slots=opts.off_node_disk_credit or (1 if opts.peer_disk else None),
-        ram_slots=0 if opts.cluster_disk_credit or opts.off_node_disk_credit else None)
+        ram_slots=0 if opts.cluster_disk_credit or opts.off_node_disk_credit else None,
+        disk_surrender=opts.live_disk_surrender == 'reuse')
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -2307,8 +2315,16 @@ def off_node_disk_credit(lab, votes):
         # A returned holder cannot reuse its on-disk grant checkpoint or
         # acquisition sequence. Use the already enrolled successor identity.
         source = SUCCESSOR_SOURCE
-        lab.spawn(source, 'source', log_label='source-after-cut')
+        if lab.opts.legacy_surrender_cli and second_credit:
+            for probe in ('old-surrender-config', 'old-surrender-journal', 'new-surrender-unenrolled'):
+                lab.spawn(source, probe, log_label=probe)
+                lab.wait(probe, lambda: source not in lab.vm, 90, holders=(source,))
+                require(lab.has(source, f'CUT-SURRENDER-FENCE {probe}'), f'no exact refusal for {probe}')
+        mode = 'legacy-source' if lab.opts.legacy_surrender_cli and not second_credit else 'source'
+        lab.spawn(source, mode, log_label='source-after-cut')
         lab.wait('new source reached quorum', lambda: lab.has(source, 'cluster frame source: grant '), 90)
+        if mode == 'legacy-source':
+            require(lab.has(source, 'CUT-LEGACY-VOTER'), 'missing old voter provenance')
     lab.spawn(contender, 'read-off-node-disk', source, log_label='disk-contender')
     ready(contender, second_credit)
     read(contender, source, False)
@@ -4211,6 +4227,8 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--legacy-surrender-cli', type=Path,
+                        help='test an actual pre-surrender CLI against the same voter journal')
     parser.add_argument('--live-disk-surrender', choices=['held', 'reuse'],
                         help='compare retained or reusable cluster credit after NVMe loss with the original reader live')
     parser.add_argument('--nvme-local-drain', choices=['reuse'],
@@ -4512,6 +4530,10 @@ def main():
     if opts.off_node_preflight:
         require(opts.off_node_disk_credit == 1 and not opts.nvme_loss_modules,
                 '--off-node-preflight needs one disk credit and two virtio tiers')
+    if opts.legacy_surrender_cli:
+        opts.legacy_surrender_cli = opts.legacy_surrender_cli.resolve(strict=True)
+        require(opts.live_disk_surrender and opts.legacy_surrender_cli != opts.cli,
+                '--legacy-surrender-cli requires an independent CLI and --live-disk-surrender')
     if opts.live_disk_surrender:
         require(opts.nvme_local_drain == 'reuse' and opts.nvme_loss_modules,
                 '--live-disk-surrender needs the matching NVMe loss and node drain fixture')

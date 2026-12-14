@@ -68,6 +68,12 @@ for word in $(cat /proc/cmdline); do
         tfs_successor_probe=*) successor_probe=${word#*=};;
     esac
 done
+voter_cli=tidefsctl
+if [ "$mode" = legacy-source ]; then
+    mode=source
+    voter_cli=/bin/tidefsctl-legacy
+    echo CUT-LEGACY-VOTER
+fi
 set_test_expiry_clock() {
     local bounds="$1" after before target now
     after=${bounds%:*}
@@ -407,13 +413,36 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
         ;;
     esac
     deployment=/deployment.toml
-    voter() { exec tidefsctl cluster volume-voter "$@" --slot "$slot" \
+    voter() { exec "$voter_cli" cluster volume-voter "$@" --slot "$slot" \
         --deployment "$deployment" --state-dir /state/private/voter --devices /dev/vdb \
         --private-key /cert/peer.key --holder-service-key /cert/service.key; }
     check_source() { tidefsctl cluster volume-voter --check --frame-source-config /source.json \
         --slot "$slot" --deployment "$deployment" --private-key /cert/peer.key \
         --holder-service-key /cert/service.key; }
     case "$mode" in
+    old-surrender-config|old-surrender-journal|new-surrender-unenrolled)
+        journal=/state/private/voter
+        busybox sha256sum "$journal/image" "$journal/entries" /dev/vdb >/before || fail 'hash enrolled state'
+        [ "$(busybox head -c 8 "$journal/image")" = TIDERA02 ] || fail 'missing surrender journal marker'
+        expected='invalid pool log or voter identity'
+        if [ "$mode" != new-surrender-unenrolled ]; then voter_cli=/bin/tidefsctl-legacy; fi
+        if [ "$mode" = old-surrender-config ]; then
+            expected='unknown field `disk_surrender`'
+        else
+            sed '/^disk_surrender = true$/d' "$deployment" >/legacy.toml || fail 'prepare legacy deployment'
+            ! busybox cmp -s /legacy.toml "$deployment" || fail 'missing deployment opt-in'
+            deployment=/legacy.toml
+        fi
+        rc=0
+        (voter "$@") >/refusal 2>&1 || rc=$?
+        cat /refusal
+        [ "$rc" = 1 ] && grep -Fq "$expected" /refusal || fail 'incompatible voter was not refused'
+        ! grep -Eq 'listening on|holder service on|journal ID' /refusal || fail 'incompatible voter started'
+        busybox sha256sum -c /before || fail 'incompatible start changed custody'
+        echo "CUT-SURRENDER-FENCE $mode"
+        poweroff -f
+        exit 0
+        ;;
     reopen-promoted-original-before-final|reopen-promoted-original-wrong)
         suffix=original
         [ "$mode" != reopen-promoted-original-wrong ] || suffix=alternate-original
