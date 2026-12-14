@@ -737,6 +737,12 @@ the symptom, but the original run has no stopped journals to confirm the
 same cause. The original timeout trace has SHA-256
 `686409639dc172dd83eecc7fbc39647110d32827d5dbe2b973ae4e60f50a2581`.
 
+**Taken — session nine, report published block credentials when stdout fails.**
+The installed `init-ca`, `request`, and `issue` commands panic after naming
+and syncing the new bundle if stdout is full. Report the published path
+without changing custody, replacing an identity, or claiming enrollment.
+Use those same bundles to provision a cluster in the Linux test.
+
 **Fixed — retry a saved block successor route after a lost receipt.**
 The [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)
 lost the save receipt after publication. The old CLI refused the retry with
