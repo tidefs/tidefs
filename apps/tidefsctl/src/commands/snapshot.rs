@@ -22,7 +22,7 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
-    DatasetRootRef, PoolRuntime, VolumeCloneChange, VolumeCloneDestroyResult, VolumeCloneSummary,
+    DatasetRootRef, PoolRuntime, VolumeCloneChange, VolumeCloneSummary,
     VolumeScrubReport, VolumeSnapshotSummary,
 };
 #[cfg(feature = "remote-snapshot")]
@@ -2161,54 +2161,6 @@ fn volume_clone_line(summary: &VolumeCloneSummary) -> String {
     )
 }
 
-fn volume_clone_json(summary: &VolumeCloneSummary) -> serde_json::Value {
-    serde_json::json!({
-        "path": summary.path,
-        "id": summary.clone_id.to_string(),
-        "source_snapshot": summary.source_snapshot_path,
-        "source_snapshot_id": summary.source_snapshot_id.to_string(),
-        "source_volume": summary.source_volume_path,
-        "source_volume_id": summary.source_volume_id.to_string(),
-        "kind": "volume",
-        "promoted": summary.promoted,
-        "generation": summary.generation,
-        "size": summary.geometry.capacity_bytes,
-        "block_size": summary.geometry.block_size_bytes,
-    })
-}
-
-fn print_volume_clone_outcome(outcome: &str, summary: &VolumeCloneSummary, json: bool) {
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "ok": true,
-                "outcome": outcome,
-                "clone": volume_clone_json(summary),
-            })
-        );
-    } else {
-        println!("{} {outcome}", volume_clone_line(summary));
-    }
-}
-
-fn print_volume_clone_destroy(result: &VolumeCloneDestroyResult, json: bool) {
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "ok": true,
-                "outcome": "logically destroyed",
-                "clone": volume_clone_json(&result.clone),
-                "reclaim": super::dataset::volume_reclaim_json(&result.reclaim),
-            })
-        );
-    } else {
-        println!("{} logically destroyed", volume_clone_line(&result.clone),);
-        println!("{}", super::dataset::volume_reclaim_line(&result.reclaim));
-    }
-}
-
 pub(super) fn add_canonical_snapshot_rows(
     report: &mut serde_json::Value,
     view: &tidefs_local_member::PoolInventory,
@@ -2589,7 +2541,8 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
             live_args,
         )
     };
-    print_volume_clone_outcome("created", &summary, false);
+    let response = format!("{} created", volume_clone_line(&summary));
+    print_exported_snapshot_confirmation("clone create", "creation", &pool, &clone_name, &response);
 }
 
 fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
@@ -2619,7 +2572,9 @@ fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
             live_args,
         )
     };
-    print_volume_clone_destroy(&result, false);
+    let response = format!("{} logically destroyed\n{}",
+        volume_clone_line(&result.clone), super::dataset::volume_reclaim_line(&result.reclaim));
+    print_exported_snapshot_confirmation("clone delete", "deletion", &pool, &clone_name, &response);
 }
 
 fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
@@ -2649,7 +2604,8 @@ fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
             live_args,
         )
     };
-    print_volume_clone_outcome("promoted", &summary, false);
+    let response = format!("{} promoted", volume_clone_line(&summary));
+    print_exported_snapshot_confirmation("clone promote", "promotion", &pool, &clone_name, &response);
 }
 
 fn handle_bookmark(cmd: SnapshotBookmarkCommand) {

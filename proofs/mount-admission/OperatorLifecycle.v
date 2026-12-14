@@ -190,9 +190,9 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions offline_export_json_output_failure_keeps_partial_outcome.
 
-(* Offline create, rollback and destroy confirm only after the operation
-   and export complete. Failed delivery retains the whole confirmation
-   for stderr, including any reclaim outcome. *)
+(* Offline snapshot and volume clone commands confirm only after the
+   operation and export complete. Failed delivery retains the whole
+   confirmation for stderr, including any reclaim outcome. *)
 Definition offline_snapshot_confirmation {Receipt : Type}
     (committed : option Receipt) (exported written flushed : bool) :=
   match committed with
