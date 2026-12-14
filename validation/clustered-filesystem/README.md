@@ -1539,3 +1539,37 @@ A separate trial acknowledged its first write after losing a voter in
 four `FilesystemMount` properties for bounded re-observation, fresh
 inode state and quorum authorization. The model does not prove voter
 liveness or these timings. Trial log SHA-256: `569d19191d88564c3f5d0e2e24d8892cb8417fdd7e9d3323fb690e35ffb42e5b`.
+
+### Delayed observation reply
+
+On the [disconnected install of `tidefs/tidefs@adac07013`](../offline-transfer/README.md#offline-verified-adac07013),
+`--mounted --overwrite --delay-read-reply` delivered a complete reply
+after the voter had closed its idle connection. The next read on the
+same descriptor opened a fresh connection, kept the same leader, and
+returned the exact requested bytes in 4 ms in this run. The older
+`tidefs/tidefs@83dbbf933` run reused the closed connection and returned
+`EIO`. The new reuse budget starts when the holder sends the observation,
+not when the reply arrives.
+
+The `--observe-stream` control verified 64 reads with two new TLS
+connections. It recovered after idle expiry and partial replies, and
+refused an exhausted sweep before the next read recovered. In the
+`--delay-edit-reply` control, the voter closed before the relay delivered
+199 protected reply bytes, and the next observation used a fresh
+connection. All three arms checked minority refusal, exact cold bytes,
+and committed grant return on Linux `6.8.0-147-generic`. These runs used
+three voter processes on one host. They do not qualify the first write
+during a leader election, clustered ublk, or latency under load.
+
+[Rocq and `rocqchk`](../../proofs/cluster-delegation/FilesystemRead.v)
+checked the exact revision's observation rules, including discard of
+incomplete replies and reuse before the idle cutoff. The rules assume
+fresh quorum authority and exact selected-root observations. They do not
+prove the timing or the behavior of TLS.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Delayed read reply | `e62c6d89c18389aed0c31f8c2607be00f234c2c5a2932db8e2e5b649a810f30b` |
+| Observation stream | `34c80cf9ec4445346fa5d6dd9626bf789028b2cab89cfc0913c27f7c260e016b` |
+| Delayed edit reply | `32dea39d206c999d7d52f8db5a34a4521c760473a67bec070d4c0876b173764b` |
+| Rocq check | `9fd6996fef795157054fc04886e90350053857d36bb4a3f460ed6c0124366bf2` |

@@ -1137,3 +1137,26 @@ not the clustered FUSE send boundary or clustered availability.
 | Signed transfer manifest | `db3e1f0c46809369b30b80dfc125de720d4ba32c5ddfe4384313656a31f588a4` |
 | Receiver runtime manifest | `f9e8d2fd544565463fa7cb40d23624da3a7c66cedb0afd1ba64bc1e4c60ec53f` |
 | Offline install and local recovery log | `4a5828e549056a174a91fca4affd6407c9a7e2c15d0fcf0db63c1d02fccc443d` |
+
+<a id="offline-verified-adac07013"></a>
+
+### Signed receiver with clustered FUSE observation reuse
+
+On December 14, 2026 UTC, a locked GitHub build of
+`tidefs/tidefs@adac07013b85d93f20a7b7427e66ddb644feb54e` passed installation on a fresh disconnected
+receiver with packaged Linux 7.3.8. The receiver verified 28 closure
+paths, refused six invalid transfers before import, and refused two
+signed substitutions before publishing a profile. Local VM cuts and
+corruption checks passed, including read-only ublk teardown and writable
+reattach refusal. FUSE-to-native hardlink recovery and ublk-to-native
+replay of the 2,048 acknowledged blocks passed. The same installed CLI
+passed the [clustered FUSE reply controls](../clustered-filesystem/README.md#delayed-observation-reply)
+on a separate stock FUSE host. The QA signer is not an official release
+signer. This run does not qualify clustered block recovery or throughput.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `f57f86ae52a1bb944352fea7c3e859f557530b9799d88f5e08912bad35f3683a` |
+| Signed transfer manifest | `6d51167d9a26fa927e85627d4a2cee49a031a262b873b662492807f4705d5876` |
+| Receiver runtime manifest | `3c368c1df5c480fadc19772a6620109bd090144b1fedc83b862819e9239e016e` |
+| Offline install and local recovery log | `93e82695f4f6f05abf2f987044d886a57bedbd9c362fdf8365f86522acb54a0a` |
