@@ -112,6 +112,17 @@ Theorem full_reader_pipe_preserves_exact_unused_return staged pin_completed chec
   (pin_completed && checkpoint && returned).
 Proof. now destruct staged. Qed.
 
+(* A refused writer may return only if the adapter proves allocation was
+   not attempted and released the unused queue. A full pipe proves neither. *)
+Definition writer_refusal_clears_grant allocation_attempted unused_queue checkpoint returned output :=
+  after_source_message (negb allocation_attempted && unused_queue && checkpoint && returned) output.
+
+Theorem full_writer_pipe_preserves_exact_unused_return staged attempted unused checkpoint returned :
+  writer_refusal_clears_grant attempted unused checkpoint returned (QueueRecall.pipe_progress staged false) =
+  (negb attempted && unused && checkpoint && returned).
+Proof. now destruct staged. Qed.
+
+Print Assumptions full_writer_pipe_preserves_exact_unused_return.
 Print Assumptions full_reader_pipe_preserves_exact_unused_return.
 Print Assumptions full_source_pipe_preserves_checked_steps.
 Print Assumptions demand_ingress_requires_current_pair.

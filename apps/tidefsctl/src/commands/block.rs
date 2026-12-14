@@ -304,7 +304,7 @@ pub fn handle_block(cmd: BlockCommand) {
         BlockCommand::ClusterGuest { writer } => {
             let _guard = super::authz::require_local_only("block cluster-guest");
             if let Err(e) = quorum::attach_guest(writer) {
-                eprintln!("tidefsctl block cluster-guest: {e}");
+                super::cluster::cluster_message(format_args!("tidefsctl block cluster-guest: {e}"));
                 process::exit(1);
             }
         }
@@ -315,7 +315,7 @@ pub fn handle_block(cmd: BlockCommand) {
         } => {
             let _guard = super::authz::require_local_only("block attach-writer");
             if let Err(e) = quorum::attach(writer, handoff_timeout) {
-                eprintln!("tidefsctl block attach-writer: {e}");
+                super::cluster::cluster_message(format_args!("tidefsctl block attach-writer: {e}"));
                 process::exit(1);
             }
         }

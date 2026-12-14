@@ -101,13 +101,13 @@ fn launch_writer<S>(
             let admission = match serve(endpoint, &client, &holder, offer, id, shutdown) {
                 Ok(()) => Ok(()),
                 Err(ManagedStop::Unused(error)) => {
-                    eprintln!("{log_prefix}: refused before ublk allocation: {error}");
+                    cluster_message(format_args!("{log_prefix}: refused before ublk allocation: {error}"));
                     Err(error)
                 }
                 Err(ManagedStop::Unconfirmed(error)) => return Err(error),
             };
             let committed = rt.block_on(return_grant(&client, &holder, offer, id))?;
-            eprintln!("{log_prefix}: writer grant returned at committed index {committed}");
+            cluster_message(format_args!("{log_prefix}: writer grant returned at committed index {committed}"));
             admission
         })();
         signal.finish();
