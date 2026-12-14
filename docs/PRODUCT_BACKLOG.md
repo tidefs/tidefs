@@ -7108,6 +7108,11 @@ the CLI exits 1 and reports the confirmed set or clear, or the owner refusal,
 on stderr. The confirmation omits the property value. Normal receipts,
 text output, and offline commands are unchanged.
 
+**Taken — snajpagent deeb, check live property get text delivery.**
+Check the write and flush for live Pool, device, filesystem, volume, and
+snapshot `get`. Diagnose output failure without copying values to stderr;
+leave JSON, refusals, property changes, and offline routes unchanged.
+
 **Live property JSON reports stdout failures without panicking.**
 Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
