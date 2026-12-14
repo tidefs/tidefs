@@ -3722,6 +3722,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve cluster and device status JSON refusals when stdout fails.**
+Keep the full refusal on stderr when no owner is reachable, or when a
+reachable owner cannot serve cluster status. Keep normal output unchanged.
+
 **Live dataset destroy preserves text confirmations when stdout fails.**
 Linux verified that the CLI exits 1 and reports the confirmed deletion on
 stderr, including the volume reclaim report. Both deletions remained visible
