@@ -159,6 +159,11 @@ probe even if its writable open could advance the generation. These checks
 assume the caller retains the returned floor and the selected Pool has a
 single history. They don't detect forks at the same generation.
 
+`HostPorts.tap_owners_require_exact_pair` checks that the launcher can
+start the two TAP-backed owners only after observing both distinct names
+in the required mode. The check assumes trusted names and truthful kernel
+observations; it does not prove bridge topology or physical connectivity.
+
 `FileAccess.restricted_file_grant` combines the session restriction with
 resolved catalog access. Under either restriction, the [mount model](../mount-admission/MountLabelActivation.v)
 allows neither a writable reopen nor label writes on export. Correct catalog

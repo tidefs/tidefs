@@ -17,6 +17,7 @@ from pathlib import Path
 
 from manager import REPORT, ROOT, receive, start_manager
 from sume_control import open_serial, plan, serve
+from tap import bound_tap
 
 
 PORTS = ('block', 'file')
@@ -45,7 +46,7 @@ def mac(raw):
 
 def deployment(config):
     mapping = plan(config['map'])
-    ports, fds, pools, histories = [], set(), set(), set()
+    ports, fds, pools, histories, taps = [], set(), set(), set(), set()
     for key, kind in zip(PORTS, ('Volume', 'Filesystem'), strict=True):
         port = config[key]
         selection = port['selection']
@@ -72,6 +73,12 @@ def deployment(config):
                 raise ValueError('expected distinct inherited descriptors')
             os.fstat(fd)
             fds.add(fd)
+        mode = os.fstat(ethernet).st_mode
+        if 'frame_tap' in port or not stat.S_ISSOCK(mode):
+            name = port.get('frame_tap', '').encode('ascii')
+            if not name or len(name) > 15 or name in taps or not bound_tap(ethernet, name):
+                raise LaunchRefused('expected a distinct bound TAP for each configured frame port')
+            taps.add(name)
         ports.append((selection, history, ethernet, root_fd, approved_root(port, selection)))
     return mapping, ports
 

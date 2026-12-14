@@ -7,20 +7,35 @@ import struct
 import sys
 from contextlib import ExitStack
 
-from boot import boot
+TUNSETIFF = 0x400454ca
+TUNGETIFF = 0x800454d2
+IFREQ = struct.Struct('16sH22x')  # Linux x86-64
+
+
+def open_tap(stack, name):
+    frame = stack.enter_context(open('/dev/net/tun', 'r+b', buffering=0))
+    fcntl.ioctl(frame, TUNSETIFF, IFREQ.pack(name.encode('ascii'), 0x1002))  # TAP | NO_PI
+    return frame
+
+
+def bound_tap(fd, expected):
+    try:
+        raw = fcntl.ioctl(fd, TUNGETIFF, bytes(IFREQ.size))
+    except OSError:
+        return False
+    name, flags = IFREQ.unpack(raw)
+    # NOFILTER aliases NO_PI in this ioctl. Headerless packet format is
+    # the supervisor's responsibility; reject vnet headers and multiqueue.
+    return name.rstrip(b'\0') == expected and flags & 0x4503 == 2
 
 
 def run():
+    from boot import boot
+
     if os.geteuid() == 0:
         raise SystemExit('run the guest and storage processes unprivileged')
     with ExitStack() as stack:
-        links = []
-        for name in (b'blkcard', b'blkpool', b'fscard', b'fspool'):
-            fd = stack.enter_context(open('/dev/net/tun', 'r+b', buffering=0))
-            # Linux x86-64 TUNSETIFF, IFF_TAP | IFF_NO_PI. These devices
-            # belong to this uid in a new network namespace, not the host.
-            fcntl.ioctl(fd, 0x400454ca, struct.pack('16sH22x', name, 0x1002))
-            links.append(fd.fileno())
+        links = [open_tap(stack, name).fileno() for name in ('blkcard', 'blkpool', 'fscard', 'fspool')]
         boot(*sys.argv[1:], *links)
 
 

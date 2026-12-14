@@ -247,6 +247,33 @@ Proof.
 Qed.
 End SnapshotAccess.
 
+Module HostPorts.
+(* The trusted supervisor supplies the configured names. The kernel reports
+   the name and mode of each inherited descriptor, or no usable TAP. *)
+Definition matches_tap expected (observed : option (nat * bool)) :=
+  match observed with
+  | Some (name, plain) => (name =? expected) && plain
+  | None => false
+  end.
+Definition start_owners block file block_fd file_fd :=
+  negb (block =? file) && matches_tap block block_fd && matches_tap file file_fd.
+
+Theorem tap_owners_require_exact_pair block file block_fd file_fd :
+  start_owners block file block_fd file_fd = true ->
+  block <> file /\ block_fd = Some (block, true) /\ file_fd = Some (file, true).
+Proof.
+  unfold start_owners.
+  rewrite !Bool.andb_true_iff, Bool.negb_true_iff, Nat.eqb_neq.
+  intros [[different hb] hf].
+  split; [exact different|].
+  unfold matches_tap in hb, hf.
+  destruct block_fd as [[b pb]|], file_fd as [[f pf]|]; try discriminate.
+  apply Bool.andb_true_iff in hb, hf.
+  destruct hb as [hb ->], hf as [hf ->].
+  apply Nat.eqb_eq in hb, hf. now subst.
+Qed.
+End HostPorts.
+
 (* The Wishbone slave checks the sequence and the link checks the session.
    Here a commit may have taken effect even when the bus master has no
    confirmation. Neither a missing generation word nor a later failed

@@ -318,6 +318,11 @@ chunks: `SEEK_DATA` and `SEEK_HOLE` distinguish the unmapped middle chunk;
 the partial edges stay mapped but read back as zero. The guest also
 checks the preserved file bytes and a separate block payload on both boots.
 
+Run `--provision-tap` to exercise the trusted SUME launcher with Ethernet
+forwarding. Use the same isolated TAP pairs described below. The fixture
+rejects an unbound or swapped owner port before sending a board command,
+then writes, syncs and reads both devices across cold handback.
+
 By default each link carries one Ethernet frame per local `SOCK_SEQPACKET`
 message. To exercise Linux Ethernet forwarding, run the same command with
 `--tap` before the kernel path. First have the test supervisor create a
@@ -798,9 +803,14 @@ Use the local serial character device in `serial` and the path to the
 `tidefs-card-owner` executable in `peer`. In the top-level `block` and
 `file` objects, set `selection` to the [manager's selection](#restart-the-local-manager),
 `history` to its already enrolled private history file, and `frame_fd`
-to an inherited whole-frame Ethernet descriptor. Each owner needs its own
-standalone Pool. In `file`, set `root_fd` to an inherited pipe containing
-exactly 32 root key bytes followed by EOF. Put no keys in the JSON.
+to an inherited whole-frame Ethernet socket or TAP descriptor. For a TAP,
+set `frame_tap` to the expected kernel interface name. Use distinct TAP
+names without packet information, vnet headers, or multiple queues. The
+launcher checks the inherited TAP binding before starting either owner;
+the supervisor is responsible for the frame format and network topology.
+Each owner needs its own standalone Pool. In `file`, set `root_fd` to an
+inherited pipe containing exactly 32 root key bytes followed by EOF. Put
+no keys in the JSON.
 
 The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies
