@@ -25,6 +25,7 @@ from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      root_generation, root_slots, windows)
 from reply_cut import (EDIT, OBSERVE, RETURN_REPLIES, DelayedReply, EditConnectCut, EditGate,
                        HeldReply, ObservationStreams, QueueReply, relays)
+from mixed_cell import MixedCell, require_errno
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -241,6 +242,8 @@ def main():
                    help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
+    p.add_argument('--mixed-cell', choices=('snapshot', 'cluster'),
+                   help='compete with a mounted local snapshot for the last node RAM cell')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -339,6 +342,9 @@ def main():
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
+    if args.mixed_cell and (not args.mounted or not args.overwrite or cut_leader or args.reply_cut
+                            or args.measure_read or args.observe_stream or args.mount_refused or waiter):
+        p.error('--mixed-cell needs its own plain mounted overwrite')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
     if args.read_siblings and not (args.measure_read or args.measure_overwrite):
@@ -1172,6 +1178,10 @@ def main():
     directory = ExitStack()
     extra_directories = []
     try:
+        if args.mixed_cell:
+            mixed = MixedCell(args.cli, args.work)
+            stack.callback(mixed.saved.close)
+            mixed.seed()
         if relay:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
             if isinstance(hold, (HeldReply, QueueReply)):
@@ -2262,6 +2272,9 @@ def main():
             opened = files.enter_context((mount / 'source').open(mode, buffering=0))
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.mixed_cell:
+                mixed_fd = mixed.compete(mount, args.mixed_cell, initial, directory)
+                require(os.pread(opened.fileno(), len(DATA), 0) == DATA, 'cache contention changed file data')
             if args.delay_read_reply:
                 delayed_read(opened.fileno())
             if args.measure_read:
@@ -2720,6 +2733,9 @@ def main():
                 print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
             if args.stat_election:
                 fail_with(errno.EIO, lambda: os.fstat(opened.fileno()), 'minority served retained file attributes')
+            if args.mixed_cell:
+                require_errno(errno.EIO, lambda: os.listdir(mixed_fd))
+                require(mixed.locks() == mixed.cluster_locks, 'minority changed the live cache charge')
             try:
                 os.pread(opened.fileno(), len(DATA), 0)
             except OSError as exc:
@@ -2821,6 +2837,11 @@ def main():
                 print('cluster FUSE kept 64 directory handles bounded and preserved independent captures', flush=True)
             directory.close()
             print('cluster FUSE directory capture, minority refusal, and cold recovery passed', flush=True)
+        if args.mixed_cell:
+            require(os.listdir(mixed_fd) == initial and mixed.locks() == mixed.cluster_locks,
+                    'the original capture or charge did not recover through cold restart')
+            directory.close()
+            wait_for(lambda: not mixed.locks(), 'last directory close did not release its cell')
         check_size_warning(log)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
