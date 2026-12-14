@@ -4322,6 +4322,11 @@ shrink now refuse without writing the member, and live resize leaves the
 volume at 8 MiB. Clearing `access.readonly` allows the same shrink to proceed.
 Clustered resize is unchanged.
 
+**Taken — session e384, recheck filesystem rollback access at publication.**
+Reject a snapshot rollback if the filesystem selected by the writer is
+read-only, even if an earlier read-only preflight admitted the same snapshot.
+Keep the current filesystem root and namespace intact on refusal.
+
 **A failed final offline snapshot export releases the ordinary claim.**
 In Linux QA, an injected export-label failure left both mirror members
 `ACTIVE` and the command reported a failed export. Its claim was removed,
