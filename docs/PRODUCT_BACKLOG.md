@@ -2499,12 +2499,14 @@ The [live and cold tests](../validation/pack-power/README.md#count-distinct-byte
 reused freed backing space and also verified that 320 KiB of distinct
 bytes still cannot be coalesced in one turn.
 
-**Taken — session 926a: recover local named-pack space under a backing quota.**
-Check an ext4 project quota on the existing standalone ublk cleaner. If a
-combined unnamed pack is refused while a smaller replacement fits, verify a
-previously refused allocation succeeds after retirement on the original
-attachment. Check both selector cuts; preserve the limits and the refusal to
-retry after naming or uncertain publication. No new backing or job mode.
+**Local named-pack coalescing can recover space under a backing quota.**
+On a writable raw singleton, `block local-packs coalesce` tries one smaller
+replacement if the backing quota refuses a still-unnamed combined pack. In the
+[Linux ublk test](../validation/pack-power/README.md#coalesce-under-an-ext4-project-quota),
+retirement let a previously refused 64 KiB allocation succeed on the original
+attachment. The live and snapshot images matched after a separate boot and
+on both sides of selection. The Pool still refuses a smaller retry after naming
+or uncertain publication. No new backing or job mode.
 
 **Coalescing can make progress when the combined pack will not fit.**
 After the backing filesystem refused a still-unnamed destination, the

@@ -540,6 +540,29 @@ format are unchanged. These are VM cuts, not physical power-loss tests.
 | Cut and control log | `0d1e5e89f51dc6d49f3660881c9d67e540d296bc6fd4a473f080091d4592e483` |
 | Rocq/refinement check | `828a9ba801b64b581f42ae7917862cb1d44838437a143a8630c19a63fe710f7b` |
 
+## Coalesce under an ext4 project quota
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL
+coalesce-quota`. This uses the same pack layout and held descriptor as
+`coalesce-pressure`, but the backing filesystem has free space. A project
+hard limit leaves nine 4 KiB blocks available for new packs. The fixture
+removes `CAP_SYS_RESOURCE` from the ublk owner so it can't override that limit.
+
+Stock `tidefs/tidefs@f22b918ac` refused both a new 64 KiB pack and the 44 KiB
+combined replacement with `EDQUOT`. The fixed owner compacted one source
+into 20 KiB without rereading it. Retiring the exact old pack raised quota
+headroom from 9 to 20 blocks; retrying the new allocation consumed 18 blocks
+and succeeded on the original descriptor. The other retained pack and the
+snapshot stayed in custody. A separate boot matched all 64 MiB of the live
+volume and independently matched all 64 MiB of the snapshot.
+
+With `coalesce-quota-before` and `coalesce-quota-after`, the host kills the
+guest just before writing the first selector or just after syncing it. The
+cold owner checks both full images and refuses to retire the selected pack
+while allowing retirement of the other candidate. The existing filesystem-full
+and failed-seal controls still apply. The test does not simulate physical
+power loss. No format, durability, source-count, or pack-size limit changed.
+
 ## Reclaim a leaf with more than four source packs
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL subset`.
