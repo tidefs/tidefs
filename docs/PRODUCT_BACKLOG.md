@@ -13554,13 +13554,31 @@ closed and measure the remaining per-extent cost before changing verification.
 Run evidence SHA-256:
 `0fe32e175e4134b544b3056ecfe46220a7de66a5ccab4689b5e178e40d7be02a`.
 
-**Taken — session three, shorten cold verified extent fills on native VFS.**
-Measure kernel member reads and each integrity pass on clean native cache
-misses. Keep the selected object identity and envelope checks on every fresh
-fill, with a genuine damaged-body and damaged-envelope rejection. Compare exact
-cold/warm bytes and timings against the clean-cache control before landing.
-Do not change writable or active-intent mounts, native block publication,
-checkpoint admission or the on-disk format in this slice.
+**Reuse the checked record envelope on cold native fills.**
+Clean native admission still validates the compact checksum, record seal,
+selected object digest and filesystem chunk binding. It retains the exact
+header, footer and trailer alongside the selected digest, not a second copy
+of file data. Each subsequent clean fill rereads and compares those bytes
+and hashes the entire newly read object once. These two equalities bind it
+to the same admitted record. Rocq checked that implication assuming exact
+reads and selected BLAKE3 identity; kernel execution and digest strength are
+not proved. The writable and active-intent paths keep full verification, and
+the on-disk format is unchanged.
+
+On pinned Linux 7.3.8, three alternated pairs on the same virtual member and
+42 MiB sequential 4 KiB QD1 read improved cold throughput from **38.904 to
+156.869 MiB/s**, with p95 **0.550 to 0.510 µs**. Warm throughput was **6653.715
+versus 6658.905 MiB/s**, with p95 **0.610 versus 0.560 µs**. Exact readback and
+whole-member comparison passed every arm. Live mutations to the selected
+body, header, footer and trailer each returned `EUCLEAN` after eviction
+without copying data. Both arms also passed the mounted range-growth
+sync/owner-handoff runner, including cold recovery after a cut.
+
+The earlier OpenZFS reference still reads cold at 576.586 MiB/s on its
+different kernel and checksum settings; this is not parity or xfstests
+acceptance. The measured cold path now has one full scalar digest per
+miss; do not remove it. Exact bench and fault logs SHA-256:
+`41bdf7ac38b4eee0f84b4197d8d6ddb2e8d79340842047ed19d98a45a00659ad`.
 
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`

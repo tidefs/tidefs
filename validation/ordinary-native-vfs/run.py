@@ -1467,10 +1467,14 @@ if read_only_prefix_only:
     raise SystemExit(0)
 
 
-def damage_mounted_chunk(disk):
+def damage_mounted_chunk(disk, component="body"):
     with disk.open('r+b', buffering=0) as f, mmap.mmap(f.fileno(), 0) as image:
         targets = dict(fixture_targets(image, 'inline'))
-        offset = targets['content-chunk'] + 44  # The first byte after the VFS chunk header.
+        payload = targets['content-chunk']
+        length = u64(image, payload - 96 + 24)
+        offsets = {'body': payload + 44, 'header': payload - 96 + 40,
+                   'footer': payload + length, 'trailer': payload + length + 16 + 48}
+        offset = offsets[component]
         original = hashlib.sha256(image).digest()
         saved = image[offset]
         damaged = None
@@ -1483,7 +1487,7 @@ def damage_mounted_chunk(disk):
             damaged = hashlib.sha256(image).digest()
 
         try:
-            boot(disk, 'inline', 'livedamagedread', intervene=damage)
+            boot(disk, 'inline', 'livedamagedread', f'live-damaged-{component}', intervene=damage)
             assert damaged is not None and hashlib.sha256(image).digest() == damaged
         finally:
             image[offset] = saved
@@ -1497,10 +1501,11 @@ if live_read_only:
         disk = work / f'live-read-{shape}.raw'
         with disk.open('xb') as f:
             f.truncate(96 << 20)
-        boot(disk, shape, 'seed', f'{shape}-seed')
+        boot(disk, shape, 'seed')
         if shape == 'inline':
-            damage_mounted_chunk(disk)
-        boot(disk, shape, 'native', f'{shape}-native')
+            for component in ('body', 'header', 'footer', 'trailer'):
+                damage_mounted_chunk(disk, component)
+        boot(disk, shape, 'native')
     raise SystemExit(0)
 
 
