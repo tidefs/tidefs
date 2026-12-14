@@ -425,6 +425,13 @@ A transfer or publication failure still returns its own error. The ordinary loca
 also replan once after the same class of error, while still unfenced
 and before staging the edit. The idle and clustered rules are separate.
 
+On the primary raw singleton, one idle turn can pin the next small inline
+superblock and manifest together and verify them outside the Pool owner.
+After releasing the pin, recheck the selected generation, next cursor and
+both physical births before admitting the walk. It grants no deletion
+authority by itself. Child turns still rotate on the same worker; their
+reads and the guarded pressure path are unchanged.
+
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both
 pair requests must wait for one selecting generation and reopen byte-exact.
