@@ -524,7 +524,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
 
 
 def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, read_split=False,
-             outer_padding=False, single_padding=None, guarded_root_reads=None):
+             outer_padding=False, single_padding=None, guarded_root_reads=None, pack_during_sync=False):
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
@@ -700,7 +700,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
         volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
         suffixes = ('', '.second', '.third')[:len(volumes)]
         gates = {}
-        for suffix in (*suffixes, '.sync') if mixed_read else suffixes:
+        for suffix in (*suffixes, '.sync') if mixed_read or pack_during_sync else suffixes:
             path = row / ('release' + suffix)
             os.mkfifo(path, 0o600)
             gates[suffix] = os.open(path, os.O_RDWR | os.O_NONBLOCK)
@@ -769,6 +769,12 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                     mounted_env.update(TIDEFS_TEST_SYNC_ARM=str(row / 'arm.sync'),
                                        TIDEFS_TEST_SYNC_READY=str(row / 'held.sync'),
                                        TIDEFS_TEST_SYNC_RELEASE=str(row / 'release.sync'))
+            elif instrument and pack_during_sync:
+                mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row, LD_PRELOAD=str(interposer),
+                                   TIDEFS_TEST_STALL_MEMBER=member,
+                                   TIDEFS_TEST_SYNC_FOLLOWUP='1', TIDEFS_TEST_SYNC_ARM=str(row / 'arm.sync'),
+                                   TIDEFS_TEST_SYNC_READY=str(row / 'held.sync'),
+                                   TIDEFS_TEST_SYNC_RELEASE=str(row / 'release.sync'))
             elif instrument:
                 mounted_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=row)
             if destroy_error and phase == 'live':
@@ -849,7 +855,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
             sp.run(['udevadm', 'settle', '--timeout=10'], check=True, timeout=12)
             redundancy = ['--redundancy', 'replicated=2'] if mirror else []
             ok('pool', 'create', '--no-mount', pool, '--devices', *members, *redundancy)
-            if cold or block_read or map_wait:
+            if cold or block_read or map_wait or pack_during_sync:
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).parent.parent / 'local-read-progress/stall.c', '-ldl'],
                        check=True, timeout=30)
@@ -1594,7 +1600,29 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
             fuse = start('cold' if cold else 'file', file)
             if mixed_read:
                 writer = start('file', writer_path)
-            if short_map:
+            if pack_during_sync:
+                (row / 'arm.sync').touch(exist_ok=False)
+                go(fuse)
+                wait_until((row / 'held.sync').exists, [fuse, owner])
+                (row / 'arm').touch(exist_ok=False)
+                go(block)
+                deadline = time.monotonic() + 1.5
+                overlap = False
+                while time.monotonic() < deadline:
+                    assert not select([fuse.stdout, block.stdout], [], [], .025)[0], 'reply during member hold'
+                    if (row / 'held').exists():
+                        overlap = True
+                        break
+                assert overlap == mode.endswith('overlap'), 'wrong packing order'
+                print('mounted packing ' + ('overlapped the held member sync' if overlap else 'waited'), flush=True)
+                if overlap:
+                    assert os.write(gates[''], b'g') == 1
+                    assert not select([fuse.stdout, block.stdout], [], [], .25)[0], 'early reply after pack release'
+                assert os.write(gates['.sync'], b'g') == 1
+                if not overlap:
+                    wait_until((row / 'held').exists, [block, owner])
+                    assert os.write(gates[''], b'g') == 1
+            elif short_map:
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 go(fuse)
@@ -2058,7 +2086,12 @@ if __name__ == '__main__':
                             help='hold a sole allocation receipt with holes in or across a leaf')
         parser.add_argument('--guarded-root-reads', type=int, choices=(1, 2),
                             help='expected exact root reads after a short peer leaf, before WRITE replies')
+        parser.add_argument('--pack-during-sync', action='store_true',
+                            help='hold FUSE member sync, then gate a mounted committed-map pack')
         args = parser.parse_args()
+        if args.pack_during_sync and args.mode not in ('flush-map-flat-rewrite-serial',
+                                                       'flush-map-flat-rewrite-overlap'):
+            parser.error('--pack-during-sync requires a flat committed-map rewrite')
         if args.guarded_root_reads is not None and (not args.mirror or not args.short_peer_map
                 or args.mode not in ('plan-wide-committed-leaf-overlap',
                                      'plan-wide-committed-leaf-five-level-shared-overlap')):
@@ -2085,6 +2118,7 @@ if __name__ == '__main__':
                                               'block-read-node-map-overlap',
                                               'block-read-node-leaf-serial',
                                               'block-read-node-leaf-overlap',
+                                              'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
                                               'flush-map-five-level-two-branches-serial',
                                               'flush-map-five-level-two-branches-overlap',
                                               'flush-map-six-level-last-branches-serial',
@@ -2100,4 +2134,5 @@ if __name__ == '__main__':
             parser.error('--short-peer-map requires a mirror overlap run')
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.mirror, args.short_peer_map, args.read_map_level, args.read_split,
-                 args.outer_padding, args.single_padding, args.guarded_root_reads)
+                 args.outer_padding, args.single_padding, args.guarded_root_reads,
+                 args.pack_during_sync)
