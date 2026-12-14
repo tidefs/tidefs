@@ -2264,8 +2264,11 @@ def off_node_disk_credit(lab, votes):
     read(contender, SUCCESSOR_SOURCE, False)
     read(contender, SUCCESSOR_SOURCE, True)
     stop(contender, 'READER')
-    for src in (SOURCE_SLOT, SECOND_SOURCE, SUCCESSOR_SOURCE):
+    for src in (SOURCE_SLOT, SECOND_SOURCE):
         stop(src, 'SOURCE')
+        lab.spawn(src, 'reopen', log_label='voter-after-source-drain')
+        lab.wait(f'voter {src} reopened without a source', lambda: lab.has(src, 'holder service on'), 90)
+    stop(SUCCESSOR_SOURCE, 'SOURCE')
     print(f'PASS: off-node ublk disk credit slots={lab.opts.off_node_disk_credit}; distinct reader kernels and exact returns', flush=True)
 
 

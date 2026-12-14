@@ -923,13 +923,19 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             insmod /quota_tree.ko && insmod /quota_v2.ko || fail 'load matching quota modules'
         fi
         mount -t ext4 -o prjquota,grpquota /dev/vdb /tier || fail 'mount independent cache tier'
-        mkdir -m 700 /tier/private /tier/neighbor
+        if [ "$mode:$slot:$source" = read-off-node-disk:7:1 ]; then
+            [ -d /tier/private ] && [ -d /tier/neighbor ] || fail 'missing preserved quota roots'
+        else
+            mkdir -m 700 /tier/private /tier/neighbor || fail 'create quota roots'
+        fi
         marker_pool=$pool
         [ "$peer_disk" != wrong-owner ] || marker_pool=$other_pool
         neighbor_project=22
         [ "$peer_disk" != project-full ] || neighbor_project=21
-        tier-directory /tier/private 21 "$marker_pool" "$dataset" || fail 'enroll reader tier directory'
-        tier-directory /tier/neighbor "$neighbor_project" "$other_pool" "$other_dataset" || fail 'enroll neighbor directory'
+        if [ "$mode:$slot:$source" != read-off-node-disk:7:1 ]; then
+            tier-directory /tier/private 21 "$marker_pool" "$dataset" || fail 'enroll reader tier directory'
+            tier-directory /tier/neighbor "$neighbor_project" "$other_pool" "$other_dataset" || fail 'enroll neighbor directory'
+        fi
         hard_group=144
         [ "$peer_disk" != group-full ] || hard_group=80
         hard_project=72
