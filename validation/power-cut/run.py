@@ -253,7 +253,8 @@ def run_guest(argv, dst, mode, seconds, cut_when=(), expect=(), forbid=(), conso
                     break
             else:
                 raise RuntimeError(f'{mode}: guest timeout')
-            rc = vm.wait(timeout=2)
+            # QEMU can close its console before releasing its devices.
+            rc = vm.wait(timeout=15)
         finally:
             if vm.poll() is None:
                 vm.kill()
@@ -980,7 +981,7 @@ def sustained_reclaim_page_cut(opts):
                 raise RuntimeError(f'incomplete {edge} trace at reclaim page cut')
             counts.append(len(indexes))
         acked, issued = counts
-        if acked < 128 or issued not in (acked, acked + 1):
+        if issued > 2048 or issued not in (acked, acked + 1):
             raise RuntimeError(f'invalid mounted prefix at reclaim page cut: {acked=} {issued=}')
         cuts = tuple(member.with_suffix('.cut.raw') for member in members)
         for member, frozen in zip(members, cuts):

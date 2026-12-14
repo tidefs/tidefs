@@ -785,6 +785,27 @@ The Rocq check applies to abstract funding, not device persistence.
 | Read-only inspection after the six partial stops | `f9acfa6dc68981c0d26064614cbd9b6075f24fa3ca4f5c05eb405e10e86e5931` |
 | Rocq and `rocqchk` | `50d69c2ace4c9af4d55b276db3bcf0331fd8029d4d565576de2eb19ccc03c4f6` |
 
+###### Early cut from mounted writers
+
+On the same signed `tidefs/tidefs@3c99cf487` install, a fresh mounted
+workload reached a synced reclaim page on only member A after 96
+acknowledgements, with write 97 outstanding. The old harness rejected
+this valid boundary because it expected at least 128 acknowledgements.
+The verifier now starts from the seeded file and volume, checks the
+acknowledged prefix, and allows only the one issued write to differ.
+Step-by-step replay agreed with its prefix formulas in all 8,194 cases,
+including the restored volume view.
+
+The host checked the four record frames and the absence of that exact
+batch on member B. Both recovery boots used copies of the stopped pair
+and the original fixture authentication key. The first boot recovered
+the acknowledged bytes, retried write 97, verified the saved file and
+volume clone, and exported. The second recovered the same prefix and
+exported without retrying. This is a fresh ordinary reclaim prepare cut,
+not a second stop on an immutable page recreated after split retirement.
+The recovery log SHA-256 is
+`3c5189d58f972f6f746de7e6d389bb21177c9f7e8fa5a40ddd2f57eb819ee857`.
+
 #### Mounted reclaim prepare blocks clean export after restart
 
 On December 14, 2026, the signed offline package from

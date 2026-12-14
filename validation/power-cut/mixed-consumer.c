@@ -505,7 +505,7 @@ static int sustained(int argc, char **argv) {
         unsigned acked, issued;
         char trailing;
         if (sscanf(argv[4], "%4u:%4u%c", &acked, &issued, &trailing) != 2 ||
-            acked < 128 || issued > 2048 || issued < acked || issued > acked + 1) return 2;
+            issued > 2048 || issued < acked || issued > acked + 1) return 2;
         int restored = !strcmp(verb, "inventory-restored");
         int v = sustained_open(argv[2], O_RDONLY | O_DIRECT);
         int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
@@ -516,12 +516,13 @@ static int sustained(int argc, char **argv) {
             fail("check recovered inventory sizes");
         if (st.st_size != PAGE || vsize != 1 << 20 || csize != vsize) return 1;
         unsigned files = acked / 4, writes = acked - files;
-        unsigned old_file = 0x20000 + files - 1;
-        unsigned new_file = issued > acked && acked % 4 == 3 ? old_file + 1 : old_file;
+        unsigned old_file = files ? 0x20000 + files - 1 : 7;
+        unsigned new_file = issued > acked && acked % 4 == 3 ? 0x20000 + files : old_file;
         sustained_check_either(f, 0, old_file, new_file);
         for (unsigned p = 0; p < (1 << 20) / PAGE; ++p) {
             unsigned saved = p < 32 ? 100 + p : 0;
-            unsigned old = restored || p >= 32 ? saved : 0x10000 + p + (writes - 1 - p) / 32 * 32;
+            unsigned old = restored || p >= 32 || p >= writes
+                ? saved : 0x10000 + p + (writes - 1 - p) / 32 * 32;
             unsigned next = !restored && issued > acked && acked % 4 != 3 && p == writes % 32
                 ? 0x10000 + writes : old;
             sustained_check_either(v, p, old, next);
