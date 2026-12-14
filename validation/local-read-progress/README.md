@@ -399,6 +399,11 @@ read when the request extends past EOF. After reopen, the fixture checks
 unchanged EOF, exact visible bytes, and a block charge for the portion
 past EOF. The in-file cases still check unchanged `st_blocks`.
 
+With `--mirror`, the peer manifest is held for `punch-aligned`,
+`punch-clipped-whole-short-tail`, and `zero-range-aligned`; use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`punch-partial` and `zero-range-clipped` still use `--expect-wait`.
+
 `allocate-aligned` holds the manifest read for default `fallocate` one
 chunk past an aligned EOF. Use `--expect-wait` on the baseline and
 `--require-overlap` on the candidate. `allocate-short-tail --expect-wait`

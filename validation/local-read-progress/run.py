@@ -151,6 +151,8 @@ ZERO_RANGE_ADMISSION = {"zero-range-aligned": (0, CHUNK),
                         "zero-range-clipped": (4096, len(PAYLOAD)),
                         "zero-range-grow": (CHUNK, CHUNK),
                         "zero-range-grow-cross-eof": (-2 * CHUNK, 3 * CHUNK)}
+MIRROR_RANGE_EDITS = ("punch-aligned", "punch-partial", PUNCH_SHORT_TAIL_WHOLE,
+                      "zero-range-aligned", "zero-range-clipped")
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -1418,8 +1420,8 @@ if __name__ == "__main__":
                                                           "overwrite-eof", "overwrite-eof-crossing-tail",
                                                           "overwrite-eof-earlier-chunk", "overwrite-eof-gap", "overwrite-eof-gap-crossing",
                                                           "overwrite-eof-gap-new-chunk", *SYNC_OVERWRITE,
-                                                          *MIRROR_APPEND_CASES):
-            parser.error("--mirror requires a supported overwrite, sync or append case")
+                                                          *MIRROR_APPEND_CASES, *MIRROR_RANGE_EDITS):
+            parser.error("--mirror requires a supported overwrite, sync, append or range-edit case")
         if args.overwrite_admission == "append-mirror-conflict" and not (args.mirror and args.require_overlap):
             parser.error("append-mirror-conflict requires --mirror and --require-overlap")
         if args.overwrite_admission in SYNC_OVERWRITE and not args.mirror:
