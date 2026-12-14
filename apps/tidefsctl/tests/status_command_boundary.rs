@@ -456,30 +456,48 @@ fn device_mutation_refuses_unrepresentable_paths_before_owner_lookup() {
         ("rebuild", vec![guid, original.as_os_str()]),
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-        command.args(["device", operation, &pool]).args(paths);
-        if operation != "remove" {
-            command.arg("--json");
-        }
+        command.args(["device", operation, &pool]).args(paths).arg("--json");
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
-        let error = if operation == "remove" {
-            assert!(output.stdout.is_empty(), "{output:?}");
-            String::from_utf8(output.stderr).unwrap()
-        } else {
-            assert!(output.stderr.is_empty(), "{output:?}");
-            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(report["ok"], false, "{report}");
-            assert_eq!(report["command"], "device", "{report}");
-            assert_eq!(report["operation"], operation, "{report}");
-            assert_eq!(report["pool_name"], pool, "{report}");
-            assert!(report.get("source:status").is_none(), "{report}");
-            report["error"].as_str().unwrap().to_owned()
-        };
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], "device", "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+        assert_eq!(report["pool_name"], pool, "{report}");
+        assert!(report.get("source:status").is_none(), "{report}");
+        let error = report["error"].as_str().unwrap();
         assert!(error.contains("non-UTF-8 device path"), "{error}");
         assert!(error.to_lowercase().contains(r"member-\xff.img"), "{error}");
     }
     assert_eq!(fs::read(&original).unwrap(), b"original");
     assert_eq!(fs::read(&collision).unwrap(), b"distinct file");
+}
+
+#[test]
+fn no_owner_device_remove_json_refuses_without_touching_member() {
+    let fixture = tempfile::tempdir().unwrap();
+    let member = fixture.path().join("member.img");
+    fs::write(&member, b"offline member").unwrap();
+    let pool = format!(
+        "remove-no-owner-{}-{}",
+        std::process::id(),
+        NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed)
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["device", "remove", &pool, "--json"])
+        .arg(&member)
+        .output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["command"], "device", "{report}");
+    assert_eq!(report["operation"], "remove", "{report}");
+    assert_eq!(report["pool_name"], pool, "{report}");
+    assert!(report["error"].as_str().unwrap().contains("requires a reachable live owner"), "{report}");
+    assert!(report.get("topology_committed").is_none(), "{report}");
+    assert_eq!(fs::read(&member).unwrap(), b"offline member");
 }
 
 #[test]
@@ -1104,30 +1122,27 @@ fn live_device_remove_cli_commits_survivor_topology() {
             "remove",
             &pool_name,
             devices[1].to_str().expect("UTF-8 device path"),
+            "--json",
         ])
         .output()
         .expect("run tidefsctl device remove");
 
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).expect("device remove output is UTF-8");
-    for expected in [
-        "receipt-backed evacuation",
-        "durable survivor topology commit",
-        "remaining_devices=1",
-        "does not establish secure erase",
-        "media-remanence",
-        "decommissioning guarantees",
-    ] {
-        assert!(
-            stdout.contains(expected),
-            "output omitted {expected:?}: {stdout}"
-        );
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).expect("parse device removal receipt");
+    assert_eq!(receipt["status"], "removed", "{receipt}");
+    assert_eq!(receipt["device_path"], devices[1].to_str().unwrap(), "{receipt}");
+    assert_eq!(receipt["topology_committed"], true, "{receipt}");
+    assert_eq!(receipt["objects_failed"], 0, "{receipt}");
+    assert_eq!(receipt["remaining_devices"], 1, "{receipt}");
+    assert_eq!(receipt["remanence_guarantee"], false, "{receipt}");
+    assert!(receipt["objects_evacuated"].as_u64().unwrap() > 0, "{receipt}");
+    assert!(receipt["bytes_evacuated"].as_u64().unwrap() > 0, "{receipt}");
+    let message = receipt["message"].as_str().unwrap();
+    for expected in ["receipt-backed evacuation", "durable survivor topology commit",
+        "does not establish secure erase", "media-remanence", "decommissioning guarantees"] {
+        assert!(message.contains(expected), "output omitted {expected:?}: {receipt}");
     }
-    assert!(
-        stdout.contains("objects_evacuated=") && !stdout.contains("objects_evacuated=0"),
-        "test data must exercise actual target evacuation: {stdout}"
-    );
     assert_legacy_device_lifecycle_files_absent(&metadata_dir);
 
     {
