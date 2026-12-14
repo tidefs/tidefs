@@ -6750,6 +6750,11 @@ Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
 owner refusal on stderr. Text, offline routes, and mutations are unchanged.
 
+**Taken — snajpagent deeb, preserve live snapshot create confirmations on stdout failure.**
+Check the text write and flush after live filesystem or volume snapshot
+creation. Keep the owner's confirmation on stderr. Ordinary offline and
+canonical creation are out of scope.
+
 **Live snapshot prune preserves its report when stdout fails.**
 If writing or flushing the report fails, the CLI exits 1 and prints the
 owner's report to stderr, distinguishing a completed deletion from a run
