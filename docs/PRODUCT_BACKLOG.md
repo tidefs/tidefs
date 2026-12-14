@@ -5556,10 +5556,13 @@ QA, a change to the second selected root left both targets and the selected
 generation unchanged, even though the names still matched. Fresh admission
 deleted the expected snapshots. No-op, live, and scheduled pruning are unchanged.
 
-**Taken — snajpagent 841f, retained-manifest admission for offline prune.**
-Authenticate every target before opening a writable Pool and recheck the
-recovered set before deleting the first target. An unreadable later target
-must leave all targets selected without writing any Pool member.
+**Offline prune authenticates every target before writable admission.**
+On Linux, corrupting the second selected target's manifest caused refusal
+without any member writes; all three retained roots remained selected.
+After repair, retry deleted both intended targets and preserved the newest
+snapshot and live file bytes on reopen. Writable recovery also rechecks
+every admitted manifest before the first deletion. This does not scrub
+retained file data or change mounted or scheduled pruning.
 
 **Named manual snapshot pruning awaits faster root pruning.** In five
 alternating runs on the same six-vCPU Linux 6.8.0-147 guest, optimized TideFS
