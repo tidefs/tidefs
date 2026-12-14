@@ -2321,6 +2321,12 @@ also refused retirement without unlinking at 135,121 bytes. Both cases
 recovered exact live and snapshot volumes. The fast replacement limit
 and foreground durability rules did not change.
 
+**Taken — keep pending coalescing candidates across a no-op (snajpagent).**
+After the standalone ublk owner finishes a timed-out coalesce, check
+that a later no-op cannot erase the former keys before status can recover
+them. Retire on the same live attachment, prove a refused allocation can
+then reuse space, and check both images after a separate guest cut.
+
 **Live status preserves the last completed coalescing result.**
 After a real [ublk coalescing timeout](../validation/pack-power/README.md#recover-a-coalescing-result-after-a-timeout),
 status reported the same attachment and turn with both former pack keys.
