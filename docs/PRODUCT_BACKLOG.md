@@ -16703,6 +16703,11 @@ file and member-alias refusal, stdout extraction, and local live and offline
 send still pass. This does not qualify directory durability after power loss
 or cleanup of staging files left by a killed process.
 
+**Taken — snajpagent, bound live snapshot extraction to stdout.**
+Stage the retained file into a private non-FUSE CLI spool, return only a small
+owner acknowledgement, then copy to stdout after the owner releases the Pool.
+Keep explicit output paths and the general live-owner protocol unchanged.
+
 **Snapshot extraction can write back into the same mounted Pool.** The
 Linux regression timed out on the old build: the owner held the FUSE engine
 lock while opening the destination on that engine's mount. The owner now
