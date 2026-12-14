@@ -4218,11 +4218,11 @@ reported its label result without claiming shutdown. Kernel option refusal
 returned JSON without touching the userspace owner. The kernel success path
 still depends on the kernel control device and was not exercised here.
 
-**Taken — snajpagent 065d, unconfirmed offline Pool export rollback.**
-Expose the existing rollback-unconfirmed error in offline export JSON with
-the selected UUID, original failure, and restoration errors. Verify a
-short label write through ordinary forced export on a Linux test member.
-Leave live and kernel export and member publication unchanged.
+**Offline Pool export reports unconfirmed label rollback.**
+On Linux, forced export and restoration both failed at a short backup-label
+write. JSON now identifies the attempted UUID, separates the two errors,
+and does not claim export completed. Text diagnostics are unchanged.
+An ordinary no-write export and unrestricted forced retry still succeed.
 
 **Explicit live Pool commands check the reopened member identity.**
 On Linux, replacing a discovered member with a same-size blank file used to
