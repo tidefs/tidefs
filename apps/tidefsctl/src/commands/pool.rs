@@ -2842,6 +2842,12 @@ fn update_offline_pool_properties(
 ) -> Result<(), String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
+    #[derive(Debug)]
+    enum Update {
+        Unchanged,
+        Committed,
+    }
+
     let (devs, config, selected) = route_pool_property_devices(pool, devices, "set", false, &live_args);
     let metadata_dir = super::offline_pool::metadata_dir("pool", "set", &config.pool_uuid);
     let key = super::required_root_authentication_key("pool set")?;
@@ -2860,7 +2866,7 @@ fn update_offline_pool_properties(
         Err(error) => return Err(format!("offline Pool import refused: {error}")),
     };
     let mut needs_reopen = false;
-    let result = (|| {
+    let result = (|| -> Result<Update, String> {
         let admitted = &owner.imported().config;
         if admitted.pool_name != pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
             return Err("opened member name or export state no longer matches the requested Pool".into());
@@ -2881,13 +2887,13 @@ fn update_offline_pool_properties(
             let fs = LocalFileSystem::inspect_read_only_pool(runtime.into_pool(), options.clone(), key)
                 .map_err(|error| format!("read-only filesystem probe failed: {error}"))?;
             if plan(fs.pool_properties())?.is_none() {
-                return Ok(());
+                return Ok(Update::Unchanged);
             }
             "root".into()
         } else {
             if plan(runtime.pool_properties())?.is_none() {
                 if named.is_some() {
-                    return Ok(());
+                    return Ok(Update::Unchanged);
                 }
                 let mut has_volume = false;
                 runtime.dataset_catalog().for_each_identity(|_, kind| {
@@ -2898,7 +2904,7 @@ fn update_offline_pool_properties(
                     // they cannot supply a root. Keep the existing key check.
                     tidefs_local_filesystem::check_canonical_root_bootstrap(&runtime, key)
                         .map_err(|error| error.to_string())?;
-                    return Ok(());
+                    return Ok(Update::Unchanged);
                 }
             }
             drop(runtime);
@@ -2914,10 +2920,9 @@ fn update_offline_pool_properties(
             writable, &filesystem_path, options, Default::default(), key, RecoveryPolicy::default(),
         ).map_err(|error| format!("writable filesystem open failed: {error}"))?;
         let changed = plan(fs.pool_properties()).and_then(|props| {
-            if let Some(props) = props {
-                fs.replace_pool_properties(props).map_err(|error| error.to_string())?;
-            }
-            Ok(())
+            let Some(props) = props else { return Ok(Update::Unchanged) };
+            fs.replace_pool_properties(props).map_err(|error| error.to_string())?;
+            Ok(Update::Committed)
         });
         if fs.mutation_requires_reopen() {
             return Err(changed.err().unwrap_or_else(|| "filesystem requires reopen".into()));
@@ -2926,7 +2931,8 @@ fn update_offline_pool_properties(
         needs_reopen = closed.is_err();
         match (changed, closed) {
             (result, Ok(())) => result,
-            (Ok(()), Err(error)) => Err(format!("property committed but Pool close failed: {error}")),
+            (Ok(Update::Committed), Err(error)) => Err(format!("property committed but Pool close failed: {error}")),
+            (Ok(Update::Unchanged), Err(error)) => Err(format!("property unchanged; Pool close failed: {error}")),
             (Err(update), Err(error)) => Err(format!("{update}; Pool close also failed: {error}")),
         }
     })();
@@ -2939,12 +2945,17 @@ fn update_offline_pool_properties(
         });
     }
     match (result, owner.export_offline()) {
-        (result, Ok(())) => result,
+        (result, Ok(())) => result.map(|_| ()),
         (result, Err(tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { release })) => {
-            let update = result.err().unwrap_or_else(|| "property committed".into());
+            let update = match result {
+                Ok(Update::Committed) => "property committed".into(),
+                Ok(Update::Unchanged) => "property unchanged".into(),
+                Err(error) => error,
+            };
             Err(format!("{update}; Pool labels verified as Exported, but the import claim was not released: {release}"))
         }
-        (Ok(()), Err(error)) => Err(format!("property committed but Pool export failed: {error}")),
+        (Ok(Update::Committed), Err(error)) => Err(format!("property committed but Pool export failed: {error}")),
+        (Ok(Update::Unchanged), Err(error)) => Err(format!("property unchanged; could not finish offline Pool access: {error}")),
         (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
     }
 }
