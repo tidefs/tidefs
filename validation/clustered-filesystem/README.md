@@ -668,6 +668,13 @@ test did not replace the reply or inject a holder-side error code.
 
 Trial log SHA-256: `f4a6f6e9c20b276455d918b09acb9cc1a3fe9e92794c22e37e1df43a0372ea96`.
 
+After a mount error, the CLI includes the grant serial and committed
+release index if it confirms the return. The exit status still reports
+the mount error. In the repeated abort, it reported grant 1 returned at
+index 7. With only one voter available for handback, it reported the
+return as unconfirmed instead. A cold majority then refused a second
+writer on the original grant. Ordinary unmount still exited successfully.
+
 <a id="lose-the-truncating-open-reply"></a>
 **Lose the truncating open reply.** If `open` with `O_TRUNC` returns
 `EIO`, the voters may already have truncated the file. Keep the original

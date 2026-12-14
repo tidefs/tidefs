@@ -54814,16 +54814,15 @@ reached FUSE as the same write at EOF as a plain positional write. Both
 committed. The `O_APPEND` refusal does not establish a rejection of
 per-write append or a guarantee of atomic append.
 
-**Taken — session 6952, report a confirmed clustered FUSE return after a mount error.**
-Preserve the release index in the mount error without changing the exit
-status, grant authority, or unconfirmed-return path.
-
 **Clustered FUSE connection abort after write commit.** The
 [Linux abort test](../validation/clustered-filesystem/README.md#abort-the-fuse-connection-after-a-write-commits)
 held the success reply until all voters applied the write, then aborted
 the connection. The holder returned its grant despite exiting with a
 connection error. The old descriptor stayed unusable, and a cold
 successor verified the exact committed bytes without another edit.
+The CLI now includes the exact grant and committed release index in the
+mount error when it confirms handback. In the minority control it still
+reported an unconfirmed return, and the original grant stayed outstanding.
 
 **Clustered FUSE local write reply failure.** An [injected reply error
 after commit](../validation/clustered-filesystem/README.md#fail-a-local-write-reply-after-commit)
