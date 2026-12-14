@@ -29226,9 +29226,12 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
-**Taken — attribute the clustered FUSE namespace reference gap.**
-Split warm namespace calls and correlate mounted confirmations with voter
-member reads, without changing authority or kernel caching.
+**Measured — fresh confirmations dominate warm clustered FUSE namespace time.**
+[Two Linux traces](../validation/clustered-filesystem/README.md#attribute-warm-namespace-confirmations)
+found three confirmations for pathname `stat`, four for pathname `open`,
+and five for opening and listing a directory. Confirmation calls occupied
+about 93% of elapsed time across traced syscalls. This is diagnostic; no
+coherency or runtime change landed.
 
 **Measured — kernel CephFS reference for clustered filesystem reads.**
 In [six same-host runs](../validation/clustered-filesystem/README.md#kernel-cephfs-read-reference),

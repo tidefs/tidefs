@@ -2577,3 +2577,44 @@ OpenZFS or xfstests gate, a cache algorithm attribution, or a release pass.
 | CephFS 2 console | `0ff1e84846f5f5e1a84f422e70a0f297821b33cb85b59d1e22df2c07e98abad1` |
 | CephFS 3 console | `45eb66acb49d85bbb3236aaf5a9e3ca94099aab169d669eea4d84c9a9e193cc7` |
 | TideFS 3 console | `1d3c86e1ddf83f83c9b31d0932928b17e5a8b14581cc4ac73c406145ff2e80b9` |
+
+### Attribute warm namespace confirmations
+
+Use `experiment/cluster-namespace-phases` at `tidefs/tidefs@cb881341c`.
+Run `voter.py CLI NEW_WORK_DIR --mounted --overwrite --read-siblings 13
+--namespace-phases time` in private mount and network namespaces with a
+fresh `/run`. Use `--namespace-phases trace` to record the holder's
+confirmation calls and all three voters' member preads on the same
+monotonic clock. The holder keeps a bounded trace in memory and emits it
+after the authenticated handback attempt. No name or file data enters
+that trace. The fixture checks exact attributes and listings, minority
+refusal, cold recovery on the held directory, and successor handback.
+
+Each Linux `6.8.0-147-generic` run measured 128 warm repetitions of each
+operation against 14 files. The two traces agreed on every sequence and
+read count. The p95 ranges below come from the two runs with tracing off.
+
+| Client operation | Ordered holder confirmations | Member preads per operation | Untraced p95 (ms) |
+| --- | --- | ---: | ---: |
+| Pathname `stat` | Root attributes, lookup hit, file attributes | 84 | 4.899–7.457 |
+| `fstat` on open file | File attributes | 28 | 1.419–1.938 |
+| Repeated pathname miss | Root attributes, lookup miss | 56 | 3.555–4.346 |
+| Pathname `open` and close | Root attributes, lookup hit, file attributes, open | 112 | 6.598–6.962 |
+| Open, list, and close directory | Root attributes, capture, root attributes, first page, end of listing | 140 | 7.003–8.005 |
+| List an open directory | Root attributes, first page, end of listing | 84 | 4.827–4.991 |
+
+Confirmation calls accounted for 92.8–93.3% of the summed traced syscall
+windows. Voter preads summed to about 5% of the same windows; that time
+falls within the observation path, not in addition to it. The trace
+does not split confirmation into network, quorum barrier, authentication,
+or decode time. Among other costs, tracing itself adds work. The sample
+does not qualify performance or change the prior CephFS comparison.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Diagnostic CLI | `6711631ce96c499ff1d411d719f4a3804f7d5a565744dd603575eb02564e1706` |
+| Runner | `c9078dcca1237cb8b452a1878e47e9e195134a8fe09bceb653b1e1df1f757ea0` |
+| Time 1 console | `3733a5caa519c7327290cb6fedb285a4e8ba15d21de477bf6c65f016c7316e35` |
+| Trace 1 console | `086cc749099b4b18f3876ccbab5bb81864e631000dc8afae947336724663adfc` |
+| Trace 2 console | `46be8510d5ffd2251c0b4872129e51a52db185435173f4ef6b208fe3dd407c06` |
+| Time 2 console | `4aa9eb403d57b31ca773ab8a21646533a43692a487f8d0376d9b21c34d56fdca` |
