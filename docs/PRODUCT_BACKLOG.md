@@ -3786,9 +3786,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, keep one local writer in snapshot receive staging.**
-Give both remote snapshot receive protocols the same exclusive receive guard.
-A competing receive must refuse before reading or cleaning the active staging.
+**Snapshot receives share an exclusive guard on the destination parent.**
+Linux loopback verified that both remote protocols refuse while another process
+holds the guard, leave existing staging intact, and reopen the exact data after
+retry. The incremental receive test also preserved the selected root on refusal.
+Use separate parent directories for parallel receives. This check does not
+qualify power-loss recovery. See the [loopback test](../validation/remote-snapshot-receipt/README.md).
 
 **Storage-node JSON launch uses the file as its only configuration source.**
 Linux loopback verified that `server --config PATH` uses the address and trust
