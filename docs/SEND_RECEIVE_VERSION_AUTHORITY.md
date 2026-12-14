@@ -150,13 +150,13 @@ feature negotiation fields may decide whether a stream can be accepted; they
 must not reinterpret local POSIX timestamp, `data_version`, or
 `metadata_version` payload fields.
 
-Live VFSSEND2 file output captures the verified changed records under the
-Pool borrow. After releasing it, the canonical builder plans the stream and
-writes its frames to a private file. The file and vector encoders share the
-same frame sequence, including checkpoints and StreamEnd. The file writer
-does not allocate an encoded stream buffer, but record planning still
-collects payloads in memory. Offline VFSSEND2 and transport retain their
-existing output paths.
+VFSSEND2 file output captures verified changed records under the live Pool
+borrow or the read-only import claim. After releasing it, the canonical
+builder plans the stream and writes its frames to a private file. The file
+and vector encoders share the same frame sequence, including checkpoints and
+StreamEnd. File output does not allocate an encoded stream buffer, but record
+planning still collects payloads in memory. Remote transport still uses the
+vector encoder.
 
 ## Import reconciliation rule
 

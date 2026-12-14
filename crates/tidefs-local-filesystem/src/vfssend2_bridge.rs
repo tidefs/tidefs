@@ -193,14 +193,31 @@ fn build_incremental_plan(
     })
 }
 
-pub(crate) fn build_vfssend2_file_plan(
-    export: &ChangedRecordExport, pool_id: Id128, dataset_id: Id128,
-) -> crate::Result<SendBuilder> {
-    if export.incremental {
-        build_incremental_plan(export, pool_id, dataset_id, None)
+/// Write an owned local capture to a new VFSSEND2 file. Call only after
+/// releasing the Pool borrow or import claim. Existing names are not replaced.
+pub fn write_vfssend2_file(
+    export: ChangedRecordExport, pool_id: Id128, dataset_id: Id128, output: &std::path::Path,
+) -> crate::Result<u64> {
+    use std::io::{BufWriter, Write};
+
+    let builder = if export.incremental {
+        build_incremental_plan(&export, pool_id, dataset_id, None)?
     } else {
-        build_full_plan(export, pool_id, dataset_id, None)
-    }
+        build_full_plan(&export, pool_id, dataset_id, None)?
+    };
+    drop(export);
+    let output_error = |source| tidefs_local_object_store::StoreError::Io {
+        operation: "write VFSSEND2 stage", path: output.to_owned(), source,
+    };
+    let mut stage = crate::StagedSnapshotOutput::new(Some(output)).map_err(output_error)?;
+    let bytes = {
+        let mut writer = BufWriter::with_capacity(64 * 1024, stage.file_mut());
+        let bytes = builder.write_to(&mut writer).map_err(output_error)?;
+        writer.flush().map_err(output_error)?;
+        bytes
+    };
+    stage.finish(std::io::sink()).map_err(output_error)?;
+    Ok(bytes)
 }
 
 fn encode_vfssend2_plan(builder: SendBuilder) -> crate::Result<Vec<u8>> {

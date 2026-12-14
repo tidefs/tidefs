@@ -3550,6 +3550,21 @@ fn handle_send(args: SnapshotSendArgs) {
             report_snapshot_send_file(path, bytes, args.format);
             return;
         }
+        if let (SnapshotSendFormat::Vfssend2, SnapshotSendDestination::File(path)) = (args.format, &destination) {
+            let result = with_exported_send_source(&args, pool, devices, |fs| {
+                let base = base_key.map(|key| resolve_incremental_from_root(key, fs)).transpose()?;
+                fs.export_inspected_changed_records(base.as_ref())
+                    .map_err(|error| format!("changed-record export failed: {error}"))
+            }).and_then(|export| {
+                // The exported capture owns its bytes and the Pool claim is gone.
+                tidefs_local_filesystem::vfssend2_bridge::write_vfssend2_file(
+                    export, header_ids.pool, header_ids.dataset, path,
+                ).map_err(|error| format!("VFSSEND2 file export to {} failed: {error}", path.display()))
+            });
+            let bytes = result.unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
+            report_snapshot_send_file(path, bytes, args.format);
+            return;
+        }
         with_exported_send_source(&args, pool, devices, |fs| {
             encode_snapshot_send(args.format, &header_ids, base_key, fs, true)
         })

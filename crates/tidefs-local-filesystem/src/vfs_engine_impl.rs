@@ -3677,16 +3677,15 @@ impl SharedPoolDatasetOwner {
                 crate::write_new_snapshot_output(output, &bytes).map(|()| bytes.len() as u64)
             }
             LiveSnapshotSendFormat::Vfssend2 => {
-                let builder = match crate::vfssend2_bridge::build_vfssend2_file_plan(
-                    &export, plan.pool_id, plan.dataset_id,
-                ) {
-                    Ok(builder) => builder,
-                    Err(err) => return Ok(export_error(err)),
-                };
-                drop(export);
                 // The verified capture is owned; writing on FUSE cannot
                 // reenter a borrowed Pool and needs no separate host spool.
-                write_live_vfssend2_file(output, &builder)
+                match crate::vfssend2_bridge::write_vfssend2_file(
+                    export, plan.pool_id, plan.dataset_id, output,
+                ) {
+                    Ok(bytes) => Ok(bytes),
+                    Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) => Err(source),
+                    Err(err) => return Ok(export_error(err)),
+                }
             }
         };
         let bytes = match written {
@@ -6562,24 +6561,6 @@ fn live_admin_hex_to_bytes(value: &str) -> Result<Vec<u8>, String> {
                 .map_err(|err| format!("invalid hex at position {}: {err}", i * 2))
         })
         .collect()
-}
-
-#[cfg(feature = "replication-io")]
-fn write_live_vfssend2_file(
-    output: &std::path::Path,
-    builder: &tidefs_send_stream::SendBuilder,
-) -> std::io::Result<u64> {
-    use std::io::{BufWriter, Write};
-
-    let mut stage = crate::StagedSnapshotOutput::new(Some(output))?;
-    let bytes = {
-        let mut writer = BufWriter::with_capacity(64 * 1024, stage.file_mut());
-        let bytes = builder.write_to(&mut writer)?;
-        writer.flush()?;
-        bytes
-    };
-    stage.finish(std::io::sink())?;
-    Ok(bytes)
 }
 
 fn live_admin_ok_text(text: impl Into<String>) -> LivePoolAdminResponse {
