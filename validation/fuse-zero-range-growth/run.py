@@ -271,6 +271,50 @@ def run(cli, scratch, mode):
         print('same-size truncates released the reservations and kept the bytes after SIGKILL and reopen',
               flush=True)
 
+    def same_size_times():
+        cases = (('fd', 2 * PAGE, True), ('path', 2 * PAGE, True),
+                 ('empty-fd', 0, True), ('open-trunc', 0, True),
+                 ('fd-unreserved', 2 * PAGE, False), ('open-trunc-unreserved', 0, False))
+
+        def metadata(st):
+            return st.st_size, st.st_blocks, st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns
+
+        start('truncate-times')
+        expected = {}
+        failures = []
+        for label, size, reserve in cases:
+            path = mount / label
+            data = hashlib.shake_256(label.encode()).digest(size)
+            with path.open('x+b', buffering=0) as f:
+                fd = f.fileno()
+                assert f.write(data) == size
+                if reserve:
+                    assert fallocate(fd, KEEP_SIZE, 4 * PAGE, 6 * PAGE) == 0, ctypes.get_errno()
+                os.utime(fd, ns=(1_000_000_000, 1_000_000_000))
+                os.fsync(fd)
+                before = metadata(os.fstat(fd))
+                if label == 'path':
+                    os.truncate(path, size)
+                elif label.startswith('open-trunc'):
+                    os.close(os.open(path, os.O_WRONLY | os.O_TRUNC))
+                else:
+                    os.ftruncate(fd, size)
+                after = metadata(os.fstat(fd))
+                assert after[:3] == (size, size // 512, before[2]), (label, before, after)
+                if after[3] <= before[3] or after[4] <= before[4]:
+                    failures.append((label, before[3:], after[3:]))
+                os.fsync(fd)
+                expected[path] = (after, data)
+        assert not failures, failures
+        sync_dir()
+        stop()
+        start('reopen-after-truncate-times')
+        for path, (after, data) in expected.items():
+            assert metadata(path.stat()) == after, path.name
+            assert path.read_bytes() == data, path.name
+        stop()
+        print('same-size truncation advanced mtime and ctime without changing atime', flush=True)
+
     def tail_fault():
         so, arm, hit = (row / key for key in ('fail-tail.so', 'arm', 'hit'))
         sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-o',
@@ -484,7 +528,7 @@ def run(cli, scratch, mode):
         if mode is not None:
             {'allocate-eio': allocate_fault, 'allocation-times': allocation_times,
              'punch': punch_reservations, 'punch-eio': punch_fault,
-             'shrink': shrink_reservations, 'same-size': same_size_truncate,
+             'shrink': shrink_reservations, 'same-size': same_size_truncate, 'same-size-times': same_size_times,
              'hole-copy-eio': partial_hole_copy, 'unlinked-hole-copy': unlinked_hole_copy,
              'unlinked-dest-hole-copy': lambda: unlinked_hole_copy(unlink_destination=True)}[mode]()
             return
@@ -576,6 +620,8 @@ if __name__ == '__main__':
                       help='check unwritten reservation release on a mounted shrink')
     mode.add_argument('--same-size', dest='mode', action='store_const', const='same-size',
                       help='check reservation release on a same-size truncate or empty O_TRUNC')
+    mode.add_argument('--same-size-times', dest='mode', action='store_const', const='same-size-times',
+                      help='check timestamps from same-size truncate and empty O_TRUNC')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',
