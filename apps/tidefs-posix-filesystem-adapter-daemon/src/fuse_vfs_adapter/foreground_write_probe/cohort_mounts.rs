@@ -58,6 +58,13 @@ fn spawn_write(
     (client, reply)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tail {
+    Ready,
+    Cancelled,
+    ServiceDeath,
+}
+
 #[test]
 #[ignore = "exec entry point for two ordinary writes on one native mount"]
 fn cohort_mount() {
@@ -68,7 +75,12 @@ fn cohort_mount() {
         _ => panic!("unknown first slot"),
     };
     let [first, second] = order;
-    let cancel = std::env::var_os("TIDEFS_TEST_COHORT_CANCEL").is_some();
+    let tail = match std::env::var("TIDEFS_TEST_COHORT_TAIL").as_deref() {
+        Ok("ready") => Tail::Ready,
+        Ok("cancelled") => Tail::Cancelled,
+        Ok("death") => Tail::ServiceDeath,
+        _ => panic!("unknown cohort tail case"),
+    };
     let member = root.join("member.img");
     File::create_new(&member)
         .unwrap()
@@ -178,17 +190,21 @@ fn cohort_mount() {
     peer.read_exact_at(&mut bytes, 0).unwrap();
     assert_eq!(bytes, [0x59; 4096]);
     check(OLD, RecoveryPolicy::ReadOnly);
-    File::create_new(root.join(format!("release-{second}"))).unwrap();
-    assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Prepared(index) if index == second));
-    assert!(matches!(
-        second_reply.try_recv(),
-        Err(mpsc::TryRecvError::Empty)
-    ));
+    if tail != Tail::ServiceDeath {
+        File::create_new(root.join(format!("release-{second}"))).unwrap();
+        assert!(
+            matches!(rx.recv_timeout(WAIT).unwrap(), Event::Prepared(index) if index == second)
+        );
+        assert!(matches!(
+            second_reply.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
     assert_eq!(
         peer.sync_all().unwrap_err().raw_os_error(),
         Some(libc::EBUSY)
     );
-    if cancel {
+    if tail == Tail::Cancelled {
         assert_eq!(
             std::env::var("TIDEFS_TEST_INTERRUPT_HANDLER").as_deref(),
             Ok("armed")
@@ -234,13 +250,52 @@ fn cohort_mount() {
     let mut expected = OLD;
     expected[first] = NEW[first];
     check(expected, RecoveryPolicy::ReadOnly);
+    if tail == Tail::ServiceDeath {
+        // The parent runner owns the codec process. Ask it to kill that
+        // exact child only after the actual fsync and independent import.
+        assert!(!root.join(format!("release-{second}")).exists());
+        assert!(!root.join(format!("body-{:02x}", NEW[second])).exists());
+        assert!(matches!(
+            second_reply.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        File::create_new(root.join("acknowledged-prefix")).unwrap();
+        await_marker(&root.join("provider-killed")).unwrap();
+    }
     let second_result = second_reply.recv_timeout(WAIT).unwrap();
-    if cancel {
-        assert_eq!(second_result.unwrap_err().raw_os_error(), Some(libc::EINTR));
-    } else {
-        assert_eq!(second_result.unwrap(), WRITE_BYTES);
-        files[second].sync_all().unwrap();
-        expected[second] = NEW[second];
+    match tail {
+        Tail::Ready => {
+            assert_eq!(second_result.unwrap(), WRITE_BYTES);
+            files[second].sync_all().unwrap();
+            expected[second] = NEW[second];
+        }
+        Tail::Cancelled => {
+            assert_eq!(second_result.unwrap_err().raw_os_error(), Some(libc::EINTR));
+        }
+        Tail::ServiceDeath => {
+            assert_eq!(second_result.unwrap_err().raw_os_error(), Some(libc::EIO));
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            // Neither the failed channel nor the earlier idle channel may
+            // route a backed-off write through the local path.
+            for i in [first, second] {
+                assert_eq!(
+                    files[i]
+                        .write_at(&vec![0xa7; WRITE_BYTES], 0)
+                        .unwrap_err()
+                        .raw_os_error(),
+                    Some(libc::EIO)
+                );
+                let mut live = vec![0; WRITE_BYTES];
+                files[i].read_exact_at(&mut live, 0).unwrap();
+                assert_eq!(live, vec![expected[i]; WRITE_BYTES]);
+                files[i].sync_all().unwrap();
+            }
+            // File sync still works: unadmitted transport loss must not
+            // quarantine the otherwise clean mounted owner.
+            peer.read_exact_at(&mut bytes, 0).unwrap();
+            assert_eq!(bytes, [0x59; 4096]);
+        }
     }
     check(expected, RecoveryPolicy::ReadOnly);
     drop((
@@ -251,5 +306,5 @@ fn cohort_mount() {
     ));
     session.join().unwrap();
     check(expected, RecoveryPolicy::RepairWriteback);
-    eprintln!("cohort recovery exact: first slot {first}, second prepared first, second cancelled={cancel}");
+    eprintln!("cohort recovery exact: first slot {first}, tail={tail:?}");
 }
