@@ -15088,6 +15088,71 @@ fn offline_snapshot_prune_authenticates_the_later_target_before_writes() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_destroy_survives_failed_receipt_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-snapshot-destroy-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let volume = format!("{}/data", pool.name);
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+    let inventory = |pool_name: &str| {
+        let report = json(ctl().args(["snapshot", "list", pool_name]));
+        let names = |key: &str, field: &str| {
+            let mut names: Vec<_> = report[key].as_array().unwrap().iter()
+                .map(|row| row[field].as_str().unwrap().to_owned()).collect();
+            names.sort();
+            names
+        };
+        (names("snapshots", "name"), names("volume_snapshots", "path"))
+    };
+    for source in [&pool.name, &volume] {
+        for name in ["drop", "keep", "normal"] {
+            let snapshot = format!("{source}@{name}");
+            success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+        }
+    }
+    assert_eq!(inventory(&pool.name), (
+        ["drop", "keep", "normal"].map(str::to_owned).to_vec(),
+        ["data@drop", "data@keep", "data@normal"].map(str::to_owned).to_vec(),
+    ));
+    for (source, is_volume) in [(&pool.name, false), (&volume, true)] {
+        for (name, fail_stdout) in [("drop", true), ("normal", false)] {
+            let snapshot = format!("{source}@{name}");
+            let mut command = ctl();
+            command.args(["snapshot", "destroy", &snapshot]);
+            let report = if fail_stdout {
+                let full = File::options().write(true).open("/dev/full").unwrap();
+                let output = command.stdout(Stdio::from(full)).output().unwrap();
+                let stderr = String::from_utf8(output.stderr).unwrap();
+                assert_eq!(output.status.code(), Some(1), "{stderr}");
+                assert!(stderr.contains("failed to write live destroy receipt to stdout:"), "{stderr}");
+                assert!(!stderr.contains("panicked"), "{stderr}");
+                stderr
+            } else {
+                let output = command.output().unwrap();
+                assert!(output.stderr.is_empty(), "{output:?}");
+                String::from_utf8(success(output)).unwrap()
+            };
+            if is_volume {
+                assert!(report.contains(&format!("volume snapshot 'data@{name}'")), "{report}");
+                assert!(report.contains("logically destroyed"), "{report}");
+                assert!(report.contains("reclaim authority=pool-delete"), "{report}");
+                assert!(report.contains("secure_erasure=false"), "{report}");
+            } else {
+                assert!(report.contains(&format!("snapshot '{name}'")) && report.contains(" destroyed"), "{report}");
+            }
+        }
+    }
+    let remaining = (vec!["keep".to_owned()], vec!["data@keep".to_owned()]);
+    assert_eq!(inventory(&pool.name), remaining);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(inventory(&pool.name), remaining);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest() {
     check_live_mirror_snapshot_manifest(false);
 }
