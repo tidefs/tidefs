@@ -63,7 +63,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 
 
 [features]
-compact-arena-qa = ["tidefs-pool-import/compact-arena-qa"]
+compact-arena-qa = ["tidefs-pool-import/compact-arena-qa", "rustix/time"]
 default = []
 block-volume = ["dep:tidefs-block-volume-adapter-daemon"]
 cluster = [

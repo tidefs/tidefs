@@ -104,6 +104,12 @@ pub struct Completed {
     _custody: File,
 }
 
+impl Completed {
+    pub fn generation(&self) -> u64 {
+        self.next.generation
+    }
+}
+
 fn failed(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }

@@ -2,6 +2,8 @@
 //! Disposable compact fixture on the native FUSE session.
 
 use super::publisher::Control;
+#[path = "compact_trace.rs"]
+mod trace;
 use fuser::{
     FileAttr, FileType, Filesystem, KernelConfig, MountOption, ReplyAttr, ReplyData,
     ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, Session,
@@ -23,6 +25,7 @@ use tidefs_pool_import::overwrite_arena::compact_qa::{
     Completed, MountedRead, MountedWrite, Placement, Publication, ReadResult, Reader, WriteResult,
     MAX_WRITE_FLIGHTS,
 };
+use trace::{Timing, Trace};
 
 const ROOT: u64 = 1;
 const FILES: [(u64, &str, u64); 2] = [(2, "alpha", 2 * GRAIN_BYTES), (3, "beta", GRAIN_BYTES)];
@@ -42,6 +45,7 @@ struct WriteJob {
     reply: ReplyWrite,
     phase: WritePhase,
     sync: Option<ReplyEmpty>,
+    timing: Timing,
 }
 
 enum WritePhase {
@@ -60,6 +64,7 @@ struct Mount {
     writes: VecDeque<WriteJob>,
     write_limit: usize,
     control: Option<Control<Publication, io::Result<Completed>>>,
+    trace: Option<Trace>,
 }
 
 fn attr(ino: u64, writable: bool) -> Option<FileAttr> {
@@ -150,7 +155,9 @@ impl Mount {
             match body.poll()? {
                 None => {}
                 Some(WriteResult::Ready(placement)) => {
-                    self.writes[i].phase = WritePhase::Ready(placement)
+                    let job = &mut self.writes[i];
+                    job.timing.ready = trace::now_if(self.trace.is_some());
+                    job.phase = WritePhase::Ready(placement);
                 }
                 Some(WriteResult::Busy) => {
                     self.reader
@@ -186,11 +193,20 @@ impl Mount {
                     "compact completion has no publishing flight",
                 ));
             }
+            let generation = done.generation();
             self.reader
                 .as_mut()
                 .expect("compact owner")
                 .collect_publication(done)?;
-            Self::settle_write(self.writes.pop_front().expect("settled publication"), None);
+            let job = self.writes.pop_front().expect("settled publication");
+            let row = self
+                .trace
+                .as_ref()
+                .map(|_| job.timing.row(generation, job.ino, job.count));
+            Self::settle_write(job, None);
+            if let (Some(row), Some(trace)) = (row, &mut self.trace) {
+                trace.record(row);
+            }
         }
         if let Some(job) = self
             .writes
@@ -202,11 +218,13 @@ impl Mount {
             else {
                 unreachable!()
             };
+            job.timing.eligible = trace::now_if(self.trace.is_some());
             let work = self
                 .reader
                 .as_mut()
                 .expect("compact owner")
                 .begin_publication(placement)?;
+            job.timing.dispatch = trace::now_if(self.trace.is_some());
             self.control
                 .as_ref()
                 .expect("compact publisher")
@@ -306,6 +324,9 @@ impl Filesystem for Mount {
         }
         self.writes.clear();
         self.reads.fill_with(|| None);
+        if let Some(trace) = self.trace.take() {
+            trace.finish();
+        }
         if in_flight || self.fenced {
             return Err(libc::EIO);
         }
@@ -533,6 +554,10 @@ impl Filesystem for Mount {
         } else {
             2
         };
+        let timing = Timing {
+            submit: trace::now_if(self.trace.is_some()),
+            ..Timing::default()
+        };
         match self
             .reader
             .as_mut()
@@ -545,6 +570,7 @@ impl Filesystem for Mount {
                 reply,
                 phase: WritePhase::Body(body),
                 sync: None,
+                timing,
             }),
             Ok(None) => reply.error(libc::EAGAIN),
             Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => reply.error(libc::ENOSPC),
@@ -592,6 +618,12 @@ pub fn run(
                 .into(),
         );
     }
+    let trace = writable
+        .then(|| std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE"))
+        .flatten()
+        .map(Trace::open)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     let control = writable
         .then(|| Control::start(Publication::run))
         .transpose()
@@ -612,6 +644,7 @@ pub fn run(
         writes: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
         write_limit: if overlap { MAX_WRITE_FLIGHTS } else { 1 },
         control,
+        trace,
     };
     let options = [
         if writable {
