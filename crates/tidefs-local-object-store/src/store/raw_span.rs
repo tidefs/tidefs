@@ -253,6 +253,11 @@ impl Active {
         self.held_checkpoint_parent
     }
 
+    pub(super) fn matches_checkpoint_geometry(self, metadata: &Range<u64>, window: &Range<u64>) -> bool {
+        self.selection.tip.offset == metadata.start && self.checkpoint_metadata_end == Some(metadata.end)
+            && self.start == window.start && self.end == window.end
+    }
+
     pub(super) fn excludes_checkpoint_range(self, range: &Range<u64>, limit: u64) -> bool {
         let Some(metadata_end) = self.checkpoint_metadata_end else { return false; };
         !self.needs_repair() && valid_window(range.start, range.end, limit)

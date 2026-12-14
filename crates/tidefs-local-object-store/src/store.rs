@@ -13152,6 +13152,59 @@ impl LocalObjectStore {
         self.verify_raw_receipt_selector()
     }
 
+    pub(crate) fn verify_ingest_installed_frames(
+        &self, parent_birth: u64, expected: &crate::pool::IngestInstalledPrepare<'_>,
+    ) -> Result<()> {
+        let invalid = || StoreError::InvalidOptions { reason: "ingest landing does not contain the exact assigned pair" };
+        let span = self.check_ingest_workspace_hold(&expected.hold)?;
+        let limit = self.capacity_bytes();
+        let align = raw_span::ALIGN;
+        let landing = &expected.landing;
+        if span.held_checkpoint_parent() != Some(expected.parent_inventory)
+            || !span.matches_checkpoint_geometry(&expected.metadata, &expected.window)
+            || !span.excludes_checkpoint_range(landing, limit)
+            || landing.start.checked_add(2 * align) != Some(landing.end)
+            || (landing.start < expected.hold.end && expected.hold.start < landing.end)
+            || expected.root_birth <= parent_birth
+            || expected.root_birth.checked_add(1) != Some(expected.receipt_birth)
+            || expected.receipt_birth.checked_add(1) != Some(self.next_sequence)
+        {
+            return Err(invalid());
+        }
+        let keys = [crate::pool::Pool::canonical_root_key(), crate::pool::canonical_root_receipt_key()];
+        let births = [expected.root_birth, expected.receipt_birth];
+        let payloads = [expected.root, expected.receipt];
+        let mut pair = [None; 2];
+        for &row in self.history.values().flatten() {
+            let len = Self::checked_record_total_len_u64(row.payload_len);
+            let end = row.record_offset.checked_add(len).filter(|&end| end <= limit).ok_or_else(invalid)?;
+            if row.record_offset >= landing.end || end <= landing.start { continue; }
+            let slot = if row.record_offset == landing.start { 0 }
+                else if row.record_offset == landing.start + align { 1 }
+                else { return Err(invalid()); };
+            if pair[slot].is_some() || row.key != keys[slot] || row.sequence != births[slot]
+                || len > align || row.payload_len != payloads[slot].len() as u64
+                || self.retired_raw_births.contains(&row.sequence)
+            {
+                return Err(invalid());
+            }
+            pair[slot] = Some(row);
+        }
+        let [Some(root), Some(receipt)] = pair else { return Err(invalid()); };
+        if self.location_of(keys[0]) != Some(root) { return Err(invalid()); }
+        for (i, location) in [root, receipt].into_iter().enumerate() {
+            let frame = self.read_indexed_raw_frame_once(location)?;
+            if frame.header.raw_window_epoch != 0 || frame.header.compression_algorithm != 0
+                || frame.header.raw_receipt_parent != (i == 1).then_some(parent_birth)
+                || frame.header.raw_receipt_prepared != (i == 1) || frame.payload != payloads[i]
+            {
+                return Err(invalid());
+            }
+        }
+        span.verify_settled_selectors(&self.current_file, &self.root)?;
+        self.verify_raw_receipt_selector()
+    }
+
     #[cfg(test)]
     pub(crate) fn verify_ingest_workspace_hold(&self, range: std::ops::Range<u64>) -> Result<()> {
         self.check_ingest_workspace_hold(&range)?

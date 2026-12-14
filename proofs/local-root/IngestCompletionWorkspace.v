@@ -348,11 +348,25 @@ Theorem only_the_successor_with_both_closures_can_select span predecessor_exact 
   span = OrderedPublication.NewOnly /\ predecessor_exact = true /\ landing = Installed.
 Proof. destruct span, predecessor_exact, landing; simpl; intuition discriminate. Qed.
 
+Definition verify_installed parent geometry selected settled root receipt rows :=
+  inspect root receipt (parent && geometry && selected && settled) rows.
+
+Theorem verification_requires_assignment_and_exact_pair parent geometry selected settled root receipt rows :
+  verify_installed parent geometry selected settled root receipt rows = Installed ->
+  parent = true /\ geometry = true /\ selected = true /\ settled = true /\
+  rows = root :: receipt :: nil.
+Proof.
+  unfold verify_installed. intros Verified.
+  apply installed_needs_exactly_the_assigned_pair in Verified as [Checks Rows].
+  rewrite !andb_true_iff in Checks. tauto.
+Qed.
+
 Print Assumptions installed_needs_exactly_the_assigned_pair.
 Print Assumptions only_a_settled_empty_landing_is_unused.
 Print Assumptions unused_binds_the_exact_inventory.
 Print Assumptions conflict_never_rewrites_or_selects.
 Print Assumptions installed_never_rewrites.
 Print Assumptions only_the_successor_with_both_closures_can_select.
+Print Assumptions verification_requires_assignment_and_exact_pair.
 Print Assumptions linked_observation_requires_the_exact_settled_parent.
 End InstalledPrepare.

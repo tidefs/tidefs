@@ -771,6 +771,7 @@ pub struct RawCanonicalSelection {
 pub struct IngestStartupRootIdentity {
     records: RawReceiptIdentity,
     selection_digest: [u8; 32],
+    receipt_generation: u64,
 }
 
 impl IngestStartupRootIdentity {
@@ -780,6 +781,21 @@ impl IngestStartupRootIdentity {
         self.records.member == member && self.records.topology == topology
             && self.records.payload.sequence == root_birth && self.records.receipt.sequence == receipt_birth
     }
+}
+
+/// Independently derived inputs to a closed installed-pair check. This is
+/// not a staging grant. The caller must authenticate the assignment and
+/// derive both payloads without using the candidate frames as inputs.
+pub struct IngestInstalledPrepare<'a> {
+    pub parent_inventory: [u8; 32],
+    pub hold: std::ops::Range<u64>,
+    pub landing: std::ops::Range<u64>,
+    pub metadata: std::ops::Range<u64>,
+    pub window: std::ops::Range<u64>,
+    pub root_birth: u64,
+    pub receipt_birth: u64,
+    pub root: &'a [u8],
+    pub receipt: &'a [u8],
 }
 
 /// Expected identity of one plain, receipted dependency. Frame addresses are
@@ -13746,6 +13762,7 @@ impl Pool {
                 member: self.device_guids[0], topology: self.placement_epoch, payload, receipt: receipt_location,
             },
             selection_digest: store.raw_replacement_selection_digest().ok_or_else(unavailable)?,
+            receipt_generation: receipt.generation,
         };
         Ok((bytes, selection))
     }
@@ -13769,6 +13786,31 @@ impl Pool {
         &self, inventory: [u8; 32], hold: std::ops::Range<u64>, landing: std::ops::Range<u64>,
     ) -> Result<()> {
         self.ingest_startup_workspace_store()?.verify_ingest_landing(inventory, hold, landing)
+    }
+
+    /// Observe an installed pair without selecting it or returning write
+    /// authority. The caller still owns canonical and filesystem validation.
+    pub fn verify_ingest_installed_prepare(
+        &self, predecessor: IngestStartupRootIdentity, expected: &IngestInstalledPrepare<'_>,
+    ) -> Result<()> {
+        let store = self.ingest_startup_workspace_store()?;
+        let invalid = || StoreError::InvalidOptions { reason: "ingest prepare requires the exact selected predecessor" };
+        let (payload, receipt) = store.ingest_startup_locations(Self::canonical_root_key())?;
+        if predecessor.records != (RawReceiptIdentity {
+            member: self.device_guids[0], topology: self.placement_epoch, payload, receipt,
+        }) || store.raw_replacement_selection_digest() != Some(predecessor.selection_digest)
+            || self.raw_singleton_has_subject_handoff(Self::canonical_root_key())
+        {
+            return Err(invalid());
+        }
+        store.verify_ingest_installed_frames(receipt.sequence, expected)?;
+        let prepared = decode_strict_receipt(expected.receipt, Self::canonical_root_key())?;
+        if prepared.generation <= predecessor.receipt_generation || prepared.epoch != self.placement_epoch
+            || !self.raw_replacement_predecessor_matches_roster(&prepared)
+        {
+            return Err(StoreError::InvalidOptions { reason: "ingest prepared receipt has the wrong roster or generation" });
+        }
+        verify_detached_payload(expected.root, &prepared)
     }
 
     fn ingest_startup_workspace_store(&self) -> Result<&LocalObjectStore> {
