@@ -669,6 +669,10 @@ impl LocalFileSystem {
     ) -> Result<()> {
         let store = self.store.pool_mut().raw_primary_store_mut();
         if store.release_snapshot_extent_pins(snapshot_id) > 0 {
+            #[cfg(test)]
+            crate::persistence::maybe_inject_sync_failure_after_boundary(
+                store, crate::FilesystemCommitBoundary::RootCommitSynced,
+            )?;
             store.sync_all()?;
         }
         Ok(())
