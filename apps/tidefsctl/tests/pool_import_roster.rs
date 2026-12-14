@@ -4,7 +4,7 @@
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
 use tidefs_types_pool_label_core::{
@@ -22,6 +22,78 @@ mod replay_roster;
 use replay_roster::{digest, fixture, uuid_hex, AMBIGUOUS, CAPACITY};
 
 const NAME: &str = "replay-roster";
+
+#[test]
+fn pool_scan_stdout_failure_is_a_cli_error() {
+    use tidefs_local_member::{FreshMember, MemberIdentity, LABEL_AREA_BYTES};
+
+    let work = tempfile::tempdir().unwrap();
+    let ordinary = work.path().join("ordinary");
+    File::create(&ordinary).unwrap().set_len(CAPACITY).unwrap();
+    let canonical = work.path().join("canonical");
+    drop(
+        FreshMember::create_new(
+            &canonical,
+            MemberIdentity {
+                pool: [1; 16],
+                member: [2; 16],
+            },
+            2 * LABEL_AREA_BYTES + 4096,
+        )
+        .unwrap(),
+    );
+    let missing = work.path().join("missing");
+
+    for (is_canonical, member) in [(false, &ordinary), (true, &canonical)] {
+        for (json, path) in [(false, member), (true, member), (true, &missing)] {
+            let scan = || {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+                cmd.args(["pool", "scan"]);
+                cmd.args(is_canonical.then_some("--canonical"));
+                cmd.args(json.then_some("--json"));
+                cmd.arg("--devices").arg(path);
+                cmd
+            };
+            let control = scan().output().unwrap();
+            assert_eq!(
+                control.status.code(),
+                Some(i32::from(path == &missing)),
+                "{control:?}"
+            );
+            assert!(control.stderr.is_empty(), "{control:?}");
+            if json {
+                let report: serde_json::Value = serde_json::from_slice(&control.stdout).unwrap();
+                if path == &missing {
+                    assert_eq!(report["ok"], false, "{report}");
+                    assert!(report.get("devices").is_none(), "{report}");
+                } else {
+                    assert_eq!(report["devices"].as_array().unwrap().len(), 1, "{report}");
+                }
+            } else {
+                assert!(
+                    String::from_utf8_lossy(&control.stdout).contains(if is_canonical {
+                        "roots not checked"
+                    } else {
+                        "1 device(s) scanned"
+                    }),
+                    "{control:?}"
+                );
+            }
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let failed = scan().stdout(Stdio::from(full)).output().unwrap();
+            let stderr = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(1), "{stderr}");
+            assert!(
+                stderr.contains("tidefsctl pool scan: failed to write stdout:"),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("panicked"), "{stderr}");
+            if path == &missing {
+                assert!(stderr.contains("missing"), "{stderr}");
+            }
+        }
+    }
+}
 
 #[test]
 fn pool_scan_selects_each_pool_roster_independently() {
