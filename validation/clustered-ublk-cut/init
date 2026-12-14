@@ -919,8 +919,25 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
     echo "CUT-UBLK-DRIVER $ublk_driver"
     if [ -n "${peer_disk:-}" ]; then
         mkdir /tier
-        mount -t ext4 /dev/vdb /tier || fail 'mount independent cache tier'
-        mkdir -m 700 /tier/private
+        mount -t ext4 -o prjquota,grpquota /dev/vdb /tier || fail 'mount independent cache tier'
+        mkdir -m 700 /tier/private /tier/neighbor
+        marker_pool=$pool
+        [ "$peer_disk" != wrong-owner ] || marker_pool=$other_pool
+        neighbor_project=22
+        [ "$peer_disk" != project-full ] || neighbor_project=21
+        tier-directory /tier/private 21 "$marker_pool" "$dataset" || fail 'enroll reader tier directory'
+        tier-directory /tier/neighbor "$neighbor_project" "$other_pool" "$other_dataset" || fail 'enroll neighbor directory'
+        hard_group=144
+        [ "$peer_disk" != group-full ] || hard_group=80
+        tier-quota /dev/vdb 21 72 && tier-quota /dev/vdb 22 72 &&
+            tier-quota --group /dev/vdb 24601 "$hard_group" || fail 'install hard quotas'
+        case "$peer_disk" in
+            project-full|group-full)
+                busybox dd if=/dev/zero of=/tier/neighbor/occupied bs=4096 count=16 conv=fsync || fail 'fill quota neighbor';;
+        esac
+        baseline_p=$(tier-quota /dev/vdb 21) || fail 'project baseline'
+        baseline_g=$(tier-quota --group /dev/vdb 24601) || fail 'group baseline'
+        echo "CUT-PEER-DISK-QUOTA-BASELINE $baseline_p $baseline_g"
     fi
     socket=/state/private/block.sock
     if { [ "$service_reissue" = 1 ] || [ "$consensus_reissue" = 1 ] || [ "$promoted_reissue_probe" = 1 ]; } && [ "$mode" = probe ]; then
@@ -1902,9 +1919,23 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         if [ -n "${peer_disk:-}" ]; then
             read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0
             diskseq=$(cat /sys/class/block/ublkb0/diskseq)
-            if [ "$peer_disk" != control ]; then
-                grep -Fxq 'cluster frame disk: admitted' /holder.log || { cat /holder.log; fail 'no disk tier'; }
-            fi
+            case "$peer_disk" in
+                project-full|group-full)
+                    grep -Fq 'cluster frame disk: bypassed: Disk quota exceeded' /holder.log ||
+                        { cat /holder.log; fail 'missing kernel quota refusal'; };;
+                wrong-owner)
+                    grep -Fq 'cluster frame disk: bypassed: auxiliary pack quota owner mismatch' /holder.log ||
+                        { cat /holder.log; fail 'wrong owner did not bypass'; };;
+                disk|disk-only)
+                    grep -Fxq 'cluster frame disk: admitted' /holder.log || { cat /holder.log; fail 'no disk tier'; };;
+            esac
+            p=$(tier-quota /dev/vdb 21) && g=$(tier-quota --group /dev/vdb 24601) || fail 'live quota charges'
+            case "$peer_disk" in
+                disk|disk-only)
+                    [ "$p" = '72 73728' ] && [ "$g" = '144 81920' ] || fail "wrong charged tier: $p $g";;
+                *) [ "$p" = "$baseline_p" ] && [ "$g" = "$baseline_g" ] || fail "bypass changed disk charge: $p $g";;
+            esac
+            echo "CUT-PEER-DISK-QUOTA-LIVE $p $g"
         fi
         if [ "$host_ram" = peer-last ]; then
             consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer RAM cell'

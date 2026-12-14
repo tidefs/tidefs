@@ -144,6 +144,11 @@ def stage(opts, report, tmp):
         (base / 'bin' / applet).symlink_to('busybox')
     quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-static', HERE / 'consumer.c',
           '-o', base / 'bin/consumer')
+    if opts.peer_disk:
+        for source, binary in ((HERE / 'tier-directory.c', 'tier-directory'),
+                               (HERE.parent / 'auxiliary-project-quota/quota.c', 'tier-quota')):
+            quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                  source, '-o', base / 'bin' / binary)
     paths = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))['elf_runtime_paths']
     def stage_runtime(path):
         p = base / path.relative_to('/')
@@ -361,9 +366,12 @@ def stage(opts, report, tmp):
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
                     if opts.peer_disk:
-                        reader['cache_frames'] = 2 if opts.peer_disk != 'disk-only' else 0
+                        reader['cache_frames'] = 2 if opts.peer_disk in ('disk', 'control') else 0
                         if opts.peer_disk != 'control':
-                            reader['experimental_frame_disk'] = '/tier/private'
+                            reader['experimental_frame_disk'] = {
+                                'directory': '/tier/private', 'project': 21, 'group': 24601,
+                                'project_max_kib': 72, 'group_max_kib': 80 if opts.peer_disk == 'group-full' else 144,
+                            }
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
@@ -474,6 +482,7 @@ def stage(opts, report, tmp):
                 role_env.write('long_fragments=1\n')
             if opts.peer_disk and slot == 6:
                 role_env.write(f'peer_disk={opts.peer_disk}\n')
+                role_env.write(f'other_pool={"a1" * 16}\nother_dataset={"b2" * 16}\n')
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
                 role_env.write(f"read_window_order='{order}'\n")
@@ -3246,11 +3255,12 @@ def run(opts, tmp, expiry_window):
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
             if opts.peer_disk:
-                for name, fetch in (('RAM', False),
-                                    ('FIRST', opts.peer_disk == 'control'),
-                                    ('LAST', opts.peer_disk == 'control'),
+                blocked = opts.peer_disk in ('project-full', 'group-full', 'wrong-owner')
+                for name, fetch in (('RAM', blocked),
+                                    ('FIRST', blocked or opts.peer_disk == 'control'),
+                                    ('LAST', blocked or opts.peer_disk == 'control'),
                                     ('DAMAGED', True), ('EVICT', False), ('REFILLED', False)):
-                    if opts.peer_disk == 'control' and name in ('DAMAGED', 'EVICT', 'REFILLED'):
+                    if (blocked or opts.peer_disk == 'control') and name in ('DAMAGED', 'EVICT', 'REFILLED'):
                         continue
                     rx, control, dials = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
                     commands.write(f'PEER-DISK-{name}\n'.encode())
@@ -3262,7 +3272,7 @@ def run(opts, tmp, expiry_window):
                     require(any(lab.traffic[s, 6] > control[s, 6] for s in votes), 'missing voter reply')
                     [row] = [line for line in lab.lines[6] if line.startswith(marker + ' ')]
                     sectors = int(row.split()[1])
-                    disk_read = opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk == 'disk-only')
+                    disk_read = not blocked and opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk == 'disk-only')
                     require(sectors == (16 if disk_read else 0), f'{name}: unexpected tier reads {sectors}')
                     print(f'DISK-ROUTE {name} sectors={sectors} demands={lab.frame_connects - dials}', flush=True)
                 commands.write(b'PEER-DISK-DONE\n')
@@ -3853,7 +3863,7 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
-    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only'],
+    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'project-full', 'group-full', 'wrong-owner'],
                         help='test an independent virtio ext4 tier after a peer RAM miss')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
@@ -4339,7 +4349,8 @@ def main():
             tier = opts.out / 'tier-6.raw'
             with tier.open('xb') as f:
                 f.truncate(64 << 20)
-            quiet('mkfs.ext4', '-q', '-F', tier)
+            quiet('mkfs.ext4', '-q', '-F', '-b', '4096', '-O', 'quota,project',
+                  '-E', 'quotatype=prjquota:grpquota', tier)
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
         expiry_window = stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
