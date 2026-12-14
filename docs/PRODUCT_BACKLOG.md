@@ -22996,6 +22996,12 @@ uses that pair of barriers for two ready writes without gathering at idle.
 The model passed; the candidate needs a native build, mounted recovery
 checks, and a matched comparison. Keep the runtime off `master`.
 
+**Taken — Pavel Snajdr, compact group comparison completeness.** Require
+all three arms in each round before reporting matched medians for a
+workload and member size. Fail the comparison if any matched set is
+incomplete. This claim covers the experimental comparison runner, not
+the publisher or the OpenZFS setup.
+
 **Protect shared WRITE capacity by request width.** The compact broker
 can leave a worker free but refuse a peer's two-grain write on payload
 credit. [The reservation model](design/local-fuse-concurrency.md#budget-the-whole-request-in-each-reserved-slot)
