@@ -2476,6 +2476,14 @@ The [live and cold tests](../validation/pack-power/README.md#count-distinct-byte
 reused freed backing space and also verified that 320 KiB of distinct
 bytes still cannot be coalesced in one turn.
 
+**Taken — session 926a, coalesce partially overlapping local pack ranges.**
+Use the original standalone raw singleton ublk writer to test different
+retained slices of the same pack pages. Count each physical page once
+without skipping any original allocation's integrity check. Check old
+key retirement, actual backing-space reuse and exact cold live/snapshot
+bytes. This does not claim raw move, mounted/clustered control, or mirror
+performance.
+
 **Coalescing trims a slice retained by more than one live range.**
 On a raw singleton ublk owner, two logical ranges kept the same 32 KiB
 of one 64 KiB pack. Coalescing now stores the retained bytes once. The
