@@ -9598,6 +9598,61 @@ fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_device_removal_requires_an_uncovered_writable_root() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "covered-removal-root");
+    let parent = work.path().join("parent");
+    pool.mount = parent.join("root");
+    let peer = work.path().join("survivor.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    json(pool.create().arg(&peer).args(["--no-mount", "--redundancy", "replicated=1"]));
+    pool.mount_again_on(&[], &[&peer]);
+
+    let payload = pool.mount.join("file");
+    let bytes = b"synced TideFS contents before member removal";
+    fs::write(&payload, bytes).unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let owner = ready_pool_status(&pool.name);
+    assert_eq!(owner["members_present"], 2, "{owner}");
+    let labels = || [&pool.member, &peer].map(|path| {
+        let member = File::open(path).unwrap();
+        [0, member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64].map(|offset| {
+            let mut label = vec![0; POOL_LABEL_SIZE];
+            member.read_exact_at(&mut label, offset).unwrap();
+            label
+        })
+    });
+    let remove = || ctl().args(["device", "remove", &pool.name]).arg(&pool.member).output().unwrap();
+    let before = labels();
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!payload.exists(), "parent cover did not hide the root");
+    let refused = remove();
+    assert_eq!(refused.status.code(), Some(1), "removal admitted a covered root: {refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("removal needs the live writable root"), "{refused:?}");
+    assert!(labels() == before, "refused removal changed a member label");
+    assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+
+    drop(cover);
+    assert_eq!(fs::read(&payload).unwrap(), bytes);
+    assert!(String::from_utf8_lossy(&success(remove())).contains("durable survivor topology commit"));
+    let status = ready_pool_status(&pool.name);
+    assert_eq!(status["pid"], owner["pid"], "{status}");
+    assert_eq!(status["members_present"], 1, "{status}");
+    pool.export();
+    pool.member = peer;
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(payload).unwrap(), bytes);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_an_ancestor_covers_a_mount() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "export-covered-parent");
