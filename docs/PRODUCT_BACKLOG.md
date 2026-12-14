@@ -40322,6 +40322,19 @@ Keep it off `master`. The next candidate needs to change the serial work
 and bytes required for one durable reply, not weaken the stop check or
 ask for another waiting writer.
 
+The ordinary mapped candidate `3e119a98a` also misses on the same
+4 KiB direct overwrite and fsync. Four alternating pairs per profile
+on Linux 7.0.0-44 and OpenZFS 2.4.1 gave 453 IOPS / 2.506 ms p95 vs
+1,363 / 0.792 (Strict) and 486 / 2.314 vs 1,569 / 0.698 (Writeback).
+All arms recovered the same sparse 8 MiB image. Per 192 overwrites,
+TideFS wrote 4,718,592 bytes in 1,248 operations and issued 384 member
+flushes; OpenZFS wrote 1,572,864 in 384 operations and issued 192 flushes.
+These are backing loop counters, not physical drive traffic. The TideFS
+build lowered optimization in the three storage crates to fit the VM;
+use this as an I/O diagnosis, not a release-speed comparison or a
+verdict on a small change. Some Writeback variation exceeded 5%.
+Evidence: `4b1f4decd6b03d42bc6be31a3da77a4768d741bc4d2106ebe814fa3645546e8a`.
+
 **Measured — shared-owner named overwrite misses equal-durability OpenZFS.**
 With free space on fresh 256 MiB loop members on the same Linux guest,
 ordinary FUSE-owned ublk completed 192 sequential 4 KiB direct overwrites
