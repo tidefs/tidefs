@@ -49825,6 +49825,16 @@ kernel read back eight exact blocks over software RXE. Direct I/O in a
 minority refused, and the recovered majority retained the original grant.
 Physical media and RDMA were not qualified.
 
+**Taken — session nine, verified resume of an interrupted block seed install.**
+After the installed process cut at payload sync, the existing blank-only
+command refuses a retry even if all payload bytes survived. Add explicit
+resume to `cluster volume-install-seed`: under the existing exclusive
+claims and trusted report, require two zero label regions, sync and check
+the entire target payload against the held source, then publish only
+the labels. No writes on a mismatched payload, no seed overwrite, no
+recovery of torn labels or partial payload, and no filesystem seed change.
+Check the actual Linux block target at the existing process cut.
+
 `11a860247` adds `cluster volume-create-deployment`: publish the checked
 public bundle without reading private keys or replacing an existing name.
 The installed package at `51e5a3d2c` accepted the copied bundle and refused
