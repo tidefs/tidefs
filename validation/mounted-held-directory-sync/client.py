@@ -15,9 +15,9 @@ PAYLOAD = hashlib.shake_256(b"held directory fsync witness").digest(4103)
 FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def require_errno(number, call, *args):
+def require_errno(number, call, *args, **kwargs):
     try:
-        call(*args)
+        call(*args, **kwargs)
     except OSError as error:
         assert error.errno == number, (call, error)
     else:
@@ -87,6 +87,15 @@ def run_write(root, witness, displaced_error, owner):
                     if result != expected:
                         failures.append((operation, result, expected))
             assert not failures, failures
+            require_errno(errno.ENOENT, os.mkdir, "unreachable", 0o700, dir_fd=removed_fd)
+            reopened = os.open(".", FLAGS, dir_fd=removed_fd)
+            try:
+                st = os.fstat(reopened)
+                assert (st.st_ino, st.st_nlink, st.st_mode) == (removed_id, 0, stat.S_IFDIR | 0o700)
+                assert os.listdir(reopened) == []
+                os.fsync(reopened)
+            finally:
+                os.close(reopened)
         os.fsync(open_dir(removed))
         os.fsync(open_dir(root))
 

@@ -21827,10 +21827,13 @@ mod tests {
             .mkdir(root, b"fsyncdir-removed", 0o755, &ctx())
             .unwrap();
         let dh = engine.opendir(dir.inode_id, &ctx()).unwrap();
-        let second = engine.opendir(dir.inode_id, &ctx()).unwrap();
         engine.rmdir(root, b"fsyncdir-removed", &ctx()).unwrap();
 
         assert_eq!(engine.lookup(root, b"fsyncdir-removed", &ctx()).unwrap_err(), Errno::ENOENT);
+        let replacement = engine.mkdir(root, b"fsyncdir-removed", 0o700, &ctx()).unwrap();
+        assert_ne!(replacement.inode_id, dir.inode_id);
+        let second = engine.opendir(dir.inode_id, &ctx()).unwrap();
+        assert_eq!(second.inode_id, dir.inode_id);
         let retained = engine.getattr(dir.inode_id, None, &ctx()).unwrap();
         assert_eq!((retained.inode_id, retained.posix.nlink), (dir.inode_id, 0));
         assert!(engine.readdir(&dh, 0, &ctx()).unwrap().0.is_empty());
@@ -21840,6 +21843,7 @@ mod tests {
         engine.fsyncdir(&second, true, &ctx()).unwrap();
         engine.releasedir(&second).unwrap();
         assert!(!engine.fs.borrow().inode_id_is_allocated(dir.inode_id));
+        assert_eq!(engine.opendir(dir.inode_id, &ctx()).unwrap_err(), Errno::ENOENT);
     }
 
     #[test]
