@@ -54448,6 +54448,10 @@ the standalone probe's loopback setup, the copied pair elected and
 reported that grant on three exact replays of the denied attempt. The
 original live status failure remains open.
 
+**Taken — session 6952, verify a refused clustered FUSE mount with unconfirmed grant return.**
+Keep the minority through cleanup, then verify the exact retained
+reservation on the two restarted followers.
+
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
 refusal. Both baseline trials failed before attaching. On OpenRaft
