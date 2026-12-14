@@ -10788,11 +10788,14 @@ leaves the Pool `EXPORTED`, and removes its claim and pending startup record.
 No kernel slot was allocated. The normal busy-detach control preserved exact
 data across reopen. Uncertain allocation and takeover remain fenced.
 
-**Taken — snajpagent 841f, keep standalone ublk custody independent of diagnostics.**
-Make progress and barrier diagnostics best effort for the named standalone
-attachment. A failed write or unread stderr pipe must not interrupt
-startup, I/O, or clean export. Exercise real Linux ublk with no diagnostic
-reader and verify exact data after reopening. Keep other modes unchanged.
+**Named standalone ublk serves and exports with unread stderr.**
+On Linux `7.0.0-44-generic`, a full 64 KiB stderr pipe with no reader
+stalled the old owner before the disk appeared. With best-effort progress
+and barrier diagnostics, the same test flushed writes, refused numeric
+detach while an opener was held, and then exported without leaving either
+runtime record. A fresh attach verified the exact bytes and holes. The
+ordinary file-backed diagnostic run also passed. Run
+`validation/named-ublk-busy-detach/run.sh` with `--unread-stderr` to repeat.
 
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 
