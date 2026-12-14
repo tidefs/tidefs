@@ -23162,6 +23162,10 @@ requires fresh coverage under both claims, exact settled selectors,
 whole-stream retirement and remaining funded work. The current inspection
 pair is not selectable; no custody path or writer was enabled.
 
+**Taken — snajpagent: bind the closed stream and retained assignment ranges to the prepared composition.**
+Validate the new record on read-only Linux raw members; no selectable
+root, physical reclaim credit, or acknowledgment.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
