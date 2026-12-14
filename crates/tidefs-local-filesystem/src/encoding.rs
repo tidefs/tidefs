@@ -1596,7 +1596,6 @@ pub(crate) fn decode_content_chunk(bytes: &[u8]) -> Result<ContentChunkObject> {
     decode_content_chunk_frame(bytes)?.into_chunk(None)
 }
 
-#[cfg(any(test, feature = "replication-io"))]
 pub(crate) fn decode_content_chunk_exact(
     bytes: &[u8],
     expected_len: u32,

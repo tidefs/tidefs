@@ -16,6 +16,15 @@ Section Chunk.
     - rewrite Nat.min_l by exact larger. lia.
     - rewrite Nat.min_r by exact fits. reflexivity.
   Qed.
+  (* Receipt validators must bound the reference before allocating an output
+     buffer. An inspection caller can supply a row not yet checked for geometry. *)
+  Definition admit_receipt_output (ceiling requested : nat) :=
+    (0 <? requested) && (requested <=? ceiling).
+
+  Theorem admitted_receipt_output_is_positive_and_bounded ceiling requested :
+    admit_receipt_output ceiling requested = true <-> 0 < requested <= ceiling.
+  Proof. unfold admit_receipt_output. now rewrite andb_true_iff, Nat.ltb_lt, Nat.leb_le. Qed.
+
   Inductive decision := Accept | Refuse | Continue.
 
   Definition check_step frame_end input_size output_size old_in old_out used_in used_out :=

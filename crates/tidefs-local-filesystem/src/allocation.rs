@@ -19,8 +19,9 @@ use crate::content::{
     MountedContentReadAuthority,
 };
 use crate::encoding::{
-    compute_content_fingerprint, decode_content, decode_content_chunk, decode_content_manifest,
-    decode_dedup_redirect, is_dedup_redirect, split_inline_checksum,
+    compute_content_fingerprint, decode_content, decode_content_chunk, decode_content_chunk_exact,
+    decode_content_chunk_frame, decode_content_manifest, decode_dedup_redirect, is_dedup_redirect,
+    split_inline_checksum,
 };
 use crate::error::FileSystemError;
 use crate::object_keys::{
@@ -853,7 +854,7 @@ pub(crate) fn next_allocated_inode_id(state: &FileSystemState) -> u64 {
 fn dedup_canonical_chunk_is_current(
     pool: &tidefs_local_object_store::pool::Pool,
     canonical_key: ObjectKey,
-    expected_len: Option<usize>,
+    expected_len: Option<u32>,
     keyspace: FilesystemObjectKeyspace,
 ) -> bool {
     use tidefs_local_object_store::DeviceIoClass;
@@ -865,14 +866,18 @@ fn dedup_canonical_chunk_is_current(
     if receipt.generation == 0 {
         return false;
     }
-    let Ok(chunk) = decode_content_chunk(&canonical_bytes) else {
+    canonical_payload_matches_key(canonical_key, &canonical_bytes, expected_len)
+}
+
+fn canonical_payload_matches_key(key: ObjectKey, bytes: &[u8], expected_len: Option<u32>) -> bool {
+    let chunk = match expected_len {
+        Some(len) => decode_content_chunk_exact(bytes, len),
+        None => decode_content_chunk(bytes),
+    };
+    let Ok(chunk) = chunk else {
         return false;
     };
-    if expected_len.is_some_and(|len| chunk.bytes.len() != len) {
-        return false;
-    }
-    let fingerprint = compute_content_fingerprint(&chunk.bytes);
-    content_dedup_object_key(&fingerprint) == canonical_key
+    content_dedup_object_key(&compute_content_fingerprint(&chunk.bytes)) == key
 }
 
 pub(crate) fn pending_device_lifecycle_chunk_payload_matches_ref(
@@ -883,7 +888,7 @@ pub(crate) fn pending_device_lifecycle_chunk_payload_matches_ref(
     keyspace: FilesystemObjectKeyspace,
 ) -> bool {
     if chunk_ref.data_version == 0
-        || chunk_ref.len == 0
+        || !(1..=MAX_FILESYSTEM_CONTENT_CHUNK_SIZE).contains(&chunk_ref.len)
         || tidefs_local_object_store::checksum64(bytes) != chunk_ref.checksum
     {
         return false;
@@ -914,27 +919,10 @@ pub(crate) fn pending_device_lifecycle_chunk_payload_matches_ref(
         if receipt.generation == 0 {
             return false;
         }
-        let Ok(chunk) = decode_content_chunk(&canonical_bytes) else {
-            return false;
-        };
-        if chunk.bytes.len() != chunk_ref.len as usize {
-            return false;
-        }
-        let fingerprint = compute_content_fingerprint(&chunk.bytes);
-        return content_dedup_object_key(&fingerprint) == canonical_key;
+        return canonical_payload_matches_key(canonical_key, &canonical_bytes, Some(chunk_ref.len));
     }
 
-    let Ok(chunk) = decode_content_chunk(bytes) else {
-        return false;
-    };
-    chunk.data_version == chunk_ref.data_version
-        && chunk.chunk_index == chunk_ref.chunk_index
-        && chunk.bytes.len() == chunk_ref.len as usize
-        && content_chunk_object_key_for_version(
-            chunk.inode_id,
-            chunk.data_version,
-            chunk.chunk_index,
-        ) == object_key
+    direct_payload_matches_ref(chunk_ref, object_key, bytes)
 }
 
 fn chunk_payload_matches_ref(
@@ -945,7 +933,7 @@ fn chunk_payload_matches_ref(
     keyspace: FilesystemObjectKeyspace,
 ) -> bool {
     if chunk_ref.data_version == 0
-        || chunk_ref.len == 0
+        || !(1..=MAX_FILESYSTEM_CONTENT_CHUNK_SIZE).contains(&chunk_ref.len)
         || tidefs_local_object_store::checksum64(bytes) != chunk_ref.checksum
     {
         return false;
@@ -958,22 +946,30 @@ fn chunk_payload_matches_ref(
         return dedup_canonical_chunk_is_current(
             pool,
             canonical_key,
-            Some(chunk_ref.len as usize),
+            Some(chunk_ref.len),
             keyspace,
         );
     }
 
-    let Ok(chunk) = decode_content_chunk(bytes) else {
+    direct_payload_matches_ref(chunk_ref, object_key, bytes)
+}
+
+fn direct_payload_matches_ref(
+    chunk_ref: &crate::records::ContentChunkRef,
+    object_key: ObjectKey,
+    bytes: &[u8],
+) -> bool {
+    let Ok(frame) = decode_content_chunk_frame(bytes) else {
         return false;
     };
-    chunk.data_version == chunk_ref.data_version
-        && chunk.chunk_index == chunk_ref.chunk_index
-        && chunk.bytes.len() == chunk_ref.len as usize
+    frame.data_version == chunk_ref.data_version
+        && frame.chunk_index == chunk_ref.chunk_index
         && content_chunk_object_key_for_version(
-            chunk.inode_id,
-            chunk.data_version,
-            chunk.chunk_index,
+            frame.inode_id,
+            frame.data_version,
+            frame.chunk_index,
         ) == object_key
+        && frame.decode_exact(chunk_ref.len).is_ok()
 }
 
 /// Returns true when the placement receipt generation recorded in a chunk ref
