@@ -4233,11 +4233,10 @@ refusal without output under another claim, and retry after release. A wrong
 key and a missing snapshot also refused without output. Both member images
 stayed unchanged. Live routing and hold mutations are unchanged.
 
-**Taken — snajpagent 326b, exported hold inventory for named filesystems.**
-Include qualified child hold rows in unfiltered `snapshot holds POOL
---devices MEMBER...`, including Pools without a root filesystem. Keep the
-exported read-only claim and authenticate each inspected filesystem before
-printing any rows. Preserve named lookups and all mutations.
+**Exported hold inventory includes named filesystems.** Linux reported
+qualified child holds both with and without a root filesystem. Wrong keys
+returned no rows, and neither successful nor refused inspection changed the
+member image. Named lookups and hold edits are unchanged.
 
 **Offline hold inspection already refuses a damaged captured root.** On Linux,
 damage to one retained root blocked the complete inventory and both named
@@ -4259,7 +4258,7 @@ are unchanged.
 **Live hold inventory includes mounted children.** On Linux, both Pool name
 and explicit members reported the root hold alongside qualified child holds.
 Unmount hid a child row, remount restored it, and releasing the last hold
-removed the row. The exported hold report is unchanged.
+removed the row.
 
 **Offline snapshot hold changes require exclusive Pool ownership.** With
 explicit devices, `snapshot hold` and `snapshot release` authenticate the

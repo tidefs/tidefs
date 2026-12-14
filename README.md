@@ -826,6 +826,9 @@ Pools share a name, pass `--devices MEMBER...` to select the intended Pool.
 The named filesystem must still be mounted; these commands do not open an
 exported Pool for a qualified hold.
 
+For an exported Pool, `snapshot holds POOL --devices MEMBER...` lists holds
+from both the root and named filesystems without mounting them.
+
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
 or exact runtime path. `compression.bytes_in` and `compression.bytes_out`
