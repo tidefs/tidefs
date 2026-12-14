@@ -9494,10 +9494,11 @@ missing dataset, a volume, a wrong key, or a live import claim refused without
 reporting a substitute filesystem. Omitting `--dataset` retains the existing
 live and default-root behavior.
 
-**Taken — snajpagent deeb, admitted Pool identity in offline integrity reports.**
-Use the retained Pool's name and UUID for completed explicit-device
-`pool integrity-check` reports. Do not treat refusal or discovery alone as
-verified identity. Leave live integrity routing and output unchanged.
+**Offline Pool integrity reports identify the inspected Pool.**
+Two exported Pools with the same name now report distinct UUIDs in text and
+JSON. The identity comes from the admitted Pool, not the discovery scan. A
+Linux test still refused a name changed after discovery without reporting a
+UUID or verifier results. Live integrity reports are unchanged.
 
 **Offline integrity rechecks the Pool name after discovery.** On Linux,
 the previous CLI passed under the requested name even when the member
