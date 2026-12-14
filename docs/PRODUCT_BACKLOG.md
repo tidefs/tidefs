@@ -13576,6 +13576,11 @@ carrier checkset `ce80c7d937a42444e904c5d7b4a426322bc19c65bfa5faba62276a58421f4b
 The failed mounted reuse control `m3-intent-tail-fence-reuse.kM2cpa` has
 checkset SHA-256
 `1663be01339ac704f8d41d75fbeb019b5675887be58b343c9f77afd6e4d08740`.
+The signed `6a1688f5e` control, using the same workload and epoch 9
+inventory geometry, reopened read-only, returned the guard file, kept the
+deleted file absent, and did not change the image. Guest b851
+`m3-intent-tail-fence-reuse-control.zQD8R8`, checkset SHA-256
+`63f457aa2733165630bfb9ca31910a365e6ea1a0f4d4d4fdc035f9010037f32a`.
 The private refusal model passed seven closed Coq 8.18 checks and
 `coqchk`; log SHA-256
 `d62de432fc865ae066e3b6996ab4800aa9015dc301a6856cc37744cb309eead3`.
