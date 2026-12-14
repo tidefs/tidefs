@@ -1723,7 +1723,16 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
     };
     let response = rollback_exported_snapshot(&pool, devices, &source, &target, live_args)
         .unwrap_or_else(|error| volume_snapshot_exit("rollback", error, false));
-    println!("{response}");
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{response}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "tidefsctl snapshot rollback: failed to write rollback confirmation to stdout: {error}");
+        let _ = writeln!(stderr, "tidefsctl snapshot rollback: Pool '{pool}' exported after rollback of '{pool}/{target}': {response}");
+        process::exit(1);
+    }
 }
 
 enum OfflineRollbackTarget {
