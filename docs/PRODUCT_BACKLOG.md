@@ -5431,6 +5431,11 @@ and file bytes. Guest CPU steal reached 36%; these runs show the benefit
 of reducing publications but do not establish OpenZFS parity. Repeat on
 a quiet guest before extending manual prune to named filesystems.
 
+**Taken — snajpagent 841f, quiet baseline for grouped root pruning.**
+Repeat the mounted root comparison on a suitable session QA guest. Check
+contention for each timed prune and verify surviving data on both filesystems.
+Keep the named-filesystem feature unpublished until the comparison qualifies.
+
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
 fail. Linux syscall tracing now shows no member writes on missing and
