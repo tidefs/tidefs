@@ -1138,17 +1138,33 @@ has dropped. The volume release walker does not understand filesystem
 transaction and content edges. Named filesystem keys are derived hashes,
 so listing raw keys cannot recover the owning dataset by prefix.
 
+An instrumented Linux run on `8496b8fbc` confirmed both losses on the
+development file-backed singleton. After a synced overwrite and close, the
+detached filesystem had three payload records in the selected graph and a
+paged reclaim index with 14 still-present object slots. After destruction and
+reopen, the catalog and selected index reference were gone. All three
+payload receipts, the unselected index itself, and all 14 slots still existed.
+That fixture identifies two necessary sources of debt, not proof that they
+cover all still-allocated lifetimes.
+
 Trial: transfer the exact selected root and reclaim-queue references to a
 Pool-owned retirement entry in the same commit that hides the dataset name.
 Keep the entry unreachable by mount lookup but reachable by recovery and
-placement accounting. Use the existing authenticated filesystem walk to
-enumerate bounded batches, and authorize retirement against exact Store
-births and remaining live reachability. Carry outstanding work even after
-all known live-root edges are visited. The completion decision must account
-for both the released graph and debt already selected before destroy. If
-those are insufficient to identify older still-allocated births, identify
-and retain ownership at their publication; do not guess from a raw key or
-scan the member on every destroy.
+placement accounting. Reuse the filesystem walk's authentication rules, not
+its in-memory cursor: today starting that walk reads and assembles the entire
+manifest. A worker needs a bounded authenticated enumeration step after
+reopen, then a durable cursor or handoff. Do not retire a manifest page,
+dedup record, or queue page while later work still needs it to verify a birth.
+Completion requires the released graph and pre-existing debt to be settled.
+If those are insufficient to identify older still-allocated births, retain
+ownership at publication; do not guess from a raw key or scan the member on
+every destroy.
+
+[`OfflineFilesystemDestroy.v`](../../proofs/local-root/OfflineFilesystemDestroy.v)
+models the debt transfer and batch selection. An unselected batch preserves
+the preceding debt. A selected batch drops only a certified birth that is
+no longer protected and has a durable handoff. The model assumes correct
+enumeration and Store evidence; it does not prove either implementation.
 
 Do not delete before catalog selection, build an unbounded object list in
 the command, wait for a remount of the vanished dataset, or report debt as

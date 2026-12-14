@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool PeanoNat.
+From Stdlib Require Import List.
 
 (* The ordinary catalog owner is detached. Its claim excludes another live
    owner even if the default filesystem does not exist. *)
@@ -47,3 +48,69 @@ Print Assumptions no_claim_no_destroy.
 Print Assumptions destroy_requires_authenticated_quiescent_leaf.
 Print Assumptions live_owner_still_requires_detached_authentication.
 Print Assumptions remove_selected_preserves_sibling.
+
+Section DetachedRetirement.
+
+(* Birth identifies an exact object incarnation, not just its hash key.
+   Enumeration must separately establish complete debt and keep the inputs
+   needed by future batches; a lost reference is not release evidence. *)
+Context {Birth : Type}.
+
+Inductive retirement_view :=
+| Named (debt : list Birth)
+| Detached (debt : list Birth)
+| Completed.
+
+Definition transfer_debt (selected : bool) (debt : list Birth) :=
+  if selected then Detached debt else Named debt.
+
+Definition released_in_batch (certified unprotected handed_off : Birth -> bool)
+    (birth : Birth) :=
+  certified birth && unprotected birth && handed_off birth.
+
+(* The Store selection pairs durable retirement evidence with advancing
+   the obligation. A cut with unknown selection must reopen, not apply the
+   staged result as though its selector won. *)
+Definition settle_debt (selected : bool) certified unprotected handed_off view :=
+  match view with
+  | Detached debt =>
+      if selected then
+        Detached (filter (fun b => negb (released_in_batch certified unprotected handed_off b)) debt)
+      else view
+  | _ => view
+  end.
+
+Definition finish_retirement view :=
+  match view with Detached nil => Completed | _ => view end.
+
+Theorem no_release_before_destroy_selection selected certified unprotected handed_off debt :
+  settle_debt selected certified unprotected handed_off (transfer_debt false debt) = Named debt.
+Proof. reflexivity. Qed.
+
+Theorem unselected_batch_preserves_detached_debt certified unprotected handed_off debt :
+  settle_debt false certified unprotected handed_off (transfer_debt true debt) = Detached debt.
+Proof. reflexivity. Qed.
+
+Theorem selected_batch_keeps_every_unreleased_birth certified unprotected handed_off debt birth :
+  In birth debt ->
+  In birth (filter (fun b => negb (released_in_batch certified unprotected handed_off b)) debt)
+  \/ (certified birth = true /\ unprotected birth = true /\ handed_off birth = true).
+Proof.
+  intros Hin. destruct (released_in_batch certified unprotected handed_off birth) eqn:R.
+  - right. unfold released_in_batch in R. rewrite !andb_true_iff in R. tauto.
+  - left. apply filter_In. rewrite R. now split.
+Qed.
+
+Theorem a_live_or_remaining_dependency_stays_owed certified unprotected handed_off debt birth :
+  In birth debt -> unprotected birth = false ->
+  In birth (filter (fun b => negb (released_in_batch certified unprotected handed_off b)) debt).
+Proof.
+  intros Hin Protected. apply filter_In. split; [exact Hin|].
+  unfold released_in_batch. now rewrite Protected, !andb_false_r.
+Qed.
+
+Theorem completion_requires_no_outstanding_debt debt :
+  finish_retirement (Detached debt) = Completed -> debt = nil.
+Proof. destruct debt; [reflexivity|discriminate]. Qed.
+
+End DetachedRetirement.
