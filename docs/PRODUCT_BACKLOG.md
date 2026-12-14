@@ -22180,6 +22180,11 @@ the underlying I/O error and the attempted Pool UUID, without claiming
 completion. Text and JSON warn that members may have changed. Exact retries
 completed; conflicting labels and unsupported features still refused.
 
+**Taken — snajpagent 065d, separate offline destroy label and claim outcomes.**
+Report the verified tombstones or zeroed label areas when releasing the
+exact claim fails. Exercise both outcomes on Linux without changing live
+destroy, unconfirmed publication, or the successful receipt.
+
 **Offline Pool destroy receipts identify the confirmed Pool.** Successful
 JSON includes the exact UUID, including when a retry uses the retained
 zeroing witness after both discovery labels are gone. Wrong-name and
