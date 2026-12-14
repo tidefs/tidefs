@@ -1603,6 +1603,43 @@ Print Assumptions guarded_fill_cannot_follow_newer_fence.
 Print Assumptions guarded_copy_requires_current_generation.
 Print Assumptions guarded_fence_evicts_before_next_copy.
 
+(* One slot owner. An occupied slot remains unavailable after revocation;
+   only its owner can finish (consume) or drop it. Rust's move-only token
+   and the mount lock provide those premises. Payload admission is modeled
+   by the boolean second result. *)
+Inductive fill_slot := FillFree | FillLive (inode : nat) | FillRevoked.
+Definition reserve_slot (ino : nat) (slot : fill_slot) : option fill_slot :=
+  match slot with FillFree => Some (FillLive ino) | _ => None end.
+Definition revoke_slot (changed : option nat) (slot : fill_slot) :=
+  match slot with
+  | FillLive ino =>
+      match changed with
+      | Some target => if target =? ino then FillRevoked else slot
+      | None => FillRevoked
+      end
+  | _ => slot
+  end.
+Definition finish_slot (slot : fill_slot) :=
+  (FillFree, match slot with FillLive _ => true | _ => false end).
+Theorem revoked_slot_cannot_be_reused_or_admit changed fresh :
+  revoke_slot changed FillRevoked = FillRevoked /\
+  reserve_slot fresh (revoke_slot changed FillRevoked) = None /\
+  finish_slot (revoke_slot changed FillRevoked) = (FillFree, false).
+Proof. repeat split; reflexivity. Qed.
+Theorem inode_change_revokes_its_fill ino :
+  finish_slot (revoke_slot (Some ino) (FillLive ino)) = (FillFree, false).
+Proof. simpl. now rewrite Nat.eqb_refl. Qed.
+Theorem unrelated_write_preserves_fill ino target : ino <> target ->
+  finish_slot (revoke_slot (Some target) (FillLive ino)) = (FillFree, true).
+Proof. intro H. simpl. destruct (target =? ino) eqn:E; [apply Nat.eqb_eq in E; congruence | reflexivity]. Qed.
+Theorem replacement_revokes_every_fill ino :
+  finish_slot (revoke_slot None (FillLive ino)) = (FillFree, false).
+Proof. reflexivity. Qed.
+Print Assumptions revoked_slot_cannot_be_reused_or_admit.
+Print Assumptions inode_change_revokes_its_fill.
+Print Assumptions unrelated_write_preserves_fill.
+Print Assumptions replacement_revokes_every_fill.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

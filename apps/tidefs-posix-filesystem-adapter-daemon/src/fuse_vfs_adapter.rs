@@ -34,9 +34,12 @@ use crate::lock_dispatch::{DaemonLockDispatch, LockDispatchError};
 #[cfg(feature = "workload-telemetry")]
 use crate::materialized_cache::MaterializedSignatureCache;
 use crate::mmap_coherency::MmapCoherency;
-use crate::{getattr_cache::GetattrCache, read_cache::ReadCache};
 #[cfg(test)]
-use crate::read_cache::DataCacheGenerationSnapshot;
+use crate::read_cache::FillTicket;
+use crate::{
+    getattr_cache::GetattrCache,
+    read_cache::{ReadCache, ReadProbe},
+};
 use crate::reply::{LookupEntryAttr, LookupEntryReply};
 use crate::workers_meta::{
     handle_lookup, posix_attrs_to_fuse_attr, AttrStore, FuseAttr, FuseAttrOut, InodeTable,
@@ -972,7 +975,7 @@ impl DatasetReplacementHandle {
     }
 
     fn publish_dataset_fence(&self) {
-        self.page_cache.lock().unwrap().invalidate_dataset();
+        self.page_cache.lock().unwrap().clear();
         self.write_page_cache.invalidate_all_clean();
         if let Some(ref cache) = self.writeback_page_cache {
             cache.invalidate_all_clean();
@@ -1074,11 +1077,6 @@ impl DatasetReplacementHandle {
             }
         };
         response
-    }
-
-    #[cfg(test)]
-    fn dataset_generation(&self) -> u64 {
-        self.page_cache.lock().unwrap().dataset_generation()
     }
 }
 
@@ -4225,24 +4223,8 @@ impl FuseVfsAdapter {
     }
 
     #[cfg(test)]
-    fn data_cache_generation_snapshot(
-        &self,
-        ino: u64,
-        offset: u64,
-        length: u64,
-    ) -> DataCacheGenerationSnapshot {
-        self.page_cache.lock().unwrap().snapshot(ino, offset, length)
-    }
-
-    #[cfg(test)]
-    fn data_cache_snapshot_still_current(
-        &self,
-        ino: u64,
-        offset: u64,
-        length: u64,
-        snapshot: DataCacheGenerationSnapshot,
-    ) -> bool {
-        snapshot.generation >= self.data_cache_generation_snapshot(ino, offset, length).generation
+    fn reserve_test_fill(&self, ino: u64) -> FillTicket<'_> {
+        FillTicket::reserve(&self.page_cache, ino).expect("available read fill slot")
     }
 
     fn invalidate_read_cache_entry(&self, ino: u64) {
@@ -5955,34 +5937,20 @@ impl FuseVfsAdapter {
 
         // A mount that cannot retain payload needs neither a cache probe nor
         // metadata for a fill. The authoritative read path is the same.
-        let retain = self.retain_payload && !fuse_direct_io && !writeback_write_only_cache_fill;
+        let retain = self.retain_payload && !fuse_direct_io && !posix_direct_io
+            && !writeback_write_only_cache_fill;
         let through_eof = retain
             && self.retains_local_buffered_read(resolved_engine_fh.open_flags, fuse_flags);
-        // A sparse extension beyond the request replaces its old EOF too.
-        let (fence_start, fence_len) = if through_eof {
-            (0, u64::MAX)
+        let probe = if retain {
+            ReadCache::probe(
+                &self.page_cache, ino, plan.offset, plan.size, through_eof, copy_hit,
+                || timer.elapsed(),
+            )
         } else {
-            (plan.offset, u64::from(plan.size))
+            None
         };
-        let mut read_snapshot = None;
-        let mut repeated_window = None;
-        if retain {
-            let cached = self.page_cache.lock().ok().and_then(|mut cache| {
-                let snapshot = cache.snapshot(ino, fence_start, fence_len);
-                read_snapshot = Some(snapshot);
-                let hit = cache.get_with_end(
-                    ino, plan.offset, plan.size, snapshot.generation, through_eof, copy_hit,
-                );
-                if hit.is_none() && through_eof && plan.size != 0 && !posix_direct_io {
-                    repeated_window = cache.repeated_window(
-                        ino, plan.offset, plan.size, snapshot.generation,
-                    );
-                }
-                let elapsed = timer.elapsed();
-                cache.record_probe_time(hit.is_some(), elapsed);
-                hit.map(|data| (data, elapsed))
-            });
-            if let Some((data, elapsed)) = cached {
+        let (fill_ticket, repeated_window) = match probe {
+            Some(ReadProbe::Hit(data, elapsed)) => {
                 if !suppress_atime && !data.as_ref().is_empty() && self.active_read_atime_policy() {
                     self.finish_successful_read_atime(ino, caller().borrow());
                 } else {
@@ -5990,7 +5958,9 @@ impl FuseVfsAdapter {
                 }
                 return Ok(data);
             }
-        }
+            Some(ReadProbe::Miss(ticket, window)) => (ticket, window),
+            None => (None, None),
+        };
 
         let caller = caller();
         let ctx = caller.borrow();
@@ -6096,7 +6066,7 @@ impl FuseVfsAdapter {
         //
         // A header and a complete file both start at zero. Only the
         // existing whole-file size check can authorize a short reply.
-        if let Some(snapshot) = read_snapshot.filter(|_| !engine_data.is_empty()) {
+        if let Some(ticket) = fill_ticket.filter(|_| !engine_data.is_empty()) {
             let got = engine_data.len() as u64;
             let requested = u64::from(plan.size);
             let file_size = if plan.offset == 0 {
@@ -6113,12 +6083,7 @@ impl FuseVfsAdapter {
                     && (plan.offset != 0 || file_size.is_some_and(|size| got < size))
             });
             if complete || window.is_some() {
-                if let Ok(mut cache) = self.page_cache.lock() {
-                    cache.fill_if_current(
-                        ino, fence_start, if through_eof { fence_len } else { got }, snapshot,
-                        if complete { None } else { window }, &engine_data,
-                    );
-                }
+                ticket.install(if complete { None } else { window }, &engine_data);
             }
         }
 
@@ -6618,9 +6583,7 @@ impl FuseVfsAdapter {
             return;
         }
         let end = offset.saturating_add(length);
-        if let Ok(mut cache) = self.page_cache.lock() {
-            cache.invalidate_written_range(ino, offset, length);
-        }
+        self.invalidate_read_cache_entry(ino);
         if let Some(ref wb_cache) = self.writeback_page_cache {
             wb_cache.invalidate_range(ino, offset, end);
         }
@@ -6640,9 +6603,7 @@ impl FuseVfsAdapter {
     }
 
     fn fence_unreachable_read_cache(&self, ino: u64) {
-        if let Ok(mut cache) = self.page_cache.lock() {
-            cache.invalidate_written_range(ino, 0, u64::MAX);
-        }
+        self.invalidate_read_cache_entry(ino);
     }
 
     fn invalidate_caches_after_inode_data_unreachable(&self, ino: u64) {
@@ -6697,9 +6658,7 @@ impl FuseVfsAdapter {
         let mut ds = self.dirty_state.lock().unwrap();
         ds.entry(ino).or_default().mark_dirty(offset, written);
         drop(ds);
-        if let Ok(mut cache) = self.page_cache.lock() {
-            cache.invalidate_written_range(ino, offset, u64::from(written));
-        }
+        self.invalidate_read_cache_entry(ino);
         let writeback_cache_aliases_write_page_cache = self
             .writeback_page_cache
             .as_ref()
@@ -8442,7 +8401,9 @@ impl FuseVfsAdapter {
             }
         };
         if !keep_cache && !last_unlinked {
-            self.invalidate_read_cache_entry(ino);
+            if let Ok(mut cache) = self.page_cache.lock() {
+                cache.evict_inode(ino);
+            }
         }
         if is_last_close {
             self.mmap_coherency.deregister(ino);
@@ -12161,13 +12122,13 @@ mod tests {
         let invalidator = Arc::new(RecordingKernelCacheInvalidator::default());
         let replacement = fixture.adapter.dataset_replacement_handle();
         *replacement.kernel_cache_invalidator.lock().unwrap() = Some(invalidator.clone());
-        let generation_before = replacement.dataset_generation();
+        let ticket = fixture.adapter.reserve_test_fill(1);
         assert_live_admin_ok(replacement.rollback_snapshot(&snapshot_admin_request(
             LivePoolAdminCommand::SnapshotRollback,
             "before",
         )));
 
-        assert!(replacement.dataset_generation() > generation_before);
+        assert!(!ticket.is_live());
         assert!(fixture
             .adapter
             .page_cache
@@ -12237,7 +12198,7 @@ mod tests {
         *replacement.kernel_cache_invalidator.lock().unwrap() = Some(Arc::new(
             RecordingKernelCacheInvalidator::failing("must not notify while writeback is active"),
         ));
-        let generation_before = replacement.dataset_generation();
+        let ticket = fixture.adapter.reserve_test_fill(1);
 
         let response = replacement.rollback_snapshot(&snapshot_admin_request(
             LivePoolAdminCommand::SnapshotRollback,
@@ -12248,7 +12209,7 @@ mod tests {
             panic!("rollback refusal must be a typed error");
         };
         assert!(message.contains("unresolved writeback"));
-        assert_eq!(replacement.dataset_generation(), generation_before);
+        assert!(ticket.is_live());
         assert_eq!(page_cache.writeback_queue_size(), 1);
         assert!(page_cache.has_dirty_pages_for_inode(inode.get()));
         assert_eq!(
@@ -12264,7 +12225,7 @@ mod tests {
     fn dataset_replacement_refuses_kernel_writeback_cache_before_mutation() {
         let adapter = fresh_test_adapter().with_writeback_cache_enabled();
         let replacement = adapter.dataset_replacement_handle();
-        let generation_before = replacement.dataset_generation();
+        let ticket = adapter.reserve_test_fill(1);
 
         let response = replacement.rollback_snapshot(&snapshot_admin_request(
             LivePoolAdminCommand::SnapshotRollback,
@@ -12276,7 +12237,7 @@ mod tests {
             panic!("rollback refusal must be a typed error");
         };
         assert!(message.contains("kernel writeback cache"));
-        assert_eq!(replacement.dataset_generation(), generation_before);
+        assert!(ticket.is_live());
     }
 
     #[test]
@@ -12289,7 +12250,7 @@ mod tests {
         assert!(cache.complete_writeback(42, 0, false));
         fixture.adapter.writeback_page_cache = Some(Arc::clone(&cache));
         let replacement = fixture.adapter.dataset_replacement_handle();
-        let generation_before = replacement.dataset_generation();
+        let ticket = fixture.adapter.reserve_test_fill(1);
 
         let response = replacement.rollback_snapshot(&snapshot_admin_request(
             LivePoolAdminCommand::SnapshotRollback,
@@ -12301,7 +12262,7 @@ mod tests {
             panic!("rollback refusal must be a typed error");
         };
         assert!(message.contains("unresolved writeback"));
-        assert_eq!(replacement.dataset_generation(), generation_before);
+        assert!(ticket.is_live());
         let page = cache.lookup(42, 0).expect("poisoned page retained");
         assert_eq!(
             page.lifecycle_state(),
@@ -12639,7 +12600,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_payload_allowance_reads_without_cache_generation() {
+    fn zero_payload_allowance_reads_without_a_cache_probe() {
         use tidefs_cache_core::GovernorConfig;
         let mut fixture = adapter_fixture();
         let budget = Governor::new(GovernorConfig {
@@ -12676,7 +12637,7 @@ mod tests {
             .write(&engine_fh, 0, payload, &ctx)
             .unwrap();
 
-        // A disabled-cache read must not even consult the generation state.
+        // A disabled-cache read must not even acquire the cache guard.
         let page_cache = &fixture.adapter.page_cache;
         let guard = page_cache.lock().unwrap();
         for (off, size, bytes) in [(0, payload.len() as u32, &payload[..]), (4, 6, &payload[4..10])] {
@@ -12687,6 +12648,35 @@ mod tests {
         }
         assert_eq!(guard.used_bytes(), 0);
         assert_eq!(budget.total_used(), 0);
+    }
+
+    #[test]
+    fn full_read_fill_table_bypasses_admission_not_dispatch() {
+        let mut fixture = adapter_fixture();
+        fixture.adapter.timestamp_policy = TimestampPolicy::NoAtime;
+        let adapter = &fixture.adapter;
+        let ctx = root_ctx();
+        let (inode, fh, engine_fh) = create_adapter_file_handle(
+            adapter, &ctx, b"fill-table.bin", libc::O_RDWR as u32,
+        );
+        let data = b"authoritative data";
+        adapter.engine.lock().unwrap().write(&engine_fh, 0, data, &ctx).unwrap();
+        let ino = inode.get();
+        let tickets: Vec<_> = std::iter::from_fn(|| FillTicket::reserve(&adapter.page_cache, ino)).collect();
+        assert_eq!(tickets.len(), 16);
+        assert_eq!(adapter.dispatch_read(&ctx, ino, fh, 0, data.len() as u32, None).unwrap(), data);
+        assert_eq!(adapter.page_cache.lock().unwrap().used_bytes(), 0);
+        // Releasing this custody leaves room for actual owner admission.
+        drop(tickets);
+        assert_eq!(adapter.dispatch_read(&ctx, ino, fh, 0, data.len() as u32, None).unwrap(), data);
+        assert_eq!(adapter.page_cache.lock().unwrap().used_bytes(), data.len());
+        let tickets: Vec<_> = std::iter::from_fn(|| FillTicket::reserve(&adapter.page_cache, ino)).collect();
+        let hit = adapter.dispatch_read_with_context(
+            || -> RequestCtx { panic!("a warm noatime hit should not require a caller") },
+            ino, fh, 0, data.len() as u32, 0, None, <[u8]>::to_vec,
+        );
+        assert_eq!(hit.unwrap(), data);
+        drop(tickets);
     }
 
     #[test]
@@ -15156,36 +15146,38 @@ mod tests {
             &ctx, root, b"source", 0o644, libc::O_RDWR as u32,
         ).unwrap();
         let src = source.attr.inode_id.get();
-        let target_view = adapter.data_cache_generation_snapshot(ino, 0, u64::MAX);
-        let source_view = adapter.data_cache_generation_snapshot(src, 0, u64::MAX);
+        let page_cache = Arc::clone(&adapter.page_cache);
+        let target_view = FillTicket::reserve(&page_cache, ino).unwrap();
+        let source_view = FillTicket::reserve(&page_cache, src).unwrap();
         adapter.dispatch_rename_entry(&ctx, root, b"source", root, b"target", 0).unwrap();
         adapter.dispatch_release(ino, create.adapter_fh, 0, None, false).unwrap();
-        assert!(adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, target_view));
+        assert!(target_view.is_live());
         // A duplicate release cannot consume the other reader's reference.
         assert_eq!(adapter.dispatch_release(ino, create.adapter_fh, 0, None, false), Err(Errno::EBADF));
-        assert!(adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, target_view));
+        assert!(target_view.is_live());
         adapter.dispatch_release(ino, second.adapter_fh, 0, None, false).unwrap();
-        assert!(!adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, target_view));
+        assert!(!target_view.is_live());
         adapter.dispatch_release(src, source.adapter_fh, 0, None, false).unwrap();
-        assert!(adapter.data_cache_snapshot_still_current(src, 0, u64::MAX, source_view));
+        assert!(source_view.is_live());
     }
 
     #[test]
-    fn close_after_linking_unnamed_file_keeps_its_generation() {
+    fn close_after_linking_unnamed_file_keeps_its_fill_ticket() {
         let mut fixture = adapter_fixture();
         let adapter = &mut fixture.adapter;
         let ctx = root_ctx();
         let root = adapter.engine.lock().unwrap().get_root_inode(&ctx).unwrap().get();
         let file = adapter.dispatch_open_entry(&ctx, root, LINUX_O_TMPFILE | libc::O_RDWR as u32).unwrap();
         let ino = adapter.file_handles.lock().unwrap().handles[&file.adapter_fh].inode;
-        let view = adapter.data_cache_generation_snapshot(ino, 0, u64::MAX);
+        let page_cache = Arc::clone(&adapter.page_cache);
+        let view = FillTicket::reserve(&page_cache, ino).unwrap();
         adapter.dispatch_link_entry(&ctx, ino, root, b"keep").unwrap();
         adapter.dispatch_link_entry(&ctx, ino, root, b"alias").unwrap();
         adapter.dispatch_unlink_entry(&ctx, root, b"alias").unwrap();
         adapter.dispatch_release(ino, file.adapter_fh, 0, None, false).unwrap();
-        assert!(adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, view));
+        assert!(view.is_live());
         adapter.dispatch_unlink_entry(&ctx, root, b"keep").unwrap();
-        assert!(!adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, view));
+        assert!(!view.is_live());
     }
 
     #[test]
@@ -15207,7 +15199,8 @@ mod tests {
             )
             .expect("create open file");
         let ino = create.attr.inode_id.get();
-        let open_snapshot = fixture.adapter.data_cache_generation_snapshot(ino, 0, 4096);
+        let page_cache = Arc::clone(&fixture.adapter.page_cache);
+        let open_snapshot = FillTicket::reserve(&page_cache, ino).unwrap();
         let dentry_generation_before_unlink = fixture
             .adapter
             .dentry_invalidations
@@ -15233,9 +15226,7 @@ mod tests {
             "unlink must invalidate the removed dentry"
         );
         assert!(
-            fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 0, 4096, open_snapshot),
+            open_snapshot.is_live(),
             "open-unlink keeps data cache valid through the live handle"
         );
 
@@ -15245,9 +15236,7 @@ mod tests {
             .expect("release last open handle");
 
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 0, 4096, open_snapshot),
+            !open_snapshot.is_live(),
             "orphan last close must fence the now-unreachable inode data"
         );
     }
@@ -16079,10 +16068,10 @@ mod tests {
         };
         let source_snapshot = fixture
             .adapter
-            .data_cache_generation_snapshot(source_ino, 0, 4096);
+            .reserve_test_fill(source_ino);
         let target_snapshot = fixture
             .adapter
-            .data_cache_generation_snapshot(target_ino, 0, 4096);
+            .reserve_test_fill(target_ino);
 
         fixture
             .adapter
@@ -16097,18 +16086,11 @@ mod tests {
             .expect("rename over target");
 
         assert!(
-            fixture
-                .adapter
-                .data_cache_snapshot_still_current(source_ino, 0, 4096, source_snapshot,),
+            source_snapshot.is_live(),
             "rename overwrite must not fence the source inode data"
         );
         assert!(
-            !fixture.adapter.data_cache_snapshot_still_current(
-                target_ino,
-                0,
-                4096,
-                target_snapshot,
-            ),
+            !target_snapshot.is_live(),
             "rename overwrite must fence the overwritten target inode data"
         );
     }
@@ -18526,7 +18508,7 @@ mod tests {
     }
 
     #[test]
-    fn truncate_shrink_and_grow_advance_overlapping_data_cache_fences() {
+    fn truncate_shrink_and_grow_revoke_pending_read_fills() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let (inode, adapter_fh, engine_fh) = create_adapter_file_handle(
@@ -18543,44 +18525,26 @@ mod tests {
                 .expect("seed file before truncate");
         }
 
-        let prefix_snapshot = fixture.adapter.data_cache_generation_snapshot(ino, 0, 512);
-        let tail_snapshot = fixture
-            .adapter
-            .data_cache_generation_snapshot(ino, 3072, 512);
+        let before_shrink = fixture.adapter.reserve_test_fill(ino);
         fixture
             .adapter
             .dispatch_ftruncate_file(&ctx, ino, adapter_fh, 2048)
             .expect("truncate shrink");
-        assert!(
-            fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 0, 512, prefix_snapshot),
-            "truncate shrink should not fence an unaffected prefix range"
-        );
-        assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 3072, 512, tail_snapshot),
-            "truncate shrink must fence the removed tail range"
-        );
+        assert!(!before_shrink.is_live(), "truncate shrink must revoke the old whole-file fill");
 
-        let grow_snapshot = fixture
-            .adapter
-            .data_cache_generation_snapshot(ino, 3072, 512);
+        let grow_snapshot = fixture.adapter.reserve_test_fill(ino);
         fixture
             .adapter
             .dispatch_ftruncate_file(&ctx, ino, adapter_fh, 4096)
             .expect("truncate grow");
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 3072, 512, grow_snapshot),
+            !grow_snapshot.is_live(),
             "truncate grow must fence the newly exposed zero range"
         );
     }
 
     #[test]
-    fn fallocate_data_mutations_advance_range_and_suffix_fences() {
+    fn fallocate_data_mutations_revoke_pending_read_fills() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let (inode, adapter_fh, engine_fh) = create_adapter_file_handle(
@@ -18599,7 +18563,7 @@ mod tests {
 
         let zero_snapshot = fixture
             .adapter
-            .data_cache_generation_snapshot(ino, 1024, 512);
+            .reserve_test_fill(ino);
         fixture
             .adapter
             .dispatch_fallocate_file(
@@ -18612,15 +18576,13 @@ mod tests {
             )
             .expect("zero range");
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 1024, 512, zero_snapshot),
+            !zero_snapshot.is_live(),
             "zero range must fence the zeroed byte range"
         );
 
         let punch_snapshot = fixture
             .adapter
-            .data_cache_generation_snapshot(ino, 4096, 512);
+            .reserve_test_fill(ino);
         fixture
             .adapter
             .dispatch_fallocate_file(
@@ -18633,9 +18595,7 @@ mod tests {
             )
             .expect("punch hole");
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 4096, 512, punch_snapshot),
+            !punch_snapshot.is_live(),
             "punch hole must fence the punched byte range"
         );
 
@@ -18649,15 +18609,13 @@ mod tests {
         };
         let extend_snapshot = fixture
             .adapter
-            .data_cache_generation_snapshot(ino, old_size, 512);
+            .reserve_test_fill(ino);
         fixture
             .adapter
             .dispatch_fallocate_file(&ctx, ino, adapter_fh, 0, old_size, 512)
             .expect("extending fallocate");
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, old_size, 512, extend_snapshot),
+            !extend_snapshot.is_live(),
             "extending fallocate must fence the newly exposed range"
         );
     }
@@ -21462,9 +21420,7 @@ mod tests {
         let reader = adapter
             .dispatch_open_entry(&ctx, ino, libc::O_RDONLY as u32)
             .unwrap();
-        let old = adapter
-            .data_cache_generation_snapshot(ino, 0, u64::MAX)
-            .generation;
+        let old = adapter.reserve_test_fill(ino);
         assert_eq!(
             adapter
                 .dispatch_read(&ctx, ino, reader.adapter_fh, 0, 4096, None)
@@ -21476,22 +21432,16 @@ mod tests {
                 .page_cache
                 .lock()
                 .unwrap()
-                .get_through_eof(ino, 0, 4096, old),
+                .get_through_eof(ino, 0, 4096, 0),
             Some(b"old!".to_vec())
         );
 
         adapter
             .dispatch_write(&ctx, ino, writer, 8192, b"tail", 0)
             .unwrap();
-        // A late insertion of the old fill must still fail the generation
-        // check, even though the extending write didn't touch this request.
-        adapter.page_cache.lock().unwrap().insert(ino, b"old!", old);
-        assert_eq!(
-            adapter
-                .data_cache_generation_snapshot(ino, 0, 4096)
-                .generation,
-            old
-        );
+        // Growth beyond the old EOF still revokes a late whole-file fill.
+        assert!(!old.is_live());
+        old.install(None, b"old!");
         let fetched = adapter
             .dispatch_read(&ctx, ino, reader.adapter_fh, 0, 4096, None)
             .unwrap();
@@ -22115,7 +22065,7 @@ mod tests {
         }
 
         let replacement = adapter.dataset_replacement_handle();
-        let generation = replacement.dataset_generation();
+        let ticket = adapter.reserve_test_fill(1);
         for _ in 0..2 {
             let response = replacement.rollback_snapshot(&snapshot_admin_request(
                 LivePoolAdminCommand::SnapshotRollback,
@@ -22125,7 +22075,7 @@ mod tests {
                 panic!("expected a typed rollback refusal");
             };
             assert_eq!(message, DatasetReplacementHandle::INCOMPLETE_OBSERVATIONS);
-            assert_eq!(replacement.dataset_generation(), generation);
+            assert!(ticket.is_live());
         }
     }
 
@@ -31151,13 +31101,14 @@ mod tests {
             .expect("write to tmpfile");
         assert_eq!(written as usize, payload.len());
 
-        let view = fixture.adapter.data_cache_generation_snapshot(ino, 0, u64::MAX);
+        let page_cache = Arc::clone(&fixture.adapter.page_cache);
+        let view = FillTicket::reserve(&page_cache, ino).unwrap();
         fixture
             .adapter
             .dispatch_release(ino, dispatch.adapter_fh, 0, None, false)
             .expect("release tmpfile handle");
 
-        assert!(!fixture.adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, view));
+        assert!(!view.is_live());
         // After release without link, the inode and data must be gone.
         let err = fixture
             .adapter
@@ -34376,7 +34327,7 @@ mod tests {
             libc::O_RDWR as u32,
         );
         let ino = inode_id.get();
-        let snapshot = fixture.adapter.data_cache_generation_snapshot(ino, 0, 4096);
+        let snapshot = fixture.adapter.reserve_test_fill(ino);
         fixture
             .adapter
             .write_page_cache
@@ -34399,10 +34350,8 @@ mod tests {
         );
 
         assert!(
-            fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 0, 4096, snapshot),
-            "FUSE forget must not advance the page-data generation"
+            snapshot.is_live(),
+            "FUSE forget must not revoke a pending fill"
         );
         let page = fixture
             .adapter
@@ -42505,7 +42454,7 @@ mod tests {
             .dispatch_read(&ctx, ino, adapter_fh, 0, original.len() as u32, None)
             .expect("initial buffered read fills cache");
         assert_eq!(first, original);
-        let stale_snapshot = fixture.adapter.data_cache_generation_snapshot(ino, 0, 512);
+        let stale_snapshot = fixture.adapter.reserve_test_fill(ino);
 
         let direct_open = fixture
             .adapter
@@ -42518,16 +42467,11 @@ mod tests {
             .expect("direct I/O overwrite");
         assert_eq!(written, replacement.len() as u32);
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 0, 512, stale_snapshot),
-            "direct I/O write must advance the overlapping data-cache fence"
+            !stale_snapshot.is_live(),
+            "direct I/O write must revoke pending fills for that inode"
         );
 
-        {
-            let mut cache = fixture.adapter.page_cache.lock().unwrap();
-            cache.insert(ino, original.clone(), stale_snapshot.generation);
-        }
+        stale_snapshot.install(None, &original);
 
         let after = fixture
             .adapter
@@ -43055,7 +42999,7 @@ mod tests {
             .dispatch_read(&ctx, ino, adapter_fh, 0, original.len() as u32, None)
             .expect("initial buffered read fills daemon cache");
         assert_eq!(first, original);
-        let stale_snapshot = fixture.adapter.data_cache_generation_snapshot(ino, 0, 512);
+        let stale_snapshot = fixture.adapter.reserve_test_fill(ino);
 
         let replacement = vec![0x62; 512];
         let written = fixture
@@ -43064,21 +43008,16 @@ mod tests {
             .expect("clean write-through writeback-cache write");
         assert_eq!(written, replacement.len() as u32);
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 0, 512, stale_snapshot),
-            "clean write-through writes must fence overlapping daemon read-cache generations"
+            !stale_snapshot.is_live(),
+            "clean write-through writes must revoke pending fills for that inode"
         );
 
-        {
-            let mut cache = fixture.adapter.page_cache.lock().unwrap();
-            cache.insert(ino, original.clone(), stale_snapshot.generation);
-        }
+        stale_snapshot.install(None, &original);
 
         let after = fixture
             .adapter
             .dispatch_read(&ctx, ino, adapter_fh, 0, original.len() as u32, None)
-            .expect("buffered read after stale daemon cache reinsertion");
+            .expect("buffered read after a revoked fill tries to install");
         assert_eq!(&after[..replacement.len()], replacement.as_slice());
         assert_eq!(&after[replacement.len()..], &original[replacement.len()..]);
     }
@@ -43094,7 +43033,7 @@ mod tests {
             libc::O_RDWR as u32,
         );
         let ino = inode.get();
-        let stale_snapshot = fixture.adapter.data_cache_generation_snapshot(ino, 0, 512);
+        let stale_snapshot = fixture.adapter.reserve_test_fill(ino);
         let payload = vec![0xA5; 512];
 
         {
@@ -43112,10 +43051,8 @@ mod tests {
         }
 
         assert!(
-            !fixture
-                .adapter
-                .data_cache_snapshot_still_current(ino, 0, 512, stale_snapshot),
-            "dirty writeback-cache writes must still fence daemon read-cache generations"
+            !stale_snapshot.is_live(),
+            "dirty writeback-cache writes must still revoke pending fills for that inode"
         );
         assert_eq!(
             fixture

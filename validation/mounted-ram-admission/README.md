@@ -2083,6 +2083,79 @@ respective series. The guard prevents obsolete admissions and removes
 one lock acquisition, but these runs do not establish an application
 speedup. This test does not compare the clustered path or Ceph.
 
+### Bound pending read-cache fills
+
+The build with fill tickets replaces the per-inode write-history maps
+with 16 slots per mount. Cache hits no longer look up write generations.
+A full slot table skips admission without blocking the read. A write
+revokes that inode's pending fills; rollback revokes the mount's fills.
+The Pool and dataset report `fill_tickets_full`, `fill_tickets_revoked`,
+and the live `pending_fills` gauge. Revoked slots still count as pending
+until their reads finish. The focused full-table test exercises the
+adapter's read dispatch, not concurrent pressure on the kernel mount.
+
+On one nine-vCPU Linux 6.8.0-147 guest, run `run.py --replacement
+read-fences` with the release CLI at `tidefs/tidefs@828ffedca` and
+`run.py --replacement read-tickets` with the candidate, in ABBA order.
+Each batch makes 1,024 warm 4 KiB reads with `DONTNEED`. All reads reached
+the owner and hit the cache. Application time includes the advice and
+byte checks. The median owner probe was 4.196 µs before and 4.414 µs
+with fill tickets. Median batch time was 164.901 ms before and 271.553 ms
+after. The final series was noisy; the table includes the slow batches.
+
+| Sequence | Build | Prior overwrites | Probe ns per hit | Application ms per batch |
+|---:|---|---:|---:|---:|
+| 1 | Before | 0 | 4,682 | 175.848 |
+| 1 | Before | 1 | 4,189 | 174.159 |
+| 1 | Before | 1,024 | 4,081 | 188.787 |
+| 1 | Before | 1,025 | 4,445 | 164.998 |
+| 2 | After | 0 | 4,093 | 260.750 |
+| 2 | After | 1 | 59,360 | 1408.082 |
+| 2 | After | 1,024 | 3,946 | 239.583 |
+| 2 | After | 1,025 | 4,953 | 226.062 |
+| 3 | After | 0 | 4,735 | 354.249 |
+| 3 | After | 1 | 5,010 | 691.992 |
+| 3 | After | 1,024 | 4,066 | 222.804 |
+| 3 | After | 1,025 | 4,006 | 282.356 |
+| 4 | Before | 0 | 3,913 | 143.655 |
+| 4 | Before | 1 | 4,545 | 164.804 |
+| 4 | Before | 1,024 | 3,458 | 141.986 |
+| 4 | Before | 1,025 | 4,203 | 160.154 |
+
+The mounted runs checked overwrite, sparse extension, truncate, exact
+reimport bytes and idle Pool/dataset counters in text and JSON. The
+candidate passed `--rollback-observations below-limit` (live rollback
+and exact reopen) and `--replacement last-close` (orphan data lifetime).
+The 152 focused cache and adapter tests passed. Clippy passed with
+existing warnings. Rocq checked `CachedWholeFileRead.v`, including
+revocation, slot reuse and isolation from unrelated writes.
+
+Run `warm-reads.py` with the same binaries in ABBA order. Alternate
+TideFS and OpenZFS 2.2.2-0ubuntu9.5 within each invocation. Both use a
+writable `noatime` mount, one sparse member, 4 KiB alignment and BLAKE3,
+with OpenZFS compression off. With `DONTNEED`, each batch has 4,096
+TideFS owner hits or OpenZFS ARC data hits and zero misses. The table
+reports each batch as reads/s / pread p95 in µs.
+
+| Sequence | TideFS build | TideFS batches | OpenZFS batches |
+|---:|---|---|---|
+| 1 | Before | 7,394 / 187.39; 6,800 / 230.61; 6,482 / 223.99; 6,714 / 225.75 | 50,903 / 30.19; 47,681 / 25.61; 77,132 / 14.14; 75,421 / 15.22 |
+| 2 | After | 8,814 / 144.43; 5,164 / 163.13; 8,598 / 158.30; 6,697 / 196.13 | 71,337 / 17.59; 78,342 / 16.48; 49,943 / 25.68; 86,156 / 10.93 |
+| 3 | After | 2,328 / 865.24; 4,440 / 365.80; 3,037 / 445.36; 4,400 / 364.51 | 72,257 / 13.49; 72,682 / 15.49; 25,914 / 46.09; 26,626 / 43.95 |
+| 4 | Before | 5,101 / 256.72; 5,122 / 271.65; 3,349 / 606.05; 4,148 / 394.21 | 46,242 / 33.45; 67,868 / 19.63; 31,904 / 32.68; 31,444 / 33.04 |
+
+TideFS owner-read medians were 5,802 reads/s and 243.67 µs p95 before,
+and 4,802 reads/s and 280.32 µs after. OpenZFS medians in those series
+were 49,292 reads/s and 27.90 µs, then 71,797 reads/s and 17.03 µs.
+Within the candidate series alone, TideFS batches ranged from 2,328 to
+8,814 reads/s and OpenZFS batches from 25,914 to 86,156 reads/s.
+An earlier run, before separating ordinary close from fill revocation,
+showed the opposite TideFS direction (9,736 to 10,769 reads/s) on the
+same guest. These runs do not establish a performance gain or isolate a
+regression. They verify the memory bound and coherence change, not OpenZFS
+parity. The batches without `DONTNEED` bypassed the TideFS owner, so they
+do not measure the change. This is not a clustered comparison.
+
 ### Count forgotten inode numbers
 
 Run `--replacement file-history-loss-before` with the release CLI at

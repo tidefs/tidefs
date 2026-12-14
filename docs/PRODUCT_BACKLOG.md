@@ -26515,11 +26515,14 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, bound mounted read fill custody.**
-Replace retained write-history fences with fixed slots for in-flight read
-fills. A data change must revoke delayed fills on that inode, and rollback
-must revoke the mount. A full table bypasses the fill without delaying the
-read. Show slot pressure in the live Pool cache report.
+**Mount read caches bound delayed fills without keeping write history.**
+On an eligible miss, one of 16 slots guards the fill. Writes revoke slots
+for the changed inode; rollback revokes the mount's slots. Warm hits no
+longer consult write history. Pool status reports full slots, revocations,
+and live pending fills. The [mounted comparison](../validation/mounted-ram-admission/README.md#bound-pending-read-cache-fills)
+verified the mutation and rollback paths. Throughput was lower in the final
+TideFS run, while both TideFS and OpenZFS varied across repeats. The data do
+not isolate the cause or qualify a throughput gain or OpenZFS parity.
 
 **One guard covers mounted read payloads and generation checks.**
 Validate/copy resident bytes, recheck fills and evict on write or rollback

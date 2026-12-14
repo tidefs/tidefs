@@ -548,7 +548,7 @@ def last_close(cli, scratch, control):
         pool.export()
 
 
-def read_after_writes(cli, scratch):
+def read_after_writes(cli, scratch, *, tickets=False):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='read-fences-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
     page = 4096
@@ -584,6 +584,15 @@ def read_after_writes(cli, scratch):
                     assert after[key] - before[key] == value, (key, before, after)
                 owner = after['hit_probe_ns'] - before['hit_probe_ns']
                 assert 0 < owner <= elapsed, (owner, elapsed)
+                if tickets:
+                    cache = pool.status()['mounted_read_cache']
+                    [row] = cache['datasets']
+                    for activity in (cache['activity'], row['mount_activity']):
+                        assert activity['fill_tickets_full'] == activity['fill_tickets_revoked'] == 0
+                    assert cache['history']['pending_fills'] == row['mount_history']['pending_fills'] == 0
+                    lines = pool.status(text=True).splitlines()
+                    [summary] = [line for line in lines if line.strip().startswith('read history:')]
+                    assert 'pending_fills=0' in summary.split(), summary
                 print(json.dumps(dict(writes=writes, reads=count, hits=hits, probe_ns=owner,
                                       elapsed_ns=elapsed)), flush=True)
 
@@ -2850,8 +2859,8 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if replacement_expected in ('last-close', 'last-close-before'):
         last_close(cli, scratch, replacement_expected == 'last-close-before')
         return
-    if replacement_expected == 'read-fences':
-        read_after_writes(cli, scratch)
+    if replacement_expected in ('read-fences', 'read-tickets'):
+        read_after_writes(cli, scratch, tickets=replacement_expected == 'read-tickets')
         return
     if replacement_expected in ('trim', 'trim-before'):
         trim_pressure(cli, scratch, replacement_expected == 'trim-before')
@@ -3023,7 +3032,7 @@ if __name__ == '__main__':
                                                 'mixed-scan-interleaved-old-turn',
                                                 'returning', 'returning-before',
                                                 'slot-stats', 'slot-fallback', 'slot-fallback-before',
-                                                'long-rotation', 'long-rotation-before', 'read-fences',
+                                                'long-rotation', 'long-rotation-before', 'read-fences', 'read-tickets',
                                                 'last-close', 'last-close-before',
                                                 'file-history-loss', 'file-history-loss-before',
                                                 'sparse-rotation', 'sparse-rotation-before'],

@@ -664,6 +664,46 @@ both the payload and generation state. Verify overlapping, disjoint,
 sparse, and dataset replacement cases and compare warm writable reads
 with the previous build. Keep the same payload and history accounting.
 
+### Track fills instead of past writes
+
+At `tidefs/tidefs@dd7590edf`, each completed write evicts the entire
+inode's read copy under the mount-cache guard. The retained per-inode
+and per-range generation maps do not permit any surviving resident copy.
+They tell a delayed fill whether a write happened while the guard was
+unlocked. The maps grow with touched inodes, including inodes with no
+read copy. The warm probe still looks up a generation on each hit.
+
+Keep up to 16 pending fill slots per mount. Reserve a slot only after
+an eligible miss, before entering the engine. A content change removes
+that inode's resident bytes and hints and revokes its pending slots. This
+includes sparse growth beyond a short EOF read. Revoke all slots when
+clearing the mount cache, including on rollback and joined-root detach.
+A revoked slot stays occupied until its read finishes or drops it. A late
+reply cannot consume another read's slot. A full table bypasses the fill,
+not the read. Neighbor writes do not revoke an unrelated inode's slot.
+An ordinary close can evict resident bytes under the mount's cache
+policy without revoking fills. The last close of an unlinked inode
+still revokes them because that inode's data is no longer reachable.
+
+No new engine or transport lock is involved. Keep the existing authority,
+write publication point, and whole-file size checks. Warm hits copy only
+resident bytes under the existing guard, with no pending slot lookup.
+The cache's demand history uses a common tag because exact invalidation
+already removes hints for the changed inode. File bytes, table credit,
+and cache policy remain under the same Pool budget.
+
+This selects whole-inode revocation over a range list: even writes
+outside the requested offset may change EOF, and a delayed fill is
+optional. A mount-wide write sequence would also revoke fills on
+unrelated inodes. The fixed slots bound write-side work and space; a
+mount with more than 16 concurrent candidate misses will lose some fills.
+Report pressure, revocations and outstanding slots in the Pool's cache
+status. Reject this design if stale admission is possible, if unrelated
+writes or a failed rollback revoke live fills, or if the ordinary
+writable owner read path stalls under a full table. Use mutation and
+rollback witnesses, matched owner reads against the previous build and
+OpenZFS, and label any concurrency ceiling observed only in a unit test.
+
 ### Resolve the read handle and its cache flags together
 
 At `tidefs/tidefs@e737dcb33`, read dispatch took the handle-table lock

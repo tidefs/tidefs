@@ -10,7 +10,7 @@
 use hashbrown::HashMap;
 use std::num::NonZeroU32;
 use std::sync::{Mutex, Weak};
-use std::{collections::{hash_map::RandomState, BTreeMap, VecDeque}, fmt};
+use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
 /// Default byte limit for the FUSE read cache (64 MiB).
@@ -288,109 +288,59 @@ struct HotScan {
     last: Option<(u64, u64, usize)>, // inode, generation, length
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct DataCacheGenerationSnapshot {
-    pub(super) generation: u64,
+const FILL_TICKET_CAPACITY: usize = 16;
+// Exact invalidation drops the bytes and hints for the changed inode.
+const LIVE_HISTORY_TAG: u64 = 0;
+
+#[derive(Clone, Copy, Debug)]
+struct PendingFill {
+    inode: u64,
+    revoked: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct DataCacheRangeFence {
-    start: u64,
-    end: u64,
-    generation: u64,
+pub(super) enum ReadProbe<'a, T> {
+    Hit(T, std::time::Duration),
+    Miss(Option<FillTicket<'a>>, Option<u32>),
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct DataCacheInvalidationState {
-    next_generation: u64,
-    dataset_generation: u64,
-    inode_generations: BTreeMap<u64, u64>,
-    range_fences: BTreeMap<u64, Vec<DataCacheRangeFence>>,
+/// Move-only custody of one slot. Revocation keeps the slot occupied until
+/// this request finishes or drops it. A late reply cannot reuse another slot.
+pub(super) struct FillTicket<'a> {
+    cache: &'a Mutex<ReadCache>,
+    slot: Option<usize>,
 }
 
-impl DataCacheInvalidationState {
-    const RANGE_FENCE_LIMIT_PER_INODE: usize = 1024;
-
-    fn next_generation(&mut self) -> u64 {
-        self.next_generation = self.next_generation.saturating_add(1);
-        self.next_generation
-    }
-
-    fn invalidate_inode(&mut self, ino: u64) -> u64 {
-        let generation = self.next_generation();
-        self.inode_generations.insert(ino, generation);
-        self.range_fences.remove(&ino);
-        generation
-    }
-
-    fn invalidate_dataset(&mut self) -> u64 {
-        let generation = self.next_generation();
-        self.dataset_generation = generation;
-        self.inode_generations.clear();
-        self.range_fences.clear();
-        generation
-    }
-
-    fn invalidate_range(&mut self, ino: u64, offset: u64, length: u64) -> u64 {
-        if length == 0 {
-            return self.current_generation(ino, offset, length);
-        }
-        if offset == 0 && length == u64::MAX {
-            return self.invalidate_inode(ino);
-        }
-
-        let generation = self.next_generation();
-        let end = offset.saturating_add(length);
-        let fences = self.range_fences.entry(ino).or_default();
-        fences.push(DataCacheRangeFence {
-            start: offset,
-            end,
-            generation,
-        });
-        if fences.len() > Self::RANGE_FENCE_LIMIT_PER_INODE {
-            self.inode_generations.insert(ino, generation);
-            self.range_fences.remove(&ino);
-        }
-        generation
-    }
-
-    fn current_generation(&self, ino: u64, offset: u64, length: u64) -> u64 {
-        let generation = self
-            .inode_generations
-            .get(&ino)
-            .copied()
-            .unwrap_or(self.dataset_generation)
-            .max(self.dataset_generation);
-        if length == 0 {
-            return generation;
-        }
-        let end = offset.saturating_add(length);
-        if let Some(fences) = self.range_fences.get(&ino) {
-            // invalidate_range appends in nondecreasing generation order.
-            // No older overlap can raise the first match from the back.
-            for fence in fences.iter().rev() {
-                if fence.start < end && offset < fence.end {
-                    return generation.max(fence.generation);
-                }
-            }
-        }
-        generation
-    }
-
-    fn snapshot(&self, ino: u64, offset: u64, length: u64) -> DataCacheGenerationSnapshot {
-        DataCacheGenerationSnapshot {
-            generation: self.current_generation(ino, offset, length),
+impl<'a> FillTicket<'a> {
+    fn complete(&mut self, copy: Option<(Option<u32>, &[u8])>) {
+        let Some(slot) = self.slot.take() else { return };
+        let Ok(mut cache) = self.cache.lock() else { return };
+        let fill = cache.pending_fills[slot].take().filter(|pending| !pending.revoked);
+        if let (Some(pending), Some((window, data))) = (fill, copy) {
+            cache.fill(pending.inode, window, data, LIVE_HISTORY_TAG);
         }
     }
 
-    fn snapshot_allows_range(
-        &self,
-        ino: u64,
-        offset: u64,
-        length: u64,
-        snapshot: DataCacheGenerationSnapshot,
-    ) -> bool {
-        snapshot.generation >= self.current_generation(ino, offset, length)
+    pub(super) fn install(mut self, window: Option<u32>, data: &[u8]) {
+        self.complete(Some((window, data)));
+    }
+
+    #[cfg(test)]
+    pub(super) fn reserve(cache: &'a Mutex<ReadCache>, inode: u64) -> Option<Self> {
+        let slot = cache.lock().ok()?.reserve_fill(inode)?;
+        Some(Self { cache, slot: Some(slot) })
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_live(&self) -> bool {
+        self.slot.is_some_and(|i| {
+            self.cache.lock().unwrap().pending_fills[i].is_some_and(|pending| !pending.revoked)
+        })
+    }
+}
+
+impl Drop for FillTicket<'_> {
+    fn drop(&mut self) {
+        self.complete(None);
     }
 }
 
@@ -398,7 +348,7 @@ impl DataCacheInvalidationState {
 ///
 /// Each inode holds a whole file or verified windows at one generation.
 /// Writes, truncates, and other content-modifying operations invalidate
-/// the corresponding cache entry and advance its generation.
+/// the corresponding cache entry and revoke its delayed fills.
 ///
 /// The cache enforces a byte-size limit (`max_bytes`) on total cached data,
 /// evicting older entries that have not been reused. An entry larger than the
@@ -408,7 +358,7 @@ impl DataCacheInvalidationState {
 /// truth.  Cache entries only accelerate repeated reads.
 #[derive(Debug)]
 pub struct ReadCache {
-    generations: DataCacheInvalidationState,
+    pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
     data: Entries,
     order: VecDeque<u64>,
     bound: usize,
@@ -433,6 +383,8 @@ pub struct ReadCache {
 pub(crate) struct ReadCacheStats {
     hits: u64,
     misses: u64,
+    fill_tickets_full: u64,
+    fill_tickets_revoked: u64,
     hit_probe_ns: u64,
     miss_probe_ns: u64,
     hit_bytes: u64,
@@ -478,6 +430,8 @@ impl ReadCacheStats {
         Self {
             hits: self.hits.saturating_add(other.hits),
             misses: self.misses.saturating_add(other.misses),
+            fill_tickets_full: self.fill_tickets_full.saturating_add(other.fill_tickets_full),
+            fill_tickets_revoked: self.fill_tickets_revoked.saturating_add(other.fill_tickets_revoked),
             hit_probe_ns: self.hit_probe_ns.saturating_add(other.hit_probe_ns),
             miss_probe_ns: self.miss_probe_ns.saturating_add(other.miss_probe_ns),
             hit_bytes: self.hit_bytes.saturating_add(other.hit_bytes),
@@ -522,6 +476,7 @@ impl fmt::Display for ReadCacheStats {
             self.window_refused_fills)?;
         write!(f, " window_history_misses={} window_displacements={}",
             self.window_history_misses, self.window_displacements)?;
+        write!(f, " fill_tickets_full={} fill_tickets_revoked={}", self.fill_tickets_full, self.fill_tickets_revoked)?;
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
@@ -537,6 +492,7 @@ impl fmt::Display for ReadCacheStats {
 /// Fixed miss history can be occupied before the first charged fill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ReadCacheHistory {
+    pending_fills: u64,
     detailed_files: u64,
     summary_files: u64,
     summary_slots: u64,
@@ -551,6 +507,7 @@ impl fmt::Display for ReadCacheHistory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "detailed_files={} summary_files={} summary_slots={} summary_capacity={}",
             self.detailed_files, self.summary_files, self.summary_slots, self.summary_capacity)?;
+        write!(f, " pending_fills={}", self.pending_fills)?;
         write!(f, " refused_files={} refused_windows={} refusal_groups={} refusal_capacity={}",
             self.refused_files, self.refused_windows, self.refusal_groups, self.refusal_capacity)
     }
@@ -621,7 +578,7 @@ impl ReadCacheReport {
     ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
         self.by_dataset.iter().filter_map(move |(key, sample)| {
             let h = &sample.history;
-            if h.detailed_files == 0 && h.summary_files == 0 && h.refusal_groups == 0 {
+            if h.pending_fills == 0 && h.detailed_files == 0 && h.summary_files == 0 && h.refusal_groups == 0 {
                 return None;
             }
             charges.binary_search_by(|row| row.partition.as_bytes().cmp(key))
@@ -642,6 +599,7 @@ impl ReadCacheSample {
     fn include(&mut self, mount: Self) {
         self.dataset = None;
         self.activity = self.activity.plus(mount.activity);
+        self.history.pending_fills += mount.history.pending_fills;
         self.history.detailed_files += mount.history.detailed_files;
         self.history.summary_files += mount.history.summary_files;
         self.history.summary_slots += mount.history.summary_slots;
@@ -1418,7 +1376,7 @@ impl ReadCache {
     /// Create a new read cache with the given entry-count bound and byte limit.
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
-            generations: DataCacheInvalidationState::default(),
+            pending_fills: [None; FILL_TICKET_CAPACITY],
             data: Entries::default(),
             order: VecDeque::new(),
             bound,
@@ -1576,6 +1534,7 @@ impl ReadCache {
             }
         }
         let mut history = ReadCacheHistory {
+            pending_fills: self.pending_fills.iter().flatten().count() as u64,
             detailed_files: self.window_misses.iter().flatten().count() as u64,
             summary_capacity: self.summaries.len() as u64,
             refusal_capacity: self.denied.0.len() as u64,
@@ -2379,41 +2338,67 @@ impl ReadCache {
         (self.discard(oldest).expect("queue tracks resident entries"), limit)
     }
 
-    pub(super) fn snapshot(&self, ino: u64, offset: u64, length: u64) -> DataCacheGenerationSnapshot {
-        self.generations.snapshot(ino, offset, length)
-    }
-
-    pub(super) fn fill_if_current(
-        &mut self,
+    pub(super) fn probe<T>(
+        cache: &Mutex<Self>,
         ino: u64,
         offset: u64,
-        length: u64,
-        snapshot: DataCacheGenerationSnapshot,
-        window: Option<u32>,
-        data: &[u8],
-    ) {
-        if self.generations.snapshot_allows_range(ino, offset, length, snapshot) {
-            self.fill(ino, window, data, snapshot.generation);
+        size: u32,
+        through_eof: bool,
+        copy_hit: impl FnOnce(&[u8]) -> T,
+        elapsed: impl FnOnce() -> std::time::Duration,
+    ) -> Option<ReadProbe<'_, T>> {
+        let (slot, window) = {
+            let mut state = cache.lock().ok()?;
+            if let Some(data) = state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit) {
+                let spent = elapsed();
+                state.record_probe_time(true, spent);
+                return Some(ReadProbe::Hit(data, spent));
+            }
+            let window = if through_eof && size != 0 {
+                state.repeated_window(ino, offset, size, LIVE_HISTORY_TAG)
+            } else {
+                None
+            };
+            // No other miss can become a whole-file or repeated-window fill.
+            let slot = if size != 0 && (offset == 0 || window.is_some()) {
+                state.reserve_fill(ino)
+            } else {
+                None
+            };
+            state.record_probe_time(false, elapsed());
+            (slot, window)
+        };
+        Some(ReadProbe::Miss(slot.map(|slot| FillTicket { cache, slot: Some(slot) }), window))
+    }
+
+    fn reserve_fill(&mut self, inode: u64) -> Option<usize> {
+        if let Some(slot) = self.pending_fills.iter().position(Option::is_none) {
+            self.pending_fills[slot] = Some(PendingFill { inode, revoked: false });
+            Some(slot)
+        } else {
+            self.stats.fill_tickets_full = self.stats.fill_tickets_full.saturating_add(1);
+            None
         }
     }
 
-    pub(super) fn invalidate_written_range(&mut self, ino: u64, offset: u64, length: u64) {
-        self.generations.invalidate_range(ino, offset, length);
-        self.invalidate(ino);
+    fn revoke_fills(&mut self, inode: Option<u64>) {
+        for pending in self.pending_fills.iter_mut().flatten() {
+            if !pending.revoked && inode.is_none_or(|ino| ino == pending.inode) {
+                pending.revoked = true;
+                self.stats.fill_tickets_revoked = self.stats.fill_tickets_revoked.saturating_add(1);
+            }
+        }
     }
 
-    pub(super) fn invalidate_dataset(&mut self) {
-        self.generations.invalidate_dataset();
-        self.clear();
-    }
-
-    #[cfg(test)]
-    pub(super) fn dataset_generation(&self) -> u64 {
-        self.generations.dataset_generation
-    }
-
-    /// Remove a cached entry. Safe to call even if `ino` is not cached.
+    /// Revoke pending fills and remove derived data after an inode change.
     pub fn invalidate(&mut self, ino: u64) {
+        self.revoke_fills(Some(ino));
+        self.evict_inode(ino);
+    }
+
+    /// Remove derived data without changing which reads may fill. Ordinary
+    /// close without KEEP_CACHE can evict a copy while another handle reads.
+    pub(super) fn evict_inode(&mut self, ino: u64) {
         self.forget_window_hint(ino);
         self.denied.forget(ino);
         if let Some(history) = &mut self.file_returns {
@@ -2454,6 +2439,7 @@ impl ReadCache {
     /// Remove every derived read entry after a dataset generation
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
+        self.revoke_fills(None);
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied.clear();
         if let Some(history) = &mut self.file_returns {
@@ -2499,74 +2485,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn newest_data_cache_overlap_matches_full_scan_across_resets_and_saturation() {
-        let check = |state: &DataCacheInvalidationState| {
-            for ino in [1, 2, 3] {
-                let base = state.dataset_generation.max(
-                    state.inode_generations.get(&ino).copied().unwrap_or(0),
-                );
-                for (offset, length) in [
-                    (0_u64, 0), (0, 1), (0, u64::MAX), (1, 1), (3, 5), (8, 1),
-                    (16, 8), (24, 1), (u64::MAX - 2, 4), (u64::MAX, 1),
-                ] {
-                    let end = offset.saturating_add(length);
-                    let expected = state.range_fences.get(&ino).into_iter().flatten()
-                        .filter(|f| length != 0 && f.start < end && offset < f.end)
-                        .fold(base, |latest, f| latest.max(f.generation));
-                    let snapshot = state.snapshot(ino, offset, length);
-                    assert_eq!(snapshot.generation, expected, "{ino} {offset} {length}");
-                    assert!(state.snapshot_allows_range(ino, offset, length, snapshot));
-                }
-            }
-        };
-        let mut state = DataCacheInvalidationState::default();
-        state.invalidate_inode(1);
-        state.invalidate_range(2, 0, 24);
-        let whole = state.snapshot(1, 0, u64::MAX);
-        let prefix = state.snapshot(1, 0, 1);
-        state.invalidate_range(1, 16, 8);
-        assert!(!state.snapshot_allows_range(1, 0, u64::MAX, whole));
-        assert!(state.snapshot_allows_range(1, 0, 1, prefix));
-        for (start, len) in [(0, 4), (3, 5), (0, 1), (8, 16), (u64::MAX, 1)] {
-            state.invalidate_range(1, start, len);
-            check(&state);
-        }
-        state.invalidate_dataset();
-        check(&state);
-        for i in 0..DataCacheInvalidationState::RANGE_FENCE_LIMIT_PER_INODE {
-            state.invalidate_range(1, i as u64, 1);
-        }
-        check(&state);
-        state.invalidate_range(1, 0, 1);
-        assert!(!state.range_fences.contains_key(&1));
-        check(&state);
-        state.next_generation = u64::MAX - 1;
-        state.invalidate_range(1, 0, 1);
-        state.invalidate_range(1, u64::MAX - 2, 8);
-        check(&state);
+    fn pending_fills_appear_for_an_uncharged_dataset() {
+        let cache = Mutex::new(ReadCache::new(4));
+        let pending = FillTicket::reserve(&cache, 1).unwrap();
+        let mut sample = cache.lock().unwrap().sample();
+        sample.dataset = Some([7; 16].into());
+        let mut report = ReadCacheReport::default();
+        report.include(sample);
+        assert_eq!(report.pool.history.pending_fills, 1);
+        let (key, row) = report.uncharged_history(&[]).next().unwrap();
+        assert_eq!(key, [7; 16].into());
+        assert_eq!(row.history.pending_fills, 1);
+        drop(pending);
+        assert_eq!(cache.lock().unwrap().sample().history.pending_fills, 0);
     }
 
     #[test]
-    fn guarded_fill_cannot_install_old_bytes_after_write_or_replacement() {
-        let mut cache = ReadCache::new(4);
-        let old = cache.snapshot(1, 0, u64::MAX);
-        let neighbor = cache.snapshot(2, 0, u64::MAX);
-        cache.fill_if_current(1, 0, u64::MAX, old, None, b"old!");
-        assert_eq!(cache.get(1), Some(&b"old!"[..]));
-        // A write beyond the old EOF disqualifies a delayed whole-file fill.
-        cache.invalidate_written_range(1, 4096, 4);
-        cache.fill_if_current(1, 0, u64::MAX, old, None, b"old!");
-        assert!(cache.get(1).is_none());
-        assert_eq!(cache.used_bytes(), 0);
-        cache.fill_if_current(2, 0, u64::MAX, neighbor, None, b"live");
-        assert_eq!(cache.get(2), Some(&b"live"[..]));
-        let new = cache.snapshot(1, 0, u64::MAX);
-        cache.fill_if_current(1, 0, u64::MAX, new, None, b"new!");
-        assert_eq!(cache.get(1), Some(&b"new!"[..]));
-        cache.invalidate_dataset();
-        cache.fill_if_current(1, 0, u64::MAX, new, None, b"new!");
-        assert!(cache.get(1).is_none() && cache.get(2).is_none());
-        assert_eq!(cache.used_bytes(), 0);
+    fn revoked_fill_slot_cannot_be_reused_until_completion() {
+        let cache = Mutex::new(ReadCache::new(4));
+        let old = FillTicket::reserve(&cache, 1).unwrap();
+        let unrelated = FillTicket::reserve(&cache, 2).unwrap();
+        let mut tickets: Vec<_> = (0..FILL_TICKET_CAPACITY - 2)
+            .map(|_| FillTicket::reserve(&cache, 1).unwrap())
+            .collect();
+        cache.lock().unwrap().invalidate(1);
+        assert!(!old.is_live() && unrelated.is_live());
+        assert!(FillTicket::reserve(&cache, 3).is_none());
+        let full = cache.lock().unwrap().sample();
+        assert_eq!(full.history.pending_fills, FILL_TICKET_CAPACITY as u64);
+        assert_eq!(full.activity.fill_tickets_full, 1);
+        assert_eq!(full.activity.fill_tickets_revoked, (FILL_TICKET_CAPACITY - 1) as u64);
+        old.install(None, b"old!");
+        assert_eq!(cache.lock().unwrap().used_bytes(), 0);
+        FillTicket::reserve(&cache, 1).unwrap().install(None, b"new!");
+        unrelated.install(None, b"live");
+        let live = FillTicket::reserve(&cache, 3).unwrap();
+        let mut state = cache.lock().unwrap();
+        assert_eq!(state.get(1), Some(&b"new!"[..]));
+        assert_eq!(state.get(2), Some(&b"live"[..]));
+        state.clear();
+        drop(state);
+        live.install(None, b"late after rollback");
+        tickets.pop().unwrap().install(None, b"old!");
+        drop(tickets);
+        let state = cache.lock().unwrap();
+        assert_eq!(state.used_bytes(), 0);
+        assert_eq!(state.sample().history.pending_fills, 0);
+        assert_eq!(state.sample().activity.fill_tickets_revoked, FILL_TICKET_CAPACITY as u64);
     }
 
     #[test]
