@@ -13648,12 +13648,35 @@ same file bytes and preserved the whole member. Cold parity is not met;
 the warm page-cache result does not qualify sustained or mixed I/O.
 Evidence SHA-256: `8cada745204c0b883a46f9ca370866742fb1083c2088fdf5eb4233c2c6dad817`.
 
-**Taken — session three, batch verified native read chunks.**
-Reduce the cold clean-VFS fill cost by calculating groups of full BLAKE3
-leaves in parallel where the kernel permits SIMD. Preserve the final chunk,
-tree reduction, scalar fallback, seal comparisons and damage refusal. Do
-not change cold admission, writable or block paths. Compare forced scalar,
-accelerated and OpenZFS BLAKE3 on the same VM before claiming a gain.
+**Batch verified clean native read chunks.**
+For each full set of eight non-final chunks, x86-64 may use the pinned
+BLAKE3 AVX2 leaf primitive inside a short kernel FPU hold. The shared
+BLAKE3 implementation still consumes the ordered chaining values and
+computes the final chunk and tree root. Unavailable FPU state or CPU
+capability uses scalar verification. The body and exact envelope are
+still verified before bytes enter the page cache. No format, admission,
+active write or block I/O acceleration changes. `NativeReadChunkBatches.v`
+checks the ordered reduction and final chunk assuming equivalent leaves;
+200 comparisons against upstream portable BLAKE3 checked digests, lane
+counters, unaligned data and mixed scalar/SIMD boundaries separately.
+
+On the same Ubuntu `7.0.0-44-generic` kernel, three alternating VM104
+boots per arm read the exact same 42 MiB file with 4 KiB QD1 sequential
+reads. Median cold/warm MiB/s: TideFS AVX2 **562/2932**, previous TideFS
+**223/3097**, candidate with AVX2 disabled **223/3062**, and OpenZFS
+2.4.1 with BLAKE3 **598/943**. Both filesystems used read-only virtio
+members and verified file and whole-member hashes; OpenZFS used 128 KiB
+records and compression off. Ubuntu required the same test-build-only API
+adaptations as the preceding stack test. The warm-cache and sequential
+cold results do not qualify sustained or mixed I/O or timed xfstests.
+
+Pinned Linux 7.3.8 passed mounted sync-growth handoff and crash recovery.
+After a native warm read, a byte changed inside a later SIMD batch of the
+selected sparse file; eviction and reread returned `EUCLEAN` with no bytes.
+After restoration a fresh mount read exact data, including the sparse
+holes and hard link. The existing four small record damage controls also
+passed. Evidence SHA-256:
+`b174a762909f507129d961dc2b991aadfe33a324abe8684518da21f317f9341d`.
 
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`

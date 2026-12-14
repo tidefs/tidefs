@@ -241,13 +241,19 @@ native)
 livedamagedread)
     $bb insmod /vfs.ko
     /bin/check-root "$f"
-    [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+    path=/native/subdir/ordinary
+    if [ "$shape" = sparse ]; then
+        path=/native/subdir/sparse
+        /bin/check-sparse check "$path" /native/sparse-alias
+    else
+        [ "$($bb cat "$path")" = 'ordinary named filesystem' ]
+    fi
     signal M3:frontier-ready
     read -r go
     [ "$go" = damaged ]
     # The host changed the disposable backing member after this file was read.
     echo 3 >/proc/sys/vm/drop_caches
-    if $bb dd if=/native/subdir/ordinary of=/read-result 2>/read-error; then exit 31; fi
+    if $bb dd if="$path" of=/read-result bs=4096 count=1 2>/read-error; then exit 31; fi
     $bb grep -F 'Structure needs cleaning' /read-error
     [ ! -s /read-result ]
     $bb umount /native

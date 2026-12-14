@@ -209,11 +209,14 @@ def fixture_targets(image, shape):
         sparse = next(body for body in layouts if u64(image, body + 28) == 3 * 131072 + 21)
         assert u64(image, sparse + 44) == 2
         assert [u64(image, sparse + 52 + i * 40) for i in range(2)] == [0, 3]
-        checksum = u64(image, sparse + 52 + 40 + 24)
-        row = next(i for i in rows if image[i:i + 2] == b'\x05\x00' and u64(image, i + 36) == checksum)
-        _, payload = current_dep(b'VFSCHNK1', checksum, image[row + 4:row + 36])
-        assert u64(image, payload + 28) == 3
-        yield 'last-data-chunk', payload
+        for entry, index in enumerate((0, 3)):
+            checksum = u64(image, sparse + 52 + entry * 40 + 24)
+            row = next(i for i in rows if image[i:i + 2] == b'\x05\x00' and u64(image, i + 36) == checksum)
+            at, payload = current_dep(b'VFSCHNK1', checksum, image[row + 4:row + 36])
+            assert u64(image, payload + 28) == index
+            if entry == 0:
+                assert u64(image, at + 24) > 32768
+            yield ('first-data-chunk' if entry == 0 else 'last-data-chunk'), payload
     else:
         yield 'superblock', superblock
         yield 'manifest', manifest
@@ -1467,14 +1470,14 @@ if read_only_prefix_only:
     raise SystemExit(0)
 
 
-def damage_mounted_chunk(disk, component="body"):
+def damage_mounted_chunk(disk, component="body", shape="inline"):
     with disk.open('r+b', buffering=0) as f, mmap.mmap(f.fileno(), 0) as image:
-        targets = dict(fixture_targets(image, 'inline'))
-        payload = targets['content-chunk']
+        targets = dict(fixture_targets(image, shape))
+        payload = targets['first-data-chunk' if shape == 'sparse' else 'content-chunk']
         length = u64(image, payload - 96 + 24)
         offsets = {'body': payload + 44, 'header': payload - 96 + 40,
                    'footer': payload + length, 'trailer': payload + length + 16 + 48}
-        offset = offsets[component]
+        offset = offsets[component] if component != 'later-batch' else payload + 32768
         original = hashlib.sha256(image).digest()
         saved = image[offset]
         damaged = None
@@ -1487,7 +1490,7 @@ def damage_mounted_chunk(disk, component="body"):
             damaged = hashlib.sha256(image).digest()
 
         try:
-            boot(disk, 'inline', 'livedamagedread', f'live-damaged-{component}', intervene=damage)
+            boot(disk, shape, 'livedamagedread', f'live-damaged-{component}', intervene=damage)
             assert damaged is not None and hashlib.sha256(image).digest() == damaged
         finally:
             image[offset] = saved
@@ -1505,6 +1508,8 @@ if live_read_only:
         if shape == 'inline':
             for component in ('body', 'header', 'footer', 'trailer'):
                 damage_mounted_chunk(disk, component)
+        else:
+            damage_mounted_chunk(disk, 'later-batch', shape)
         boot(disk, shape, 'native')
     raise SystemExit(0)
 

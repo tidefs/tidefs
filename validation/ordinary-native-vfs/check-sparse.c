@@ -10,9 +10,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define PREFIX 65537
 #define TAIL (3 * 131072 + 17)
 
-static const char first[] = "up\n!";
 static const char last[] = "end!";
 #define SIZE (TAIL + (off_t)(sizeof(last) - 1))
 
@@ -24,11 +24,19 @@ static void require(bool good, const char *why)
 	}
 }
 
+static char first(off_t i)
+{
+	return (char)(i % 251);
+}
+
 static void seed(const char *path, const char *alias)
 {
+	char bytes[PREFIX];
 	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0640);
 	require(fd >= 0, "create file");
-	require(pwrite(fd, first, sizeof(first) - 1, 0) == sizeof(first) - 1,
+	for (off_t i = 0; i < PREFIX; ++i)
+		bytes[i] = first(i);
+	require(pwrite(fd, bytes, sizeof(bytes), 0) == sizeof(bytes),
 		"write initial data");
 	require(fsync(fd) == 0, "sync before sparse extension");
 	require(pwrite(fd, last, sizeof(last) - 1, TAIL) == sizeof(last) - 1,
@@ -52,8 +60,8 @@ static void compare(int fd, off_t start, size_t count)
 	for (ssize_t i = 0; i < n; ++i) {
 		off_t at = start + i;
 		char byte = 0;
-		if (at < (off_t)(sizeof(first) - 1))
-			byte = first[at];
+		if (at < PREFIX)
+			byte = first(at);
 		else if (at >= TAIL)
 			byte = last[at - TAIL];
 		require(got[i] == byte, "read contained wrong data or nonzero hole");
