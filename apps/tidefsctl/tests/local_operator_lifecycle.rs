@@ -10777,6 +10777,62 @@ fn live_device_removal_requires_an_uncovered_writable_root() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_export_leaves_siblings_mounted_when_the_direct_primary_is_detached() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "export-detached-primary");
+    json(pool.create().arg("--no-mount"));
+    for dataset in ["primary", "sibling"] {
+        let target = format!("{}/{dataset}", pool.name);
+        json(ctl().args(["filesystem", "create", &target, "--devices"]).arg(&pool.member));
+    }
+    pool.mount_dataset_again(Some("primary"), &[], &[]);
+    let sibling = work.path().join("sibling");
+    fs::create_dir(&sibling).unwrap();
+    let sibling_target = format!("{}/sibling", pool.name);
+    json(ctl().args(["filesystem", "mount", &sibling_target]).arg(&sibling));
+
+    let primary_file = pool.mount.join("file");
+    let sibling_file = sibling.join("file");
+    fs::write(&primary_file, b"primary content").unwrap();
+    fs::write(&sibling_file, b"sibling content").unwrap();
+    let held = File::open(&primary_file).unwrap();
+    held.sync_all().unwrap();
+    File::open(&sibling_file).unwrap().sync_all().unwrap();
+
+    success(Command::new("umount").arg("--lazy").arg(&pool.mount).output().unwrap());
+    assert!(!primary_file.exists());
+    let refusal = ctl().args(["pool", "export", &pool.name, "--json"]).output().unwrap();
+    assert_eq!(refusal.status.code(), Some(1), "{refusal:?}");
+    assert_eq!(fs::read(&sibling_file).unwrap_or_else(|error| {
+        panic!("export detached the visible sibling: {error}; {refusal:?}")
+    }), b"sibling content");
+    assert!(refusal.stderr.is_empty(), "{refusal:?}");
+    let report: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert!(report["error"].as_str().unwrap().contains("not a single visible FUSE mount"), "{report}");
+    assert!(report.get("shutdown_completed").is_none(), "{report}");
+    assert_eq!(ready_pool_status(&pool.name)["pid"], pool.child.as_ref().unwrap().id());
+
+    // The direct primary owns shutdown once its last reference closes.
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let owner = pool.child.as_mut().unwrap();
+    loop {
+        if let Some(exit) = owner.try_wait().unwrap() {
+            assert!(exit.success(), "{}", fs::read_to_string(work.path().join("remount.log")).unwrap());
+            break;
+        }
+        assert!(Instant::now() < deadline, "owner did not stop after the primary drained");
+        thread::sleep(Duration::from_millis(25));
+    }
+    pool.mount_dataset_again(Some("primary"), &["--read-only"], &[]);
+    assert_eq!(fs::read(&primary_file).unwrap(), b"primary content");
+    json(ctl().args(["filesystem", "mount", &sibling_target]).arg(&sibling));
+    assert_eq!(fs::read(&sibling_file).unwrap(), b"sibling content");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_an_ancestor_covers_a_mount() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "export-covered-parent");
