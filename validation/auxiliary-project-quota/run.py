@@ -759,6 +759,7 @@ def layered_quota(left, right, *, strict=False):
 
 
 def strict_reserve(left, right):
+    control = os.environ.get('TIDEFS_TEST_STRICT_RESERVE_CONTROL') == '1'
     gate = ROOT / 'reserve-edquot'
     gate.mkdir()
     set_limit(21, 12)
@@ -778,12 +779,23 @@ def strict_reserve(left, right):
                 assert not left.packs()
                 exact(a, 0x21)
                 assert_pack_reads(sibling, b, 0x32)
-                assert seen == 'fallocate 0 0', f'partial payload before quota refusal: {seen}'
-                assert project_charge(21) == (12, BLOCK)
+                operation, apparent, _ = seen.split()
+                if control:
+                    assert operation == 'pwrite' and int(apparent) > 0, seen
+                else:
+                    # The failed request may have allocated unwritten blocks.
+                    # Those are not payload and must go away on last close.
+                    assert operation == 'fallocate' and int(apparent) == 0, seen
+                print(f'project at refusal (limit KiB, charged bytes): {project_charge(21)}', flush=True)
                 assert project_charge(22) == (40, 4 * BLOCK)
-                set_limit(21, 16)
             finally:
                 (gate / 'release').touch()
+            # Keep the restrictive quota in place until the failed anonymous
+            # inode has closed and the kernel has returned its charge.
+            until(lambda: project_charge(21) == (12, BLOCK), log.read_text)
+            assert not left.packs() and left.diskseq == seq_a
+            exact(a, 0x21)
+            set_limit(21, 16)
             pack = installed(left, a, 0x21)
             assert pack.stat().st_size == 3 * BLOCK and project_charge(21) == (16, 4 * BLOCK)
             assert_pack_reads(sibling, b, 0x32)
@@ -795,7 +807,8 @@ def strict_reserve(left, right):
     for vol, value in ((left, 0x21), (right, 0x32)):
         with vol.attached('reserve-reopen', readonly=True) as (disk, _):
             exact(disk, value)
-    print('PASS: whole pack reserved before payload; same carriers and exact reopens', flush=True)
+    refusal = 'after partial payload' if control else 'before any payload'
+    print(f'PASS: kernel refused {refusal}; charges released, same carriers and exact reopens', flush=True)
 
 
 def hard_limits(left, right):

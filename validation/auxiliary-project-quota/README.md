@@ -301,6 +301,15 @@ stays charged until its last descriptor closes, after which the second
 device installs a verified pack without a write or reattachment. Both
 members reopen with exact bytes.
 
+Run `strict-reserve` to compare where the kernel refuses an anonymous
+pack that cannot fit. For the control build only, set
+`TIDEFS_TEST_STRICT_RESERVE_CONTROL=1`. The control expects `EDQUOT`
+after a payload write; the reservation build expects it before any
+payload is written. Both arms keep the limit in place until the failed
+inode's charge is released, then raise it within the configured ceiling
+and check that the same ublk device fills and reads the pack. They also
+check the sibling's original pack and reopen both authoritative members.
+
 Append `live-hard-limits` to raise a 16 KiB project hard limit to 28 KiB
 after the anonymous pack has synced, then repeat before the next staging
 attempt. The synced pack must stay unnamed and release its charge. The
