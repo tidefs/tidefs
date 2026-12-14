@@ -131,10 +131,10 @@ pool=packtest
 target=$pool/data
 ctl() { /bin/tidefsctl "$@"; }
 packs() (
-    if [ "$pack_case" != cold-nbd-backing ] && [ "$pack_case" != volatile-backing ] && [ -z "$barrier_mount" ]; then
-        ctl block local-packs "$target" --json "$@"
-        exit
-    fi
+    case "$pack_case" in
+        cold-nbd-backing|volatile-backing|btrfs-backing|btrfs-loop-backing|*-barrier-*) ;;
+        *) ctl block local-packs "$target" --json "$@"; exit;;
+    esac
     # The kernel can issue probe I/O during setup. Retry only an explicit
     # owner-busy refusal before the command began, never an unknown result.
     for i in $(seq 1 40); do
@@ -145,12 +145,12 @@ packs() (
             rc=$?
         fi
         if ! grep -Fq 'live Pool owner busy or unavailable; inspect before retrying' /tmp/pack-reply; then
-            cat /tmp/pack-reply
+            cat /tmp/pack-reply >&2
             exit "$rc"
         fi
         sleep 0.1
     done
-    cat /tmp/pack-reply
+    cat /tmp/pack-reply >&2
     exit "$rc"
 )
 attach() {
