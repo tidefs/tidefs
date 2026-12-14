@@ -791,6 +791,19 @@ Proof. reflexivity. Qed.
 
 Print Assumptions failed_metadata_setup_refuses_offline_read_in_requested_format.
 
+(* Snapshot mutations prepare their metadata directory before acquiring an
+   ordinary import claim. A live route does not use offline preparation. *)
+Definition offline_snapshot_claim routed_live prepared :=
+  negb routed_live && prepared.
+
+Theorem failed_snapshot_setup_takes_no_claim routed_live :
+  offline_snapshot_claim routed_live false = false.
+Proof. unfold offline_snapshot_claim. apply andb_false_r. Qed.
+
+Theorem live_snapshot_route_takes_no_offline_claim prepared :
+  offline_snapshot_claim true prepared = false.
+Proof. reflexivity. Qed.
+
 (* Mount requires an expressible mountpoint and no kernel-only option.
    Both mount and unmount require a valid dataset target; unmount has no
    mountpoint or mount-mode option to check. *)

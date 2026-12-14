@@ -1853,6 +1853,7 @@ fn with_admitted_snapshot_mutation<S, T>(
         "snapshot", operation, pool, config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active, live_args.clone(),
     );
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid,
     ) {
@@ -1864,7 +1865,6 @@ fn with_admitted_snapshot_mutation<S, T>(
         }
         Err(error) => return Err(format!("pool import failed: {error}")),
     };
-    let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
     let options = StoreOptions::default();
     let preflight = (|| {
         let admitted = &owner.imported().config;
