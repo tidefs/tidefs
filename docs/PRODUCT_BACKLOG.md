@@ -39135,10 +39135,11 @@ payload but preserved the snapshot. The exact `67f19975` revision separately
 passed the 320 MiB FUSE run, the three named ublk tests, and the 320 MiB
 whole-guest cut.
 
-**Taken — session e384, close the orphan marker on both members of a mounted raw mirror.**
-Exercise one open unlink and last close over Linux FUSE. After export,
-check that the Pool no longer advertises placement for the empty recovery
-marker, while unrelated files and ordinary singleton behavior are unchanged.
+**Last close clears the empty orphan marker through the mirror's Pool receipt.**
+On Linux FUSE the file remained readable through its open handle after unlink.
+After last close and export, the mirror no longer advertised the marker and
+the unrelated file was unchanged. The singleton control passed unchanged.
+This does not clean up markers stranded by older builds or measure space reuse.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
