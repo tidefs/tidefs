@@ -6710,9 +6710,11 @@ Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
 owner refusal on stderr. Text, offline routes, and mutations are unchanged.
 
-**Taken — snajpagent deeb, preserve live Pool destroy refusals when stdout fails.**
-Check the JSON write and flush after a live Pool destroy refusal. Preserve
-the reason on stderr without changing live owner custody or offline destroy.
+**Live Pool destroy preserves its refusal when JSON stdout fails.**
+If writing or flushing the JSON refusal fails, the CLI exits 1 and reports
+the Pool identity and reason on stderr. Linux verified that a headless Pool
+and a Pool with only a child filesystem mounted kept the same owner, import
+claim, and member contents. Normal output and offline destroy are unchanged.
 
 **Live Pool import reuse reports its outcome when JSON stdout fails.**
 If writing or flushing the reuse receipt fails, the CLI exits 1 and reports
