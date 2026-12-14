@@ -153,6 +153,12 @@ For the peer receipt hold, run `block-read-allocation-receipt-serial
 --mirror` on the candidate. A damaged peer receipt must fall back to the
 guarded reader. The fixture restores it and checks exact bytes after reopen.
 
+Add `--single-padding same`, `--single-padding left`, or `--single-padding
+right` to the single-receipt comparison. These read one allocation with
+holes at both ends, either within one leaf or with one hole crossing the
+leaf boundary. The candidate must complete the unrelated FUSE fsync
+before receipt release and verify the data and zeros after reopen.
+
 For a second receipt hold, use `block-read-pair-serial --mirror` on the
 baseline and `block-read-pair-overlap --mirror` on the candidate. Use
 `block-read-leaves-gap --mirror` and `block-read-leaves-gap-overlap --mirror`
