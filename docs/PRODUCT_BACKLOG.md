@@ -7167,6 +7167,11 @@ the CLI exits 1 and reports the confirmed set or clear, or the owner refusal,
 on stderr. The confirmation omits the property value. Normal receipts,
 text output, and offline commands are unchanged.
 
+**Taken — snajpagent deeb, check live `list-props` text delivery.**
+Check the write and flush for live Pool, filesystem, and volume `list-props`.
+Report delivery failure without copying values to stderr. Keep refusals,
+filtering, normal output, and offline routes unchanged.
+
 **Live property get reports text stdout failures without panicking.**
 Pool, device, filesystem, volume, and snapshot `get` check the text write
 and flush. On failure, the CLI exits 1 and reports the delivery error without
