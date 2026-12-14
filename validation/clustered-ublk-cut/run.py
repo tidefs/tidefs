@@ -466,6 +466,7 @@ def stage(opts, report, tmp):
                                       f'retire_stdout_full={int(opts.retire_stdout_full)}\n'
                                       f'maintenance_stdout_full={int(opts.maintenance_stdout_full)}\n'
                                       f'replace_stdout_full={int(opts.replace_stdout_full)}\n'
+                                      f'learner_stdout_full={int(opts.learner_stdout_full)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
@@ -1597,7 +1598,7 @@ def block_learner(lab, votes, elected, expiry_window):
             'no original voting traffic withheld during learner admission')
     require(not lab.learner_dials, 'Raft dialed the candidate before applying its admission')
     lab.isolated_voters.clear()
-    command('LEARNER-ADMIT', 'CUT-LEARNER-ADMITTED')
+    command('LEARNER-ADMIT', 'CUT-LEARNER-ADMITTED ')
     require(lab.learner_dials, 'no connection attempted to the same-name different leaf')
     lab.take_down(6, cut=True)
     # The different valid leaf served from a throwaway journal and a
@@ -1614,7 +1615,7 @@ def block_learner(lab, votes, elected, expiry_window):
         lab.disks[path] = path.stat().st_ino
     lab.spawn(6, 'learner-create')
     lab.wait('exact learner listening on its new member', lambda: lab.has(6, 'listening on'), 90)
-    command('LEARNER-READY', 'CUT-LEARNER-READY')
+    command('LEARNER-READY', 'CUT-LEARNER-READY ')
     leader = next(s for s in votes if lab.has(s, 'confirmed a fresh majority'))
     lab.isolated_voters.update(set(votes) - {leader})
     before = lab.dropped_isolated.copy()
@@ -1921,6 +1922,18 @@ def block_learner(lab, votes, elected, expiry_window):
     lab.wait('successor reads original blocks and commits one more', lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
     require(len(lab.boot_ids) == 11, 'missing independent learner or voter kernel restart')
+    if lab.opts.learner_stdout_full:
+        lines = lab.lines[4]
+        admission, = [line.split()[-1] for line in lines if line.startswith('CUT-LEARNER-ADMITTED ')]
+        hold, root = next(line.split()[1:] for line in lines if line.startswith('CUT-LEARNER-READY '))
+        require(lab.has(4, 'CUT-LEARNER-STDOUT-ADMIT 1') and any(
+            f'learner admitted: slot=4 admission={admission} ' in line and
+            'not a vote or readiness confirmation' in line and 'could not deliver learner admission to stdout:' in line
+            for line in lines), 'committed learner admission did not report its exact receipt-delivery failure')
+        require(lab.has(4, 'CUT-LEARNER-STDOUT-READY 1') and any(
+            f'learner ready: slot=4 hold={hold} admission={admission} ' in line and f'root={root} ' in line and
+            'observation only' in line and 'could not deliver learner readiness to stdout:' in line
+            for line in lines), 'learner readiness did not report the exact held root when stdout failed')
     print('PASS: exact nonvoting learner survived restart; wrong leaf and minority refused; successor recovered exact blocks', flush=True)
 
 
@@ -4285,6 +4298,8 @@ def main():
                         help='recover with the original majority after the third holder-service certificate expires')
     parser.add_argument('--credential-preflight', action='store_true',
                         help='check certificate dates and expiry refusal without starting any voter')
+    parser.add_argument('--learner-stdout-full', action='store_true',
+                        help='send admission and readiness responses to /dev/full; requires --block-learner')
     parser.add_argument('--block-learner', action='store_true',
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
     parser.add_argument('--replace-stdout-full', action='store_true',
@@ -4645,6 +4660,8 @@ def main():
         require(opts.block_replace and not any(value is True for name, value in vars(opts).items()
                                                if name not in {'block_replace', 'replace_stdout_full'}),
                 '--replace-stdout-full requires plain --block-replace')
+    require(not opts.learner_stdout_full or opts.block_learner,
+            '--learner-stdout-full requires --block-learner')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
                                             'consensus_expiry', 'service_expiry', 'service_reissue', 'live_consensus_expiry', 'live_consensus_leader_expiry',
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
@@ -4678,6 +4695,8 @@ def main():
             allowed.add('maintenance_stdout_full')
         if selected == 'block_replace':
             allowed.add('replace_stdout_full')
+        if selected == 'block_learner':
+            allowed.add('learner_stdout_full')
 
         if selected in ('block_replace', 'member_rebuild'):
             allowed.add('rebuild_after_expiry')

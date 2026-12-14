@@ -578,7 +578,9 @@ The candidate serves no holder traffic, cannot vote, and does not change the
 original voter quorum. The first committed admission fixes slot 4; an exact
 retry returns its index. A different identity or route is refused (`3`). If
 the outcome is unconfirmed (`2`), restore the original majority and retry the
-same candidate. Invalid local input exits `1`.
+same candidate. Exit `1` reports a local error. If stdout rejected a
+confirmed admission receipt, stderr names the committed index. Restore
+stdout and retry the exact candidate; do not choose another identity.
 
 Catch-up can run while the volume is open. To confirm catch-up, first drain
 any grants, withdraw any waiting ticket, and enter a maintenance hold. Then
@@ -591,10 +593,17 @@ tidefsctl cluster volume-learner --deployment "$deployment" confirm \
 
 Exit `0` reports the matching admission, hold, applied term/index and volume
 root. Exit `2` means unconfirmed: check the exact hold, candidate listener and
-original majority, then retry. The report is one observation, not a promotion
-permit or fence. `admit`, `serve`, and `confirm` do not themselves replace a voter. Resume
-with `volume-maintenance resume --hold "$hold"` if no other work needs the
-hold. The Linux qualification scenario is `--block-learner --blocks 2`.
+original majority, then retry. If stdout rejects a confirmed report, exit
+`1` identifies the observed frontier on stderr. Restore stdout and confirm
+the exact hold again before preparing replacement. The report is an
+observation, not a promotion permit or fence. `admit`, `serve`, and `confirm`
+do not replace a voter. Resume with `volume-maintenance resume --hold "$hold"`
+if no other work needs the hold.
+
+Run `--block-learner --learner-stdout-full --blocks 2 --member-mib 192` to
+reject both responses with `/dev/full`. The same candidate must recover the
+same admission after voter restart. Readiness must still require the exact
+hold, and the learner must not offer voting or holder service.
 
 ## Replace one original block voter
 

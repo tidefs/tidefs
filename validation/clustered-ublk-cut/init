@@ -3156,6 +3156,13 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         [ -n "$hold" ] || fail 'missing maintenance hold'
         # A fresh hold does not promise that its voter will still lead the
         # next RPC. An unknown admission permits retry of this exact leaf only.
+        if [ "$learner_stdout_full" = 1 ]; then
+            [ -c /dev/full ] || fail 'missing full output device'
+            rc=0
+            retry_unconfirmed admit l1 >/dev/full 2>/learner-output.log || rc=$?
+            cat /learner-output.log
+            echo "CUT-LEARNER-STDOUT-ADMIT $rc"
+        fi
         retry_unconfirmed admit l1 >/admitted 2>&1 || { cat /admitted; fail 'no confirmed learner admission'; }
         cat /admitted
         admission=$(admission_index /admitted)
@@ -3166,12 +3173,24 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         cat /learner.log
         [ "$rc" = 3 ] || fail 'conflicting learner accepted'
         refused_confirmation "$hold"
-        echo 'CUT-LEARNER-ADMITTED'
+        echo "CUT-LEARNER-ADMITTED $admission"
         action LEARNER-READY
+        if [ "$learner_stdout_full" = 1 ]; then
+            i=0
+            while :; do
+                rc=0
+                operator confirm --hold "$hold" >/dev/full 2>/learner-output.log || rc=$?
+                [ "$rc" = 2 ] || break
+                i=$((i+1)); [ "$i" -lt 12 ] || { cat /learner-output.log; fail 'no applied frontier with full stdout'; }
+                sleep 1
+            done
+            cat /learner-output.log
+            echo "CUT-LEARNER-STDOUT-READY $rc"
+        fi
         readiness
         initial_root=$root
         refused_confirmation "$((hold+1))"
-        echo 'CUT-LEARNER-READY'
+        echo "CUT-LEARNER-READY $hold $root"
         action LEARNER-MINORITY-READY
         refused_confirmation "$hold"
         echo 'CUT-LEARNER-MINORITY-READY'

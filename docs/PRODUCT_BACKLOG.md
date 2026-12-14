@@ -8112,10 +8112,21 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, deliver block learner admission and readiness responses.**
-After quorum confirms the admission or readiness view, the CLI panics if
-stdout rejects it. Preserve the exact admission index and distinguish the
-held readiness observation from authority to promote the learner.
+**Fixed — block learner admission and readiness report failed response writes.**
+In the [installed Linux learner check](../validation/clustered-ublk-cut/README.md#catch-up-a-nonvoting-replacement-candidate),
+`/dev/full` made the old CLI panic after admission and readiness succeeded.
+The candidate exited `1` and reported the exact admission index or observed
+frontier. The original candidate recovered the same index and held root
+across voter restart. A conflicting identity, a wrong hold, and a minority
+were refused. The learner offered neither voting nor holder service. A
+successor verified exact block I/O after resume. The ordinary learner check
+and the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `cffe62b7e3af3fa5615846c39d78ae11cc2afc54b8ecdfe0ab750482500fcf65` |
+| Old CLI console and switch trace | `696eaed7e36853d340ddabe6bfa14c8039e8833fe277fbd422669e705708219f` |
+| Candidate Linux console and switch archive | `7dd79a73329961c656fa6a5afc613249832d7a93766096c5c9ce03a7bf19c2c5` |
 
 **Fixed — final block voter replacement reports a failed receipt write.**
 In the [installed Linux replacement check](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter),
