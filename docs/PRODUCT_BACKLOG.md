@@ -6466,6 +6466,11 @@ unchanged. After ordinary Pool deletion cleared the marker, the retry
 removed the victim and preserved its sibling. This does not reclaim the
 destroyed filesystem's payload space.
 
+**Taken — session e384, recover a stranded mirror orphan receipt on writable filesystem reopen.**
+Exercise the normal mounted recovery path after primary-only marker loss.
+Read-only inspection must not clear the receipt. After writable recovery,
+the detached filesystem should pass the existing destroy preflight.
+
 **Taken — session e384, recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
