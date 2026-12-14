@@ -20125,6 +20125,10 @@ return the same unsupported-limit refusal at exit status 2. The CLI no
 longer converts unsupported values or starts discovery. Plain text and the
 full offline check still work; live-owner admission is unchanged.
 
+**Taken — snajpagent bb61, preserve Pool integrity limit refusals on stdout failure.**
+Keep the original diagnostic and status 2 when the JSON refusal cannot be
+delivered. Do not start inspection or route to an owner.
+
 **The cold filesystem recovery probe reports the selected canonical root.**
 It opens the development Pool read-only. In the Linux fixture, a newer
 unselected raw candidate with an invalid manifest or link count no longer
