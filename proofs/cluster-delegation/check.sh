@@ -17,6 +17,7 @@ set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size
 set -- "$@" pending_open_never_serves root_page_needs_two_admissions recovery_sync_exact pending_open_ignores_cache_credit bounded_capture_has_no_authority_from_cell capture_weight_fits
 set -- "$@" size_report_before_return exact_refusal_silences_size_report
 set -- "$@" full_pipe_preserves_stopped_mount_return
+set -- "$@" unusable_fuse_device_sends_no_writer_request mounted_device_requires_second_check
 set -- "$@" failed_signal_check_returns_only_unused_grant final_handoff_attach_requires_clear_check
 set -- "$@" mount_error_reports_only_exact_return mount_success_requires_confirmed_return
 set -- "$@" inode_rechecks_strictly_before_deadline edit_check_bounded_and_fresh

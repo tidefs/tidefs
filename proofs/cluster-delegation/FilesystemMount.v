@@ -52,6 +52,23 @@ Theorem full_pipe_preserves_stopped_mount_return s destroyed staged :
   may_return s destroyed.
 Proof. destruct staged; reflexivity. Qed.
 
+(* Local preflight selects a request, not writer authority. A later
+   device failure still refuses attachment even after a grant arrived. *)
+Inductive mount_request := NoWriterRequest | AcquireWriter | QueueWriter.
+Definition mount_preflight (fuse_device queued : bool) :=
+  if fuse_device then if queued then QueueWriter else AcquireWriter else NoWriterRequest.
+Definition mount_device_admits fuse_device now grant_confirmed :=
+  fuse_device && now && grant_confirmed.
+
+Theorem unusable_fuse_device_sends_no_writer_request queued :
+  mount_preflight false queued = NoWriterRequest.
+Proof. reflexivity. Qed.
+
+Theorem mounted_device_requires_second_check fuse_device now grant_confirmed :
+  mount_device_admits fuse_device now grant_confirmed = true ->
+  now = true /\ grant_confirmed = true.
+Proof. destruct fuse_device, now, grant_confirmed; simpl; intuition discriminate. Qed.
+
 (* One attachment, one grant. Quiet steps include routing failures. The
    trace ends at the deadline or at completion. The history contains only
    committed events; seeing a recall is not a release. *)

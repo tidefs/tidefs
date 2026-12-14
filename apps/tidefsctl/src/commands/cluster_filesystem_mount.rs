@@ -102,6 +102,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             "need an empty mountpoint outside the holder state directory",
         ));
     }
+    tidefs_posix_filesystem_adapter_daemon::check_quorum_fuse_device()?;
     with_writer(
         args.cluster,
         args.handoff_timeout,

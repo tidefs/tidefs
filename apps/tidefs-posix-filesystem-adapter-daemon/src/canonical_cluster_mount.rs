@@ -694,6 +694,20 @@ pub struct QuorumMountReport {
     pub writes_need_remount: bool,
 }
 
+/// Require a FUSE character device before requesting writer authority.
+pub fn check_quorum_fuse_device() -> io::Result<()> {
+    let device = fs::metadata("/dev/fuse").map_err(|error| {
+        io::Error::new(error.kind(), format!("cannot inspect /dev/fuse: {error}"))
+    })?;
+    if !device.file_type().is_char_device() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "/dev/fuse is not a character device",
+        ));
+    }
+    Ok(())
+}
+
 /// The blocking FUSE session returns only after the mount has stopped.
 /// Caller retains the queue and can then perform an authenticated return.
 pub fn run_quorum_mount(
@@ -704,13 +718,11 @@ pub fn run_quorum_mount(
 ) -> io::Result<()> {
     *report = QuorumMountReport::default();
     let path = path.canonicalize()?;
-    if fs::read_dir(&path)?.next().is_some()
-        || !fs::metadata("/dev/fuse")?.file_type().is_char_device()
-    {
-        return Err(io::Error::other(
-            "need an empty mount directory and a FUSE device",
-        ));
+    if fs::read_dir(&path)?.next().is_some() {
+        return Err(io::Error::other("need an empty mount directory"));
     }
+    // The device or mount directory may have changed during handoff.
+    check_quorum_fuse_device()?;
     runtime
         .block_on(queue.check_mounted_view())
         .map_err(|_| io::Error::from_raw_os_error(libc::EIO))?;
