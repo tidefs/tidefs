@@ -651,6 +651,23 @@ succeeded. The stopped journals matched across all three voters.
 | Extending write | `db3d986583657da1db1c836628a0bde7af205e9bfb49851c7a0e5612c1aaa1a2` |
 | Same-size write | `6472fec93aa4ea8c3dd1989c812b367b10e0851473558b4aa8870e0eae156d1e` |
 
+#### Abort the FUSE connection after a write commits
+
+On Linux `6.8.0-147-generic`, the test held the successful FUSE `WRITE`
+reply until all three voters applied an extending write. The test then
+aborted only its own connection through `fusectl`. The waiting `pwrite`
+returned `ECONNABORTED`, and Linux rejected the unchanged reply with
+`ENOENT`. The holder exited with status `1` for the connection error,
+but its drained grant returned at index 7.
+
+The original descriptor returned `ENOTCONN` before and after the
+successor mounted. After all voters restarted, the successor read the
+exact committed length and bytes and returned its grant at index 11.
+All three journals contained only the original edit at index 5. The
+test did not replace the reply or inject a holder-side error code.
+
+Trial log SHA-256: `f4a6f6e9c20b276455d918b09acb9cc1a3fe9e92794c22e37e1df43a0372ea96`.
+
 <a id="lose-the-truncating-open-reply"></a>
 **Lose the truncating open reply.** If `open` with `O_TRUNC` returns
 `EIO`, the voters may already have truncated the file. Keep the original

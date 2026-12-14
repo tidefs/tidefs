@@ -54720,9 +54720,12 @@ reached FUSE as the same write at EOF as a plain positional write. Both
 committed. The `O_APPEND` refusal does not establish a rejection of
 per-write append or a guarantee of atomic append.
 
-**Taken — session 6952, verify a kernel FUSE abort after clustered write commit.**
-Abort only the test connection while holding the successful reply.
-Check stale descriptor refusal and exact grant return after disconnect.
+**Clustered FUSE connection abort after write commit.** The
+[Linux abort test](../validation/clustered-filesystem/README.md#abort-the-fuse-connection-after-a-write-commits)
+held the success reply until all voters applied the write, then aborted
+the connection. The holder returned its grant despite exiting with a
+connection error. The old descriptor stayed unusable, and a cold
+successor verified the exact committed bytes without another edit.
 
 **Clustered FUSE local write reply failure.** An [injected reply error
 after commit](../validation/clustered-filesystem/README.md#fail-a-local-write-reply-after-commit)
