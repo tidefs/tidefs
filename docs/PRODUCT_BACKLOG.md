@@ -39296,10 +39296,12 @@ marker on both members. Writable import removed the inode and cleared the
 marker receipt; the unrelated file stayed byte-for-byte intact. This is a
 process-loss check, not a power-loss test.
 
-**Taken — session e384, exclude captured open-unlink inodes from filesystem rollback.**
-Exercise rollback to a snapshot taken after an unlink with the descriptor
-still open. Verify the replacement does not restore the orphan or its
-capacity charge, and that retained snapshot and surviving data are intact.
+**Filesystem rollback does not restore captured zero-link inodes.**
+On Linux, offline rollback used to restore an open-unlinked inode. Now the
+replacement leaves it out before checking quota and reservations. Cold
+read-only inspection confirmed that the orphan and its live allocation charge
+were absent, the linked file had its captured bytes, and the saved snapshot
+still selected its exact root. This does not reclaim snapshot-owned payloads.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
