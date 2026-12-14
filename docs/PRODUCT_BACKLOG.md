@@ -4871,6 +4871,12 @@ refusal without output under another claim, and retry after release. A wrong
 key and a missing snapshot also refused without output. Both member images
 stayed unchanged. Live routing and hold mutations are unchanged.
 
+**Taken — snajpagent 326b, preserve offline snapshot inspection and claim release errors.**
+When exported `snapshot holds`, `get`, or `scrub` cannot inspect the snapshot
+and cannot release the claim, report both failures. Do not print a successful
+report unless inspection and release both succeed. Leave snapshot listing,
+export, send, extract, and live routing unchanged.
+
 **Exported hold inventory includes named filesystems.** Linux reported
 qualified child holds both with and without a root filesystem. Wrong keys
 returned no rows, and neither successful nor refused inspection changed the
