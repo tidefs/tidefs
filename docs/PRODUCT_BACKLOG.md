@@ -58435,11 +58435,11 @@ synced a write at the new end. A cold boot checked the original block data,
 the new write, the remaining hole, and the filesystem data. The test used
 independent Pools and did not exercise a physical card.
 
-**Taken — FPGA gateware maintainer: install the SUME storage launcher.**
-Ship the trusted launcher and its modules with the existing card owner in
-the offline profile. Check cold admission and handback of both Linux
-devices through the installed launcher and owner, without loading Python
-modules or running owner binaries from a checkout.
+The signed offline profile includes the SUME launcher and card owner.
+A disconnected receiver verified the imported closure, booted its packaged
+Linux kernel with both devices, and read both synced payloads after cold
+handback of the shared Pool. The launcher and owners ran from the imported
+store. This test used the wide-DDR LiteX model, not a physical card.
 
 Linux grew a sparse volume past 2 TiB and synced a write above sector
 2³². A cold boot read both the new write and its untouched low-sector

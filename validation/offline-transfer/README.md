@@ -36,6 +36,10 @@ need QEMU, access to the build host, or a signing key.
    the card owner with inherited Ethernet and control descriptors. The
    installation does not qualify a physical card.
 
+   In the card-model test, the imported profile booted Linux 7.3.8.
+   After syncing writes through virtio-fs and virtio-blk, Linux cold-booted
+   and checked the exact contents of both datasets on the same Pool.
+
 The installer rejects an unauthenticated bundle before import. If a later
 check fails, the requested `profile` is not published; already imported
 paths can remain in the local Nix store. An existing installation is not
