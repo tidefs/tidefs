@@ -1420,8 +1420,13 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     pool.mount = parent.join("root");
     fs::create_dir_all(&pool.mount).unwrap();
     json(pool.create().arg("--no-mount"));
-    let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
-        .arg(&pool.member).arg("--mountpoint").arg(&pool.mount));
+    let import = || {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"])
+            .arg(&pool.member).arg("--mountpoint").arg(&pool.mount);
+        command
+    };
+    let imported = json(&mut import());
     let child = format!("{}/child", pool.name);
     json(ctl().args(["filesystem", "create", &child]));
     let child_mount = pool.mount.join("child");
@@ -1456,8 +1461,23 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     let cover = Cover(&parent);
     assert_eq!(fs::read(&payload).unwrap(), b"covered by host data");
     check(false);
+    let refused = import().arg("--json").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "import reused a root hidden by an ancestor: {refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let refusal: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert_eq!(refusal["pool_uuid"], imported["pool_uuid"], "{refusal}");
+    assert!(refusal.get("already_owned").is_none() && refusal.get("pid").is_none(), "{refusal}");
+    assert!(refusal["error"].as_str().unwrap().contains("import does not move its mount"), "{refusal}");
+    let name_only = json(ctl().args(["pool", "import", &pool.name]));
+    assert_eq!(name_only["already_owned"], true, "{name_only}");
+    assert_eq!(name_only["pid"], imported["pid"], "{name_only}");
     drop(cover);
     check(true);
+    let reused = json(&mut import());
+    assert_eq!(reused["already_owned"], true, "{reused}");
+    assert_eq!(reused["pid"], imported["pid"], "{reused}");
+    assert_eq!(reused["mountpoint"], serde_json::json!(&pool.mount), "{reused}");
     assert_eq!(fs::read(&payload).unwrap(), b"TideFS child data");
     pool.export();
 }
