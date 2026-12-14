@@ -3909,6 +3909,10 @@ orders preserve the backing image and redact paths. This check assumes stable
 Linux backing geometry; it does not establish independence through arbitrary
 stacked devices or change Store import.
 
+**Taken — snajpagent ba0690, check capacity before segment diagnostic reads.**
+Do not report a root from a retained member shorter than its selected label's
+declared capacity. Keep label evidence and leave Store admission unchanged.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
