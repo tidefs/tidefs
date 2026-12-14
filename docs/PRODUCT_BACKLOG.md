@@ -31925,10 +31925,15 @@ deadline. The [window comparison](../validation/clustered-ublk-cut/README.md#mea
 is a baseline, not a performance pass. It did not change the runtime or
 qualify a cluster RAM limit.
 
-**Taken — snajpagent cache goal: port the exact managed-reader RAM cap to current voters.**
-Use an explicit new enrollment and reserve host capacity before requesting
-cluster RAM. Check cross-node contention, voter replay, and unchanged
-legacy behavior before any promotion.
+**Experimental — managed-reader cluster RAM with host admission first.**
+A fresh block enrollment with one 128 KiB credit admitted only one of two
+Linux ublk readers on different nodes with free RAM. With the first
+node's RAM occupied, its reader bypassed the cache and the second reader
+used the credit. Readers kept their devices through election; only a
+fresh reader reused a released credit after the exact committed return.
+The legacy control still let both readers cache. The
+[carrier and journal checks](../validation/clustered-ublk-cut/README.md#check-host-admission-before-cluster-ram)
+passed, but the performance gate remains open. No runtime was merged.
 
 **Not qualified — ordered peer RAM against kernel RBD.** Three fresh
 Linux ublk runs with one cluster RAM slot preserved exact reads, avoided

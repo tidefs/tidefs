@@ -1321,6 +1321,39 @@ This nested software RDMA test does not qualify performance against Ceph.
 The CLOCK implementation and its [focused checks](../../proofs/cluster-delegation/)
 are at `tidefs/tidefs@df91933ee`; the runtime remains experimental.
 
+### Check host admission before cluster RAM
+
+Use the locked full build and runner from
+`tidefs/tidefs@cee07609d` (`experiment/current-ordered-ram-host-first`).
+Use the [RXE setup](#read-the-recovered-volume-through-rxe) and run each
+arm with `--blocks 3 --member-mib 192 --cluster-ram MODE`, replacing
+`MODE` with `legacy`, `capped`, or `host-full`. Run each arm with fresh
+guest state. All three use separate reader kernels and the same exact
+direct ublk reads on Linux `7.0.0-44-generic`.
+
+| Mode | First reader's repeat RXE datagrams | Second reader's repeat RXE datagrams | Log SHA-256 |
+| --- | ---: | ---: | --- |
+| `legacy`: no cluster budget | 0/0 | 0/0 | `3a29e6a628c358aa783ce2620f13486798e1edf619efbf35e5644098d7827610` |
+| `capped`: one 128 KiB cluster credit, both hosts free | 0/0 | 32/2 | `cdbc159fb6bc6d3bb8cd01bf4d2da19afb8f15cfd3d4d7e1e44e9224dde27cea` |
+| `host-full`: same credit, first host slot occupied | 32/2 | 0/0 | `cef008bf66a9682d13d3f99f4376502646ee961c30ef3922e535d7c90e479d51` |
+
+Both capped arms kept the same device and socket and the same cache
+behavior through a leader kernel cut. Once the cached reader drained
+and committed its exact return, a fresh reader used the released credit.
+The already-attached reader still bypassed. All reads checked exact
+bytes and observed voter responses. The exercised CLI SHA-256 was
+`26798ad7edc77180ec3702a27fabb86658d97775fcd55b5944f66cbc88d38fb8`.
+
+The journal test checks replay of a charged grant and refusal to reopen
+with an absent or different cap. An explicit cap uses `TIDERA03`;
+unconfigured journals keep `TIDERA01`. There is no live conversion or
+resize. The reservation and journal suites passed, as did the Rocq
+assumption audit
+(`2496bf5ecc1846dc5a29430174f863ab7976921238e62ecca0bbc86ccb2723e8`).
+These checks cover managed block readers, not filesystem readers, the
+kernel page cache, or competitive performance. The runtime remains
+experimental.
+
 ### Compare capped peer RAM with kernel RBD
 
 Use the two runners at `tidefs/tidefs@87bcf2d3d`
