@@ -920,8 +920,11 @@ Print Assumptions completed_required_pack_log_is_observed.
    persistent. A null_blk device can use any configfs name but its block
    major is registered as nullb and it has no persistent mode. Refine its
    observation by comparing the kernel-registered major against the exact
-   sysfs block device's major in the same stable graph. The reachability
-   proof applies to each excluded class, including below stacked devices. *)
+   sysfs block device's major in the same stable graph. A scsi_debug leaf
+   exports a conventional SCSI disk name and configurable product label.
+   Refine its observation by the kernel's driver name for the SCSI host
+   owning the observed disk. The reachability proof applies to each
+   excluded class, including below stacked devices. *)
 Theorem admitted_pack_roster_excludes_disallowed_nodes {Key : Type}
     (disallowed : Key -> bool) edges observed roots :
   (forall key, In key roots -> In key observed) ->
@@ -958,6 +961,8 @@ Redirect "named-pack-ram-dependency" Eval vm_compute in
 })"%string.
 Redirect "named-pack-null-block-major" Eval vm_compute in
   "node_major == driver_major"%string.
+Redirect "named-pack-scsi-debug" Eval vm_compute in
+  "driver == ""scsi_debug"""%string.
 Print Assumptions admitted_pack_roster_excludes_disallowed_nodes.
 
 (* Kernel observations contain the effective option, not just differences

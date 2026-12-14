@@ -21,6 +21,7 @@ pub struct LinuxPackBacking {
     btrfs_mount_id: Option<u64>,
     dm_nodes: Vec<PathBuf>,
     has_null_block: bool,
+    has_scsi_debug: bool,
 }
 
 /// The verified filesystem hosting a directory or a loop image. A loop
@@ -62,7 +63,9 @@ impl LinuxPackBacking {
         };
         let dependencies = block_dependencies(nodes, &mut ext4_mount_options)?;
         let mut dm_nodes = Vec::new();
+        let mut has_scsi_debug = false;
         for node in &dependencies {
+            has_scsi_debug |= is_scsi_debug(node)?;
             if node.join("dm").try_exists()? {
                 dm_nodes.push(node.clone());
             }
@@ -74,6 +77,7 @@ impl LinuxPackBacking {
             btrfs_mount_id,
             dm_nodes,
             has_null_block,
+            has_scsi_debug,
         })
     }
 
@@ -101,7 +105,7 @@ impl LinuxPackBacking {
                 "pack directory depends on an unverified iSCSI attachment",
             ));
         }
-        if self.has_null_block || include!("named_pack_ram_dependency.inc") {
+        if self.has_null_block || self.has_scsi_debug || include!("named_pack_ram_dependency.inc") {
             return Err(io::Error::other(
                 "pack directory depends on a volatile RAM block device",
             ));
@@ -132,6 +136,24 @@ impl LinuxPackBacking {
         }
         Ok(())
     }
+}
+
+// Only query a SCSI host for an observed SCSI disk. The graph walk
+// also visits the parent disk for any partition of that disk.
+fn is_scsi_debug(node: &Path) -> io::Result<bool> {
+    match fs::read_link(node.join("device/subsystem")) {
+        Ok(bus) if bus.ends_with("bus/scsi") => (),
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let host = node.ancestors().skip(1).filter_map(Path::file_name).find(|name| {
+        name.as_encoded_bytes().strip_prefix(b"host")
+            .is_some_and(|id| !id.is_empty() && id.iter().all(u8::is_ascii_digit))
+    }).ok_or_else(|| io::Error::other("cannot identify pack backing SCSI host"))?;
+    let driver = fs::read_to_string(Path::new("/sys/class/scsi_host").join(host).join("proc_name"))?;
+    let driver = driver.trim_end_matches('\n');
+    Ok(include!("named_pack_scsi_debug.inc"))
 }
 
 // Configfs can give a null_blk disk any name. Match its registered block

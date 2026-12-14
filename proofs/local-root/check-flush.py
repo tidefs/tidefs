@@ -195,6 +195,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-iscsi-dependency', 'tidefs-pool-scan/src/named_pack_iscsi_dependency.inc'),
             ('named-pack-ram-dependency', 'tidefs-pool-scan/src/named_pack_ram_dependency.inc'),
             ('named-pack-null-block-major', 'tidefs-pool-scan/src/named_pack_null_block_major.inc'),
+            ('named-pack-scsi-debug', 'tidefs-pool-scan/src/named_pack_scsi_debug.inc'),
             ('named-pack-ext4-barriers-on', 'tidefs-pool-scan/src/named_pack_ext4_barriers_on.inc'),
             ('named-pack-btrfs-barriers-on', 'tidefs-pool-scan/src/named_pack_btrfs_barriers_on.inc'),
             ('named-pack-dm-snapshot', 'tidefs-pool-scan/src/named_pack_dm_snapshot.inc'),
