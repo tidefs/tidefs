@@ -241,6 +241,8 @@ def main():
                    help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
+    p.add_argument('--range-cell', choices=('control', 'bounded'),
+                   help='check a held read range against full node RAM, edits and media damage')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -339,6 +341,8 @@ def main():
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
+    if args.range_cell and (not args.mounted or not args.measure_read or args.read_siblings != 13):
+        p.error('--range-cell requires a mounted read measurement with thirteen siblings')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
     if args.read_siblings and not (args.measure_read or args.measure_overwrite):
@@ -1172,6 +1176,29 @@ def main():
     directory = ExitStack()
     extra_directories = []
     try:
+        if args.range_cell:
+            slot = Path('/run/tidefs/cache-ram/slot-0')
+            require(not slot.parent.exists()
+                    and sp.check_output(['findmnt', '-rnf', '-T', '/run', '-o', 'TARGET,FSTYPE,PROPAGATION'],
+                                        text=True).split() == ['/run', 'tmpfs', 'private'],
+                    'range cache needs a fresh private tmpfs at /run')
+            sp.run([args.cli, 'pool', 'cache-ram-slots', '1', '--initialize'], check=True, timeout=10)
+            pressure = stack.enter_context(slot.open('rb'))
+            fcntl.flock(pressure, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def range_locks():
+                st = slot.stat()
+                dev = os.major(st.st_dev), os.minor(st.st_dev), st.st_ino
+                out = set()
+                for line in Path('/proc/locks').read_text().splitlines():
+                    row = line.split()
+                    if row[1:4] != ['OFDLCK', 'ADVISORY', 'WRITE']:
+                        continue
+                    major, minor, inode = row[5].split(':')
+                    if (int(major, 16), int(minor, 16), int(inode)) == dev:
+                        require(row[6] == row[7], f'unexpected OFD range: {line}')
+                        out.add(int(row[6]))
+                return out
         if relay:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams, hold))
             if isinstance(hold, (HeldReply, QueueReply)):
@@ -2262,6 +2289,41 @@ def main():
             opened = files.enter_context((mount / 'source').open(mode, buffering=0))
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.range_cell:
+                def cached_read():
+                    return os.pread(opened.fileno(), 17, 7)
+
+                want = DATA[7:24]
+                require(cached_read() == want and cached_read() == want and not range_locks(),
+                        'a full node changed or charged the read')
+                pressure.close()
+                require(cached_read() == want, 'node release changed the bytes')
+                locks = range_locks()
+                require(len(locks) == (2 if args.range_cell == 'bounded' else 0)
+                        and sum(offset < 320 for offset in locks) == (args.range_cell == 'bounded'),
+                        f'wrong held range charge: {locks}')
+                measure_observation('exact 17-byte range reads', cached_read, want, traces.values())
+                require(range_locks() == locks, 'repeated reads changed the charge')
+                pattern = siblings['sibling-12']
+                with ExitStack() as repaired:
+                    for sid in SLOTS:
+                        member = seeded[sid][1][0]
+                        raw = member.read_bytes()
+                        at = raw.find(pattern)
+                        require(at >= 0 and raw.find(pattern, at + BLOCK) < 0,
+                                f'voter {sid} does not have an exact unique sibling')
+                        disk = repaired.enter_context(member.open('r+b', buffering=0))
+
+                        def restore(disk=disk, at=at):
+                            require(os.pwrite(disk.fileno(), pattern[:1], at) == 1, 'short repair')
+                            os.fsync(disk.fileno())
+
+                        repaired.callback(restore)
+                        require(os.pwrite(disk.fileno(), b'!', at) == 1, 'short damage')
+                        os.fsync(disk.fileno())
+                    fail_with(errno.EIO, cached_read, 'warm range ignored damaged sibling')
+                require(not range_locks() and cached_read() == want, 'retained range did not drain and refill')
+                print(f'{args.range_cell}: exact range under node pressure and after sibling repair', flush=True)
             if args.delay_read_reply:
                 delayed_read(opened.fileno())
             if args.measure_read:
@@ -2686,6 +2748,9 @@ def main():
                             'expected only a fresh edit connection after idle close')
                 else:
                     mutate()
+            if args.range_cell:
+                require(cached_read() == expected[7:24] and cached_read() == expected[7:24],
+                        'exact same range returned old bytes after overwrite')
             if captured is not None:
                 os.fsync(captured)
                 require(os.listdir(mount) == renamed, 'unexpected fresh directory listing')
@@ -2720,6 +2785,10 @@ def main():
                 print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
             if args.stat_election:
                 fail_with(errno.EIO, lambda: os.fstat(opened.fileno()), 'minority served retained file attributes')
+            if args.range_cell:
+                # Refuse the exact populated range, not a miss on a different span.
+                fail_with(errno.EIO, cached_read, 'minority published a populated range')
+                require(not range_locks(), 'failed hit left its cache cell charged')
             try:
                 os.pread(opened.fileno(), len(DATA), 0)
             except OSError as exc:
@@ -2825,6 +2894,19 @@ def main():
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
         require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
+        if args.range_cell:
+            marker = 'cluster filesystem-mount: range cache hits='
+            rows = [line.removeprefix(marker) for line in log.read_text().splitlines()
+                    if line.startswith(marker)]
+            require(not range_locks(), 'handback leaked a range cache cell')
+            if args.range_cell == 'bounded':
+                require(len(rows) == 1, f'missing exact cache count: {rows}')
+                hits, saved = rows[0].split(' bytes=')
+                require(int(hits) >= (64 if traces else 512) and int(saved) >= int(hits) * 17,
+                        f'no retained range exercised: {rows}')
+                print(f'confirmed range hits={hits} reply payload bytes avoided={saved}', flush=True)
+            else:
+                require(not rows, 'control unexpectedly retained a range')
         if args.cut_edit_connect:
             failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
             require(len(failures) == 1 and 'edit; no pending request at failure' in failures[0]
