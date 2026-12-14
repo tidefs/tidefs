@@ -9836,10 +9836,12 @@ the exact contents. Root and child bind aliases still refuse before detach.
 This check is limited to the owner's mount namespace at preflight. Open
 references or concurrent external mount changes can still block later unmounts.
 
-**Taken — snajpagent archive: recognize Linux self-parented mount namespace roots.**
-On an uncovered initramfs FUSE mount, fix the shared ancestry check that
-mistakes the namespace root for a cover and refuses normal Pool export.
-Preserve preflight refusal under a real cover before detaching any mount.
+**Linux Pool export accepts an uncovered FUSE mount under initramfs.**
+The shared ancestry check no longer treats a self-parented namespace root as
+an obscuring sibling. On Linux 6.8.0-147, both read passes after an owner and
+guest cut matched all 128 archive files. A separate tmpfs parent cover still
+refused export and left the owner serving; removing it let the same owner
+export. This fixes visibility, not archive performance.
 
 **Linux Pool export leaves sibling filesystems mounted under a parent cover.**
 A tmpfs mount over a parent directory previously made export detach a sibling
