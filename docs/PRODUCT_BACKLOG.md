@@ -27,9 +27,10 @@ cluster RPC dataset field only when cluster support is enabled. The Linux
 non-cluster release build and mounted overlap/reopen check passed, as did
 the cluster-enabled adapter compile check.
 
-**Taken — session 1550, restore the FUSE binding check for guest frame fields.**
-Remove two denied unwraps in `guest_session.rs`. Keep the request and
-reply lengths, order and error handling unchanged.
+**The FUSE binding passes Clippy with guest dispatch enabled.**
+Guest dispatch reads the same four-byte fields without `unwrap()`. A
+packed INIT check covers short frames, padding, the echoed request ID
+and a reply buffer one byte too small.
 
 **M4: ordinary local named virtiofs works in the installed test.**
 The default Nix package from `tidefs/tidefs@ed68a42d38c4ba5e98aaaa554e3c5ff609009bda`

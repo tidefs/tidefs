@@ -1,6 +1,5 @@
 //! Synchronous FUSE dispatch without a host mount or a guest memory handle.
 
-use std::convert::TryInto;
 use std::io;
 
 use crate::request::{Request, RequestSender};
@@ -45,11 +44,20 @@ impl<FS: Filesystem> GuestSession<FS> {
         if !(HEADER..=self.max + 4096).contains(&frame.len()) {
             return Err(bad());
         }
-        let field = |at| u32::from_ne_bytes(frame[at..at + 4].try_into().unwrap());
+        let field = |bytes: &[u8]| {
+            bytes
+                .first_chunk()
+                .copied()
+                .map(u32::from_ne_bytes)
+                .ok_or_else(bad)
+        };
         use crate::ll::fuse_abi::fuse_opcode as Op;
-        let code = field(4);
+        let code = field(&frame[4..])?;
         let forget = code == Op::FUSE_FORGET as u32 || code == Op::FUSE_BATCH_FORGET as u32;
-        if field(0) as usize != frame.len() || forget != forget_lane || field(36) != 0 {
+        if field(frame)? as usize != frame.len()
+            || forget != forget_lane
+            || field(&frame[36..])? != 0
+        {
             return Err(bad());
         }
         if !self.state.initialized && code != Op::FUSE_INIT as u32
@@ -77,7 +85,7 @@ impl<FS: Filesystem> GuestSession<FS> {
         if reply.len() < 16
             || reply.len() > self.max + 4096
             || reply.len() > capacity
-            || u32::from_ne_bytes(reply[..4].try_into().unwrap()) as usize != reply.len()
+            || field(&reply)? as usize != reply.len()
             || reply[8..16] != frame[8..16]
         {
             return Err(bad());

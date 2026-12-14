@@ -1211,6 +1211,27 @@ mod tests {
         assert!(matches!(dummy_req().copy_for_reply(&page), Cow::Owned(_)));
     }
 
+    #[cfg(all(target_os = "linux", target_endian = "little", feature = "abi-7-16"))]
+    #[test]
+    fn guest_init_checks_header_fields_and_reply_capacity() {
+        let session = || crate::GuestSession::new(NullFS, 0, 0, 4096);
+        let mut guest = session();
+        let mut frame = INIT_REQUEST.0;
+        let invalid = io::ErrorKind::InvalidData;
+        for len in [39, 55] {
+            assert_eq!(guest.dispatch(&frame[..len], false, 4096).unwrap_err().kind(), invalid);
+        }
+        frame[36] = 1;
+        assert_eq!(guest.dispatch(&frame, false, 4096).unwrap_err().kind(), invalid);
+        frame[36] = 0;
+        let reply = guest.dispatch(&frame, false, 4096).unwrap();
+        assert_eq!(reply[..4], (reply.len() as u32).to_ne_bytes());
+        assert_eq!(reply[4..8], [0; 4]);
+        assert_eq!(reply[8..16], frame[8..16]);
+        let small = session().dispatch(&frame, false, reply.len() - 1);
+        assert_eq!(small.unwrap_err().kind(), invalid);
+    }
+
     #[test]
     fn request_new_valid_init() {
         let ch = dummy_channel();
