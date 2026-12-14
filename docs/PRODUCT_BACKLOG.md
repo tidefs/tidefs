@@ -54509,6 +54509,10 @@ a write ending at 4,032 bytes and rejects a crossing write with `EFBIG`.
 The rejected write does not change its in-range byte or record an edit.
 Cold readback and both grant returns passed in the full resize run.
 
+**Taken — session 6952, distinguish clustered FUSE resize failure stages.**
+Report the first failed resize after unmount, without changing the fence
+or recording file names or lengths.
+
 **Clustered FUSE resize after leader loss.** The mount now rechecks the
 inode through a bounded election wait before deciding whether to resize.
 It does not retry the mutation. In [mounted trials](../validation/clustered-filesystem/README.md#resize-during-a-leader-election),
