@@ -185,7 +185,12 @@ def observe_payload_pair(lab, fd, siblings, traces):
                 require(os.pwrite(backing.fileno(), bytes([guard[0] ^ 1]), at) == 1, 'cannot damage test sibling')
                 locations.append((member, at))
                 os.fsync(backing.fileno())
-        fail_with(errno.EIO, lambda: os.pread(fd, 17, 7), 'read served despite unrelated member damage')
+        try:
+            os.pread(fd, 17, 7)
+        except OSError as error:
+            require(error.errno == errno.EIO, f'expected EIO for sibling damage, got {error.errno}')
+        else:
+            raise RuntimeError('read served despite unrelated member damage')
     finally:
         for member, at in locations:
             with member.open('r+b', buffering=0) as backing:
