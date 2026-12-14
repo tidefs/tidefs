@@ -1244,6 +1244,11 @@ fn print_live_owner_response(
                 println!("{value:#}");
                 return Ok(exit_code);
             }
+            ("device", "get") if route.json => {
+                let value = parse_live_device_property_report(&response.body, route)?;
+                println!("{value:#}");
+                return Ok(exit_code);
+            }
             _ => {}
         }
     }
@@ -1714,6 +1719,28 @@ fn parse_live_snapshot_property_report(
         || value["name"].as_str() != Some(target.as_str())
     {
         return Err(malformed("live snapshot property report did not confirm the requested snapshot"));
+    }
+    Ok(value)
+}
+
+fn parse_live_device_property_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON device property report"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live device property report did not confirm the requested Pool name and UUID"));
+    }
+    if value["ok"].as_bool() != Some(true)
+        || value["type"].as_str() != Some("device")
+        || value["operation"].as_str() != Some("get")
+        || value["name"].as_str().and_then(parse_hex_uuid).is_none()
+    {
+        return Err(malformed("live device property report is missing a resolved member GUID or has the wrong operation"));
     }
     Ok(value)
 }

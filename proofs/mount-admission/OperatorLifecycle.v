@@ -948,6 +948,22 @@ Qed.
 
 Print Assumptions live_snapshot_property_report_requires_selected_pool_and_target.
 
+(* The owner resolves the member selector as a GUID or a runtime path. The
+   CLI publishes a report only with the selected Pool and a valid member ID. *)
+Definition live_device_property_report expected reply legacy_name member_guid_valid :=
+  live_pool_scrub_report expected reply legacy_name && member_guid_valid.
+
+Theorem live_device_property_report_requires_selected_pool_and_member
+    expected reply legacy_name member_guid_valid :
+  live_device_property_report expected reply legacy_name member_guid_valid = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ member_guid_valid = true.
+Proof.
+  unfold live_device_property_report. rewrite andb_true_iff.
+  intros [Pool Member]. apply live_scrub_findings_require_matching_identity in Pool. tauto.
+Qed.
+
+Print Assumptions live_device_property_report_requires_selected_pool_and_member.
+
 (* Exit success alone is not a passing live filesystem integrity report. *)
 Definition live_integrity_evidence success expected reply passing_filesystem_check :=
   lists_pool success expected reply && passing_filesystem_check.

@@ -411,7 +411,12 @@ pub fn device_report(
         rows.measured(property, name, ty, value, source);
     }
     add_compression(&mut rows, property, measured.and_then(|v| v.compression_io_bytes));
-    rows.render(&request.pool, &member_guid, "device", property, request.output.wants_json(), request.byte_units)
+    let pool_name = &pool.config().name;
+    if request.output.wants_json() {
+        rows.render_json(pool_name, &member_guid, "device", property, Some(pool.pool_guid()))
+    } else {
+        rows.render(pool_name, &member_guid, "device", property, false, request.byte_units)
+    }
 }
 
 const COMPRESSION_IO: [&str; 2] = ["compression.bytes_in", "compression.bytes_out"];
