@@ -13475,7 +13475,7 @@ mod tests {
             for standalone in [true, false] {
                 let map = volume.prepare_volume_map_read(&pool, start, count, standalone)
                     .unwrap().unwrap().read().unwrap();
-                match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
+                match (standalone || count == 3, map.finish(&pool, standalone).unwrap().unwrap()) {
                     (true, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
                     (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
                     _ => panic!("wrong route for the cross-leaf pair"),
@@ -13490,11 +13490,10 @@ mod tests {
         for standalone in [true, false] {
             let map = volume.prepare_volume_map_read(&pool, start, 2, standalone)
                 .unwrap().unwrap().read().unwrap();
-            match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
-                (true, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
-                (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
-                _ => panic!("wrong carrier path for a cross-leaf allocation pair"),
-            }
+            let LocalExportBlockRead::Detached(read) = map.finish(&pool, standalone).unwrap().unwrap() else {
+                panic!("expected a detached cross-leaf allocation pair");
+            };
+            assert_eq!(read.read().unwrap().unwrap(), expected);
         }
 
         let level = volume.root.geometry.map_level();

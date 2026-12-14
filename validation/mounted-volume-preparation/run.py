@@ -187,10 +187,8 @@ def check_volume_node(members, disk, offsets, node, split):
     print(f'warm reads rejected damage to the volume {node}; restored bytes exact', flush=True)
 
 
-def allocation_positions(image):
+def allocation_positions(image, body=PREFIX + SPAN):
     with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        # The seeding flush packs the prefix and span into one allocation.
-        body = PREFIX + SPAN
         allocation = media.find(body)
         assert allocation >= 96 and media.find(body, allocation + 1) == -1
         header = media[allocation - 96:allocation]
@@ -509,7 +507,6 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
     split = BOUNDARY << (8 * read_map_level) if read_split else 0
     edit_pair_hold = mode.startswith('plan-wide-committed-leaf-')
     edit_leaf_hold = edit_pair_hold or mode.startswith('plan-committed-leaf-')
-    receipt_hold = mode.startswith('block-read-allocation-receipt-')
     payload_hold = mode.startswith('block-read-allocation-payload-')
     mapless_read = mode.startswith('block-read-mapless-')
     mapless_staged = mode.startswith('block-read-mapless-staged-')
@@ -525,6 +522,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
     disjoint_read = mode.startswith('block-read-disjoint-')
     pair_read = mode.startswith('block-read-pair-')
     leaf_read = mode.startswith('block-read-leaves-')
+    pair_receipt_hold = mirror and (pair_read or leaf_read)
+    receipt_hold = pair_receipt_hold or mode.startswith('block-read-allocation-receipt-')
     leaf_gap = bytes(BLOCK * (3 if mode == 'block-read-leaves-three-gap'
                               else 2 if mode.startswith('block-read-leaves-wide-gap')
                               else int(mode.startswith('block-read-leaves-gap'))))
@@ -1440,7 +1439,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 for name, allocation_at in zip(('allocation-offset', 'peer-allocation-offset'), allocations):
                     (row / name).write_text(str(allocation_at))
             if receipt_hold:
-                allocation, receipt = allocation_positions(images[1] if mirror else image)
+                body = SPAN if pair_receipt_hold else PREFIX + SPAN
+                allocation, receipt = allocation_positions(images[1] if mirror else image, body)
                 (row / 'receipt-offset').write_text(str(receipt))
             if saturated:
                 third = start('third', disks['third'])
@@ -1631,15 +1631,21 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 check_volume_node(members, disks['volume'], allocations, 'payload', 0)
             if receipt_hold:
                 if mirror:
+                    if pair_read:
+                        read_at, expected = 4 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + gap + SPAN[:2 * BLOCK]
+                    elif leaf_read:
+                        read_at, expected = BOUNDARY - 2 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + leaf_gap + SPAN[:2 * BLOCK]
+                    else:
+                        read_at, expected = 3 * BLOCK, SPAN[BLOCK:5 * BLOCK]
                     with open(members[1], 'r+b', buffering=0) as backing, open(disks['volume'], 'rb', buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_DIRECT)) as disk:
                         try:
                             assert os.pwrite(backing.fileno(), b'!', receipt) == 1
                             os.fsync(backing.fileno())
-                            block_io(disk.fileno(), 3 * BLOCK, SPAN[BLOCK:5 * BLOCK])
+                            block_io(disk.fileno(), read_at, expected)
                         finally:
                             assert os.pwrite(backing.fileno(), b'T', receipt) == 1
                             os.fsync(backing.fileno())
-                        block_io(disk.fileno(), 3 * BLOCK, SPAN[BLOCK:5 * BLOCK])
+                        block_io(disk.fileno(), read_at, expected)
                     print('unreadable peer receipt: guarded range exact; restored range exact', flush=True)
                 else:
                     check_allocation_damage(member, disks['volume'], allocation, receipt)
@@ -1699,7 +1705,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, split - len(PAIR_PREFIX) - BLOCK,
                                  bytes(BLOCK) + PAIR_PREFIX + SPAN + bytes(BLOCK))
-                    elif node_hold or receipt_hold or payload_hold:
+                    elif pair_read:
+                        block_io(fd, 0, PREFIX + bytes(BLOCK) + payload + bytes(BLOCK))
+                    elif node_hold or (receipt_hold and not leaf_read) or payload_hold:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + SPAN + bytes(BLOCK))
                         block_io(fd, BOUNDARY, bytes(BLOCK))
                     elif leaf_read:
@@ -1977,6 +1985,9 @@ if __name__ == '__main__':
                                               'block-read-allocation-receipt-overlap',
                                               'block-read-allocation-payload-serial',
                                               'block-read-allocation-payload-overlap',
+                                              'block-read-pair-serial', 'block-read-pair-overlap',
+                                              'block-read-pair-wide-gap',
+                                              'block-read-leaves-gap', 'block-read-leaves-gap-overlap',
                                               'block-read-node-map-serial',
                                               'block-read-node-map-overlap',
                                               'block-read-node-leaf-serial',
