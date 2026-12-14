@@ -27,7 +27,6 @@ fn json(command: &mut Command) -> Value {
         .unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&stdout)))
 }
 
-#[cfg(feature = "block-volume")]
 fn ready_pool_status(name: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -1264,7 +1263,7 @@ fn explicit_snapshot_commands_refuse_a_blank_member_substituted_after_discovery(
         assert!(String::from_utf8_lossy(&output.stderr).contains("decode label"), "{output:?}");
     }
     assert!(count.contains("holds=0"), "{count}");
-    assert_eq!(json(ctl().args(["pool", "status", &pool.name]))["pid"], owner["pid"]);
+    assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
     assert_eq!(fs::read(&claim).unwrap(), held);
 
     fs::copy(&pool.member, &selected).unwrap();
