@@ -359,6 +359,30 @@ Qed.
 
 Print Assumptions terminal_coverage_comes_from_the_exact_record.
 
+(* Logical lengths are independent of the encoded operand size. Validation
+   uses a running offset and an upper bound before admitting each row. *)
+Fixpoint logical_end (offset bound : nat) (rows : list extent) : option nat :=
+  match rows with
+  | [] => Some offset
+  | row :: rest =>
+      let end_at := offset + extent_bytes row in
+      if (0 <? extent_bytes row) && (end_at <=? bound)
+      then logical_end end_at bound rest else None
+  end.
+
+Theorem logical_rows_are_positive_and_cover_exactly offset bound rows last :
+  logical_end offset bound rows = Some last ->
+  Forall (fun row => 0 < extent_bytes row) rows /\ last = offset + mapped_bytes rows.
+Proof.
+  revert offset. induction rows as [|row rest IH]; intros offset H; simpl in *.
+  - inversion H. split; [constructor|lia].
+  - destruct (_ && _) eqn:Checked; try discriminate.
+    apply andb_true_iff in Checked as [Positive _]. apply Nat.ltb_lt in Positive.
+    specialize (IH _ H) as [Tail End]. split; [now constructor|lia].
+Qed.
+
+Print Assumptions logical_rows_are_positive_and_cover_exactly.
+
 (* Fixed selectors choose a root independently of its append dependencies.
    Replay authenticates only the chosen closure, not any older valid one. *)
 Section SelectedClosure.

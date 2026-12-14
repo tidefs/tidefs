@@ -157,18 +157,21 @@ fn inspect_signed_graphs(wrong_successor_key: bool) {
     pool.put_with_receipt(DeviceIoClass::Data, operand, b"frozen stream").unwrap();
     let operand = assigned(&pool, operand);
     let mut label = [0; 32];
-    label[..8].copy_from_slice(b"TFSIFRZ1");
+    label[..8].copy_from_slice(b"TFSIFRZ2");
     label[8..24].copy_from_slice(dataset.as_bytes());
     label[24..].copy_from_slice(&1_u64.to_le_bytes());
     let terminal_key = ObjectKey::from_name(label);
-    let mut terminal = b"TFSIFRZ1".to_vec();
+    let mut terminal = b"TFSIFRZ2".to_vec();
     terminal.extend_from_slice(dataset.as_bytes());
     terminal.extend_from_slice(&1_u64.to_le_bytes());
     terminal.extend_from_slice(base.object_key.as_bytes());
     terminal.extend_from_slice(&base.digest);
     terminal.extend_from_slice(&base.semantic_generation.to_le_bytes());
-    terminal.extend_from_slice(&operand.payload_len.to_le_bytes());
+    for value in [7_u64, 3, operand.payload_len] {
+        terminal.extend_from_slice(&value.to_le_bytes());
+    }
     terminal.extend_from_slice(&1_u16.to_le_bytes());
+    terminal.extend_from_slice(&operand.payload_len.to_le_bytes());
     terminal.extend_from_slice(operand.key.as_bytes());
     write_identity(&mut terminal, operand);
     pool.put_with_receipt(DeviceIoClass::Data, terminal_key, &terminal).unwrap();

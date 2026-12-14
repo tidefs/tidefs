@@ -7,11 +7,12 @@ use tidefs_local_object_store::pool::{IngestDependencyIdentity, IngestInstalledP
 use std::collections::BTreeMap;
 
 const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP3";
-const TERMINAL_MAGIC: &[u8; 8] = b"TFSIFRZ1";
+const TERMINAL_MAGIC: &[u8; 8] = b"TFSIFRZ2";
 // The pair is inspection evidence, not an ordinary selectable composition.
 const PREPARED_MAGIC: &[u8; 8] = b"TFSICMP1";
 const MAX_DEPENDENCIES: usize = 64;
 const MAPPING_ROW_BYTES: usize = 88;
+const STREAM_ROW_BYTES: usize = MAPPING_ROW_BYTES + 8;
 const DEPENDENCY_READ_CREDIT: ReplacementReadCredit = ReplacementReadCredit {
     reads: 4 * MAX_DEPENDENCIES as u64,
     bytes: 8 << 20,
@@ -24,10 +25,27 @@ pub struct IngestGraphRead<'a> {
     pool: &'a Pool,
     predecessor: DatasetRootRef,
     successor: DatasetRootRef,
-    ordered: Vec<ObjectKey>,
+    target: IngestStreamTarget,
+    ordered: Vec<IngestStreamExtent>,
     dependencies: BTreeMap<ObjectKey, IngestDependencyIdentity>,
     checked: BTreeMap<ObjectKey, (Vec<u8>, u64)>,
     budget: ReplacementReadCredit,
+}
+
+/// The destination identity and final logical size named by the terminal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IngestStreamTarget {
+    pub inode: u64,
+    pub inode_generation: u64,
+    pub logical_len: u64,
+}
+
+/// One contiguous logical interval and its exact receipted operand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IngestStreamExtent {
+    pub logical_offset: u64,
+    pub logical_len: u64,
+    pub operand: IngestDependencyIdentity,
 }
 
 impl IngestGraphRead<'_> {
@@ -35,10 +53,10 @@ impl IngestGraphRead<'_> {
         (self.predecessor, self.successor)
     }
 
-    /// Frozen stream order, including repeated uses of the same birth. This
-    /// does not describe logical offsets or lengths in the signed layout.
-    pub fn ordered_stream_keys(&self) -> &[ObjectKey] {
-        &self.ordered
+    /// The terminal's claim, in stream order (including repeated births).
+    /// This does not establish that the signed layout matches it.
+    pub fn frozen_stream(&self) -> (IngestStreamTarget, &[IngestStreamExtent]) {
+        (self.target, &self.ordered)
     }
 
     /// Identity of a declared dependency, not proof it has been read.
@@ -179,14 +197,22 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
     {
         return Err(invalid());
     }
-    let head_bytes = take_u64(&bytes, &mut at)?;
+    let target = IngestStreamTarget {
+        inode: take_u64(&bytes, &mut at)?,
+        inode_generation: take_u64(&bytes, &mut at)?,
+        logical_len: take_u64(&bytes, &mut at)?,
+    };
     let count = usize::from(take_u16(&bytes, &mut at)?);
-    if !(1..=MAX_DEPENDENCIES).contains(&count) || at + count * MAPPING_ROW_BYTES != bytes.len() {
+    if target.inode == 0 || target.inode_generation == 0 || target.logical_len == 0
+        || !(1..=MAX_DEPENDENCIES).contains(&count) || at + count * STREAM_ROW_BYTES != bytes.len()
+    {
         return Err(invalid());
     }
+    let mut ordered = (graph && supplied.as_ref().is_some_and(|s| s.0)).then(|| Vec::with_capacity(count));
     let mut mapped_bytes = 0_u64;
     let mut dependencies = Vec::with_capacity(count);
     for _ in 0..count {
+        let logical_len = take_u64(&bytes, &mut at)?;
         let dep = IngestDependencyIdentity {
             pool: pool_id, member, topology,
             key: ObjectKey::from_bytes32(take_array(&bytes, &mut at)?),
@@ -198,16 +224,18 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
         if dep.key == head.key || dep.payload_birth >= dep.receipt_birth || dep.receipt_birth >= head.payload_birth {
             return Err(invalid());
         }
-        mapped_bytes = mapped_bytes.checked_add(dep.payload_len)
-            .filter(|&sum| dep.payload_len != 0 && sum <= head_bytes)
+        let end = mapped_bytes.checked_add(logical_len)
+            .filter(|&sum| logical_len != 0 && dep.payload_len != 0 && sum <= target.logical_len)
             .ok_or_else(invalid)?;
+        if let Some(ordered) = &mut ordered {
+            ordered.push(IngestStreamExtent { logical_offset: mapped_bytes, logical_len, operand: dep });
+        }
+        mapped_bytes = end;
         dependencies.push(dep);
     }
-    if mapped_bytes != head_bytes {
+    if mapped_bytes != target.logical_len {
         return Err(invalid());
     }
-    let ordered = (graph && supplied.as_ref().is_some_and(|s| s.0))
-        .then(|| dependencies.iter().map(|dep| dep.key).collect());
     dependencies.sort_unstable_by_key(|dep| dep.key);
     if dependencies.windows(2).any(|pair| pair[0].key == pair[1].key && pair[0] != pair[1]) {
         return Err(invalid());
@@ -225,7 +253,7 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
         if declared.len() > MAX_DEPENDENCIES { return Err(invalid()); }
         ordered.map(|ordered| {
             checked.insert(typed.key, body);
-            IngestGraphRead { pool, predecessor: *base, successor, ordered, dependencies: declared, checked, budget }
+            IngestGraphRead { pool, predecessor: *base, successor, target, ordered, dependencies: declared, checked, budget }
         })
     } else { None };
     Ok((root, reader))
@@ -363,16 +391,20 @@ mod tests {
         };
         let hold = excluded..excluded + 2 * 4096;
         let landing = hold.end..hold.end + 2 * 4096;
-        let terminal = |stream: u64, base: DatasetRootRef, width: u64, rows: &[MappingRow]| {
+        let terminal_with = |stream: u64, base: DatasetRootRef, target: IngestStreamTarget,
+                             rows: &[MappingRow], logical_len: fn(u64) -> u64| {
             let mut encoded = TERMINAL_MAGIC.to_vec();
             encoded.extend_from_slice(base.dataset_id.as_bytes());
             encoded.extend_from_slice(&stream.to_le_bytes());
             encoded.extend_from_slice(base.object_key.as_bytes());
             encoded.extend_from_slice(&base.digest);
             encoded.extend_from_slice(&base.semantic_generation.to_le_bytes());
-            encoded.extend_from_slice(&width.to_le_bytes());
+            for value in [target.inode, target.inode_generation, target.logical_len] {
+                encoded.extend_from_slice(&value.to_le_bytes());
+            }
             encoded.extend_from_slice(&(rows.len() as u16).to_le_bytes());
             for &(key, len, birth, receipt_birth, digest) in rows {
+                encoded.extend_from_slice(&logical_len(len).to_le_bytes());
                 encoded.extend_from_slice(key.as_bytes());
                 for value in [len, birth, receipt_birth] {
                     encoded.extend_from_slice(&value.to_le_bytes());
@@ -380,6 +412,9 @@ mod tests {
                 encoded.extend_from_slice(&digest);
             }
             encoded
+        };
+        let terminal = |stream, base, width, rows: &[MappingRow]| {
+            terminal_with(stream, base, IngestStreamTarget { inode: 7, inode_generation: 3, logical_len: width }, rows, |n| n)
         };
         let write_head = |pool: &mut Pool, stream, base, width, rows: &[MappingRow]| {
             write_dependency(pool, terminal_key(dataset, stream), &terminal(stream, base, width, rows)).0
@@ -559,7 +594,7 @@ mod tests {
             set_byte(held_offset, original);
         }
 
-        publish(&mut owner.pool, false, hold, 23, candidate);
+        publish(&mut owner.pool, false, hold.clone(), 23, candidate);
         let successor = open_closed().unwrap().ingest_startup_root_identity().unwrap();
         assert_ne!(successor, selected);
         for (part, offset, original) in damage {
@@ -580,7 +615,23 @@ mod tests {
         let (stale, _) = write_dependency(&mut owner.pool, ObjectKey::from_name(b"stale metadata"), b"same metadata");
         let (reborn, _) = write_dependency(&mut owner.pool, stale.0, b"same metadata");
         assert_ne!(stale.2, reborn.2);
-        let head = write_head(&mut owner.pool, 25, base, head_bytes + first.1, &[first, second, first]);
+        let target = IngestStreamTarget { inode: 7, inode_generation: 3, logical_len: head_bytes + first.1 - 3 };
+        for (stream, bad_target, width) in [
+            (26, IngestStreamTarget { inode: 0, ..target }, (|n| n - 1) as fn(u64) -> u64),
+            (27, IngestStreamTarget { inode_generation: 0, ..target }, |n| n - 1),
+            (28, target, |_| 0),
+            (29, IngestStreamTarget { logical_len: u64::MAX, ..target }, |_| u64::MAX),
+        ] {
+            let body = terminal_with(stream, base, bad_target, &[first, second, first], width);
+            let head = write_dependency(&mut owner.pool, terminal_key(dataset, stream), &body).0;
+            publish(&mut owner.pool, false, hold.clone(), stream, head);
+            let before = image();
+            let Err(error) = open_closed() else { panic!("accepted bad logical terminal stream {stream}"); };
+            assert!(matches!(error, PoolRuntimeError::CorruptRoot("invalid closed ingest terminal record")), "{error}");
+            assert_eq!(image(), before);
+        }
+        let body = terminal_with(25, base, target, &[first, second, first], |n| n - 1);
+        let head = write_dependency(&mut owner.pool, terminal_key(dataset, 25), &body).0;
         let mut next = composition.clone();
         next.generation += 1;
         next.dataset_roots.insert(dataset, reference);
@@ -659,7 +710,16 @@ mod tests {
         drop(installed);
         let result = crate::PoolRuntime::inspect_ingest_graph(inspect(), |mut graph| -> Result<_> {
             assert_eq!(graph.roots(), (base, reference));
-            assert_eq!(graph.ordered_stream_keys(), &[first.0, second.0, first.0]);
+            let (frozen_target, rows) = graph.frozen_stream();
+            assert_eq!(frozen_target, target);
+            assert_eq!(rows.iter().map(|row| (
+                row.logical_offset, row.logical_len, row.operand.key, row.operand.payload_len,
+            )).collect::<Vec<_>>(), [
+                (0, first.1 - 1, first.0, first.1),
+                (first.1 - 1, second.1 - 1, second.0, second.1),
+                (head_bytes - 2, first.1 - 1, first.0, first.1),
+            ]);
+            assert_eq!(rows[0].operand, rows[2].operand);
             assert_eq!(graph.assigned_birth(stale.0).unwrap().payload_birth, stale.2);
             assert!(graph.read(stale.0).unwrap_err().to_string().contains("exact receipted dependency"));
             assert!(graph.read(head.0).unwrap_err().to_string().contains("undeclared ingest graph dependency"));

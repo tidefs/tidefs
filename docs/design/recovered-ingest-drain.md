@@ -797,10 +797,15 @@ with an unoccupied landing; it does not authorize an install or recognize
 an installed completion. The terminal record sits under the dataset and
 stream birth's key and binds the filesystem root's key, digest and
 generation. Its payload and receipt births must precede the enclosing
-root. Only that record supplies the byte map. Each row names one whole receipted object
-that predates the terminal record; its offset follows the previous row.
-The reader checks the declared width and each object's exact length,
-verifies identical repeats once, and rejects conflicting identities.
+root. Only that record supplies the byte map. `TFSIFRZ2` names the
+destination inode and inode generation and gives its final logical length.
+Each row gives a positive logical length and names one whole receipted
+object that predates the terminal record. The first offset is zero; each
+following offset is the previous end. The reader rejects overflow and
+requires the last end to equal the logical length. It checks each encoded
+object length independently, verifies identical repeats once, and rejects
+conflicting identities. The earlier experimental terminal format did not
+bind the destination or logical lengths and is not accepted here.
 
 One 8 KiB terminal record and up to 64 rows share 256 positioned requests
 and 8 MiB of framed bytes. The envelope cannot raise those limits. They
