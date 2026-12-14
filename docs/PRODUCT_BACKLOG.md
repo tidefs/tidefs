@@ -1141,13 +1141,12 @@ evidence that it used combined file preparation.
      readers still refuse incomplete pairs. The exact landed `fab4ade97`
      package passed the original replay and both fresh member orders,
      including a clean export and a second cold read without replay.
-     **Taken — session four, recurring mirror reclaim page:** use the
-     [signed cold replay after a second cut](../validation/power-cut/README.md#mounted-cold-retry-after-a-cut-recreating-the-same-page)
-     verified all acknowledged data. Both peer-selector cuts recovered,
-     but six one-member prepare cuts fenced the next mounted sync. The
-     direct typed retry passed and missed the background failure. Fix
-     mirror retirement's treatment of the exact unpublished dependency;
-     keep strict reads, the first-split reserve and stale-birth checks.
+     **Taken — session four, recurring mirror reclaim page.** The
+     [signed candidate](../validation/power-cut/README.md#funded-abandonment-of-the-interrupted-page)
+     passed both boots on all eight stopped pairs without weakening strict
+     reads. The fix landed at `tidefs/tidefs@3c99cf487`. Repeat the signed
+     check on that exact revision. Fresh mounted second cuts, first-split
+     reserve and the stale-omission check after release remain open.
      Selected-debt layout, mapped singleton pages, and early file-grant
      inventory are not covered by the fresh ordinary prepare cuts.
 - **Share preparation without sharing replies.** Extend the existing
@@ -8331,8 +8330,11 @@ records the resolver result, requested queue transitions, and the queried
 state on both the reader and source. Stock Linux controls captured the
 forced `ENETUNREACH`, confirmation of INIT, and successful retry; the
 ordinary run recorded clean setup and exact I/O. Both returned their grants.
-The trace did not change retry or posting rules. Use it with the uncut
-128-block run on the signed kernel; the earlier failure is still unattributed.
+The trace did not change retry or posting rules. The independent
+[signed attempt](../validation/clustered-ublk-cut/README.md#observe-route-setup-without-cutting-traffic)
+stopped at missing tracefs before the read. Keep stock traces separate;
+observe verbs returns on the packaged kernel. The earlier failure remains
+unattributed.
 
 | Artifact | SHA-256 |
 | --- | --- |

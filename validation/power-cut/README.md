@@ -728,6 +728,41 @@ hashes. The candidate replay log SHA-256 is
 This does not qualify a second mounted power cut, the opposite member
 order, or funding from the first retirement.
 
+###### Funded abandonment of the interrupted page
+
+The first signed candidate `tidefs/tidefs@c14d3614e` acknowledged the next
+mounted write and exported on all eight images. On a second cold boot,
+export still fenced on all six partial-page cases. Member inspection
+found the same interrupted page after selection of the new root. The
+regression showed why: preserving the entire available append tail
+left no room to select a replacement inventory.
+
+The corrected candidate `tidefs/tidefs@d11fa335c` preserves actual held
+commitments and the Store recovery reserve, not every unclaimed byte.
+It authenticates the exact unpublished record against typed reclaim
+ancestry while excluding live and held objects, and selects its removal
+separately. The older omission cannot authorize the newer birth. This
+checkpoint does not buy or acknowledge the next write.
+
+From the disconnected signed QA install, both cold boots passed on all
+eight stopped mirror pairs. FUSE and ublk verified the acknowledged bytes
+and the saved view, the retry advanced the prefix to 797 or 809 operations,
+and both boots exported cleanly. The last boot did not retry the write.
+Read-only inspection found neither the interrupted page nor its receipt
+in either member's selected inventory or append window in the six
+partial cases. Rocq checked the abstract rule, not media persistence.
+Fresh mounted second cuts, first-split reserve, and physical power loss
+remain open. The same patch landed as `tidefs/tidefs@3c99cf487`;
+this table records the candidate, not the landed rebuild.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Rejected signed candidate, both cold boots | `48f0bf4f70354c29466cf05b3384b43dbb8b2b2cac0d2a12c98ef2ba009f2900` |
+| Corrected candidate's signed manifest | `026c6f155da7f056e3918e9fb6aed38c4283d2f6242d884c8ce3828ec9cc11ce` |
+| Installed corrected candidate CLI | `0caf2f81c994639674e10c39ffae64381d5f5323b3d100c1bdc8d1a949689658` |
+| Sixteen boots on the corrected candidate | `a9e62f557eb1f419c8455a3267914354f307ec16a524c6f11b0370b389f18a0f` |
+| Read-only inspection of both members after the partial stops | `425583036151abb50c16b02c56f4eb0f021da68c1799723bbf66cdb5e8ad4a2e` |
+
 #### Mounted reclaim prepare blocks clean export after restart
 
 On December 14, 2026, the signed offline package from

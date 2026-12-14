@@ -1243,11 +1243,19 @@ On stock Linux `7.0.0-44-generic`, the forced cut recorded resolver and
 RTR errors of `-101` (`ENETUNREACH`), a successful query showing INIT,
 then successful RTR and RTS on the retry. The ordinary two-block control
 recorded successful setup on both guests without an INIT recheck. Both
-runs verified exact data and grant return. For the uncut signed repeat,
-use the same signed CLI and guest kernel as the failing run and add
-`--rxe-route-trace --blocks 128 --member-mib 1536 --switch-trace NEW_FILE`.
-Keep the source and reader consoles and switch trace from the same run.
-The stock controls don't diagnose the uncut signed failure.
+runs verified exact data and grant return.
+
+An independent uncut 128-block attempt on the signed QA build
+`tidefs/tidefs@d11fa335c` did not reach the restarted read. The recovered
+source activated RXE, then failed to mount tracefs at `/sys/kernel/tracing`.
+The packaged Linux 7.3.8 kernel's symbol map has the RDMA resolver but no
+tracefs initialization or kretprobe registration. The captured source
+console SHA-256 is `7b4bc20f256baed035145ab909434082492791d2ad6c6091719463bc8a17245c`.
+This was a fixture refusal, not a second `ENETUNREACH` observation.
+Keep this stock-kernel trace as a control. To attribute the signed failure,
+observe the userspace verbs return and any INIT recheck on the packaged
+kernel, or label a tracing-enabled kernel as a different diagnostic build.
+Neither substitutes for an uninstrumented signed recovery run.
 
 ### Independent signed block-witness recovery checks
 
