@@ -51868,6 +51868,10 @@ CI runners are unchanged.
 
 ## Candidate code from closed pull requests
 
+**Taken — session six:** remove the obsolete `.github` ticket and pull
+request templates and route membership follow-ups through this backlog.
+Keep the candidate heads, prior obligations and CI jobs intact.
+
 Keep the original branches. For each candidate, compare its head to `master`
 and port only still-needed changes. Run the relevant carrier checks above.
 Two candidates already have implementations on `master`: #2763 (buffered
