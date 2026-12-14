@@ -14943,6 +14943,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
+**Taken — pack mounted dirty leaves before waiting for a committed map (snajpagent).**
+Use the existing mounted preparation credit to pack one private leaf
+image before the Pool owner wait. Reuse it for verified or guarded map
+completion. Hold an unrelated real member sync during the pack; the
+mounted FLUSH must not publish or reply until the barrier is released.
+
 **Guarded mounted two-leaf edit recapture reads the shared map prefix once.**
 After a short peer leaf invalidated detached preparation on Linux, the
 fallback read the committed root once instead of twice before WRITE

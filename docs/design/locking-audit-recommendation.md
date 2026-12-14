@@ -411,6 +411,12 @@ Check flat maps and a two-path edit in a five-level map, plus a short peer
 read and selector faults. A shorter lock hold alone does not establish a
 throughput gain.
 
+Mounted ublk can pack bounded dirty leaves under its existing preparation
+credit before waiting for a committed map. The exclusive export owns the
+same dirty image throughout. Complete the map with the existing detached
+verification or guarded capture; a private pack does not grant capacity or
+select a Pool root. Preserve the final predecessor, credit and barrier checks.
+
 ### Standalone FLUSH: do not join an unfinished pack
 
 The ready slot bounds one leader and one follower. At owner admission
