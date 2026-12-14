@@ -54,6 +54,11 @@ and empty `O_TRUNC` update mtime and ctime without changing atime. The
 fixture checks files with and without reservations and verifies exact
 metadata and bytes after `fsync` and clean reopen.
 
+Use `--resize-times` for truncate growth and shrink, including nonempty
+`O_TRUNC` and resize after a buffered overwrite. It checks the same timestamps
+alongside EOF, bytes, and allocation through clean reopen. The `--shrink`
+fault check also confirms that an injected read error preserves mtime and ctime.
+
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the
 destination keeps its original size, bytes, and reservations. A successful

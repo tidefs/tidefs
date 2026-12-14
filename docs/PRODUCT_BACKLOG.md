@@ -15529,10 +15529,15 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
-**Taken — snajpagent a013, mutation times when mounted truncate changes EOF.**
-Compare explicit growth and shrink, including buffered writes and nonempty
-`O_TRUNC`, with ext4. Preserve reservation accounting, explicit timestamp
-values, and the existing content publication and recovery paths.
+**Mounted truncate updates mtime and ctime when it changes EOF.**
+Linux FUSE previously advanced ctime but not mtime in seven growth and shrink
+cases, including nonempty `O_TRUNC` and resize after a buffered overwrite.
+The new EOF and default mutation times are selected in the same mutation.
+The [mounted fixture](../validation/fuse-zero-range-growth/) matched ext4 on
+Linux `6.8.0-147-generic`, kept atime unchanged, and verified exact bytes,
+block counts, and timestamps after `fsync` and clean reopen. An injected
+shrink read error preserved both times. The engine still honors explicit
+setattr times. This does not test interrupted root publication or power loss.
 
 **Same-size truncation updates mtime and ctime.**
 On Linux FUSE, `truncate`, `ftruncate`, and empty `O_TRUNC` previously left
