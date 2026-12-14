@@ -214,9 +214,9 @@ impl<'a> FrameSink<'a> {
             Ok(false) => Err(FillError::Unavailable),
             Err(e) => {
                 let (cause, drain) = e.into_parts();
-                let timed_before_post = end.is_some() && drain.is_none() && interrupted(&cause);
                 self.pending = drain;
-                if timed_before_post { Err(FillError::Unavailable) } else { Err(FillError::Stop(cause)) }
+                // A missing discard observer is not proof of no post.
+                Err(FillError::Stop(cause))
             }
         }
     }
