@@ -4584,9 +4584,12 @@ Linux `pool status` verified both errors in JSON and text on a shortened
 member, no health output, and unchanged member bytes. A release-only failure
 still withholds health. The change does not retry or remove a retained claim.
 
-**Taken — snajpagent bb61, retain the reopened Pool name mismatch when offline status cannot release its claim.**
-Check the name during the offline inspection and exercise both errors
-together on Linux. Keep live routing and successful status output unchanged.
+**Offline Pool status preserves a name mismatch when claim release fails.**
+On Linux, replacing a discovered member with one carrying the same UUID
+but a different name now reports both the name mismatch and the claim
+release error, without reporting health. Both images stayed unchanged.
+After clearing the test claim, status under the actual name passed. Live
+routing and successful status output are unchanged.
 
 **Offline Pool status checks the selected label's committed-root extent.**
 On Linux, status reported `ONLINE` for an exported Pool with a checksummed
