@@ -4869,6 +4869,11 @@ and modification times stayed unchanged. Setting a local value equal to
 the default still published the override, and clearing it still published.
 Authentication, the import claim, and the fresh-Pool bootstrap still apply.
 
+**Taken — snajpagent 065d, Pool set no-ops on volume-only Pools.**
+Avoid bootstrapping a filesystem for an unchanged offline Pool property
+assignment on a volume-only catalog. Preserve the existing import claim,
+root-slot checks, key requirements, and bootstrap for real updates.
+
 **Offline Pool property updates release the claim if final export fails.**
 A Linux test failed the second mirror member's final label write after
 `pool set --devices` committed. The command returned an error, left both
