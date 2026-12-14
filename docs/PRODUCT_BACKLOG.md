@@ -20992,9 +20992,9 @@ selection. Installation remains test-only.
 It reads the retained member, refuses competing local imports, and does
 not remove a replacement record. No native claim or write access.
 
-**Taken — snajpagent: bind the closed ingest byte map to a selected terminal record.**
-Read one exact receipted head object from the singleton and bind it to a
-selected filesystem root and stream birth. No serving publisher or ACK.
+**Closed ingest takes its byte map from the selected terminal record.**
+It checks the exact receipted birth, stream and filesystem root under
+the existing read budget. A live publisher and replayable ACK remain off.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

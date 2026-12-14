@@ -781,25 +781,26 @@ Closed Runtime inspection now tests this binding with a fixture-only
 envelope around the typed composition. Pool first authenticates the
 selected root and receipt. Runtime then checks the envelope's Pool,
 member, topology, semantic generation, and enclosing record births. It
-uses the encoded range and ordered dependencies, not caller inputs. The
-dependency batch is limited to 64 rows, 256 positioned requests, and
-8 MiB of framed bytes; the envelope cannot raise those limits. They do
-not bound the preceding Store replay or the typed composition checks.
+uses the encoded range and exact terminal-record reference, not caller
+inputs. The terminal record sits under the dataset and stream birth's key
+and binds the selected filesystem root's key, digest and generation. Its
+payload and receipt births must precede the enclosing root. Only that
+record supplies the byte map. Each row names one whole receipted object
+that predates the terminal record; its offset follows the previous row.
+The reader checks the declared width and each object's exact length,
+verifies identical repeats once, and rejects conflicting identities.
 
-The Linux file and loop-device tests accepted exact selected evidence
-and refused an incorrect enclosing birth, dependency receipt digest,
-or appendable workspace. Ordinary Runtime open refused the envelope.
-Closed inspection did not change the image. This verifies the encoded
-list. The fixture envelope now replaces that list with a flat mapping of
-the frozen byte interval. Each row names one whole receipted object; its
-logical offset is the end of the previous row. The reader checks the
-sum against the declared end and verifies each object's exact length
-against the retained index. It derives the verification batch from the
-rows, checking an identical repeated object once and refusing conflicting
-identities for one key. This avoids a second closure list and a second
-set of reads. It covers the selected flat mapping only: no publisher yet
-ties that mapping to the real stream or its terminal head. The envelope
-does not reserve the range or authorize a write.
+One 8 KiB terminal record and up to 64 rows share 256 positioned requests
+and 8 MiB of framed bytes. The envelope cannot raise those limits. They
+do not bound the preceding Store replay or typed composition checks.
+This verifies the selected terminal record, not that a live publisher
+has frozen its head or stopped further advances. The envelope does not
+reserve the range or authorize a write. Ordinary Runtime refuses it.
+
+Keep the canonical selection small and pay the extra pair of frame reads
+only at closed inspection. The flat map bounds memory and avoids a second
+map copy. It is not a large-stream format: a wider carrier needs a bounded,
+authenticated map root and worker credits, not a higher singleton cap.
 
 The assigned workspace is different: its addresses are part of the
 contract, not a lookup result. Moving a dependency does not move the

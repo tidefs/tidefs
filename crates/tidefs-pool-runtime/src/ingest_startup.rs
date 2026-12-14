@@ -134,10 +134,12 @@ mod tests {
         } else {
             runtime(scratch.path())
         };
-        let mut write_dependency = |name: &[u8], payload: &[u8]| -> (MappingRow, [u8; 16]) {
-            let key = ObjectKey::from_name(name);
-            let (body, placement) = owner.pool.put_with_receipt(DeviceIoClass::Data, key, payload).unwrap();
-            let store = owner.pool.raw_primary_store();
+        let dataset = ROOT_DATASET_ID;
+        owner.create_dataset_with_root("root", dataset, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"base filesystem root").unwrap();
+        let write_dependency = |pool: &mut Pool, key: ObjectKey, payload: &[u8]| -> (MappingRow, [u8; 16]) {
+            let (body, placement) = pool.put_with_receipt(DeviceIoClass::Data, key, payload).unwrap();
+            let store = pool.raw_primary_store();
             let location = store.list_keys_including_internal().into_iter()
                 .filter(|key| key.as_bytes().starts_with(b"TFSPRCPT"))
                 .filter_map(|key| store.location_of(key))
@@ -146,8 +148,8 @@ mod tests {
             ((key, body.len, body.sequence, location.sequence, *blake3::hash(&wire).as_bytes()),
                 placement.targets[0].device_guid)
         };
-        let (first, member) = write_dependency(b"first", b"retained dependency");
-        let (second, _) = write_dependency(b"other", b"different tail");
+        let (first, member) = write_dependency(&mut owner.pool, ObjectKey::from_name(b"first"), b"retained dependency");
+        let (second, _) = write_dependency(&mut owner.pool, ObjectKey::from_name(b"other"), b"different tail");
         // Encode in mapping order, deliberately not in Pool's key order.
         let (first, second) = if first.0 > second.0 { (first, second) } else { (second, first) };
         let head_bytes = first.1 + second.1;
@@ -165,11 +167,10 @@ mod tests {
                 [(path.clone(), AdmittedPoolMember { file, selected_label })].into()).unwrap()
         };
 
-        let mut composition = owner.root.clone();
-        composition.generation = 1;
+        let composition = owner.root.clone();
+        let base = composition.dataset_roots[&dataset];
         let canonical = canonical_pool_root_key();
         let inner = encode_pool_root(&composition);
-        owner.pool.put(DeviceIoClass::Data, canonical, &inner).unwrap();
 
         // Create two large gaps separated by a live record. The selected
         // checkpoint can reuse only one as its exclusive append window.
@@ -219,17 +220,15 @@ mod tests {
             digest.finalize()
         };
         let hold = excluded..excluded + 2 * 4096;
-        let publish = |pool: &mut Pool, wrong_birth: bool, range: std::ops::Range<u64>, head_bytes: u64, rows: &[MappingRow]| {
-            let next = pool.raw_member_next_records()[&member];
-            let mut encoded = INSPECTION_MAGIC.to_vec();
-            encoded.extend_from_slice(&pool_id);
-            encoded.extend_from_slice(&member);
-            for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1, range.start, range.end] {
-                encoded.extend_from_slice(&value.to_le_bytes());
-            }
-            encoded.extend_from_slice(&head_bytes.to_le_bytes());
+        let terminal = |stream: u64, base: DatasetRootRef, width: u64, rows: &[MappingRow]| {
+            let mut encoded = TERMINAL_MAGIC.to_vec();
+            encoded.extend_from_slice(base.dataset_id.as_bytes());
+            encoded.extend_from_slice(&stream.to_le_bytes());
+            encoded.extend_from_slice(base.object_key.as_bytes());
+            encoded.extend_from_slice(&base.digest);
+            encoded.extend_from_slice(&base.semantic_generation.to_le_bytes());
+            encoded.extend_from_slice(&width.to_le_bytes());
             encoded.extend_from_slice(&(rows.len() as u16).to_le_bytes());
-            encoded.extend_from_slice(&(inner.len() as u32).to_le_bytes());
             for &(key, len, birth, receipt_birth, digest) in rows {
                 encoded.extend_from_slice(key.as_bytes());
                 for value in [len, birth, receipt_birth] {
@@ -237,13 +236,32 @@ mod tests {
                 }
                 encoded.extend_from_slice(&digest);
             }
+            encoded
+        };
+        let write_head = |pool: &mut Pool, stream, base, width, rows: &[MappingRow]| {
+            write_dependency(pool, terminal_key(dataset, stream), &terminal(stream, base, width, rows)).0
+        };
+        let publish = |pool: &mut Pool, wrong_birth: bool, range: std::ops::Range<u64>, stream: u64, head: MappingRow| {
+            let next = pool.raw_member_next_records()[&member];
+            let mut encoded = INSPECTION_MAGIC.to_vec();
+            encoded.extend_from_slice(&pool_id);
+            encoded.extend_from_slice(&member);
+            for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1, range.start, range.end] {
+                encoded.extend_from_slice(&value.to_le_bytes());
+            }
+            encoded.extend_from_slice(dataset.as_bytes());
+            for value in [stream, head.1, head.2, head.3] {
+                encoded.extend_from_slice(&value.to_le_bytes());
+            }
+            encoded.extend_from_slice(&head.4);
             encoded.extend_from_slice(&inner);
             let root = pool.put(DeviceIoClass::Data, canonical, &encoded).unwrap();
             assert_eq!(root.sequence, next);
             pool.sync_all().unwrap();
         };
         let bad_hold = "must match the installed hold";
-        publish(&mut owner.pool, false, hold.clone(), head_bytes, &[first, second]);
+        let head = write_head(&mut owner.pool, 1, base, head_bytes, &[first, second]);
+        publish(&mut owner.pool, false, hold.clone(), 1, head);
         let before = image();
         let unheld = inspect();
         unheld.verify_ingest_startup_workspace(hold.clone()).unwrap();
@@ -253,24 +271,29 @@ mod tests {
 
         owner.pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone()).unwrap();
         let bad_envelope = Some("invalid closed ingest inspection envelope");
+        let bad_head = Some("invalid closed ingest terminal record");
         let bad_dependency = Some("exact receipted dependency");
         let mut bad_receipt = second;
         bad_receipt.4[0] ^= 1;
         let inflated_first = (first.0, head_bytes, first.2, first.3, first.4);
-        let conflicting_first = (first.0, first.1, first.2 + 1, first.3, first.4);
-        for (birth, range, width, rows, error) in [
+        let conflicting_first = (first.0, first.1, first.2, first.3, [0; 32]);
+        let wrong_base = DatasetRootRef { semantic_generation: base.semantic_generation + 1, ..base };
+        let same_bytes_other_birth = (head.0, head.1, head.2 - 1, head.3, head.4);
+        for (i, (birth, range, width, rows, error)) in [
             (true, hold.clone(), head_bytes, &[first, second][..], bad_envelope),
             (false, hold.clone(), head_bytes, &[first, bad_receipt], bad_dependency),
             (false, appendable..appendable + 4096, head_bytes, &[first, second], Some(bad_hold)),
             (false, hold.start..hold.end - 4096, head_bytes, &[first, second], Some(bad_hold)),
             (false, hold.start + 4096..hold.end + 4096, head_bytes, &[first, second], Some(bad_hold)),
-            (false, hold.clone(), head_bytes, &[first], bad_envelope),
+            (false, hold.clone(), head_bytes, &[first], bad_head),
             (false, hold.clone(), head_bytes, &[inflated_first], bad_dependency),
-            (false, hold.clone(), 2 * first.1, &[first, conflicting_first], bad_envelope),
+            (false, hold.clone(), 2 * first.1, &[first, conflicting_first], bad_head),
             (false, hold.clone(), 2 * first.1, &[first, first], None),
             (false, hold.clone(), head_bytes, &[first, second], None),
-        ] {
-            publish(&mut owner.pool, birth, range, width, rows);
+        ].into_iter().enumerate() {
+            let stream = (i + 2) as u64;
+            let head = write_head(&mut owner.pool, stream, base, width, rows);
+            publish(&mut owner.pool, birth, range, stream, head);
             let before = image();
             let opened = crate::PoolRuntime::open(inspect());
             if let Some(reason) = error {
@@ -284,6 +307,17 @@ mod tests {
                 let ordinary = Pool::open_read_only_existing(config.clone(), PoolProperties::default(), &options).unwrap();
                 assert!(matches!(crate::PoolRuntime::open(ordinary), Err(PoolRuntimeError::CorruptRoot("bad Pool-root header"))));
             }
+            assert_eq!(image(), before);
+        }
+        let wrong_base_head = write_head(&mut owner.pool, 20, wrong_base, head_bytes, &[first, second]);
+        let wrong_stream_head = write_dependency(&mut owner.pool, terminal_key(dataset, 21),
+            &terminal(1, base, head_bytes, &[first, second])).0;
+        for (stream, head, reason) in [(1, same_bytes_other_birth, bad_dependency),
+            (20, wrong_base_head, bad_head), (21, wrong_stream_head, bad_head)] {
+            publish(&mut owner.pool, false, hold.clone(), stream, head);
+            let before = image();
+            let Err(error) = crate::PoolRuntime::open(inspect()) else { panic!("accepted a mismatched terminal record"); };
+            assert!(error.to_string().contains(reason.unwrap()), "{error}");
             assert_eq!(image(), before);
         }
     }
