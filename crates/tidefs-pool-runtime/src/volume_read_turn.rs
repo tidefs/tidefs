@@ -222,7 +222,22 @@ mod tests {
             assert!(matches!(volume.read_mounted_repeat(1, 1, offered_only), Complete(data) if data == [4; BLOCK]));
         }
         drop(turn);
-        assert!(matches!(*pool.active_volume_exports.repeat.lock().unwrap(), Slot::Parked(_)));
+        // Drop the owner with both pins in hand, but no open offer.
+        struct Checked<'a>(&'a PoolRuntime);
+        impl AsRef<PoolRuntime> for Checked<'_> {
+            fn as_ref(&self) -> &PoolRuntime { self.0 }
+        }
+        impl Drop for Checked<'_> {
+            fn drop(&mut self) {
+                assert!(matches!(*self.0.active_volume_exports.repeat.try_lock().unwrap(), Slot::Reading { open: false }));
+                assert!(self.0.offer_mounted_volume_read().is_none());
+            }
+        }
+        for _ in 0..2 {
+            let read = volume.read_mounted_repeat(1, 1, || Checked(&pool));
+            assert!(matches!(read, Complete(data) if data == [4; BLOCK]));
+            assert!(matches!(*pool.active_volume_exports.repeat.lock().unwrap(), Slot::Parked(_)));
+        }
         // Both raw member slots must be free between requests.
         let map = volume.root.map_root.unwrap();
         let pin = || pool.pool().prepare_mirror_map_pair([Some((map.object_key, map.digest)), None]).unwrap();
@@ -233,9 +248,9 @@ mod tests {
         drop((turn, a, b));
         let offset = pool.pool().raw_primary_store().location_of(map.object_key).unwrap().payload_offset;
         let root = load_immutable_ref(pool.pool(), map).unwrap();
-        for path in &images {
+        for (path, offered) in images.iter().flat_map(|path| [(path, true), (path, false)]) {
             prime(&pool, &volume);
-            let turn = pool.offer_mounted_volume_read().unwrap();
+            let turn = offered.then(|| pool.offer_mounted_volume_read().unwrap());
             let mut image = OpenOptions::new().read(true).write(true).open(path).unwrap();
             image.seek(SeekFrom::Start(offset)).unwrap();
             let mut bytes = vec![0; root.len()];
@@ -243,7 +258,11 @@ mod tests {
             assert_eq!(bytes, root);
             image.seek(SeekFrom::Start(offset)).unwrap();
             image.write_all(&[root[0] ^ 1]).unwrap();
-            assert!(matches!(volume.read_mounted_repeat(1, 1, offered_only), Guarded));
+            let read = volume.read_mounted_repeat(1, 1, || {
+                assert!(!offered);
+                Owner(&pool)
+            });
+            assert!(matches!(read, Guarded));
             image.seek(SeekFrom::Start(offset)).unwrap();
             image.write_all(&root[..1]).unwrap();
             drop(turn);
@@ -251,9 +270,11 @@ mod tests {
         }
         prime(&pool, &volume);
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, map.object_key, &root).unwrap();
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
         assert!(pool.offer_mounted_volume_read().is_none());
         prime(&pool, &volume);
         volume.write_blocks(&pool, 1, &[6; BLOCK]).unwrap();
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
         let turn = pool.offer_mounted_volume_read().unwrap();
         assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
         drop(turn);
