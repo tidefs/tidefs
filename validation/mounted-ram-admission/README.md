@@ -806,6 +806,26 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Reopen a retained snapshot
+
+Run `fixed-snapshot-reopen.py TIDEFSCTL SCRATCH MODE` in the same
+[private Linux runtime](#verify-on-linux-fuse). It creates two snapshots
+of one sparse file, then exports the older view from the offline member.
+Each buffered reopen checks the exact file, holes, and EOF. The export
+refuses a writer and a competing snapshot mount on that Pool. After
+unmount, the newer snapshot and the live import must return the changed,
+shorter file.
+
+On Linux 6.8.0-147, run with `before --reads 64 --trace` against
+`tidefs/tidefs@92d430e1d`, then `retained --reads 64 --trace` with the
+page-retaining build. The owner handled 64 FUSE `READ` requests on the
+baseline and zero on the candidate. Untraced 256-reopen batches ran
+before, after, after, before. The per-batch median latencies were
+1.288, 0.679, 0.698, and 1.250 ms. The median of batch p95s went from
+1.637 to 0.830 ms. The measurement includes `open`, `fstat`, both
+`pread` calls, and close. It does not measure writable imports or
+compare another filesystem.
+
 ### Reuse completed directory listings
 
 Use `fixed-listing.py` in the same [private Linux runtime](#verify-on-linux-fuse).

@@ -2201,8 +2201,14 @@ fn prepare_mount(
     if effective_mode.read_only {
         adapter = adapter.with_read_only();
     }
-    if config.block_devices.is_some() && !config.mount_authority.is_cluster_authorized() {
-        let read_only_import = config.read_only && !config.rebuild_only && !snapshot_export;
+    #[cfg(target_os = "linux")]
+    if snapshot_export && !writable_block_sibling {
+        // into_snapshot_export holds a fixed projection on a read-only
+        // Pool. Its caller keeps the exclusive claim until unmount.
+        adapter = adapter.with_offline_snapshot_pages();
+    }
+    if !snapshot_export && config.block_devices.is_some() && !config.mount_authority.is_cluster_authorized() {
+        let read_only_import = config.read_only && !config.rebuild_only;
         adapter = adapter.with_local_read_cache_retention(read_only_import);
     }
     if config.runtime.mount_options.sync {

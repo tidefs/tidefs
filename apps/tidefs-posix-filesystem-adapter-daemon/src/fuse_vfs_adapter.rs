@@ -3207,6 +3207,8 @@ enum LocalReadRetention {
     Disabled,
     Daemon,
     ReadOnlyImport,
+    #[cfg(target_os = "linux")]
+    OfflineSnapshot,
 }
 
 // Keep the admitted engine handle alive through its final direct reply.
@@ -3699,6 +3701,13 @@ impl FuseVfsAdapter {
         self
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_offline_snapshot_pages(mut self) -> Self {
+        debug_assert!(self.read_only);
+        self.local_read_retention = LocalReadRetention::OfflineSnapshot;
+        self
+    }
+
     /// Set the atime timestamp update policy.
     ///
     /// Default is [`TimestampPolicy::RelativeAtime`] (Linux default).
@@ -4063,7 +4072,7 @@ impl FuseVfsAdapter {
     }
 
     fn retains_local_buffered_read(&self, open_flags: u32, fuse_flags: u32) -> bool {
-        self.local_read_retention != LocalReadRetention::Disabled
+        matches!(self.local_read_retention, LocalReadRetention::Daemon | LocalReadRetention::ReadOnlyImport)
             && !self.writeback_cache_enabled
             && self.timestamp_policy == TimestampPolicy::NoAtime
             && (fuse_flags & fuser::consts::FOPEN_DIRECT_IO) == 0
@@ -4110,6 +4119,21 @@ impl FuseVfsAdapter {
         0
     }
 
+    // A snapshot export reuses file pages only. Do not select ordinary
+    // import behavior for direct reads, locks, or metadata replies.
+    fn keeps_open_pages(&self, open_flags: u32, fuse_flags: u32) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.local_read_retention == LocalReadRetention::OfflineSnapshot {
+            return self.read_only && !self.guest_transport
+                && self.timestamp_policy == TimestampPolicy::NoAtime
+                && open_flags & libc::O_TRUNC as u32 == 0
+                && open_flags & libc::O_ACCMODE as u32 == libc::O_RDONLY as u32;
+        }
+        self.local_read_retention == LocalReadRetention::ReadOnlyImport
+            && open_flags & libc::O_TRUNC as u32 == 0
+            && self.retains_local_buffered_read(open_flags, fuse_flags)
+    }
+
     fn fuse_open_flags_with_read_state(
         &self,
         open_flags: u32,
@@ -4124,9 +4148,7 @@ impl FuseVfsAdapter {
             return reply_flags;
         }
         let keep_pages = if !self.writeback_cache_enabled {
-            self.local_read_retention == LocalReadRetention::ReadOnlyImport
-                && open_flags & libc::O_TRUNC as u32 == 0
-                && self.retains_local_buffered_read(open_flags, reply_flags)
+            self.keeps_open_pages(open_flags, reply_flags)
         } else if open_flags_allow_write(open_flags).unwrap_or(false)
             || !open_flags_allow_read(open_flags).unwrap_or(false)
         {
@@ -8498,13 +8520,17 @@ impl FuseVfsAdapter {
             }
         }
 
-        // Preserve the existing kernel writeback-cache policy. The local
-        // read-only exception below retains daemon entries, not kernel pages.
+        // A snapshot's KEEP_CACHE reply applies only to Linux pages.
+        // Its daemon copies still follow the existing close policy.
+        #[cfg(target_os = "linux")]
+        let kernel_only = self.local_read_retention == LocalReadRetention::OfflineSnapshot;
+        #[cfg(not(target_os = "linux"))]
+        let kernel_only = false;
         let (keep_cache, release_read_open_flags) = {
             let fht = self.file_handles.lock().unwrap();
             match fht.handles.get(&fh) {
                 Some(handle) => (
-                    (handle.fuse_open_flags & fuser::consts::FOPEN_KEEP_CACHE) != 0
+                    (!kernel_only && (handle.fuse_open_flags & fuser::consts::FOPEN_KEEP_CACHE) != 0)
                         || self.retains_local_buffered_read(
                             handle.engine_handle.open_flags,
                             handle.fuse_open_flags,
@@ -21553,6 +21579,29 @@ mod tests {
         let adapter = adapter.with_writeback_cache_disabled()
             .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict);
         assert_eq!(adapter.fuse_opendir_reply_flags(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vfs_adapter_cache_flags_offline_snapshot_keeps_only_buffered_reader_pages() {
+        let mut adapter = fresh_test_adapter().with_read_only()
+            .with_writeback_cache_disabled()
+            .with_timestamp_policy(TimestampPolicy::NoAtime)
+            .with_offline_snapshot_pages();
+        let keep = |adapter: &FuseVfsAdapter, flags| {
+            adapter.fuse_open_flags_for_request(flags as u32) & fuser::consts::FOPEN_KEEP_CACHE != 0
+        };
+        assert!(keep(&adapter, libc::O_RDONLY));
+        for flags in [libc::O_DIRECT, libc::O_WRONLY, libc::O_RDWR, libc::O_TRUNC] {
+            assert!(!keep(&adapter, flags));
+        }
+        assert!(!adapter.fixed_host_reader());
+        assert!(!adapter.retains_local_buffered_read(libc::O_RDONLY as u32, 0));
+        adapter.guest_transport = true;
+        assert!(!keep(&adapter, libc::O_RDONLY));
+        adapter.guest_transport = false;
+        let strict = adapter.with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict);
+        assert!(!keep(&strict, libc::O_RDONLY));
     }
 
     #[test]

@@ -31845,10 +31845,12 @@ confirmed two dataset cells in one slot. Both snapshots read exact bytes;
 a whole-Pool contender still bypassed retention. The runtime remains
 experimental; performance is unqualified.
 
-**Taken — session 1550, warm Linux snapshot export reopens.** Reuse
-clean kernel file pages across authorized opens on an offline snapshot
-export. Check the distinct live view, claim lifetime, and unchanged
-daemon cache admission.
+**Linux offline snapshot exports keep clean file pages on reopen.**
+In the [mounted comparison](../validation/mounted-ram-admission/README.md#reopen-a-retained-snapshot),
+64 warm reopens sent no owner payload reads, down from 64. The retained
+view kept its sparse bytes and EOF, blocked another Pool claim, and
+released the claim at unmount. The newer snapshot and live import returned
+the shorter, changed file. Daemon cache admission did not change.
 
 **Local Linux FUSE snapshot exports share the host RAM budget.**
 With one configured 40 MiB slot, the old snapshot export left the slot

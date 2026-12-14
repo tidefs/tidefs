@@ -489,6 +489,17 @@ and direct I/O, writeback policy, cluster mounts and attached datasets
 unchanged. Check exact bytes across a writable reimport, overwrite and
 truncate before relying on a reduction in owner reads.
 
+### Reopen on an offline Linux snapshot export
+
+The export holds the exclusive read-only Pool claim through unmount and
+uses one retained snapshot projection. Buffered read-only file opens can
+request `FOPEN_KEEP_CACHE` after authorization. Do not select this policy
+for a writable sibling or guest, or use it to change direct reads,
+metadata lifetimes, or lock ownership. `RELEASE` still retires daemon
+copies according to the existing policy. Linux pages are neither Pool
+resident bytes nor owner hits. Each new snapshot mount starts with a
+separate kernel view.
+
 ### Reuse a completed listing on a fixed Linux import
 
 A successful directory open on a fixed local read-only import can request

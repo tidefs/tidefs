@@ -1943,3 +1943,29 @@ Qed.
 Print Assumptions first_seen_scan_keeps_residents_and_charge.
 Print Assumptions exact_scan_return_still_requires_funding.
 Print Assumptions scan_invalidation_cannot_supply_reuse.
+
+(* The export uses the retained snapshot's view, not the live namespace.
+   The offline claim pins a read-only mount's own kernel page identity.
+   No file-open cache permission follows from a writable sibling or an
+   unclaimed or unpinned projection. *)
+Definition offline_snapshot_fixed (claimed member_read_only projected : bool) :=
+  claimed && member_read_only && projected.
+
+Theorem offline_snapshot_reopen_reads_the_projection claimed member_ro projected
+    passive buffered reader resident snapshot offset size :
+  (forall page, resident = Some page -> bytes page = bytes snapshot) ->
+  reopen_read (keep_local_pages (offline_snapshot_fixed claimed member_ro projected)
+      passive buffered reader) resident snapshot offset size =
+  range (bytes snapshot) offset size.
+Proof.
+  intros Same. apply (proj1 (local_reopen_preserves_bytes_and_eof
+    (offline_snapshot_fixed claimed member_ro projected) passive buffered reader
+    resident snapshot offset size (fun _ => Same))).
+Qed.
+
+Theorem writable_sibling_cannot_enable_snapshot_page_reuse claimed projected passive buffered reader :
+  keep_local_pages (offline_snapshot_fixed claimed false projected) passive buffered reader = false.
+Proof. unfold offline_snapshot_fixed; now destruct claimed. Qed.
+
+Print Assumptions offline_snapshot_reopen_reads_the_projection.
+Print Assumptions writable_sibling_cannot_enable_snapshot_page_reuse.
