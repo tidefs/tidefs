@@ -604,7 +604,7 @@ impl PoolView<'_> {
             }) => (Some(inode), offset, size),
         };
         let mut reply = None;
-        let root = hash_files(self.reader, id, &fs.names, &fs.inodes, |_, inode, bytes| {
+        let root = hash_files_with_pairs(self.reader, id, &fs.names, &fs.inodes, true, |_, inode, bytes| {
             if Some(inode) == wanted {
                 let file = NamedFile {
                     inode,
@@ -700,6 +700,17 @@ fn hash_files(
     id: DatasetId,
     names: &Names,
     inodes: &Inodes,
+    observe: impl FnMut(&blake3::Hasher, NonZeroU64, &[u8]),
+) -> Result<[u8; 32], Error> {
+    hash_files_with_pairs(reader, id, names, inodes, false, observe)
+}
+
+fn hash_files_with_pairs(
+    reader: &MemberReader,
+    id: DatasetId,
+    names: &Names,
+    inodes: &Inodes,
+    pair: bool,
     mut observe: impl FnMut(&blake3::Hasher, NonZeroU64, &[u8]),
 ) -> Result<[u8; 32], Error> {
     if inodes.contains_key(&NonZeroU64::MIN) {
@@ -717,11 +728,22 @@ fn hash_files(
         h.update(&inode.get().to_le_bytes());
     }
     h.update(&(inodes.len() as u64).to_le_bytes());
-    for (inode, placement) in inodes {
-        reader.with_frame(placement, |bytes| {
-            observe(&h, *inode, bytes);
-            hash_inode(&mut h, *inode, bytes);
-        })?;
+    let mut visit = |inode, bytes: &[u8]| {
+        observe(&h, inode, bytes);
+        hash_inode(&mut h, inode, bytes);
+    };
+    let mut rows = inodes.iter().peekable();
+    let mut scratch = [0; 2 * FRAME_BYTES];
+    while let Some((&inode, placement)) = rows.next() {
+        if pair && let Some(&(&next, other)) = rows.peek()
+            && let Some((first, second)) = reader.read_adjacent_append_frames(placement, other, &mut scratch)
+        {
+            visit(inode, first);
+            visit(next, second);
+            rows.next();
+            continue;
+        }
+        reader.with_frame(placement, |bytes| visit(inode, bytes))?;
     }
     Ok(*h.finalize().as_bytes())
 }

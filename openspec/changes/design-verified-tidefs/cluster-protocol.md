@@ -518,6 +518,22 @@ namespace, including on slow storage. The same quorum and serial owner
 still limit concurrency. Extending beyond this bounded profile would
 require a different authentication and recovery contract.
 
+### Try adjacent reads without retaining payloads
+
+The selected inode walk still reads every payload. On append-only media,
+two consecutive logical rows can share one read when their selected
+placements touch. Verify both frames against their own references before
+feeding the existing digest in inode order. Keep the one-frame path if
+that read fails or if the placements do not touch. Limit scratch to two
+frames and do not keep bytes between requests. Do not change edit planning,
+quorum, or the preceding root checks.
+
+Compare the installed FUSE reader on the same populated filesystem with
+and without pairing. Reject pairing if ordinary placements do not allow
+it to remove member calls. Test damage to an unrelated inode and minority
+refusal; time without the tracer separately. A gap-spanning read would
+increase bytes from the device and is not part of this test.
+
 ### Verify listings and barriers in one pass per observation
 
 At `tidefs/tidefs@10292c34c`, a fresh listing of 14 files took 227

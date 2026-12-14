@@ -673,6 +673,7 @@ impl MemberReader {
         buffer: &'a mut [u8; 2 * FRAME_BYTES],
     ) -> Option<(&'a [u8], &'a [u8])> {
         if self.layout.format != MemberFormat::AppendOnly
+            || first.offset.abs_diff(second.offset) != BLOCK
             || self.layout.external(first)
             || self.layout.external(second)
             || self.check_placement(first).is_err()
@@ -681,9 +682,7 @@ impl MemberReader {
             return None;
         }
         let start = first.offset.min(second.offset);
-        if first.offset.abs_diff(second.offset) != BLOCK
-            || !matches!(self.file.read_at(buffer, start), Ok(n) if n == buffer.len())
-        {
+        if !matches!(self.file.read_at(buffer, start), Ok(n) if n == buffer.len()) {
             return None;
         }
         let (low, high) = buffer.split_at(FRAME_BYTES);
