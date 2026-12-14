@@ -1307,3 +1307,31 @@ cluster recovery, physical power loss, or sustained performance.
 | Transfer hash list | `c5aa898bcb09e8c0c5377745c1d8ffdffe074b4caccff2cb283a078f277c0a4b` |
 | Receiver runtime hash list | `9e45f02bbce7a7de346116ffad202a87b3c6bde335b57fe8f8d631e9ca224915` |
 | Install and local recovery log | `e527f5a2679ac80af9082a30bcea690b3ef2ef2104070eef3715fe12e4a0d1d5` |
+
+<a id="offline-verified-0fbbd8279"></a>
+
+### Signed receiver with read-only recovery and voter pre-vote
+
+On December 14, 2026 UTC, a disconnected receiver installed the signed
+`tidefs/tidefs@0fbbd8279a31294c41c88012c610487ecd07dd03` build into an
+empty Nix store. It verified 28 closure paths and both native modules
+against packaged Linux `7.3.8`. Six invalid bundles failed before
+import, and two signed bundles with mismatched closure or module outputs
+failed before profile publication.
+
+The local FUSE and ublk tests recovered the acknowledged rename and
+flush after a whole-guest cut and refused damaged data. The separate
+native filesystem tests reopened exact data and a hard link after a cut
+before backup selection. Native ublk recovered all 2,048 blocks across
+index growth and returned exact bytes on two reads after restart. These
+baseline tests do not cover the separate read-only projection fixtures or
+clustered elections. The QA signer is not the release signer.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed TideFS CLI | `4df7a8e9bb0a18ad41adfe62b2ca1a2ac54547b46d60120b51b20d7cdb87aa4b` |
+| Disconnected installation and all three local gates | `5d680f8083abacb83512f4688d7e04dab2341bba7103e730dde4d229364c297c` |
+| Installed runtime hash list | `c00b6bce07235e8307413fa22cd12c6a3763384f43ee20cbde61834e9a7e4651` |
+| FUSE and ublk cut and corruption | `b5ca063ce9c5043922eaacfcb7c1e87eef1e24428bc7f79f520fd0ac818eaa29` |
+| Native filesystem cut | `f7c125f61d48f6836c35e9176bf75628e682be8c33910105fd9129ea88ae26ba` |
+| Native ublk index-growth cut | `7d4b975a6cc4eb5d5e4a9cfdc5baaf274260deab43582f099df73bf2db210b13` |
