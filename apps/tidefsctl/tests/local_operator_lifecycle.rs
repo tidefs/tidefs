@@ -3356,6 +3356,72 @@ fn live_incremental_vfssend1_does_not_buffer_the_stream() {
 #[cfg(feature = "replication-io")]
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_send_refuses_a_base_without_incremental_mode() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use tidefs_vfs_engine::{
+        LivePoolAdminArg, LivePoolAdminCommand, LivePoolAdminRequest, LivePoolAdminResponse,
+        LivePoolAdminResponseBody,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "send-base-without-mode");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let witness = b"source payload for a valid full send";
+    let payload = pool.mount.join("payload");
+    fs::write(&payload, witness).unwrap();
+    File::open(payload).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let status = ready_pool_status(&pool.name);
+    let uuid = status["pool_uuid"].as_str().unwrap();
+    let socket = Path::new("/run/tidefs/pools").join(uuid).join("owner.sock");
+    let output_dir = work.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    let output = output_dir.join("send.vfs");
+    let send = |incremental, from_root| {
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::SnapshotSend, &pool.name);
+        request.pool_uuid = Some(uuid.to_owned());
+        request.args.0.insert("output".into(), LivePoolAdminArg::String(output.to_str().unwrap().into()));
+        if let Some(value) = incremental {
+            request.args.0.insert("incremental".into(), value);
+        }
+        if let Some(value) = from_root {
+            request.args.0.insert("from_root".into(), value);
+        }
+        let mut socket = UnixStream::connect(&socket).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        socket.set_write_timeout(Some(Duration::from_secs(8))).unwrap();
+        writeln!(socket, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        serde_json::from_str::<LivePoolAdminResponse>(&line).unwrap()
+    };
+    let key = LivePoolAdminArg::String("00".repeat(24));
+    for (mode, base, expected) in [
+        (None, Some(key.clone()), "--from-root requires --incremental"),
+        (Some(LivePoolAdminArg::Bool(false)), Some(key), "--from-root requires --incremental"),
+        (Some(LivePoolAdminArg::String("true".into())), None, "incremental must be a boolean"),
+        (Some(LivePoolAdminArg::Bool(true)), Some(LivePoolAdminArg::U64(7)), "--from-root must be a hexadecimal string"),
+    ] {
+        let refused = send(mode, base);
+        assert_eq!(refused.exit_code, 1, "invalid mode admitted: {refused:?}");
+        assert!(matches!(refused.body, LivePoolAdminResponseBody::Error { ref message, .. }
+            if message.contains(expected)), "{refused:?}");
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
+    }
+    let full = send(Some(LivePoolAdminArg::Bool(false)), Some(LivePoolAdminArg::Null));
+    assert_eq!(full.exit_code, 0, "{full:?}");
+    let bytes = fs::read(output).unwrap();
+    let stream = tidefs_local_filesystem::ChangedRecordExport::decode(&bytes).unwrap();
+    assert!(!stream.incremental && stream.from_root.is_none());
+    assert!(bytes.windows(witness.len()).any(|part| part == witness));
+    pool.export();
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_send_refuses_a_covered_root_mount() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "send-covered-root");
