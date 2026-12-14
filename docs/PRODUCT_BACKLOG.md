@@ -28982,6 +28982,10 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
+**Taken — Pool cache delivery: test disk credit through voter replacement.**
+Keep the empty-grant maintenance fence. Verify denial for a live cached
+reader and disk admission through the actual successor quorum after drain.
+
 **Experimental — order a separate disk allowance for each clustered dataset.**
 In the [Linux ublk replay trial](../validation/clustered-ublk-cut/README.md#order-disk-credit-with-the-read-grant),
 one 64 KiB disk allowance survived reader loss and a restart of all three
