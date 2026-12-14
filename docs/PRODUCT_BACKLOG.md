@@ -5395,11 +5395,27 @@ later publication fails or has an uncertain outcome. Verify recovery across
 those boundaries and repeat the mounted comparison before expanding the
 command to named filesystems. No product behavior changed in this run.
 
-**Taken — snajpagent 841f, bounded grouped deletion for mounted root prune.**
-Test one durable publication for a bounded set of eligible snapshots in the
-Linux FUSE root command. A failed group must not be reported as completed
-unless selection is known; no reclaim authority may precede selection.
-Keep offline pruning, scheduled pruning, and explicit deletion unchanged.
+**Mounted root prune commits up to eight deletions at a time.** On a
+quiescent local raw singleton, an injected failure before the first group's
+selection left all snapshots intact; failure before the second group's
+selection reported only the first eight deletions, and reopen agreed.
+Linux FUSE preserved the held snapshot, bookmark, newest snapshot, and
+current file. Offline and scheduled prune regressions passed. Physical
+power loss and post-selection reclaim handoff failure were not injected.
+
+For the eight-deletion workload above, the first optimized comparison
+measured 107 ms median for grouped TideFS versus 198 ms for OpenZFS. After
+rebasing over raw receipt and mount routing changes, the medians were 557
+and 283 ms. A six-run rotation with the original TideFS path as a third
+control measured 202 ms for grouped TideFS (39.5 snapshots/s), 593 ms for
+the original (13.5 snapshots/s), and 276 ms for OpenZFS (29.0 snapshots/s).
+The six-sample nearest-rank p95 was 270, 7153, and 1366 ms respectively.
+The grouped samples were 212, 193, 270, 164, 268, and 97 ms; the original
+samples were 7153, 647, 540, 464, 411, and 3262 ms; OpenZFS measured 1366,
+269, 266, 284, 283, and 235 ms. All runs preserved the expected inventory
+and file bytes. Guest CPU steal reached 36%; these runs show the benefit
+of reducing publications but do not establish OpenZFS parity. Repeat on
+a quiet guest before extending manual prune to named filesystems.
 
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
