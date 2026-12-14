@@ -23309,6 +23309,12 @@ existing frame. Plain input remains borrowed until that copy. The
 found identical frames and exact cross-build reopen for plain, Zstd, and
 LZ4 writes. The ordinary dispatcher still runs both steps.
 
+**Taken — Pavel Snajdr, chunk decode preparation.** Separate bounded
+chunk decompression from filesystem frame parsing. Check a direct
+chunk's expected identity before decoding its payload. Keep dedup lookup
+and fingerprint checks with the caller. This does not add a worker or
+change the wire format.
+
 **The private hosted checkpoint did not select a later unsynced write.**
 The shared write worker completed the later file's body during the hold.
 After release, the first `fsync` and the later `write` returned. An owner
