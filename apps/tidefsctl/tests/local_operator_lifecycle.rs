@@ -10421,6 +10421,89 @@ fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() 
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_stdout_stages_sparse_file_before_copying() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    use std::os::unix::process::CommandExt;
+
+    const SIZE: u64 = 256 << 20;
+    const HEAD: &[u8] = b"retained head";
+    const TAIL: &[u8] = b"retained tail";
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "extract-live-spool");
+    let spool = work.path().join("spool");
+    fs::create_dir(&spool).unwrap();
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let source = pool.mount.join("file");
+    let file = File::create(&source).unwrap();
+    file.write_all_at(HEAD, 0).unwrap();
+    file.write_all_at(TAIL, SIZE - (1 << 20)).unwrap();
+    file.set_len(SIZE).unwrap();
+    file.sync_all().unwrap();
+    let target = format!("{}@saved", pool.name);
+    success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+    file.write_all_at(b"changed live!", 0).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+
+    let extract = |temp: &Path, path| {
+        let mut command = ctl();
+        command.args(["snapshot", "extract", &target, path]).env("TMPDIR", temp);
+        command
+    };
+    let mut command = extract(&spool, "file");
+    // SAFETY: this changes only the child's address-space limit before exec.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit { rlim_cur: 192 << 20, rlim_max: 192 << 20 };
+            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut pipe = child.stdout.take().unwrap();
+    let mut ready = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: ready is an initialized pollfd referring to the open child pipe.
+    if unsafe { libc::poll(&mut ready, 1, 15_000) } != 1 || ready.revents & libc::POLLIN == 0 {
+        let _ = child.kill();
+        panic!("bounded live stdout did not deliver bytes: {:?}", child.wait_with_output().unwrap());
+    }
+    let stages: Vec<_> = fs::read_dir(&spool).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(stages.len(), 1);
+    let staged = fs::metadata(stages[0].path().join("file")).unwrap();
+    assert_eq!(staged.len(), SIZE);
+    assert!(staged.blocks() * 512 < SIZE / 16);
+    let mut current = [0; 13];
+    File::open(&source).unwrap().read_exact_at(&mut current, 0).unwrap();
+    assert_eq!(&current, b"changed live!"); // The owner still serves reads with stdout blocked.
+    let mut expected = tempfile::tempfile_in(work.path()).unwrap();
+    expected.write_all_at(HEAD, 0).unwrap();
+    expected.write_all_at(TAIL, SIZE - (1 << 20)).unwrap();
+    expected.set_len(SIZE).unwrap();
+    let digest = |reader: &mut dyn Read| {
+        blake3::Hasher::new().update_reader(reader).unwrap().finalize()
+    };
+    assert_eq!(digest(&mut pipe), digest(&mut expected));
+    success(child.wait_with_output().unwrap());
+
+    let missing = extract(&spool, "missing").output().unwrap();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(missing.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("failed to stage"));
+    assert_eq!(fs::read_dir(&spool).unwrap().count(), 0);
+    let wrong = extract(&pool.mount, "file").output().unwrap();
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(wrong.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("non-FUSE temporary directory"));
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_extract_selects_the_named_filesystem() {
     let work = tempfile::tempdir().unwrap();
