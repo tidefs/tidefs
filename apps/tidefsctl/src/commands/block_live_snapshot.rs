@@ -7,6 +7,9 @@ use tidefs_local_member::RootStamp;
 pub(super) const MAGIC: &[u8; 8] = b"TFSCAP01";
 pub(super) const REQUEST_SIZE: usize = 48;
 const SIZE: usize = 88;
+// Capture may checkpoint pending writes, publish a new root, and verify
+// readback. Only the client wait for this receipt gets the longer deadline.
+const CAPTURE_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// Source-scoped snapshot ID (32 hexadecimal digits).
@@ -73,7 +76,7 @@ pub(in super::super) fn client(a: Args) -> io::Result<()> {
     s.set_write_timeout(Some(TIMEOUT))?;
     s.write_all(&q)?;
     s.shutdown(Shutdown::Write)?;
-    let b = record::<SIZE>(&s)
+    let b = record::<SIZE>(&s, CAPTURE_REPLY_TIMEOUT)
         .map_err(|_| bad("snapshot result unknown; inspect the member before retrying"))?;
     if &b[..8] != MAGIC || b[9..16] != [0; 7] || b[32..48] != a.snapshot {
         return Err(bad("invalid snapshot receipt"));

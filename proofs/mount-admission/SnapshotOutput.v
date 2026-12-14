@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool List.
+From Stdlib Require Import Arith.PeanoNat Bool List.
 
 (* The create and rollback confirmation describes a root verified by readback.
    A failed sink changes delivery status, not the selected root. A refusal
@@ -36,6 +36,26 @@ Theorem failed_live_block_capture_keeps_exact_confirmation
 Proof. apply failed_canonical_snapshot_confirmation_keeps_verified_root. Qed.
 
 Print Assumptions failed_live_block_capture_keeps_exact_confirmation.
+
+(* Milliseconds from the start of each read. A frame needs timely EOF in
+   addition to its bytes. Extending the capture reply does not extend any
+   request or authorize a later receipt; an expired wait stays unknown. *)
+Definition live_capture_accepts_request complete eof elapsed :=
+  complete && eof && Nat.ltb elapsed 1000.
+
+Definition live_capture_confirms_reply exact eof elapsed :=
+  exact && eof && Nat.ltb elapsed 10000.
+
+Theorem live_capture_wait_is_longer_but_bounded :
+  live_capture_accepts_request true true 1500 = false /\
+  live_capture_confirms_reply true true 1500 = true /\
+  (forall elapsed, live_capture_confirms_reply true true elapsed = true -> elapsed < 10000).
+Proof.
+  split; [reflexivity |]. split; [reflexivity |].
+  intros elapsed H. now apply Nat.ltb_lt in H.
+Qed.
+
+Print Assumptions live_capture_wait_is_longer_but_bounded.
 
 (* The requested path is separate from the privately staged file. Commit
    checks the destination again after writing and syncing; a successful

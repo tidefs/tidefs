@@ -122,15 +122,15 @@ fn peer(s: &UnixStream) -> io::Result<()> {
 }
 // Absolute deadline, including an explicit EOF: extra bytes or a partial
 // request do not apply an action. No owner lock is held for socket I/O.
-fn record<const N: usize>(s: &UnixStream) -> io::Result<[u8; N]> {
-    let (b, n) = bounded::<N>(s)?;
+fn record<const N: usize>(s: &UnixStream, timeout: Duration) -> io::Result<[u8; N]> {
+    let (b, n) = bounded::<N>(s, timeout)?;
     if n != N {
         return Err(bad("short control record"));
     }
     Ok(b)
 }
-fn bounded<const N: usize>(mut s: &UnixStream) -> io::Result<([u8; N], usize)> {
-    let end = Instant::now() + TIMEOUT;
+fn bounded<const N: usize>(mut s: &UnixStream, timeout: Duration) -> io::Result<([u8; N], usize)> {
+    let end = Instant::now() + timeout;
     let mut buf = [0; N];
     let mut used = 0;
     loop {
@@ -146,7 +146,8 @@ fn bounded<const N: usize>(mut s: &UnixStream) -> io::Result<([u8; N], usize)> {
             &mut buf[used..]
         };
         match s.read(out) {
-            Ok(0) => return Ok((buf, used)),
+            Ok(0) if Instant::now() < end => return Ok((buf, used)),
+            Ok(0) => return Err(bad("reclaim control deadline")),
             Ok(_) if used == N => return Err(bad("long reclaim control record")),
             Ok(n) => used += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -337,7 +338,7 @@ fn serve_one(
     control: &NodeJobControl,
 ) -> io::Result<()> {
     peer(s)?;
-    let (request, n) = bounded::<{ capture::REQUEST_SIZE }>(s)?;
+    let (request, n) = bounded::<{ capture::REQUEST_SIZE }>(s, TIMEOUT)?;
     if n == capture::REQUEST_SIZE && &request[..8] == capture::MAGIC {
         return capture::serve(s, &request, token, control);
     }
@@ -417,7 +418,7 @@ pub(super) fn client(args: Args) -> io::Result<()> {
     s.set_write_timeout(Some(TIMEOUT))?;
     s.write_all(&q)?;
     s.shutdown(Shutdown::Write)?;
-    let b = record::<REPLY>(&s)?;
+    let b = record::<REPLY>(&s, TIMEOUT)?;
     if &b[..8] != MAGIC {
         return Err(bad("unknown reclaim reply version"));
     }
