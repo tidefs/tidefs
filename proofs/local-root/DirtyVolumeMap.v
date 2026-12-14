@@ -948,9 +948,16 @@ Theorem serial_mirror_needs_permit_and_pins permit pins :
   serial_mirror_detaches permit pins = true <-> permit = true /\ pins = true.
 Proof. apply andb_true_iff. Qed.
 
-Theorem serial_mirror_work_bounded descendants :
-  descendants <= 8 -> 2 * (1 + descendants) <= 18.
-Proof. lia. Qed.
+(* A serial mirror shares the two-path verifier with the mounted pass.
+   The extra two descendants are not available to three-path scans or
+   a ready pair; only one pack holds this serial permit. *)
+Theorem serial_mirror_work_bounded paths descendants :
+  descendants <= mounted_pin_budget paths -> 2 * (1 + descendants) <= 22.
+Proof. unfold mounted_pin_budget, mounted_pinned_flush_descendants, mounted_guarded_flush_descendants. destruct (_ <=? _); lia. Qed.
+
+Theorem serial_mirror_wide_walk_keeps_old_bound paths descendants :
+  2 < paths -> descendants <= mounted_pin_budget paths -> 2 * (1 + descendants) <= 18.
+Proof. intros H F. pose proof (mounted_wide_pin_preserves_capture_budget paths descendants H F) as B. unfold mounted_guarded_flush_descendants in B. lia. Qed.
 
 (* The mounted caller uses its existing preparation credit. Its selected
    predecessor still requires both current copies, even if a sibling publishes. *)

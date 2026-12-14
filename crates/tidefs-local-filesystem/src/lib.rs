@@ -3829,7 +3829,7 @@ impl SharedPoolDatasetOwner {
             let prepared = if can_capture || volume.can_pin_two_path_flush_map() {
                 let mut owner = self.lock_selected();
                 let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
-                let pinned = volume.pin_mounted_local_flush_map(runtime)
+                let pinned = volume.pin_coupled_local_flush_map(runtime)
                     .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 let (owner, read) = if let Some(pinned) = pinned {
                     drop(owner);

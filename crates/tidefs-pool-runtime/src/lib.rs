@@ -7057,22 +7057,14 @@ impl PoolVolume {
     /// Verify a bounded map on a singleton or complete raw mirror. The
     /// caller must already own the preparation credit for its pack.
     pub fn pin_coupled_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
-        self.pin_coupled_flush_map_with_limit(runtime, PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS)
-    }
-
-    /// Mounted preparation can use the full two-path limit on a mirror too.
-    pub fn pin_mounted_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
-        self.pin_coupled_flush_map_with_limit(runtime, PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS)
-    }
-
-    fn pin_coupled_flush_map_with_limit(&self, runtime: &PoolRuntime, mirror_limit: usize) -> Result<Option<PinnedLocalFlushMap>> {
         if runtime.can_protect_ordinary_root() {
             return self.pin_local_flush_map(runtime);
         }
         if !runtime.can_protect_coupled_raw_root() {
             return Ok(None);
         }
-        let Some(plan) = self.plan_local_flush_map(runtime, mirror_limit)? else { return Ok(None); };
+        let limit = PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS;
+        let Some(plan) = self.plan_local_flush_map(runtime, limit)? else { return Ok(None); };
         let walk = runtime.pool().prepare_mirror_map_pair([Some((plan.map.object_key, plan.map.digest)), None]);
         Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk: LocalFlushMapRead::Mirror(walk) }))
     }
@@ -13972,6 +13964,42 @@ mod tests {
         for (level, split) in [(1, 1), (2, 2), (3, 1), (4, 1), (4, 2), (5, 1), (5, 2), (5, 3), (5, 4), (5, 5)] {
             check_flush_after_bottom_replacement(level, split, false);
         }
+    }
+
+    #[test]
+    fn prepared_committed_serial_mirror_flush_uses_the_two_path_budget() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+        for image in &images {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                .set_len(32 << 20).unwrap();
+        }
+        let mut pool = PoolRuntime::open_block_devices(
+            dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        ).unwrap();
+        let boundary = 1_u64 << 60;
+        let start = boundary / BLOCK as u64 - 1;
+        pool.create_volume("vol", DatasetId::from_bytes([6; 16]), boundary + 2 * BLOCK as u64,
+                           Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        for (block, byte) in [(0, 5), (start, 1), (start + 1, 2)] {
+            volume.write_blocks(&pool, block, &[byte; BLOCK]).unwrap();
+        }
+        volume.flush_standalone(&mut pool).unwrap();
+        let update = [[3; BLOCK], [4; BLOCK]].concat();
+        volume.write_blocks(&pool, start, &update).unwrap();
+        assert!(!volume.can_offer_standalone_flush_pair());
+        let read = volume.pin_coupled_local_flush_map(&pool).unwrap().unwrap().read().unwrap();
+        assert_eq!(read.children.len(), PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS);
+        read.prepare(&mut volume).unwrap().flush_standalone(&mut pool).unwrap();
+        assert_eq!(volume.read_blocks(&pool, start, 2).unwrap(), update);
+        assert_eq!(volume.read_blocks(&pool, 0, 1).unwrap(), [5; BLOCK]);
+
+        volume.write_blocks(&pool, start, &[[1; BLOCK], [2; BLOCK]].concat()).unwrap();
+        volume.write_blocks(&pool, 0, &[6; BLOCK]).unwrap();
+        assert!(volume.pin_coupled_local_flush_map(&pool).unwrap().is_none());
     }
 
     #[test]
