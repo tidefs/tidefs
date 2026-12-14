@@ -738,6 +738,8 @@ fn exit_owner_error(
             };
             let outcome = format!("dataset '{target}': {message}");
             write_live_report_json_or_exit(&route, &out, "dataset destroy", Some(&outcome));
+        } else if is_dataset_create_or_resize_route(&route) {
+            write_live_report_json_or_exit(&route, &out, "dataset", Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1583,16 +1585,26 @@ fn print_live_owner_response(
             )));
         }
     }
-    let dataset_create_json = route.json && (route.command, route.operation) == ("dataset", "create");
-    let volume_resize_json = route.json && (route.command, route.operation) == ("dataset", "resize");
+    let dataset_write_json = route.json && is_dataset_create_or_resize_route(route);
+    let dataset_create_json = dataset_write_json && route.operation == "create";
+    let volume_resize_json = dataset_write_json && route.operation == "resize";
     if dataset_create_json || volume_resize_json {
         if exit_code == 0 {
-            let receipt = if volume_resize_json {
-                parse_live_volume_resize_receipt(&response.body, route)?
+            let (receipt, outcome) = if volume_resize_json {
+                let receipt = parse_live_volume_resize_receipt(&response.body, route)?;
+                let outcome = format!("volume {} resized to {} bytes", receipt["name"], receipt["size"]);
+                (receipt, outcome)
             } else {
-                parse_live_dataset_creation_receipt(&response.body, route)?
+                let receipt = parse_live_dataset_creation_receipt(&response.body, route)?;
+                let outcome = if receipt["type"] == "volume" {
+                    format!("volume {} created with {} bytes", receipt["name"], receipt["size"])
+                } else {
+                    format!("filesystem {} created", receipt["name"])
+                };
+                (receipt, outcome)
             };
-            println!("{receipt:#}");
+            let outcome = format!("Pool '{}': {outcome}", route.pool);
+            write_live_report_json_or_exit(route, &receipt, "dataset", Some(&outcome));
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -2085,6 +2097,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_dataset_create_or_resize_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("dataset", "create" | "resize"))
 }
 
 fn live_device_topology_subject(route: &LivePoolRoute<'_>) -> Option<&'static str> {

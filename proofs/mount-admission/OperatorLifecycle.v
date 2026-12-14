@@ -1101,7 +1101,7 @@ Print Assumptions live_direct_status_requires_timely_identified_reply.
 
 (* Direct status, properties, scoped inventory, scrub, integrity and repair
    share the checked output path. Like export and repair, a confirmed
-   device state or topology change is reported separately from stdout delivery. *)
+   device or dataset change is reported separately from stdout delivery. *)
 Definition live_report_json_exit owner_exit written flushed :=
   if written && flushed then owner_exit else 1.
 
