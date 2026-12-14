@@ -20,3 +20,22 @@ Proof. intro H; unfold restore; apply Nat.leb_gt in H; rewrite H; reflexivity. Q
 Theorem no_split_view old snap peers budget : coherent old -> coherent (restore old snap peers budget).
 Proof. unfold restore; destruct (Nat.leb _ _); auto; intro; reflexivity. Qed.
 End Restore.
+
+Section ClosedRollback.
+(* The namespace gate proves that zero-link rows have no incoming edge.
+   A retained captured root owns these rows independently of its projection. *)
+Record captured_inode := { link_count : nat; file_extents : list extent }.
+Definition rollback_inodes := filter (fun inode => negb (Nat.eqb (link_count inode) 0)).
+Definition rollback_grant captured := grant (flat_map file_extents (rollback_inodes captured)).
+
+Theorem rollback_keeps_exactly_linked_rows captured inode :
+  In inode (rollback_inodes captured) <-> In inode captured /\ link_count inode <> 0.
+Proof.
+  unfold rollback_inodes. rewrite filter_In, Bool.negb_true_iff, Nat.eqb_neq.
+  reflexivity.
+Qed.
+
+Theorem captured_open_unlink_cannot_raise_rollback_grant captured inode :
+  link_count inode = 0 -> rollback_grant (inode :: captured) = rollback_grant captured.
+Proof. intro H. unfold rollback_grant, rollback_inodes. cbn. now rewrite H. Qed.
+End ClosedRollback.

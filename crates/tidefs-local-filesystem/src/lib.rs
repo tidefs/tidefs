@@ -4862,6 +4862,49 @@ fn committed_extent_usage(state: &FileSystemState) -> Result<Option<(u64, u64)>>
     Ok(Some((data, unwritten)))
 }
 
+/// Project the authenticated namespace for rollback, which restores no file
+/// descriptions. The retained root still owns the omitted records and payload.
+fn omit_captured_orphans(state: &mut FileSystemState, captured_data_bytes: u64) -> Result<()> {
+    let orphans: Vec<_> = state
+        .inodes
+        .values()
+        .filter_map(|inode| (inode.nlink == 0).then_some(inode.inode_id))
+        .collect();
+    if orphans.is_empty() {
+        return Ok(());
+    }
+    {
+        let inodes = Arc::make_mut(&mut state.inodes);
+        let directories = Arc::make_mut(&mut state.directories);
+        let mut maps = state
+            .extent_maps
+            .lock()
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "recovered extent-map authority lock is poisoned",
+            })?;
+        // Namespace validation already proved there are no references to
+        // these inodes and that their directory tables, if any, are empty.
+        for id in orphans {
+            inodes.remove(&id);
+            directories.remove(&id);
+            maps.remove(&id);
+            state.committed_inode_keys.remove(&id);
+            state.committed_directory_keys.remove(&id);
+            state.known_inode_ids.remove(&id);
+            state.last_extent_map_write_tx.remove(&id);
+        }
+    }
+    let (data, reserved) = committed_extent_usage(state)?.unwrap_or_default();
+    let mut counters = *state.space_accounting.counters();
+    counters.logical_used_bytes = counters
+        .logical_used_bytes
+        .saturating_sub(captured_data_bytes.saturating_sub(data));
+    counters.reserved_bytes = reserved;
+    counters.orphan_bytes = 0;
+    state.space_accounting = SpaceAccounting::new(counters, state.space_accounting.domain_id());
+    Ok(())
+}
+
 enum ZeroRangeLayout<'a> {
     KeepSize(Option<(&'a RetainedPatchManifest, Option<&'a BoundaryRows>)>),
     Extend(Option<&'a RetainedPatchManifest>),
@@ -11204,19 +11247,20 @@ impl PoolDatasetOwner {
         let mut restored = load_state_from_transaction_pool_for_dataset(
             self.store.pool(), dataset_id, &root, self.filesystem.root_authentication_key,
         )?;
-        let next = restored.space_accounting.counters();
-        if next.reserved_bytes != committed_extent_usage(&restored)?.unwrap_or_default().1 {
+        let (captured_data, captured_reserved) = committed_extent_usage(&restored)?.unwrap_or_default();
+        if restored.space_accounting.counters().reserved_bytes != captured_reserved {
             return Err(FileSystemError::CorruptState {
                 reason: "snapshot accounting does not match unwritten extents",
             });
         }
+        omit_captured_orphans(&mut restored, captured_data)?;
         let path = self.mounted_dataset_path();
         let quota = mounted_space_quota_from_catalog(catalog, path)?.unwrap_or(0);
         let current = self.filesystem.state.space_accounting.counters();
         // Check the replacement's net growth. A reduction can bring an
         // over-quota dataset back under its limit.
         let current_consumed = current.total_consumed_bytes();
-        let next_consumed = next.total_consumed_bytes();
+        let next_consumed = restored.space_accounting.counters().total_consumed_bytes();
         let growth = next_consumed.saturating_sub(current_consumed);
         if growth != 0 && quota != 0 && next_consumed > quota.saturating_sub(current.slop_bytes) {
             return Err(FileSystemError::QuotaExceeded {
