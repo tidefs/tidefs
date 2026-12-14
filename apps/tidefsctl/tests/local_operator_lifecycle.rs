@@ -12056,12 +12056,6 @@ fn explicit_members_select_one_live_pool_for_qualified_snapshot_holds() {
     // The same-qualified snapshot on the reachable sibling has a different count.
     assert_eq!(String::from_utf8_lossy(&success(hold("holds", Some(&first.member)))),
         "snapshot hold 'child@saved' kind=snapshot holds=1\n");
-    for operation in ["hold", "release"] {
-        let refused = hold(operation, Some(&first.member));
-        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-        assert!(refused.stdout.is_empty(), "{refused:?}");
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("qualified holds require a live mounted filesystem"), "{refused:?}");
-    }
     let inspect = |target: &str, key: String| {
         ctl().args(["snapshot", "holds", target, "--devices"]).arg(&first.member)
             .env(KEY, key).output().unwrap()
@@ -12074,10 +12068,20 @@ fn explicit_members_select_one_live_pool_for_qualified_snapshot_holds() {
     assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
     assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
     assert_eq!(digest(), before);
+    check("release", &first.member, 0);
+    let before = digest();
+    let underflow = hold("release", Some(&first.member));
+    assert_eq!(underflow.status.code(), Some(1), "{underflow:?}");
+    assert!(underflow.stdout.is_empty(), "{underflow:?}");
+    assert!(String::from_utf8_lossy(&underflow.stderr).contains("no active holds to release"), "{underflow:?}");
+    assert_eq!(digest(), before);
+    check("hold", &first.member, 1);
+    check("hold", &first.member, 2);
+    check("hold", &first.member, 3);
     check("holds", &second.member, 2);
     second.export();
     import(&first);
-    check("holds", &first.member, 1);
+    check("holds", &first.member, 3);
     first.export();
 }
 
@@ -12204,6 +12208,38 @@ fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     let rows = success(ctl().args(["snapshot", "holds", &child_snapshot, "--devices"])
         .arg(&pool.member).output().unwrap());
     assert_eq!(rows, b"snapshot hold 'child@saved' kind=snapshot holds=0\n");
+    let offline = |operation: &str, selector: &str| {
+        let mut command = ctl();
+        command.args(["snapshot", operation, selector, "--devices"]).arg(&pool.member);
+        command
+    };
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    for denied in [
+        offline("hold", &format!("{child}@missing")).output().unwrap(),
+        offline("hold", &child_snapshot).env(KEY, "43".repeat(32)).output().unwrap(),
+    ] {
+        assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+        assert!(denied.stdout.is_empty(), "{denied:?}");
+    }
+    assert_eq!(digest(), before);
+
+    let set = |property| success(ctl().args(["filesystem", "set", &child, property, "--devices"])
+        .arg(&pool.member).output().unwrap());
+    set("access.readonly=true");
+    let before = digest();
+    let denied = offline("hold", &child_snapshot).output().unwrap();
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    assert!(denied.stdout.is_empty(), "{denied:?}");
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("read-only"), "{denied:?}");
+    assert_eq!(digest(), before);
+    set("access.readonly=false");
+    success(offline("hold", &child_snapshot).output().unwrap());
+    let root = success(ctl().args(["snapshot", "holds", &pool.name, "saved", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    assert_eq!(root, root_before);
+    assert_eq!(success(offline("holds", &child_snapshot).output().unwrap()),
+        b"snapshot hold 'child@saved' kind=snapshot holds=1\n");
 }
 
 #[test]
