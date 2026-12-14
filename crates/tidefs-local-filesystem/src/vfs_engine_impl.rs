@@ -3387,6 +3387,9 @@ impl SharedPoolDatasetOwner {
                 .map(|summary| {
                     json!({
                         "name": summary.name,
+                        "kind": summary.kind.label(),
+                        "origin": summary.origin,
+                        "hold_count": summary.hold_count,
                         "source_transaction_id": summary.source_transaction_id,
                         "source_generation": summary.source_generation,
                         "created_at_generation": summary.created_at_generation,
@@ -3408,7 +3411,14 @@ impl SharedPoolDatasetOwner {
         live_admin_ok_text(
             snapshots
                 .iter()
-                .map(snapshot_summary_line)
+                .map(|entry| {
+                    let origin = entry.origin.as_ref().map_or_else(|| "-".into(), |name| format!("'{name}'"));
+                    format!(
+                        "snapshot '{}' (source tx={}, source gen={}, created gen={}) kind={} origin={} holds={}",
+                        entry.name, entry.source_transaction_id, entry.source_generation,
+                        entry.created_at_generation, entry.kind.label(), origin, entry.hold_count,
+                    )
+                })
                 .chain(volume_snapshots.iter().map(|summary| volume_snapshot_line(summary, units)))
                 .collect::<Vec<_>>()
                 .join("\n"),

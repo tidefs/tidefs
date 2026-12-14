@@ -1215,14 +1215,6 @@ fn parse_optional_snapshot_operand(
     }
 }
 
-fn snapshot_kind_label(kind: SnapshotKind) -> &'static str {
-    match kind {
-        SnapshotKind::Snapshot => "snapshot",
-        SnapshotKind::Clone => "clone",
-        SnapshotKind::Bookmark => "bookmark",
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct SnapshotCapacityClassification {
     capacity_class: &'static str,
@@ -1258,7 +1250,7 @@ fn snapshot_capacity_classification(kind: SnapshotKind) -> SnapshotCapacityClass
 }
 
 fn snapshot_descriptor_line(descriptor: &SnapshotDescriptor) -> String {
-    let kind = snapshot_kind_label(descriptor.kind);
+    let kind = descriptor.kind.label();
     let capacity = snapshot_capacity_classification(descriptor.kind);
     let origin = descriptor
         .origin

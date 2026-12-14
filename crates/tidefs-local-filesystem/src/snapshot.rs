@@ -440,7 +440,7 @@ impl LocalFileSystem {
     pub(crate) fn list_attached_snapshots_checked(
         &self,
         secondary: &[[u8; 16]],
-    ) -> Result<Vec<SnapshotSummary>> {
+    ) -> Result<Vec<SnapshotDescriptor>> {
         let mut snapshots = Vec::new();
         let mut expected = std::collections::BTreeMap::new();
         let mut append = |engine: &crate::FilesystemDatasetEngine| -> Result<()> {
@@ -448,11 +448,11 @@ impl LocalFileSystem {
             let id = DatasetId::from_bytes(engine.mounted_dataset_id);
             expected.insert(id, checked_snapshot_catalog_names(&self.store, &engine.state, path, id)?);
             snapshots.extend(engine.state.snapshots.values().map(|record| {
-                let mut summary = record.summary();
+                let mut descriptor = snapshot_descriptor(record);
                 if path != "root" {
-                    summary.name = format!("{path}@{}", summary.name);
+                    descriptor.name = format!("{path}@{}", descriptor.name);
                 }
-                summary
+                descriptor
             }));
             Ok(())
         };

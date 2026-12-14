@@ -24,6 +24,17 @@ pub enum SnapshotKind {
     Bookmark,
 }
 
+impl SnapshotKind {
+    /// Stable operator-facing label for this catalog entry kind.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::Clone => "clone",
+            Self::Bookmark => "bookmark",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SnapshotRecord {
     pub(crate) name: Vec<u8>,

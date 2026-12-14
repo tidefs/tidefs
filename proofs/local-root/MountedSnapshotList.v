@@ -42,3 +42,18 @@ Proof.
 Qed.
 
 Print Assumptions secondary_row_requires_visible_source.
+
+(* Qualification changes only the selector, not metadata from that entry. *)
+Inductive EntryKind := RetainedSnapshot | Clone | Bookmark.
+
+Definition entry_row {Path Name : Type}
+    (fs : Filesystem Path) (name : Name) (kind : EntryKind)
+    (origin : option Name) (holds : nat) :=
+  (selector fs name, (kind, origin, holds)).
+
+Theorem entry_row_keeps_catalog_metadata {Path Name : Type}
+    (fs : Filesystem Path) (name : Name) kind origin holds :
+  snd (entry_row fs name kind origin holds) = (kind, origin, holds).
+Proof. reflexivity. Qed.
+
+Print Assumptions entry_row_keeps_catalog_metadata.
