@@ -47908,11 +47908,11 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
-**Taken — session 6952, unconfirmed clustered filesystem writer at startup.**
-Correct the direct writer timeout in `cluster_filesystem_mount.rs` when
-voters may have issued a grant but no reply reached the client. Check
-that no FUSE mount starts and that a replacement reports the outstanding
-grant in `validation/clustered-filesystem`. Leave queued handoff alone.
+**Unconfirmed clustered filesystem writer at startup.** A direct writer
+that times out now warns that a reservation may remain. In the
+[lost-grant test](../validation/clustered-filesystem/README.md#lost-direct-grant),
+neither writer mounted. The second writer confirmed the first writer's
+grant. The warning does not release that grant or change queued handoff.
 
 **Clustered FUSE reads after a delayed reply.** Observation streams now
 measure their 100 ms reuse window from the last frame send, not local

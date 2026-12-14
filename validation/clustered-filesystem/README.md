@@ -59,6 +59,19 @@ With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
 lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
+<a id="lost-direct-grant"></a>
+**Lose every direct writer reply.** Run `voter.py` with `--lost-grant`
+on a disposable enrollment. The relay drops the replies to the first
+writer's acquisition attempts. That writer must exit without mounting
+and warn that a reservation may remain. A second writer must confirm
+the first writer's reservation and refuse to mount. The test checks
+that the member bytes did not change. It leaves the grant outstanding.
+
+On Linux with three voters in one VM, the old client reported that no
+majority granted the writer. Both before and after the diagnostic fix,
+the second writer found grant 1 at applied index 4. A timeout alone
+cannot tell you whether the voters issued a grant.
+
 Pass `--interrupt-waiter` to stop a queued FUSE successor with
 `SIGTERM`. It must confirm withdrawal before the existing mount is
 unmounted. A third, separately enrolled holder must then mount and

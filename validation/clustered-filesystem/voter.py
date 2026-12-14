@@ -140,6 +140,8 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
+    p.add_argument('--lost-grant', action='store_true',
+                   help='lose all direct writer replies and check the reservation with a second holder')
     p.add_argument('--lost-ticket', action='store_true',
                    help='lose the first queue reply and first withdrawal confirmation')
     p.add_argument('--waiter-election', choices=('leader', 'minority'),
@@ -319,6 +321,8 @@ def main():
         p.error('--shared-directories requires an ordinary mounted rename workload')
     if (args.reply_cut or args.observe_stream) and not args.mounted:
         p.error('--reply-cut and --observe-stream require --mounted')
+    if args.lost_grant and (args.mounted or args.mount_refused or args.virtiofs or waiter):
+        p.error('--lost-grant needs a separate direct writer run')
     require(os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net'),
             'run only in an isolated network namespace')
     sp.run(['ip', 'link', 'set', 'lo', 'up'], check=True, timeout=5)
@@ -818,7 +822,7 @@ def main():
         require(fingerprint(member) == checksum, 'control-plane start changed filesystem member')
     print('wrong/missing journal, wrong mode, and repeated bootstrap refused; members unchanged')
 
-    if not (args.mounted or args.virtiofs or args.mount_refused or waiter):
+    if not (args.mounted or args.virtiofs or args.mount_refused or args.lost_grant or waiter):
         return
 
     cutting = Event()
@@ -833,6 +837,9 @@ def main():
         hold = EditGate()
     if args.cut_edit_connect:
         hold = EditConnectCut()
+    if args.lost_grant:
+        hold = HeldReply(QueueReply.protocol)
+        hold.resume.set()  # Drop every reply, but let the client retry immediately.
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
@@ -1101,6 +1108,22 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.lost_grant:
+            target, argv = mount_cmd(1)
+            cutting.set()
+            failed = lab.run(*argv, check=False)
+            cutting.clear()
+            require(failed.returncode == 1 and not target.is_mount(), 'unconfirmed writer mounted')
+            require(not dropped.empty(), 'no protected acquisition reply was lost')
+            print(f'direct writer: {failed.stderr.decode(errors="replace").strip()}', flush=True)
+            # The relay cannot tell a grant from a refusal. Ask a distinct
+            # writer for an independently confirmed view of the reservation.
+            check_blocked_writer(SLOTS, recalled=False)
+            for _, (member, checksum) in seeded.values():
+                require(fingerprint(member) == checksum, 'lost acquisition changed a member')
+            require(b'filesystem writer grant unconfirmed; a reservation may remain' in failed.stderr,
+                    'the direct writer did not warn about a possible reservation')
+            return
         if waiter:
             first = start_mount(1)
             mounted.append(first)
