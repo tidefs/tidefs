@@ -1,5 +1,22 @@
 From Coq Require Import Arith.PeanoNat Bool List.
 
+(* The reserved catalog key is the single-component path [root], not a
+   suffix of a named dataset. Other creation checks remain independent. *)
+Definition live_create_reserved_root (path : list nat) :=
+  match path with
+  | root :: nil => Nat.eqb root 0
+  | _ => false
+  end.
+
+Theorem live_create_reserves_only_the_exact_pool_root path :
+  live_create_reserved_root path = true <-> path = (0 :: nil)%list.
+Proof.
+  destruct path as [|head [|next rest]]; cbn; try (split; discriminate).
+  rewrite Nat.eqb_eq. split; intro equal; congruence.
+Qed.
+
+Print Assumptions live_create_reserves_only_the_exact_pool_root.
+
 (* Operator entrypoints select a route before any member or owner is touched. *)
 Inductive MountEntry := BareDirectoryMount | PoolBackedMount.
 Inductive MountRoute := Rejected | PoolOwnerPath.

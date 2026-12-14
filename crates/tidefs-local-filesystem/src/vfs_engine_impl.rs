@@ -1698,13 +1698,6 @@ impl VfsLocalFileSystem {
         let capacity = args.get("size").and_then(Value::as_u64);
         let object_label = dataset_type.to_string();
 
-        if name == "root" {
-            return live_admin_error(
-                1,
-                format!("{object_label} create: 'root' filesystem cannot be re-created"),
-            );
-        }
-
         if dataset_type == DatasetType::Snapshot {
             return live_admin_error(
                 1,
@@ -1792,6 +1785,12 @@ impl VfsLocalFileSystem {
         } else {
             format!("{parent}/{name}")
         };
+        if full_path == "root" {
+            return live_admin_error(
+                1,
+                format!("{object_label} create: 'root' filesystem cannot be re-created"),
+            );
+        }
         let mut fs = self.fs.borrow_mut();
         if let Err(error) = fs.dataset_catalog().check_creation_parent(&full_path) {
             use tidefs_dataset_lifecycle::CatalogError;
