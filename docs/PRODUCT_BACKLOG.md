@@ -7626,6 +7626,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, recalled block writer with full stderr.**
+After exact synced writes and a confirmed recall, the old writer blocked in
+stderr even after its Linux opener closed. Keep diagnostics off the drain
+and return path; retain the exact successor and no-early-issue checks.
+
 **Fixed — a full stderr pipe no longer strands an unused block writer grant.**
 The [installed Linux check](../validation/clustered-ublk-cut/README.md#return-an-unused-writer-grant-after-preflight)
 confirmed writer grant 2 at applied index 7. After Linux refused allocation,
