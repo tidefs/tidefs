@@ -5940,6 +5940,11 @@ dataset error object when the root authentication key is missing or malformed.
 Linux verified exit status 1, the unchanged text diagnostic in text mode,
 and unchanged member bytes. Valid reads and live routing are unchanged.
 
+**Taken — snajpagent bb61, report offline dataset property read setup failures.**
+When `filesystem get` or `volume get` cannot prepare its offline metadata
+directory, report the error in the requested format without returning a
+property value or taking the Pool claim.
+
 **Offline filesystem property reads select the requested filesystem root.**
 On Linux, `filesystem get` and `filesystem list-props` returned the
 configured value for a named filesystem in an exported Pool with no
