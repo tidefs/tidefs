@@ -5563,6 +5563,10 @@ later healthy owner. It now checks the opened file, reports the invalid
 record, and keeps the healthy Pool row. A real headless owner still passed
 inventory and export.
 
+**Taken — snajpagent deeb, bounded live-owner reply writes during shutdown.**
+Let a stalled reply writer release its client handler during owner shutdown.
+Keep active-owner reply sizes and admitted operation lifetimes unchanged.
+
 **The live owner gives each incoming request frame five seconds.**
 A real headless owner previously kept reading after partial progress reset
 its socket timeout. It now reports a deadline error without dispatching
