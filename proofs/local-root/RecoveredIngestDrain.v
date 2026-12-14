@@ -363,6 +363,51 @@ Print Assumptions both_copy_authorities_must_match.
 Print Assumptions other_region_bytes_do_not_select_a_label.
 End SingletonLabelReadback.
 
+(* Classify a witness against the two expected encoded images, not merely
+   its feature mask. Anything else, including a torn copy, is Unverified. *)
+Module InstallGuard.
+Inductive copy := ExactOld | ExactMarked | Unverified.
+Inductive action := WriteBackup | WritePrimary | ReadBackPair | Refuse.
+
+Definition next_action primary backup :=
+  match primary, backup with
+  | ExactOld, ExactOld => WriteBackup
+  | ExactOld, ExactMarked => WritePrimary
+  | ExactMarked, ExactMarked => ReadBackPair
+  | _, _ => Refuse
+  end.
+
+Definition write_copy operation primary backup :=
+  match operation with
+  | WriteBackup => (primary, ExactMarked)
+  | WritePrimary => (ExactMarked, backup)
+  | _ => (primary, backup)
+  end.
+
+Theorem one_backup_write_is_not_a_settled_pair :
+  let '(primary, backup) := write_copy (next_action ExactOld ExactOld) ExactOld ExactOld in
+  next_action primary backup = WritePrimary.
+Proof. reflexivity. Qed.
+
+Theorem retry_never_rewrites_an_exact_marked_copy primary backup :
+  (primary = ExactMarked -> next_action primary backup <> WritePrimary) /\
+  (backup = ExactMarked -> next_action primary backup <> WriteBackup).
+Proof. destruct primary, backup; simpl; intuition discriminate. Qed.
+
+Theorem mate_without_exact_authority_is_not_repaired primary backup :
+  primary = Unverified \/ backup = Unverified -> next_action primary backup = Refuse.
+Proof. destruct primary, backup; simpl; intuition discriminate. Qed.
+
+Theorem readback_requires_both_marked_images primary backup :
+  next_action primary backup = ReadBackPair -> primary = ExactMarked /\ backup = ExactMarked.
+Proof. destruct primary, backup; simpl; intuition discriminate. Qed.
+
+Print Assumptions one_backup_write_is_not_a_settled_pair.
+Print Assumptions retry_never_rewrites_an_exact_marked_copy.
+Print Assumptions mate_without_exact_authority_is_not_repaired.
+Print Assumptions readback_requires_both_marked_images.
+End InstallGuard.
+
 (* Exact identities stand for authenticated references, not generations
    taken alone. The protected projection binds the dataset root, coverage,
    roster and policy that an unrelated edit must leave unchanged. *)

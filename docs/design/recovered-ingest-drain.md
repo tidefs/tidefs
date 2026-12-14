@@ -487,6 +487,53 @@ lost. The fixture establishes refusal only for the ordinary userspace
 Pool opener. Audit native and other writable consumers before allocating
 a bit or writing a descriptor, and test fresh import at each guard cut.
 
+For the first singleton, install the guard while the Pool is exported,
+under a dedicated offline operation. Hold the exact member and exclude
+existing writers through the last readback. The userspace import record
+alone does not establish exclusion against the native carrier's block
+claim. Verify both custody boundaries before enabling this operation;
+do not expose it through ordinary import, export, or repair.
+
+Use the existing label encoder to derive a marked image that changes
+only the incompatibility flag and the checksum that covers it. Keep the
+same Pool, member, topology, layout, roster, and exported state. Write
+only the encoded discovery records, not the surrounding label region.
+Write and verify the backup first, then the primary. After the second
+barrier, read both exact marked images on the retained handle. Never
+select debt from a successful write call or from a single marked copy.
+
+| Cold observation (primary / backup) | Dedicated offline operation |
+| --- | --- |
+| Exact old / exact old | Start at the backup. No ingest debt is authorized. |
+| Exact old / exact marked successor | Verify the backup is the exact encoding derived from the primary. Write only the primary; then verify the pair. |
+| Exact marked / exact marked | Verify both after a barrier without rewriting either. Open only through the protected startup path, which must still authenticate the selected root. |
+| Anything else, including a torn mate or a different valid label | Refuse without rewriting either copy. Do not treat this as an empty hold. |
+
+The mixed pair is a provisioning cut, not an ordinary import view. A
+short first write can leave a legacy witness readable; this is safe only
+because no ingest debt can have been selected at that cut. Once the pair
+is marked, losing either copy must never restore legacy access. The
+first implementation does not automate recovery from a torn mate. An
+uncertain write fences the operation; a later exclusive owner must
+classify the media again, not resume from the last issued write.
+Revalidate the selected root on that owner before taking on any debt;
+the guard does not attest to the root or the available space.
+
+`RecoveredIngestDrain.InstallGuard` checks these decisions given exact
+observations. It does not establish exclusive custody or media ordering.
+No incompatibility bit or installation command is allocated by this
+design.
+
+A Linux file-backed test used an unassigned bit to exercise the ordered
+writes. After a short backup write, read-only open still saw the legacy
+frontier and pending deletion. The test reset that cut before exercising
+the exact old-primary/marked-backup pair. The ordinary Pool writer
+refused that mixed pair, the settled marked pair, and either surviving
+marked copy, without changing the member image. Prefix writes preserved
+the independent commit-area bytes. This is a byte-cut test of Pool
+admission, not an installer or a physical power-loss test. Linux log
+SHA-256: `cb921d7f1043226ce575286ef810c6524676d0b0165f9953f368698025e96ff2`.
+
 The ordinary native filesystem and block-volume entry points both call
 `Member::clean_identity` before reading the receipt selector. That path
 requires identical label prefixes and exactly `POOL_LABEL_V1` in the
@@ -509,8 +556,8 @@ The common Pool label builder now retains the persistent incompatibility
 mask from the selected label family. Import refuses disagreement about
 that mask across selected members. The administrative-offline bit still
 follows live device state and can clear when the member comes online.
-Ingest activation still needs readback on the held member and a cut
-between label writes. A successful export or repair must not leave a
+Ingest activation still needs custody and readback through the dedicated
+installer. A successful export or repair must not leave a
 legacy fallback while any selected root can contain ingest debt.
 
 **Is this good enough?** Charge the guard once per enabled Pool, with no
