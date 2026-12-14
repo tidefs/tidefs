@@ -415,33 +415,16 @@ fn filesystem_guest_checks_local_identity_before_receiving_handoff() {
     );
 }
 
-#[cfg(feature = "block-volume")]
-#[test]
-#[ignore = "requires strace and writable TideFS runtime directories"]
-fn block_guest_refuses_a_same_uuid_member_renamed_before_custody() {
-    use std::os::unix::fs::{FileExt, PermissionsExt};
-    use std::os::unix::net::UnixListener;
+fn copy_member_with_pool_name(member: &Path, replacement: &Path, other: &str) {
+    use std::os::unix::fs::FileExt;
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
         POOL_LABEL_SIZE,
     };
 
-    let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "guest-name");
-    let created = json(pool.create().arg("--no-mount"));
-    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
-    let claim = Path::new("/run/tidefs/import").join(uuid);
-    let target = format!("{}/guest", pool.name);
-    success(ctl().args(["volume", "create", &target, "--size", "8MiB", "--devices"])
-        .arg(&pool.member).output().unwrap());
-
-    let replacement = work.path().join("renamed.img");
-    let original = work.path().join("original.img");
-    fs::hard_link(&pool.member, &original).unwrap();
-    fs::copy(&pool.member, &replacement).unwrap();
-    let file = File::options().read(true).write(true).open(&replacement).unwrap();
-    let other = "renamed-guest-pool";
+    fs::copy(member, replacement).unwrap();
+    let file = File::options().read(true).write(true).open(replacement).unwrap();
     let mut bytes = vec![0; POOL_LABEL_SIZE];
     let mut renamed = vec![0; POOL_LABEL_SIZE];
     for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
@@ -460,7 +443,30 @@ fn block_guest_refuses_a_same_uuid_member_renamed_before_custody() {
         file.write_all_at(&renamed, offset).unwrap();
     }
     file.sync_all().unwrap();
-    drop(file);
+}
+
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires strace and writable TideFS runtime directories"]
+fn block_guest_refuses_a_same_uuid_member_renamed_before_custody() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "guest-name");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let target = format!("{}/guest", pool.name);
+    success(ctl().args(["volume", "create", &target, "--size", "8MiB", "--devices"])
+        .arg(&pool.member).output().unwrap());
+
+    let replacement = work.path().join("renamed.img");
+    let original = work.path().join("original.img");
+    fs::hard_link(&pool.member, &original).unwrap();
+    let other = "renamed-guest-pool";
+    copy_member_with_pool_name(&pool.member, &replacement, other);
     let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
     let original_digest = digest(&original);
     let replacement_digest = digest(&replacement);
@@ -858,6 +864,77 @@ fn foreground_import_refuses_a_fifo_at_the_writable_member_open() {
     fs::rename(&original, &pool.member).unwrap();
     let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
     assert_eq!(imported["state"], "Active", "{imported}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn foreground_import_refuses_a_renamed_retained_member() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-name");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let import = || {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member);
+        command
+    };
+    assert_eq!(json(&mut import())["state"], "Active");
+    pool.export();
+
+    let original = work.path().join("original.img");
+    fs::hard_link(&pool.member, &original).unwrap();
+    let renamed = work.path().join("renamed.img");
+    let other = "renamed-foreground-pool";
+    copy_member_with_pool_name(&original, &renamed, other);
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let original_digest = digest(&original);
+    let renamed_digest = digest(&renamed);
+    let replacement = work.path().join("replacement.img");
+    let trace = work.path().join("foreground-name.trace");
+    let label_size = tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+    let full_label = format!(", {label_size}) = {label_size}");
+    let expected = format!("opened member {} belongs to Pool {other:?}, not {:?}", pool.member.display(), pool.name);
+    for read_only in [None, Some("--read-only")] {
+        fs::hard_link(&renamed, &replacement).unwrap();
+        File::create(&trace).unwrap();
+        // Both discovery scans and label agreement read the original. The
+        // retained open after the delayed close sees the renamed member.
+        let mut child = Command::new("timeout")
+            .args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"]).arg(&pool.member)
+            .args(["-e", "trace=openat,read,close", "-e", "inject=close:delay_enter=2s:when=3", "-o"]).arg(&trace)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "import", &pool.name, "--foreground", "--no-mount", "--devices"]).arg(&pool.member)
+            .args(read_only).env(KEY, "42".repeat(32))
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&trace).is_ok_and(|log| {
+            log.lines().any(|row| row.contains("read(") && row.contains(&full_label))
+        }) {
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                panic!("import did not read the original agreement label: {:?}; trace: {}",
+                    child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if let Err(error) = fs::rename(&replacement, &pool.member) {
+            let output = child.wait_with_output().unwrap();
+            panic!("substitute the retained member: {error}: {output:?}");
+        }
+        let output = child.wait_with_output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(&expected), "{output:?}");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("import claim acquired"), "{output:?}");
+        assert!(!claim.exists(), "{output:?}");
+        assert_eq!(digest(&original), original_digest);
+        assert_eq!(digest(&renamed), renamed_digest);
+        fs::hard_link(&original, &replacement).unwrap();
+        fs::rename(&replacement, &pool.member).unwrap();
+    }
+    let reopened = json(&mut import().arg("--read-only"));
+    assert_eq!(reopened["pool_uuid"], uuid);
     pool.export();
 }
 
