@@ -203,10 +203,20 @@ impl Prepared {
                 };
                 // No leaf from an unauthenticated request. Use the already
                 // committed reader row, then check it again before provider work.
-                let Ok((id, Some(pair))) =
-                    rt.block_on(client.locate_read_pair_outcome(slot, lookup))
-                else {
-                    continue;
+                let (id, pair) = match rt.block_on(client.locate_read_pair_outcome(slot, lookup)) {
+                    Ok((id, Some(pair))) => (id, pair),
+                    Ok((id, None)) => {
+                        cluster_message(format_args!(
+                            "cluster frame demand refused before TLS: no confirmed read pair at voter {id}"
+                        ));
+                        continue;
+                    }
+                    Err(e) => {
+                        cluster_message(format_args!(
+                            "cluster frame demand refused before TLS: read pair lookup unconfirmed: {e}"
+                        ));
+                        continue;
+                    }
                 };
                 slot = id;
                 let req = match IncomingDemand::accept(&identity, socket, &pair.sink().1) {
