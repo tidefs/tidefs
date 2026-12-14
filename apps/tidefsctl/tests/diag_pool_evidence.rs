@@ -7,8 +7,10 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
-use tidefs_pool_scan::committed_root::write_committed_root_entry;
-use tidefs_pool_scan::segment::{build_system_area, SYSTEM_AREA_HEADER_SIZE};
+use tidefs_pool_scan::committed_root::{write_committed_root_entry, COMMITTED_ROOT_ENTRY_SIZE};
+use tidefs_pool_scan::segment::{
+    build_system_area, SegmentDescriptor, SegmentState, SYSTEM_AREA_HEADER_SIZE,
+};
 use tidefs_types_pool_label_core::{
     encode_label, seal_label, PoolLabelV1, PoolState, POOL_LABEL_SIZE, POOL_LABEL_V1_EXT_WIRE_SIZE,
 };
@@ -21,6 +23,10 @@ fn write_member(path: &Path, index: u8, state: PoolState, txg: Option<u64>) {
     if let Some(txg) = txg {
         write_committed_root_entry(&mut system, SYSTEM_AREA_HEADER_SIZE, txg, 1, 0, 0);
     }
+    write_member_with_system_area(path, index, state, &system);
+}
+
+fn write_member_with_system_area(path: &Path, index: u8, state: PoolState, system: &[u8]) {
     let mut label = PoolLabelV1::new([1; 16], [index + 2; 16], "diagnostic");
     label.pool_state = state;
     label.device_index = u32::from(index);
@@ -35,7 +41,7 @@ fn write_member(path: &Path, index: u8, state: PoolState, txg: Option<u64>) {
     let file = File::create(path).unwrap();
     file.set_len(MEMBER_BYTES).unwrap();
     file.write_all_at(&wire, 0).unwrap();
-    file.write_all_at(&system, SYSTEM_AREA).unwrap();
+    file.write_all_at(system, SYSTEM_AREA).unwrap();
     file.write_all_at(&wire, MEMBER_BYTES - POOL_LABEL_SIZE as u64)
         .unwrap();
     file.sync_all().unwrap();
@@ -172,4 +178,47 @@ fn offline_pool_evidence_uses_only_checked_system_area_headers() {
         assert_eq!(report["entries"][0]["latest_txg"], 41, "{report}");
     }
     assert_eq!(fs::read(&damaged).unwrap(), before);
+}
+
+#[test]
+fn offline_pool_evidence_keeps_footer_locations_on_their_own_member() {
+    let temp = tempfile::tempdir().unwrap();
+    let table_member = temp.path().join("member-with-table");
+    let other = temp.path().join("member-without-table");
+    let segment = SegmentDescriptor::new(1, SYSTEM_AREA + 4096, 4096, SegmentState::Sealed);
+    let end = segment.end_offset();
+    let system = build_system_area(&[segment], 0);
+    write_member_with_system_area(&table_member, 0, PoolState::Exported, &system);
+    write_member(&other, 1, PoolState::Exported, None);
+
+    let write_footer = |path: &Path, txg| {
+        let offset = end - COMMITTED_ROOT_ENTRY_SIZE as u64;
+        let mut bytes = [0; COMMITTED_ROOT_ENTRY_SIZE];
+        write_committed_root_entry(&mut bytes, 0, txg, 1, 1, offset);
+        let file = File::options().write(true).open(path).unwrap();
+        file.write_all_at(&bytes, offset).unwrap();
+        file.sync_all().unwrap();
+    };
+    write_footer(&other, 42);
+    let before = fs::read(&other).unwrap();
+    let orders = [
+        [table_member.as_path(), other.as_path()],
+        [other.as_path(), table_member.as_path()],
+    ];
+    for members in orders {
+        let report = diag(&members);
+        assert_eq!(report["availability"], "limited", "{report}");
+        assert_eq!(report["entries"][0]["committed_root_count"], 0);
+        assert!(report["entries"][0]["latest_txg"].is_null());
+    }
+
+    write_footer(&table_member, 41);
+    let table_before = fs::read(&table_member).unwrap();
+    for members in orders {
+        let report = diag(&members);
+        assert_eq!(report["availability"], "available", "{report}");
+        assert_eq!(report["entries"][0]["latest_txg"], 41, "{report}");
+    }
+    assert_eq!(fs::read(&table_member).unwrap(), table_before);
+    assert_eq!(fs::read(&other).unwrap(), before);
 }
