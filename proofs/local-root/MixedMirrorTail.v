@@ -252,3 +252,15 @@ Print Assumptions miss_limit.
 Print Assumptions carry.
 Print Assumptions fits.
 End PacedFold.
+
+Module LocalRemoval.
+
+(* This screen applies only when all other work, overlap, and boundaries
+   stay fixed. [ceiling] is the most elapsed time the change can remove,
+   not a sum of overlapping worker times. *)
+Theorem meets_budget_only_if_ceiling_covers_gap elapsed saved ceiling budget :
+  saved <= ceiling -> elapsed - saved <= budget -> elapsed <= budget + ceiling.
+Proof. lia. Qed.
+
+Print Assumptions meets_budget_only_if_ceiling_covers_gap.
+End LocalRemoval.

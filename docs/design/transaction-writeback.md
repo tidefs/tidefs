@@ -771,6 +771,36 @@ can already overlap. `finish_shared_checkpoint_barrier` can reuse their
 durability when both Stores prove coverage. Count actual path choices,
 including fallback. Do not assume one redundant final sync per write.
 
+**Do not add another staging batch to the mounted mirror.** The current
+Pool enters `begin_prepublication_append_batch` once per authority member.
+For the contiguous raw case, each dependency's payload and receipt frame
+extend the same Store buffer. The prepare path installs the buffered
+prefix and its stop together. This does not coalesce the separate witness
+and selector writes. The per-object helper in the
+[mounted trace](../../validation/sustained-mirror-zvol/README.md#attribute-the-dependency-append-cost)
+is not one positioned member write per dependency.
+
+Use the trace as a rejection screen, not a speedup estimate. Holding the
+rest of that run fixed and making the entire measured post-file append
+helper free would leave 26.217 s of its 30.520 s volume tail. The
+[earlier OpenZFS loop diagnostic](../../validation/sustained-mirror-zvol/README.md#same-guest-loop-device-check)
+finished the whole workload through export in 15.421 s. These were not
+matched acceptance runs. The calculation does not bound a change that
+also removes earlier work or changes overlap. It rules out treating just
+this measured saving as sufficient.
+[LocalRemoval.meets_budget_only_if_ceiling_covers_gap](../../proofs/local-root/MixedMirrorTail.v)
+checks that reasoning for any fixed-other-work interval.
+
+On a small host, keep the existing buffer rather than add another copy
+or a worker per dependency. On a wide system, parallelize across
+independent queues with funded completion, not across calls that feed
+the same two members and must publish in order. A worthwhile successor
+must remove work from the prepared graph or the recovery decision, not
+just submit the same graph through another interface. Price that change
+through fold, export, and cold recovery at equal durability. Keep a
+local staging change only if a separate matched test isolates its saving
+without extra memory, a longer owner hold, or weaker refusal behavior.
+
 **Change what must be published.** For a bounded overwrite of allocated
 bytes, try a self-contained replacement in the dataset log above. Use the
 same Pool decision for a volume block and an eligible file range. Keep the

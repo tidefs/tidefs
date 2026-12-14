@@ -42508,10 +42508,12 @@ placed 4.302 of 5.781 seconds in the append helper and 0.305 seconds in
 placement planning. Receipt lookup and readback were not isolated. Exact
 reopen passed, and the live path and acknowledgment rules did not change.
 
-**Taken — snajpagent: price whole-batch staging on the mounted mirror.**
-Check whether it removes a member write that the current path still makes,
-and bound what it can save without changing receipt or barrier authority.
-No changes to standalone FLUSH, mounted reclaim, or overwrite-log work.
+**Not selected — a second staging batch on the mounted mirror.**
+The [source and timing review](design/transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
+found the contiguous prefix already buffered per member. Even deleting
+all measured post-file append-helper time would leave 26.217 seconds
+in that tail, with all other work fixed. Keep exact receipts and both
+durability stages; target work the prepared graph no longer needs.
 
 **Not shipped — same-commit reuse of the selected reclaim queue.**
 The [matched mirror trial](../validation/sustained-mirror-zvol/README.md#same-commit-reclaim-queue-reuse)
