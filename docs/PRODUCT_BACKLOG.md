@@ -4160,6 +4160,11 @@ In Linux QA, an injected export-label failure left both mirror members
 and the already committed hold and file bytes survived reopen. Mounted and
 persistent carrier export custody are unchanged.
 
+**Taken — snajpagent 841f, JSON for ordinary snapshot inventory.**
+Expose the same filesystem and volume fields through live owners and
+read-only exported members. Report operator refusals in JSON and retain
+existing text and canonical-member output.
+
 **Live snapshot inventory reports catalog entry kinds.** Linux FUSE listing
 showed the bookmark's origin and the held snapshot's count without changing
 row prefixes or which mounted filesystems were listed. Both name-only and
