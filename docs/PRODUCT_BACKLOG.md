@@ -12815,12 +12815,14 @@ after radix growth, then shrink, regrowth and snapshot rollback) and
 checks the abstract refusal, dependency selection, and boundary reads. This
 does not cover online resize, clustered resize, or sustained allocation reuse.
 
-**Taken — snajpagent 841f, restore the named ublk geometry regression.**
-The fixture linked below stops after live-owner refusal because it expects
-an offline shrink across mapped blocks to succeed. Keep the distinct live
-refusal and incarnation checks, then demonstrate offline refusal, explicit
-tail discard, and exact device geometry and bytes after shrink and regrowth.
-This changes the fixture, not runtime resize or discard.
+The geometry fixture now follows the mapped-tail contract instead of
+expecting the shrink to silently remove mapped blocks. On Linux
+`7.0.0-44-generic` the live resize refusal preserved the open device. The
+offline shrink refusal preserved every member byte. After explicit Linux
+ublk discard and clean export, new disk incarnations exposed exactly
+1,052,672 and 4,194,304 bytes, with the retained marker, zeroes in the
+regrown tail, and end of device at both capacities. Runtime code did not
+change.
 
 The [ordinary named-volume geometry check](../validation/named-ublk-geometry/README.md)
 passed on installed `0c780270` with Linux `7.0.0-44-generic`. With the block
