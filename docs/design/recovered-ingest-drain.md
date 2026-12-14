@@ -876,6 +876,14 @@ is in memory and belongs to cold startup, not the streaming write path.
 The check assumes continued member custody. It neither charges the range
 nor prevents a later checkpoint from changing the geometry.
 
+A separate Store trial installs one held range in the authenticated
+checkpoint inventory. Every ordinary userspace successor carries that
+same range and excludes it from staging, relocation and the new append
+window. The wire extension is 16 bytes plus a marker in the existing
+address-width byte; the legacy inventory decoder rejects the marker.
+Only the fixture installs a hold. This does not establish a native
+installer, retirement, or a link to the selected ingest envelope.
+
 On Linux file and loop members, the check accepted the proposed range
 under the settled predecessor and refused it once the successor inventory
 retained a frame there. Mixed selectors and a selector change after open

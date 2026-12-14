@@ -13053,7 +13053,7 @@ impl LocalObjectStore {
         assert!(descriptor >= gap.start);
         let window = raw_span::Active::checkpoint_window(limit, payload.len() as u64, descriptor,
             self.raw_checkpoint_locations(&projected).unwrap()).unwrap();
-        let transition = active.checkpoint_transition(descriptor, window, payload).unwrap();
+        let transition = active.checkpoint_transition(descriptor, window, payload, limit).unwrap();
         let plan = RawCheckpointPlan {
             transition, projected, index, retained_retirements, mirror_omissions,
             completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
@@ -13102,7 +13102,7 @@ impl LocalObjectStore {
         let i0 = encode(&index, &history, self.next_sequence);
         let parent_descriptor = raw_span::Active::checkpoint_metadata_start(&gap, i0.len() as u64).unwrap();
         assert!(split + 4 * align <= parent_descriptor);
-        let transition = active.checkpoint_transition(parent_descriptor, window.clone(), i0).unwrap();
+        let transition = active.checkpoint_transition(parent_descriptor, window.clone(), i0, limits).unwrap();
         let path = self.root.clone();
         self.sync_with_raw_transition(&path, true, "stage test predecessor inventory", Some(transition),
             Vec::new(), RawPositionedIo::SingleAttempt, None).unwrap();
@@ -13133,7 +13133,7 @@ impl LocalObjectStore {
         let i1 = encode(&index, &history, next + 2);
         let gap = split + 2 * align..parent_descriptor;
         let descriptor = raw_span::Active::checkpoint_metadata_start(&gap, i1.len() as u64).unwrap();
-        let transition = self.raw_span.unwrap().checkpoint_transition(descriptor, window, i1).unwrap();
+        let transition = self.raw_span.unwrap().checkpoint_transition(descriptor, window, i1, limits).unwrap();
         self.sync_with_raw_transition(&path, true, "stage test completion inventory", Some(transition),
             writes, RawPositionedIo::SingleAttempt, None).unwrap();
         // No live index update: the caller drops this fixture owner before
@@ -18557,7 +18557,7 @@ mod block_device_open_tests {
         history.insert(log, vec![log_frame]);
         let parent = encode(&index, &history);
         let parent_end = raw_span_wire::inventory_end(parent_descriptor, parent.len() as u64).unwrap();
-        let transition = writer.raw_span.unwrap().checkpoint_transition(parent_descriptor, old_window.clone(), parent).unwrap();
+        let transition = writer.raw_span.unwrap().checkpoint_transition(parent_descriptor, old_window.clone(), parent, limit).unwrap();
         writer.sync_with_raw_transition(&member, true, "install closed log fixture", Some(transition),
             vec![installed], RawPositionedIo::SingleAttempt, None).unwrap();
         let i1 = writer.span_slots_for_test();
@@ -18614,7 +18614,7 @@ mod block_device_open_tests {
         let mut writer = open();
         assert!(matches!(writer.put(next, &bytes), Err(StoreError::NoSpace)));
         assert_eq!(writer.next_sequence, frontier);
-        let transition = writer.raw_span.unwrap().checkpoint_transition(scratch.start, returning.clone(), reclaim).unwrap();
+        let transition = writer.raw_span.unwrap().checkpoint_transition(scratch.start, returning.clone(), reclaim, limit).unwrap();
         writer.sync_with_raw_transition(&member, true, "stage reserved reclaim inventory", Some(transition),
             Vec::new(), RawPositionedIo::SingleAttempt, None).unwrap();
         let i2 = writer.span_slots_for_test();
@@ -18652,6 +18652,103 @@ mod block_device_open_tests {
         assert_eq!(cold.get(next).unwrap().unwrap(), bytes);
         assert_eq!(cold.next_sequence, frontier + 1);
         assert_eq!(read(scratch), reclaim_before);
+    }
+
+    #[test]
+    fn raw_checkpoint_carries_a_held_workspace_across_selection() {
+        let dir = tempdir().unwrap();
+        let mut member = dir.path().join("member.img");
+        File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_HELD_WORKSPACE_MEMBER") {
+            member = PathBuf::from(path);
+            assert!(member.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        let options = block_options(raw_span::TARGET);
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id).unwrap();
+        let inspect = || LocalObjectStore::open_block_device_read_only_existing(
+            &member, options.clone(), id.pool_guid, id.device_guid,
+        ).unwrap();
+        let mut writer = open();
+        let guard = ObjectKey::from_name(b"held workspace guard");
+        writer.put(guard, b"retained").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        let align = raw_span::ALIGN;
+        let at = (writer.current_offset + align).next_multiple_of(align);
+        let limit = writer.capacity_bytes();
+        let hold = at + (12 << 20)..at + (40 << 20);
+        let mut payload = raw_inventory::encode(
+            raw_inventory::Layout::for_member(limit), &writer.index.read().unwrap(), &writer.history,
+            &writer.retired_raw_births, writer.next_sequence, &writer.raw_mirror_omissions,
+        ).unwrap().unwrap();
+        raw_inventory::append_hold(&mut payload, hold.clone()).unwrap();
+        assert!(raw_inventory_wire::Inventory::decode(&payload).is_err(), "legacy inventory decoder must refuse the fixture");
+        let width = payload.len() as u64;
+        let window = at..at + align;
+        let fixture = writer.raw_span.unwrap().checkpoint_transition(window.end, window, payload, limit).unwrap();
+        writer.sync_with_raw_transition(&member, true, "install fixture workspace", Some(fixture),
+            Vec::new(), RawPositionedIo::SingleAttempt, None).unwrap();
+        let old_slots = writer.span_slots_for_test();
+        drop(writer);
+
+        let disk = OpenOptions::new().read(true).write(true).open(&member).unwrap();
+        let sample = [hold.start, hold.start + (hold.end - hold.start) / 2, hold.end - align];
+        for offset in sample {
+            disk.write_all_at(&[0x91; 4096], offset).unwrap();
+        }
+        disk.sync_all().unwrap();
+        let check_samples = || {
+            for offset in sample {
+                let mut bytes = [0; 4096];
+                disk.read_exact_at(&mut bytes, offset).unwrap();
+                assert_eq!(bytes, [0x91; 4096]);
+            }
+        };
+        let mut writer = open();
+        let old = writer.raw_span.unwrap();
+        assert_eq!(old.held_workspace(), Some(hold.clone()));
+        let locations = writer.raw_checkpoint_locations(&writer.history).unwrap();
+        // The same layout without the hold offers it as ordinary space.
+        let unheld = raw_span::Active::checkpoint_window(limit, width, at + align, locations.clone()).unwrap();
+        assert!(unheld.start <= hold.start && hold.end <= unheld.end);
+        let staging = old.checkpoint_staging_gaps(writer.current_offset, limit, locations).unwrap();
+        let avoids_hold = |range: &std::ops::Range<u64>| range.end <= hold.start || hold.end <= range.start;
+        assert!(staging.iter().all(avoids_hold));
+
+        let plan = writer.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
+        let next = plan.transition.next;
+        assert!(avoids_hold(&(next.start..next.end)));
+        assert_eq!(next.held_workspace(), Some(hold.clone()));
+        assert!(writer.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
+        let new_slots = writer.span_slots_for_test();
+        drop(writer);
+        for slots in [old_slots, [old_slots[0], new_slots[1]], [new_slots[0], old_slots[1]], new_slots] {
+            for (offset, bytes) in slots {
+                disk.write_all_at(&bytes, offset).unwrap();
+            }
+            disk.sync_all().unwrap();
+            let cold = inspect();
+            let selected = cold.raw_span.unwrap();
+            assert_eq!(selected.held_workspace(), Some(hold.clone()));
+            assert!(avoids_hold(&(selected.start..selected.end)));
+            assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained"[..]));
+            assert_eq!(cold.span_slots_for_test(), slots, "inspection did not repair the pair");
+            check_samples();
+        }
+
+        let mut writer = open();
+        let key = ObjectKey::from_name(b"first successor append");
+        writer.put(key, &[0x69; 4096]).unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        let loc = writer.location_of(key).unwrap();
+        assert!(avoids_hold(&(loc.record_offset..writer.current_offset)));
+        drop(writer);
+        let cold = inspect();
+        assert_eq!(cold.raw_span.unwrap().held_workspace(), Some(hold.clone()));
+        assert_eq!(cold.get(key).unwrap().unwrap(), [0x69; 4096]);
+        check_samples();
     }
 
     #[test]
@@ -18834,7 +18931,7 @@ mod block_device_open_tests {
         let layout = raw_inventory::Layout::for_member(writer.capacity_bytes());
         let inventory = raw_inventory::encode(layout, &index, &history, &BTreeSet::new(), next, &BTreeMap::new()).unwrap().unwrap();
         assert_eq!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64), Some(2 * raw_span::ALIGN));
-        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, at(12)..at(13), inventory).unwrap();
+        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, at(12)..at(13), inventory, writer.capacity_bytes()).unwrap();
         transition.stage(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
         writer.current_file.sync_data().unwrap();
         transition.publish(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
@@ -18951,7 +19048,7 @@ mod block_device_open_tests {
         let layout = raw_inventory::Layout::for_member(writer.capacity_bytes());
         let inventory = raw_inventory::encode(layout, &index, &history, &BTreeSet::new(), next, &BTreeMap::new()).unwrap().unwrap();
         assert_eq!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64), Some(2 * raw_span::ALIGN));
-        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, replay..replay + raw_span::ALIGN, inventory).unwrap();
+        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, replay..replay + raw_span::ALIGN, inventory, writer.capacity_bytes()).unwrap();
         transition.stage(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
         writer.current_file.sync_data().unwrap();
         transition.publish(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
