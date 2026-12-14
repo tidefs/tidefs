@@ -89,7 +89,7 @@ impl Machine {
         Self::new(domain, None)
     }
     pub(super) fn new(domain: Domain, volume: Option<volume::Volume>) -> Self {
-        let table = Reservations::with_peer_cache_slots(domain.pool, domain.dataset, domain.peer_cache_slots);
+        let table = Reservations::with_peer_cache_limits(domain.pool, domain.dataset, domain.peer_cache_slots, domain.peer_disk_slots);
         Self(Arc::new(Mutex::new(Applied {
             volume,
             filesystem: domain

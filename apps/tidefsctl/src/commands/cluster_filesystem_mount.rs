@@ -171,6 +171,7 @@ pub(super) fn with_writer<T>(
         filesystem: true,
         volume_bytes: 0,
         peer_cache_slots: None,
+        peer_disk_slots: None,
     };
     let c = Client::new(
         domain,

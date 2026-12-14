@@ -375,6 +375,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         filesystem: args.filesystem_member.is_some(),
         volume_bytes: 0,
         peer_cache_slots: None,
+        peer_disk_slots: None,
     };
     check_genesis(&domain)?;
     let mut roots = RootCertStore::empty();

@@ -9,7 +9,7 @@ use crate::block_learner::{MAX_DESCRIPTOR, MAX_LEAF};
 use crate::block_replacement::{MAX_REPLACEMENT, Replacement, SavedBlockRoute};
 use tidefs_delegation_rpc::{
     Access, BoundView, GrantOffer, Holder, Scope,
-    authority::{Decision, EnrolledHolder, MaintenanceState, QueuePlan},
+    authority::{CacheTiers, Decision, EnrolledHolder, MaintenanceState, QueuePlan},
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 #[path = "wait_status.rs"]
@@ -31,6 +31,19 @@ const REPLACEMENT: u8 = 15;
 const PUBLISHED_ROUTE: u8 = 16;
 const CACHED_READ: u8 = 17;
 const CACHED_OFFER: u8 = 7;
+const DISK_READ: u8 = 18;
+const BOTH_READ: u8 = 19;
+const DISK_OFFER: u8 = 8;
+const BOTH_OFFER: u8 = 9;
+
+fn charged_offer(code: u8) -> CacheTiers {
+    match code {
+        CACHED_OFFER => CacheTiers::Ram,
+        DISK_OFFER => CacheTiers::Disk,
+        BOTH_OFFER => CacheTiers::Both,
+        _ => CacheTiers::None,
+    }
+}
 const LEARNER_REPLY: usize = 32 + LearnerFrontier::LEN;
 const MAX_ADMISSION: usize = 2 + MAX_DESCRIPTOR + MAX_LEAF;
 
@@ -96,7 +109,7 @@ pub enum QueueResult {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
-    Try(Access, bool),
+    Try(Access, CacheTiers),
     Queue,
     Cancel,
     Withdraw,
@@ -104,13 +117,18 @@ enum Op {
 impl Op {
     fn byte(self) -> u8 {
         match self {
-            Self::Try(Access::Read, false) => 1,
-            Self::Try(Access::Read, true) => CACHED_READ,
+            Self::Try(Access::Read, CacheTiers::None) => 1,
+            Self::Try(Access::Read, CacheTiers::Ram) => CACHED_READ,
+            Self::Try(Access::Read, CacheTiers::Disk) => DISK_READ,
+            Self::Try(Access::Read, CacheTiers::Both) => BOTH_READ,
             Self::Try(Access::Write, _) => 2,
             Self::Queue => 3,
             Self::Cancel => 4,
             Self::Withdraw => 5,
         }
+    }
+    fn requested(self) -> CacheTiers {
+        match self { Self::Try(Access::Read, tiers) => tiers, _ => CacheTiers::None }
     }
     fn mode(self) -> Access {
         if matches!(self, Self::Try(Access::Read, _)) {
@@ -399,9 +417,12 @@ impl Server {
         let e = e.ok_or_else(denied)?;
         let c = &e.holder;
         let op = match b[40] {
-            1 => Op::Try(Access::Read, false),
-            CACHED_READ if self.domain.peer_cache_slots.is_some() => Op::Try(Access::Read, true),
-            2 if e.maximum == Access::Write => Op::Try(Access::Write, false),
+            1 => Op::Try(Access::Read, CacheTiers::None),
+            CACHED_READ if self.domain.peer_cache_slots.is_some() => Op::Try(Access::Read, CacheTiers::Ram),
+            DISK_READ if self.domain.peer_disk_slots.is_some() => Op::Try(Access::Read, CacheTiers::Disk),
+            BOTH_READ if self.domain.peer_cache_slots.is_some() && self.domain.peer_disk_slots.is_some() =>
+                Op::Try(Access::Read, CacheTiers::Both),
+            2 if e.maximum == Access::Write => Op::Try(Access::Write, CacheTiers::None),
             3 if e.maximum == Access::Write => Op::Queue,
             4 if e.maximum == Access::Write => Op::Cancel,
             5 if e.maximum == Access::Write => Op::Withdraw,
@@ -410,10 +431,10 @@ impl Server {
         v.barrier().await?;
         let plan = |t: &tidefs_delegation_rpc::authority::Reservations| -> io::Result<QueuePlan> {
             Ok(match op {
-                Op::Try(m, cache) => match t.prior_attempt_with_cache(c, m, seq, cache) {
+                Op::Try(m, cache) => match t.prior_attempt_with_tiers(c, m, seq, cache) {
                     Some(d) => QueuePlan::Reply(d),
                     None => {
-                        QueuePlan::Propose(t.try_acquire_with_cache(c.clone(), m, seq, cache).map_err(|_| denied())?)
+                        QueuePlan::Propose(t.try_acquire_with_tiers(c.clone(), m, seq, cache).map_err(|_| denied())?)
                     }
                 },
                 Op::Queue => t.queue_writer(c, seq).map_err(|_| denied())?,
@@ -435,17 +456,23 @@ impl Server {
         };
         let mut reply = [0; RESULT];
         reply[..32].copy_from_slice(&hash);
+        let code = match d {
+            Decision::OfferedCached(_) => CACHED_OFFER,
+            Decision::OfferedDisk(_) => DISK_OFFER,
+            Decision::OfferedBoth(_) => BOTH_OFFER,
+            _ => 1,
+        };
         reply[32] = match d {
-            Decision::Offered(o) | Decision::OfferedCached(o)
+            Decision::Offered(o) | Decision::OfferedCached(o) | Decision::OfferedDisk(o) | Decision::OfferedBoth(o)
                 if o.scope == scope
                     && o.mode == op.mode()
                     && !matches!(op, Op::Cancel | Op::Withdraw)
-                    && (!matches!(d, Decision::OfferedCached(_)) || matches!(op, Op::Try(Access::Read, true))) =>
+                    && op.requested().allows(charged_offer(code)) =>
             {
                 reply[33..41].copy_from_slice(&o.serial.get().to_le_bytes());
                 reply[41..49].copy_from_slice(&o.view.applied_index.get().to_le_bytes());
                 reply[49..].copy_from_slice(&o.view.root_digest);
-                if matches!(d, Decision::OfferedCached(_)) { CACHED_OFFER } else { 1 }
+                code
             }
             Decision::Waiting(t) if op == Op::Queue => {
                 reply[33..41].copy_from_slice(&t.get().to_le_bytes());
@@ -549,24 +576,25 @@ impl Client {
         m: Access,
         seq: Nz,
     ) -> io::Result<TryGrant> {
-        self.try_acquire_inner(id, h, m, seq, false).await.map(|(grant, _)| grant)
+        self.try_acquire_inner(id, h, m, seq, CacheTiers::None).await.map(|(grant, _)| grant)
     }
 
     /// Request a retained peer RAM allowance with this exact attempt.
     /// A full budget still allows a plain read grant.
-    pub async fn try_acquire_cached_reader(&self, id: u64, h: &Holder, seq: Nz) -> io::Result<(TryGrant, bool)> {
-        if self.domain.peer_cache_slots.is_none() {
+    pub async fn try_acquire_tiered_reader(&self, id: u64, h: &Holder, seq: Nz, tiers: CacheTiers) -> io::Result<(TryGrant, CacheTiers)> {
+        let provisioned = CacheTiers::new(self.domain.peer_cache_slots.is_some(), self.domain.peer_disk_slots.is_some());
+        if !provisioned.allows(tiers) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.try_acquire_inner(id, h, Access::Read, seq, true).await
+        self.try_acquire_inner(id, h, Access::Read, seq, tiers).await
     }
 
-    async fn try_acquire_inner(&self, id: u64, h: &Holder, mode: Access, seq: Nz, cache: bool) -> io::Result<(TryGrant, bool)> {
+    async fn try_acquire_inner(&self, id: u64, h: &Holder, mode: Access, seq: Nz, cache: CacheTiers) -> io::Result<(TryGrant, CacheTiers)> {
         let (reply, charged) = self.acquire_result(id, h, Op::Try(mode, cache), seq).await?;
         match reply {
             QueueResult::Granted(o) => Ok((TryGrant::Granted(o), charged)),
-            QueueResult::Busy => Ok((TryGrant::Busy, false)),
-            QueueResult::Stale => Ok((TryGrant::Stale, false)),
+            QueueResult::Busy => Ok((TryGrant::Busy, CacheTiers::None)),
+            QueueResult::Stale => Ok((TryGrant::Stale, CacheTiers::None)),
             _ => Err(bad()),
         }
     }
@@ -614,15 +642,15 @@ impl Client {
         self.acquire_result(id, h, op, seq).await.map(|(reply, _)| reply)
     }
 
-    async fn acquire_result(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<(QueueResult, bool)> {
+    async fn acquire_result(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<(QueueResult, CacheTiers)> {
         let scope = self.holder_scope(h)?;
         let b = self
             .acquire_exchange(id, scope, op.byte(), seq.get(), None)
             .await?;
-        let charged = b[32] == CACHED_OFFER;
+        let charged = charged_offer(b[32]);
         match b[32] {
-            CACHED_OFFER if !matches!(op, Op::Try(Access::Read, true)) => Err(bad()),
-            1 | CACHED_OFFER if !matches!(op, Op::Cancel | Op::Withdraw) => {
+            1 | CACHED_OFFER | DISK_OFFER | BOTH_OFFER if !matches!(op, Op::Cancel | Op::Withdraw)
+                && op.requested().allows(charged) => {
                 let o = GrantOffer {
                     scope,
                     mode: op.mode(),

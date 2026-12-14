@@ -134,6 +134,10 @@ impl Client {
         self.domain.peer_cache_slots
     }
 
+    pub fn peer_disk_slots(&self) -> Option<u8> {
+        self.domain.peer_disk_slots
+    }
+
     pub fn new(
         domain: Domain,
         peers: [Peer; 3],

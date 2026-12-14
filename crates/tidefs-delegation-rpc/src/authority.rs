@@ -46,9 +46,33 @@ pub struct EnrolledHolder {
     pub scope: Scope,
     pub leaf: CertificateDer<'static>,
 }
+/// Independent retention permissions for one managed read grant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CacheTiers {
+    #[default]
+    None,
+    Ram,
+    Disk,
+    Both,
+}
+impl CacheTiers {
+    pub const fn new(ram: bool, disk: bool) -> Self {
+        match (ram, disk) {
+            (false, false) => Self::None,
+            (true, false) => Self::Ram,
+            (false, true) => Self::Disk,
+            (true, true) => Self::Both,
+        }
+    }
+    pub const fn ram(self) -> bool { matches!(self, Self::Ram | Self::Both) }
+    pub const fn disk(self) -> bool { matches!(self, Self::Disk | Self::Both) }
+    pub const fn allows(self, granted: Self) -> bool {
+        (!granted.ram() || self.ram()) && (!granted.disk() || self.disk())
+    }
+}
 #[derive(Clone)]
 enum Action {
-    Try(EnrolledHolder, Access, Nz, bool),
+    Try(EnrolledHolder, Access, Nz, CacheTiers),
     Queue(EnrolledHolder, Nz),
     Withdraw(EnrolledHolder, Nz),
     Retire(EnrolledHolder),
@@ -105,6 +129,8 @@ pub enum Decision {
     MaintenanceResumed(Nz),
     /// A read grant with one retained peer RAM allowance.
     OfferedCached(GrantOffer),
+    OfferedDisk(GrantOffer),
+    OfferedBoth(GrantOffer),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApplyError {
@@ -119,6 +145,7 @@ struct Row {
     client: EnrolledHolder,
     closing: Option<LogPosition>,
     cached: bool,
+    disk: bool,
 }
 /// A scoped poll or voluntary close can observe an open row, return its current
 /// recall, or propose a recall that must commit before it can be delivered.
@@ -162,6 +189,7 @@ pub struct Reservations {
     maintenance: MaintenanceState,
     last_resumed_hold: Option<Nz>,
     cache_slots: Option<u8>,
+    disk_slots: Option<u8>,
 }
 impl Reservations {
     pub fn from_genesis(pool: [u8; 16], dataset: [u8; 16]) -> Self {
@@ -170,6 +198,10 @@ impl Reservations {
 
     /// Configure an immutable per-dataset budget for this committed history.
     pub fn with_peer_cache_slots(pool: [u8; 16], dataset: [u8; 16], cache_slots: Option<u8>) -> Self {
+        Self::with_peer_cache_limits(pool, dataset, cache_slots, None)
+    }
+
+    pub fn with_peer_cache_limits(pool: [u8; 16], dataset: [u8; 16], cache_slots: Option<u8>, disk_slots: Option<u8>) -> Self {
         Self {
             pool,
             dataset,
@@ -183,6 +215,7 @@ impl Reservations {
             maintenance: MaintenanceState::default(),
             last_resumed_hold: None,
             cache_slots,
+            disk_slots,
         }
     }
     pub fn applied_index(&self) -> Option<Nz> {
@@ -466,7 +499,7 @@ impl Reservations {
         let p = self.pending(r.scope, r.grant)?;
         evidence.matches(&p).then(|| self.cmd(Action::Release(p)))
     }
-    fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView, wants_cache: bool) -> Decision {
+    fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView, wants_cache: CacheTiers) -> Decision {
         // Every issue uses its own distinct log slot, so a valid next log index
         // implies there is still space for a new serial. Never wrap on overflow.
         let Some(serial) = self.last_serial.checked_add(1).and_then(Nz::new) else {
@@ -480,18 +513,27 @@ impl Reservations {
         };
         // Recall changes access, not charge. Only the exact committed
         // release removes this row.
-        let cached = wants_cache && mode == Access::Read && self.cache_slots.is_some_and(|slots| {
+        let cached = wants_cache.ram() && mode == Access::Read && self.cache_slots.is_some_and(|slots| {
             let limit = usize::from(slots).min(MAX_HOLDERS);
             self.rows.iter().filter(|row| row.cached).count() < limit
+        });
+        let disk = wants_cache.disk() && mode == Access::Read && self.disk_slots.is_some_and(|slots| {
+            self.rows.iter().filter(|row| row.disk).count() < usize::from(slots).min(MAX_HOLDERS)
         });
         self.rows.push(Row {
             offer,
             client: c,
             closing: None,
             cached,
+            disk,
         });
         self.last_serial = serial.get();
-        if cached { Decision::OfferedCached(offer) } else { Decision::Offered(offer) }
+        match CacheTiers::new(cached, disk) {
+            CacheTiers::None => Decision::Offered(offer),
+            CacheTiers::Ram => Decision::OfferedCached(offer),
+            CacheTiers::Disk => Decision::OfferedDisk(offer),
+            CacheTiers::Both => Decision::OfferedBoth(offer),
+        }
     }
     /// Trusted pool-applier callback. `root` is this dataset's logical view at
     /// this COMMITTED index, not a caller's requested root. `None` represents
@@ -514,7 +556,7 @@ impl Reservations {
         if cmd.is_some_and(|c| (c.pool, c.dataset) != (self.pool, self.dataset)) {
             return Err(ApplyError::WrongDataset);
         }
-        if self.cache_slots.is_none() && cmd.is_some_and(ReservationCommand::requests_peer_cache) {
+        if cmd.is_some_and(|c| !CacheTiers::new(self.cache_slots.is_some(), self.disk_slots.is_some()).allows(c.requested_tiers())) {
             return Err(ApplyError::InvalidRecord);
         }
         if self
@@ -586,7 +628,7 @@ impl Reservations {
                 {
                     Decision::Busy
                 } else {
-                    self.issue(c.clone(), Access::Read, view, false)
+                    self.issue(c.clone(), Access::Read, view, CacheTiers::None)
                 }
             }
             Action::Activate(id) => match &self.waiting {
@@ -594,7 +636,7 @@ impl Reservations {
                 Some((ticket, c)) if ticket == id => {
                     let c = c.clone();
                     self.waiting = None;
-                    let d = self.issue(c, Access::Write, view, false);
+                    let d = self.issue(c, Access::Write, view, CacheTiers::None);
                     self.resolve_ticket(*id, d);
                     d
                 }

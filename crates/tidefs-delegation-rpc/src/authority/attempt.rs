@@ -4,7 +4,7 @@ use super::*;
 // wrap. Refuse additional principals instead of forgetting an old request.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Intent {
-    Try(Access, bool),
+    Try(Access, CacheTiers),
     Queue,
 }
 /// A queue ticket stays part of the decision after activation or cancellation.
@@ -34,7 +34,14 @@ impl Reservations {
     pub fn try_acquire_with_cache(
         &self, c: EnrolledHolder, mode: Access, seq: Nz, wants_cache: bool,
     ) -> Result<ReservationCommand, ApplyError> {
-        if !self.valid(&c) || (wants_cache && (mode != Access::Read || self.cache_slots.is_none())) {
+        self.try_acquire_with_tiers(c, mode, seq, CacheTiers::new(wants_cache, false))
+    }
+
+    pub fn try_acquire_with_tiers(
+        &self, c: EnrolledHolder, mode: Access, seq: Nz, wants_cache: CacheTiers,
+    ) -> Result<ReservationCommand, ApplyError> {
+        let provisioned = CacheTiers::new(self.cache_slots.is_some(), self.disk_slots.is_some());
+        if !self.valid(&c) || !provisioned.allows(wants_cache) || (wants_cache != CacheTiers::None && mode != Access::Read) {
             return Err(ApplyError::InvalidEnrollment);
         }
         Ok(ReservationCommand {
@@ -53,6 +60,12 @@ impl Reservations {
     pub fn prior_attempt_with_cache(
         &self, c: &EnrolledHolder, mode: Access, seq: Nz, wants_cache: bool,
     ) -> Option<Decision> {
+        self.prior_attempt_with_tiers(c, mode, seq, CacheTiers::new(wants_cache, false))
+    }
+
+    pub fn prior_attempt_with_tiers(
+        &self, c: &EnrolledHolder, mode: Access, seq: Nz, wants_cache: CacheTiers,
+    ) -> Option<Decision> {
         self.prior(c, Intent::Try(mode, wants_cache), seq)
     }
     /// Inspect current rows only for this principal's exact recorded Busy
@@ -66,7 +79,7 @@ impl Reservations {
             .iter()
             .any(|last| {
                 last.client == *owner
-                    && last.intent == Intent::Try(Access::Write, false)
+                    && last.intent == Intent::Try(Access::Write, CacheTiers::None)
                     && last.seq == attempt
                     && last.result == Decision::Busy
             })
@@ -98,7 +111,7 @@ impl Reservations {
             return Some(Decision::Stale);
         }
         Some(match last.result {
-            Decision::Offered(o) | Decision::OfferedCached(o)
+            Decision::Offered(o) | Decision::OfferedCached(o) | Decision::OfferedDisk(o) | Decision::OfferedBoth(o)
                 if self.open_leaf(o.scope, o.serial, o.mode) != Some(&c.leaf) => {
                 Decision::Stale
             }
@@ -201,7 +214,7 @@ impl Reservations {
         {
             Decision::Busy
         } else if self.rows.is_empty() {
-            self.issue(c.clone(), Access::Write, view, false)
+            self.issue(c.clone(), Access::Write, view, CacheTiers::None)
         } else {
             self.waiting = Some((pos.index, c.clone()));
             // Preserve a current recall so a queued request cannot invalidate
@@ -225,9 +238,9 @@ impl Reservations {
         mode: Access,
         seq: Nz,
         view: BoundView,
-        wants_cache: bool,
+        wants_cache: CacheTiers,
     ) -> Decision {
-        if let Some(d) = self.prior_attempt_with_cache(c, mode, seq, wants_cache) {
+        if let Some(d) = self.prior_attempt_with_tiers(c, mode, seq, wants_cache) {
             return d;
         }
         let blocked = self.maintenance.hold.is_some() || self.waiting.is_some()

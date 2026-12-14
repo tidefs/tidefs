@@ -3,7 +3,7 @@
 //! Three-voter full log: dataset delegations and canonical Pool commits.
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
-use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
+use tidefs_delegation_rpc::authority::{CacheTiers, Decision, ReservationCommand};
 mod canonical;
 mod block_learner;
 pub use block_learner::{public_key_pin, BlockLearner, LearnerFrontier, LogNode};
@@ -42,6 +42,9 @@ pub struct Domain {
     /// Absent means no cluster budget; zero forbids retention.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_cache_slots: Option<u8>,
+    /// Immutable count of per-dataset 64 KiB disposable disk extents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_disk_slots: Option<u8>,
 }
 /// A control record binds its projection independently of voter-local paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +58,7 @@ impl Domain {
     }
 
     fn valid_mode(&self) -> bool {
-        if self.peer_cache_slots.is_some_and(|n| {
+        if self.peer_cache_slots.into_iter().chain(self.peer_disk_slots).any(|n| {
             !self.canonical_volume() || usize::from(n) > tidefs_delegation_rpc::authority::MAX_HOLDERS
         }) {
             return false;
@@ -77,6 +80,10 @@ impl Domain {
             h.update(b"filesystem");
         } else if let Some(slots) = self.peer_cache_slots {
             h.update(b"peer-cache-slots\0");
+            h.update(&[slots]);
+        }
+        if let Some(slots) = self.peer_disk_slots {
+            h.update(b"peer-disk-slots\0");
             h.update(&[slots]);
         }
         *h.finalize().as_bytes()
@@ -122,11 +129,8 @@ impl Domain {
         }
     }
     fn valid_reservation_payload(&self, payload: &[u8]) -> bool {
-        if self.canonical_volume() && self.peer_cache_slots.is_some() {
-            ReservationCommand::valid_budgeted_payload(self.pool, self.dataset, payload)
-        } else {
-            ReservationCommand::valid_payload(self.pool, self.dataset, self.canonical_volume(), payload)
-        }
+        let tiers = CacheTiers::new(self.peer_cache_slots.is_some(), self.peer_disk_slots.is_some());
+        ReservationCommand::valid_with_tiers(self.pool, self.dataset, self.canonical_volume(), tiers, payload)
     }
 
     fn record(&self, c: &ReservationCommand) -> Record {
@@ -157,5 +161,6 @@ fn test_volume_domain() -> Domain {
         filesystem: false,
         volume_bytes: 64 << 20,
         peer_cache_slots: None,
+        peer_disk_slots: None,
     }
 }

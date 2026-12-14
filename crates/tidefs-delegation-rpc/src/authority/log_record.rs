@@ -3,6 +3,8 @@
 use super::*;
 
 const CACHED_READ: u8 = 14;
+const DISK_READ: u8 = 15;
+const BOTH_READ: u8 = 16;
 
 impl ReservationCommand {
     pub fn belongs_to(&self, pool: [u8; 16], dataset: [u8; 16]) -> bool {
@@ -10,15 +12,24 @@ impl ReservationCommand {
     }
     /// Structural check for a pool log append; not evidence of commitment or authentication.
     pub fn valid_payload(pool: [u8; 16], dataset: [u8; 16], canonical_volume: bool, b: &[u8]) -> bool {
-        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset) && (!c.requires_block() || canonical_volume) && !c.requests_peer_cache())
+        Self::valid_with_tiers(pool, dataset, canonical_volume, CacheTiers::None, b)
     }
     /// Structural check for a canonical volume with an explicit RAM budget.
     pub fn valid_budgeted_payload(pool: [u8; 16], dataset: [u8; 16], b: &[u8]) -> bool {
-        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset))
+        Self::valid_with_tiers(pool, dataset, true, CacheTiers::Ram, b)
     }
 
-    pub(super) fn requests_peer_cache(&self) -> bool {
-        matches!(&self.action, Action::Try(_, _, _, true))
+    pub fn valid_with_tiers(pool: [u8; 16], dataset: [u8; 16], canonical_volume: bool, available: CacheTiers, b: &[u8]) -> bool {
+        Self::decode(b).is_some_and(|c| c.belongs_to(pool, dataset)
+            && (!c.requires_block() || canonical_volume)
+            && available.allows(c.requested_tiers()))
+    }
+
+    pub(super) fn requested_tiers(&self) -> CacheTiers {
+        match &self.action {
+            Action::Try(_, _, _, tiers) => *tiers,
+            _ => CacheTiers::None,
+        }
     }
 
     /// Identify the operation without granting any authority to apply it.
@@ -31,9 +42,11 @@ impl ReservationCommand {
     }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
-            Action::Try(_, Access::Read, _, false) => 7,
-            Action::Try(_, Access::Write, _, false) => 8,
-            Action::Try(_, _, _, true) => CACHED_READ,
+            Action::Try(_, Access::Read, _, CacheTiers::None) => 7,
+            Action::Try(_, Access::Write, _, CacheTiers::None) => 8,
+            Action::Try(_, _, _, CacheTiers::Ram) => CACHED_READ,
+            Action::Try(_, _, _, CacheTiers::Disk) => DISK_READ,
+            Action::Try(_, _, _, CacheTiers::Both) => BOTH_READ,
             Action::Queue(..) => 9,
             Action::Withdraw(..) => 10,
             Action::Retire(_) => 11,
@@ -139,7 +152,7 @@ impl ReservationCommand {
                     Action::Withdraw(c, seq)
                 }
             }
-            7 | 8 | CACHED_READ if base == 0 => {
+            7 | 8 | CACHED_READ | DISK_READ | BOTH_READ if base == 0 => {
                 let scope = owner(&mut b)?;
                 let seq = nz(&mut b)?;
                 Action::Try(
@@ -153,7 +166,7 @@ impl ReservationCommand {
                         Access::Write
                     },
                     seq,
-                    kind == CACHED_READ,
+                    CacheTiers::new(matches!(kind, CACHED_READ | BOTH_READ), matches!(kind, DISK_READ | BOTH_READ)),
                 )
             }
             12 if base == 0 => Action::EnterMaintenance(u64::from_le_bytes(take(&mut b)?)),

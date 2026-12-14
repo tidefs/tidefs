@@ -78,6 +78,7 @@ fn canonical_seed(dir: &Path) -> (Domain, PathBuf) {
         filesystem: false,
         volume_bytes: geometry.capacity_bytes,
         peer_cache_slots: None,
+        peer_disk_slots: None,
     };
     (d, seed)
 }

@@ -86,6 +86,7 @@ impl FilesystemEnrollment {
             filesystem: true,
             volume_bytes: 0,
             peer_cache_slots: None,
+            peer_disk_slots: None,
         };
         let (stamp, _journal) =
             LocalPool::bind_filesystem(path, member, dataset, slot, seed, || {
@@ -115,6 +116,7 @@ impl FilesystemEnrollment {
             filesystem: true,
             volume_bytes: 0,
             peer_cache_slots: None,
+            peer_disk_slots: None,
         };
         let (store, binding) = open_journal(member, dir, &domain, slot)?;
         let reader = MemberReader::open_filesystem_member(path, member).map_err(io::Error::other)?;

@@ -150,7 +150,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     use super::super::quorum_holder::check_address;
     use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
     use tidefs_cache_core::PeerReadReservation;
-    use tidefs_delegation_rpc::VolumeCache;
+    use tidefs_delegation_rpc::{VolumeCache, authority::CacheTiers};
     let config: ReaderRoute = serde_json::from_slice(&read_der(&args.rdma_route, true)?)?;
     let cache = VolumeCache::with_resident_limit(PeerReadReservation::RESIDENT_BYTES);
     if let Some(limit) = config.cache_frames {
@@ -188,11 +188,16 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             eprintln!("cluster block attach-reader: cache host preflight {}", local.status());
             local.is_reserved().then_some(local)
         } else { None };
-        let (first, offer, charged) = rt.block_on(acquire_managed_reader(&client, &holder, &stop, reservation.is_some()))?;
+        #[cfg(target_os = "linux")]
+        let wants_disk = config.experimental_frame_disk.is_some() && client.peer_disk_slots().is_some_and(|n| n != 0);
+        #[cfg(not(target_os = "linux"))]
+        let wants_disk = false;
+        let requested = CacheTiers::new(reservation.is_some(), wants_disk);
+        let (first, offer, charged) = rt.block_on(acquire_managed_reader(&client, &holder, &stop, requested))?;
         if budget.is_some() {
-            eprintln!("cluster block attach-reader: cache cluster admission {}", if charged { "allowed" } else { "bypassed" });
+            eprintln!("cluster block attach-reader: cache cluster admission {}", if charged.ram() { "allowed" } else { "bypassed" });
         }
-        if !charged { reservation = None; }
+        if !charged.ram() { reservation = None; }
         // Keep a separate pin until the reader has dropped its cache and
         // reservation. Releasing local RAM on recall cannot return the grant.
         let (residency, _) = holder
@@ -216,7 +221,11 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         )?;
         let mut admission = rt.block_on(sink.check_source()).and_then(|_| {
             #[cfg(target_os = "linux")]
-            if let Some(disk) = &config.experimental_frame_disk {
+            if config.experimental_frame_disk.is_some() && !charged.disk() {
+                eprintln!("cluster frame disk: cluster admission bypassed");
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(disk) = config.experimental_frame_disk.as_ref().filter(|_| charged.disk()) {
                 // Optional storage refusal must not skip the idle grant return.
                 use tidefs_local_member::{PackQuotaCeilings, PackQuotaIdentity};
                 let ids = PackQuotaIdentity { project: disk.project, group: disk.group };

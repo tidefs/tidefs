@@ -367,6 +367,8 @@ struct Seed {
     volume_bytes: u64,
     #[cfg_attr(target_os = "linux", serde(skip_serializing_if = "Option::is_none"))]
     peer_cache_slots: Option<u8>,
+    #[cfg_attr(target_os = "linux", serde(skip_serializing_if = "Option::is_none"))]
+    peer_disk_slots: Option<u8>,
 }
 
 #[cfg_attr(target_os = "linux", derive(serde::Serialize))]
@@ -520,9 +522,10 @@ impl Deployment {
             filesystem: false,
             volume_bytes: self.seed.volume_bytes,
             peer_cache_slots: self.seed.peer_cache_slots,
+            peer_disk_slots: self.seed.peer_disk_slots,
         };
-        if domain.peer_cache_slots.is_some_and(|n| usize::from(n) > tidefs_delegation_rpc::authority::MAX_HOLDERS) {
-            return Err(bad("peer_cache_slots must be in 0..=128"));
+        if domain.peer_cache_slots.into_iter().chain(domain.peer_disk_slots).any(|n| usize::from(n) > tidefs_delegation_rpc::authority::MAX_HOLDERS) {
+            return Err(bad("cache slot limits must be in 0..=128"));
         }
         let volume =
             crate::parser::parse_dataset_path(&self.seed.volume).map_err(io::Error::other)?;
