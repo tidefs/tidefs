@@ -50487,6 +50487,10 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
+**Taken — session 6952, clustered FUSE mount barrier during leader loss.**
+Stop the leader after the mount acquires a grant but before its first
+view check. Verify fresh attachment or safe failure and grant return.
+
 **Clustered FUSE setup failure returns the unused grant.** Linux
 rejected a mount backed by a non-FUSE character device. The previously
 installed CLI left its unused grant committed; the next holder could not
