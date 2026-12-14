@@ -155,3 +155,19 @@ Proof.
 Qed.
 
 Print Assumptions offline_edit_replaced_parent_preserves_catalog.
+
+(* The receipt starts after clean export. An output failure cannot undo the
+   creation or make the command report successful delivery. *)
+Definition deliver_offline_creation {Dataset : Type} (created : Dataset)
+    (exported written flushed : bool) :=
+  if exported then
+    if andb written flushed then (true, None) else (false, Some created)
+  else (false, None).
+
+Theorem failed_offline_creation_receipt_preserves_created_dataset
+    {Dataset : Type} (created : Dataset) written flushed :
+  written = false \/ flushed = false ->
+  deliver_offline_creation created true written flushed = (false, Some created).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_offline_creation_receipt_preserves_created_dataset.

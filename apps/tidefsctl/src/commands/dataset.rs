@@ -1841,8 +1841,18 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         }
     })().unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
-    if args.json {
-        print_json_or_exit(serde_json::json!({
+    let created = format!("{} '{full_path}' created in pool '{}'", object_type.label(), target.pool);
+    let detail = match &geometry {
+        Some(geometry) => format!(
+            "size={}  block_size={}",
+            crate::output::bytes(geometry.capacity_bytes),
+            crate::output::bytes(u64::from(geometry.block_size_bytes)),
+        ),
+        None => "filesystem_root=published".to_string(),
+    };
+    let outcome = format!("{created}; Pool exported\n  id={dataset_id}  parent='{parent}'  {detail}");
+    let report = if args.json {
+        encode_json_or_exit(&serde_json::json!({
             "ok": true,
             "operation": "create",
             "pool": target.pool,
@@ -1853,27 +1863,11 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             "block_size": geometry.as_ref().map(|geometry| geometry.block_size_bytes),
             "parent": parent,
             "properties": property_assignments_json(&properties),
-        }));
+        }))
     } else {
-        println!(
-            "{} '{full_path}' created in pool '{}'",
-            object_type.label(),
-            target.pool
-        );
-        if let Some(geometry) = geometry {
-            println!(
-                "  id={}  parent='{parent}'  size={}  block_size={}",
-                format_dataset_id(&dataset_id),
-                crate::output::bytes(geometry.capacity_bytes),
-                crate::output::bytes(u64::from(geometry.block_size_bytes))
-            );
-        } else {
-            println!(
-                "  id={}  parent='{parent}'  filesystem_root=published",
-                format_dataset_id(&dataset_id)
-            );
-        }
-    }
+        format!("{created}\n  id={}  parent='{parent}'  {detail}", format_dataset_id(&dataset_id))
+    };
+    write_dataset_stdout(command, &report, Some(&outcome));
 }
 fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
     let command = object_type.map_or("dataset list", |kind| kind.command("list"));
