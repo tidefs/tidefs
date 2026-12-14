@@ -1151,6 +1151,22 @@ Qed.
 
 Print Assumptions live_pool_property_report_requires_selected_pool_and_property.
 
+Definition live_pool_property_values expected reply legacy_name subject requested reported
+    successful value_rows :=
+  successful && live_pool_property_report expected reply legacy_name subject requested reported value_rows.
+
+Theorem live_pool_property_values_require_success_and_complete_rows
+    expected reply legacy_name subject requested reported successful value_rows :
+  live_pool_property_values expected reply legacy_name subject requested reported successful value_rows = true ->
+  successful = true /\ reply = Some expected /\ requested = reported /\ value_rows = true.
+Proof.
+  unfold live_pool_property_values. rewrite andb_true_iff.
+  intros [Success Report].
+  apply live_pool_property_report_requires_selected_pool_and_property in Report. tauto.
+Qed.
+
+Print Assumptions live_pool_property_values_require_success_and_complete_rows.
+
 Definition live_dataset_property_report expected reply legacy_name name reported_name kind reported_kind
     (requested reported : option nat) success_shape :=
   live_pool_scrub_report expected reply legacy_name && Nat.eqb name reported_name &&

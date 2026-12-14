@@ -1488,6 +1488,19 @@ fn print_live_owner_response(
             )));
         }
     }
+    let pool_get_json = route.json && (route.command, route.operation) == ("pool", "get");
+    if pool_get_json {
+        if exit_code == 0 {
+            let value = parse_live_pool_property_report(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live Pool get must carry an error, not property values",
+            )));
+        }
+    }
     let device_get_json = route.json && (route.command, route.operation) == ("device", "get");
     if device_get_json {
         if exit_code == 0 {
@@ -1505,11 +1518,6 @@ fn print_live_owner_response(
         match (route.command, route.operation) {
             ("snapshot", "get") if route.json => {
                 let value = parse_live_snapshot_property_report(&response.body, route)?;
-                println!("{value:#}");
-                return Ok(exit_code);
-            }
-            ("pool", "get") if route.json => {
-                let value = parse_live_pool_property_report(&response.body, route)?;
                 println!("{value:#}");
                 return Ok(exit_code);
             }
@@ -1670,6 +1678,14 @@ fn print_live_owner_response(
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live dataset get must carry an error, not property values",
+                )));
+            }
+            if pool_get_json && detail.as_ref().is_some_and(|value| {
+                value.get("items").is_some() || value.get("value").is_some()
+                    || value.get("display_value").is_some() || value["ok"].as_bool() == Some(true)
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live Pool get must carry an error, not property values",
                 )));
             }
             if device_get_json && detail.as_ref().is_some_and(|value| {
@@ -2136,9 +2152,13 @@ fn parse_live_pool_property_report(
         return Err(malformed("missing requested Pool property"));
     };
     let matches_selector = if property == "all" {
-        value["items"].is_array() && value.get("property").is_none()
+        value["items"].as_array().is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| {
+            row["property"].as_str().is_some_and(|name| !name.is_empty()) && row.get("value").is_some()
+        })) && value.get("property").is_none() && value.get("value").is_none()
+            && value.get("display_value").is_none()
     } else {
-        value["property"].as_str() == Some(property.as_str()) && value.get("items").is_none()
+        value["property"].as_str() == Some(property.as_str()) && value.get("value").is_some()
+            && value.get("items").is_none()
     };
     if value["ok"].as_bool() != Some(true)
         || value["type"].as_str() != Some("pool")
