@@ -23495,7 +23495,8 @@ mod tests {
         // A payload that fills the slot without its framing cannot fit.
         assert!(matches!(store.install_excluded_root_prepare_for_test(&[0; 4096], &wire), Err(StoreError::NoSpace)));
         assert_eq!(image(), before, "a short landing reservation must not stage I0");
-        let (i0, [new_root, r1_location], hold) = store.install_excluded_root_prepare_for_test(new.as_bytes(), &wire).unwrap();
+        let crate::store::TestIngestPrepare { predecessor: i0, frames: [new_root, r1_location], hold, metadata, window } =
+            store.install_excluded_root_prepare_for_test(new.as_bytes(), &wire).unwrap();
         assert_eq!(hold.end, new_root.record_offset);
         let i1 = store.span_slots_for_test();
         drop(pool);
@@ -23534,6 +23535,16 @@ mod tests {
             write_spans(i0);
             inspect().unwrap().raw_primary_store().ingest_inventory_identity_for_test().unwrap()
         };
+        #[cfg(target_os = "linux")]
+        let assignment = || IngestInstalledPrepare {
+            parent_inventory: assigned_inventory, hold: hold.clone(),
+            landing: new_root.record_offset..r1_location.record_offset + 4096,
+            metadata: metadata.clone(), window: window.clone(),
+            root_birth: old_frontier, receipt_birth: old_frontier + 1,
+            root: new.as_bytes(), receipt: &wire,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = (metadata, window);
         for (slots, installed) in [(i0, false), ([i0[0], i1[1]], true), ([i1[0], i0[1]], true), (i1, true)] {
             write_spans(slots);
             let cold = inspect().unwrap();
@@ -23554,6 +23565,30 @@ mod tests {
                 let outside = start..start + align;
                 let inside = hold.start - align..hold.start;
                 let landing = start..start + 2 * align;
+                if slots == i0 || slots == i1 {
+                    let (bytes, predecessor) = closed.read_ingest_startup_root().unwrap();
+                    assert_eq!(bytes, old.as_bytes());
+                    let verify = |expected| closed.verify_ingest_installed_prepare(predecessor, &expected);
+                    if slots == i1 {
+                        verify(assignment()).unwrap();
+                        let mut wrong = assignment();
+                        wrong.metadata.end += align;
+                        assert!(verify(wrong).is_err());
+                        let mut wrong = assignment();
+                        wrong.window.end -= align;
+                        assert!(verify(wrong).is_err());
+                        let mut wrong = assignment();
+                        wrong.root_birth -= 1;
+                        assert!(verify(wrong).is_err());
+                        assert!(verify(IngestInstalledPrepare { root: old.as_bytes(), ..assignment() }).is_err());
+                        let mut wrong_wire = wire.clone();
+                        wrong_wire[0] ^= 1;
+                        assert!(verify(IngestInstalledPrepare { receipt: &wrong_wire, ..assignment() }).is_err());
+                        assert_eq!(closed.read_ingest_startup_root().unwrap().1, predecessor);
+                    } else {
+                        assert!(verify(assignment()).is_err());
+                    }
+                }
                 if slots == i0 {
                     closed.verify_ingest_startup_landing(assigned_inventory, hold.clone(), landing).unwrap();
                 } else if slots == i1 {
@@ -23603,6 +23638,25 @@ mod tests {
                 assert!(closed.verify_ingest_startup_workspace(inside).is_err());
                 assert_eq!(image(), before);
             }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            write_spans(i1);
+            let closed = closed().unwrap();
+            let (_, predecessor) = closed.read_ingest_startup_root().unwrap();
+            for frame in [new_root, r1_location] {
+                let mut byte = [0];
+                disk.read_exact_at(&mut byte, frame.payload_offset).unwrap();
+                disk.write_all_at(&[byte[0] ^ 1], frame.payload_offset).unwrap();
+                disk.sync_data().unwrap();
+                let before = image();
+                assert!(closed.verify_ingest_installed_prepare(predecessor, &assignment()).is_err());
+                assert_eq!(image(), before);
+                disk.write_all_at(&byte, frame.payload_offset).unwrap();
+                disk.sync_data().unwrap();
+            }
+            closed.verify_ingest_installed_prepare(predecessor, &assignment()).unwrap();
         }
 
         // Even when recovery resolves I1 from one copy, the writer cannot

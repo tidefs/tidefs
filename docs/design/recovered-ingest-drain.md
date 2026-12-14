@@ -1126,6 +1126,15 @@ before reporting the distinction. Both cases still refuse. Recognizing
 the parent does not authenticate the assigned successor geometry or
 either prepared frame, and the reader does not follow the older pointer.
 
+At the closed Pool boundary, the installed-pair check takes an independently
+expected root and receipt, both assigned births, and the exact successor
+metadata and append ranges. It checks every retained frame that intersects
+the two landing slots. Only the exact pair can reach bounded frame readback,
+strict receipt verification, and the fixed-selector recheck. The observation
+does not select the successor. The closed Runtime still refuses an installed
+successor: it does not yet derive these expectations from the frozen assignment
+or verify the successor filesystem graph.
+
 | Landing under the selected predecessor | Recovery result |
 | --- | --- |
 | Neither slot intersects any retained frame | Unused in this inventory. Ignore the slot bytes, which may contain a torn retry. This is not permission to write. |

@@ -333,6 +333,15 @@ mod raw_span;
 mod raw_span_wire;
 #[cfg(test)]
 pub(crate) type TestRawSpanSlots = [(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2];
+
+#[cfg(test)]
+pub(crate) struct TestIngestPrepare {
+    pub predecessor: TestRawSpanSlots,
+    pub frames: [ObjectLocation; 2],
+    pub hold: std::ops::Range<u64>,
+    pub metadata: std::ops::Range<u64>,
+    pub window: std::ops::Range<u64>,
+}
 mod rebake_guard;
 pub(crate) use raw_span_wire::TARGET as RAW_RELOCATION_COPY_LIMIT;
 #[cfg(all(test, target_os = "linux"))]
@@ -13338,7 +13347,7 @@ impl LocalObjectStore {
     #[cfg(test)]
     pub(crate) fn install_excluded_root_prepare_for_test(
         &mut self, root: &[u8], receipt: &[u8],
-    ) -> Result<(TestRawSpanSlots, [ObjectLocation; 2], std::ops::Range<u64>)> {
+    ) -> Result<TestIngestPrepare> {
         // Bound both inventories and the landing frames before issuing
         // any I/O. The landing range stays outside the ordinary window
         // and the hold in both recoverable inventories.
@@ -13394,7 +13403,8 @@ impl LocalObjectStore {
         let i1_bytes = i1.len().checked_add(raw_inventory::HOLD_BYTES).ok_or(StoreError::NoSpace)?;
         let descriptor = raw_span::Active::checkpoint_metadata_start(&(landing_end..parent_descriptor), i1_bytes as u64)
             .ok_or(StoreError::NoSpace)?;
-        let transition = predecessor.next.checkpoint_transition(descriptor, window, i1, limits)?;
+        let metadata_end = raw_span_wire::inventory_end(descriptor, i1_bytes as u64).ok_or(StoreError::NoSpace)?;
+        let transition = predecessor.next.checkpoint_transition(descriptor, window.clone(), i1, limits)?;
         let path = self.root.clone();
         self.sync_with_raw_transition(&path, true, "stage test predecessor inventory", Some(predecessor),
             Vec::new(), RawPositionedIo::SingleAttempt, None)?;
@@ -13406,7 +13416,10 @@ impl LocalObjectStore {
             writes, RawPositionedIo::SingleAttempt, None)?;
         // No live index update: the caller drops this fixture owner before
         // reading, and must exercise the real decoder and cold Pool open.
-        Ok((old_slots, prepared.map(|(loc, ..)| loc), hold))
+        Ok(TestIngestPrepare {
+            predecessor: old_slots, frames: prepared.map(|(loc, ..)| loc), hold,
+            metadata: descriptor..metadata_end, window,
+        })
     }
 
     /// Read only the chosen receipt's exact frame, including its selector link.
