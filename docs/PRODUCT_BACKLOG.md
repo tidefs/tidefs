@@ -4585,6 +4585,10 @@ and reported the Pool UUID, owner PID, and effective access on stderr. The
 headless read-only owner and the writable FUSE mount stayed available. Both
 exported normally. Live reuse, kernel import, and refusals are unchanged.
 
+**Taken — snajpagent bb61, report fresh userspace import outcomes when text delivery fails.**
+Retain the ready owner's identity, effective access, and mount information on
+stderr. Leave reuse, kernel import, and startup unchanged.
+
 **Pool import checks the exact mountpoint before reusing a live owner.**
 On Linux, a path containing invalid UTF-8 bytes used to match a different
 directory whose name contained the Unicode replacement character. Import
