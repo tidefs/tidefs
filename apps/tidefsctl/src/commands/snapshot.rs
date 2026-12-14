@@ -1573,7 +1573,7 @@ fn with_exported_snapshot_pool<T>(
         "snapshot", operation, pool, config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active, json, live_args.clone(),
     );
-    let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let options = StoreOptions::default();
     match tidefs_pool_import::with_exported_pool(
         devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid, &metadata_dir, &options,
