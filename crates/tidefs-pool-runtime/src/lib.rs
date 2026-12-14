@@ -46,7 +46,7 @@ mod ingest_startup;
 mod replicated_volume;
 mod volume_ranges;
 mod volume_read_turn;
-pub use volume_read_turn::{MountedFileTurn, MountedVolumeRead};
+pub use volume_read_turn::{MountedFileTurn, MountedReadWake, MountedVolumeRead};
 #[cfg(target_os = "linux")]
 mod volume_packs;
 mod volume_retirement;
@@ -262,6 +262,8 @@ struct ActiveVolumeExports {
     // Scheduling only. No bytes or authority cross this atomic.
     writeback_generation: AtomicU64,
     repeat: Mutex<volume_read_turn::Slot>,
+    repeat_waiter: std::sync::atomic::AtomicU8,
+    repeat_changed: std::sync::Condvar,
 }
 
 impl ActiveVolumeExports {

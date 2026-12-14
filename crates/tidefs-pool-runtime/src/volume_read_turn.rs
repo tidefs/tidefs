@@ -36,7 +36,58 @@ impl fmt::Debug for Slot {
     }
 }
 
+// FileTurnRead.waiter. Only a matching parked read can arm, under the
+// slot lock. Keep the registration through an early wake, until drop.
+const IDLE: u8 = 0;
+const ARMED: u8 = 1;
+const SIGNALLED: u8 = 2;
+
+struct Waiting<'a>(&'a ActiveVolumeExports);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.repeat_waiter.store(IDLE, Ordering::Release);
+    }
+}
+
+impl<'a> Waiting<'a> {
+    fn wait(&self) -> Option<std::sync::MutexGuard<'a, Slot>> {
+        let slot = self.0.repeat.lock().ok()?;
+        let (slot, _) = self.0.repeat_changed.wait_timeout_while(
+            slot, Duration::from_millis(500), |slot| {
+                matches!(slot, Slot::Parked(_)) && self.0.repeat_waiter.load(Ordering::Acquire) == ARMED
+            },
+        ).ok()?;
+        Some(slot)
+    }
+}
+
+/// Shared by the mounted owner's handles. No lease or read authority.
+#[derive(Clone)]
+pub struct MountedReadWake(Arc<ActiveVolumeExports>);
+
+impl MountedReadWake {
+    /// Notify after unlocking so a reader that loses the offer can take
+    /// the owner. Never take the slot lock on an uncontended release.
+    pub fn owner_released(&self) {
+        if self.0.repeat_waiter.load(Ordering::Acquire) == ARMED {
+            if let Ok(_slot) = self.0.repeat.lock() {
+                self.0.signal_waiter();
+            }
+        }
+    }
+}
+
 impl ActiveVolumeExports {
+    // Both signal sources synchronize with the condition wait on repeat.
+    fn signal_waiter(&self) {
+        if self.repeat_waiter.load(Ordering::Relaxed) == ARMED
+            && self.repeat_waiter.compare_exchange(ARMED, SIGNALLED, Ordering::Release, Ordering::Relaxed).is_ok()
+        {
+            self.repeat_changed.notify_one();
+        }
+    }
+
     pub(super) fn discard_repeat(&self, id: DatasetId) {
         let mut slot = self.repeat.lock().unwrap();
         if matches!(&*slot, Slot::Parked(plan) | Slot::Offered(plan) if plan.root.dataset_id == id) {
@@ -61,6 +112,10 @@ impl Drop for MountedFileTurn {
 }
 
 impl PoolRuntime {
+    pub fn mounted_read_wake(&self) -> MountedReadWake {
+        MountedReadWake(Arc::clone(&self.active_volume_exports))
+    }
+
     fn can_repeat(&self, plan: &Repeat) -> bool {
         self.root.replicated_volume.is_none() && self.external_mutation_deadline.is_none()
             && self.pending_metadata.is_none() && !self.publication_requires_reopen()
@@ -73,11 +128,14 @@ impl PoolRuntime {
     /// A file-only action cannot change the exported volume. Check the
     /// exact physical slots before allowing concurrent positioned reads.
     pub fn offer_mounted_volume_read(&self) -> Option<MountedFileTurn> {
-        let mut slot = self.active_volume_exports.repeat.try_lock().ok()?;
+        // Serialize with registration. No admission holds this mutex
+        // across owner acquisition or member I/O.
+        let mut slot = self.active_volume_exports.repeat.lock().ok()?;
         if !matches!(*slot, Slot::Parked(_)) { return None; }
         let Slot::Parked(plan) = std::mem::take(&mut *slot) else { unreachable!() };
         if !self.can_repeat(&plan) { return None; }
         *slot = Slot::Offered(plan);
+        self.active_volume_exports.signal_waiter();
         Some(MountedFileTurn(Arc::clone(&self.active_volume_exports)))
     }
 }
@@ -110,28 +168,42 @@ impl PoolVolume {
     /// Take an open file offer without the owner. Between file operations,
     /// the reader can instead validate and pin for just this request.
     pub fn read_mounted_repeat<G: AsRef<PoolRuntime>>(
-        &self, start_block: u64, block_count: u64, acquire: impl Fn() -> G,
+        &self, start_block: u64, block_count: u64,
+        try_acquire: impl FnOnce() -> Option<G>, acquire: impl Fn() -> G,
     ) -> MountedVolumeRead<G> {
         use MountedVolumeRead::*;
         let Some(export) = self.export_pin.as_ref() else { return Miss(acquire()); };
         let repeat = &export.owner.repeat;
-        // Never acquire the owner while holding this lock. It also protects
-        // the end of a file turn, so only an offered plan can skip admission.
-        let offered = repeat.try_lock().ok().filter(|slot| matches!(**slot, Slot::Offered(_)));
-        let (mut slot, guard) = match offered {
-            Some(slot) => (slot, None),
-            None => {
-                let guard = acquire();
-                let Ok(slot) = repeat.try_lock() else { return Miss(guard); };
-                (slot, Some(guard))
-            }
-        };
         let matches = |plan: &Repeat| {
             let Ok((offset, len)) = self.read_bounds(start_block, block_count) else { return false; };
             let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
             self.read_pin.id == plan.handle && self.committed_reference == plan.root
                 && chunk == plan.path.0 && offset % VOLUME_CHUNK_SIZE == plan.path.1
                 && len == plan.slice.len() && !self.dirty_ranges.contains_key(&chunk)
+        };
+        // Register before trying the owner, but never hold the slot
+        // across that attempt. On wake inspect the live offer, not the
+        // plan we saw before sleeping. Do not join the wait a second time.
+        let mut slot = repeat.lock().ok();
+        let mut guard = None;
+        if matches!(slot.as_deref(), Some(Slot::Parked(plan)) if matches(plan))
+            && export.owner.repeat_waiter.compare_exchange(IDLE, ARMED, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+        {
+            let waiting = Waiting(&export.owner);
+            drop(slot.take());
+            guard = try_acquire();
+            if guard.is_none() {
+                slot = waiting.wait();
+            }
+        }
+        let (mut slot, guard) = match slot {
+            Some(locked) if matches!(*locked, Slot::Offered(_)) => (locked, None),
+            other => {
+                drop(other);
+                let owner = guard.unwrap_or_else(&acquire);
+                let Ok(locked) = repeat.try_lock() else { return Miss(owner); };
+                (locked, Some(owner))
+            }
         };
         let open = guard.is_none();
         let mut plan = match std::mem::take(&mut *slot) {
@@ -216,10 +288,10 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         prime(&pool, &volume);
         let turn = pool.offer_mounted_volume_read().unwrap();
-        assert!(matches!(volume.read_mounted_repeat(0, 1, || Owner(&pool)), Miss(_)));
-        assert!(matches!(volume.read_mounted_repeat(1, 2, || Owner(&pool)), Miss(_)));
+        assert!(matches!(volume.read_mounted_repeat(0, 1, || Some(Owner(&pool)), || Owner(&pool)), Miss(_)));
+        assert!(matches!(volume.read_mounted_repeat(1, 2, || Some(Owner(&pool)), || Owner(&pool)), Miss(_)));
         for _ in 0..2 {
-            assert!(matches!(volume.read_mounted_repeat(1, 1, offered_only), Complete(data) if data == [4; BLOCK]));
+            assert!(matches!(volume.read_mounted_repeat(1, 1, || None, offered_only), Complete(data) if data == [4; BLOCK]));
         }
         drop(turn);
         // Drop the owner with both pins in hand, but no open offer.
@@ -234,7 +306,7 @@ mod tests {
             }
         }
         for _ in 0..2 {
-            let read = volume.read_mounted_repeat(1, 1, || Checked(&pool));
+            let read = volume.read_mounted_repeat(1, 1, || Some(Checked(&pool)), || panic!("already acquired"));
             assert!(matches!(read, Complete(data) if data == [4; BLOCK]));
             assert!(matches!(*pool.active_volume_exports.repeat.lock().unwrap(), Slot::Parked(_)));
         }
@@ -244,7 +316,7 @@ mod tests {
         let a = pin().unwrap();
         let b = pin().unwrap();
         let turn = pool.offer_mounted_volume_read().unwrap();
-        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Some(Owner(&pool)), || Owner(&pool)), Miss(_)));
         drop((turn, a, b));
         let offset = pool.pool().raw_primary_store().location_of(map.object_key).unwrap().payload_offset;
         let root = load_immutable_ref(pool.pool(), map).unwrap();
@@ -260,8 +332,8 @@ mod tests {
             image.write_all(&[root[0] ^ 1]).unwrap();
             let read = volume.read_mounted_repeat(1, 1, || {
                 assert!(!offered);
-                Owner(&pool)
-            });
+                Some(Owner(&pool))
+            }, || panic!("unexpected second acquisition"));
             assert!(matches!(read, Guarded));
             image.seek(SeekFrom::Start(offset)).unwrap();
             image.write_all(&root[..1]).unwrap();
@@ -270,13 +342,13 @@ mod tests {
         }
         prime(&pool, &volume);
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, map.object_key, &root).unwrap();
-        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Some(Owner(&pool)), || Owner(&pool)), Miss(_)));
         assert!(pool.offer_mounted_volume_read().is_none());
         prime(&pool, &volume);
         volume.write_blocks(&pool, 1, &[6; BLOCK]).unwrap();
-        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Some(Owner(&pool)), || Owner(&pool)), Miss(_)));
         let turn = pool.offer_mounted_volume_read().unwrap();
-        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Some(Owner(&pool)), || Owner(&pool)), Miss(_)));
         drop(turn);
         volume.flush(&mut pool).unwrap();
         assert!(pool.offer_mounted_volume_read().is_none());

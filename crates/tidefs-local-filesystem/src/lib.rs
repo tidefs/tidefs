@@ -412,7 +412,7 @@ use tidefs_orphan_index::OrphanIndex;
 pub use tidefs_pool_runtime::ExternalMutationDeadline;
 use tidefs_local_object_store::pool::{PlacementReceipt, PreparedMemberMetadata, RawReceiptIdentity};
 use tidefs_pool_runtime::{
-    DatasetRootKind, DatasetRootRef, LocalFileSyncStart, PoolRuntime, PoolRuntimeError,
+    DatasetRootKind, DatasetRootRef, LocalFileSyncStart, MountedReadWake, PoolRuntime, PoolRuntimeError,
 };
 #[cfg(feature = "quorum-write")]
 use tidefs_quorum_write_runtime::{QuorumConfig, QuorumObjectStore};
@@ -2801,8 +2801,18 @@ struct PublishedDatasetSpace {
     space: Vec<(DatasetId, (u64, u64))>,
 }
 
+struct WakeAfterUnlock<'a>(&'a MountedReadWake);
+
+impl Drop for WakeAfterUnlock<'_> {
+    fn drop(&mut self) {
+        self.0.owner_released();
+    }
+}
+
 struct PoolOwnerTurn<'a> {
     owner: MutexGuard<'a, PoolDatasetOwner>,
+    // Fields drop in declaration order, after publishing dataset space.
+    _wake: WakeAfterUnlock<'a>,
     published: &'a RwLock<PublishedDatasetSpace>,
     changed: bool,
 }
@@ -3179,6 +3189,7 @@ impl Drop for PreparationPermit<'_> {
 #[derive(Clone)]
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
+    read_wake: MountedReadWake,
     published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
@@ -3230,6 +3241,7 @@ impl SharedPoolDatasetOwner {
         Self {
             worker_budget: owner.worker_budget.clone(),
             published_dataset_space,
+            read_wake: owner.store.mounted_read_wake(),
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
@@ -3266,7 +3278,7 @@ impl SharedPoolDatasetOwner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         owner.select_attached_filesystem(self.dataset);
-        PoolOwnerTurn { owner, published: &self.published_dataset_space, changed: false }
+        PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake), published: &self.published_dataset_space, changed: false }
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
@@ -4368,7 +4380,7 @@ impl SharedPoolDatasetOwner {
             std::sync::TryLockError::Poisoned(_) => Errno::EIO,
         })?;
         owner.select_attached_filesystem(self.dataset);
-        let owner = PoolOwnerTurn { owner, published: &self.published_dataset_space, changed: false };
+        let owner = PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake), published: &self.published_dataset_space, changed: false };
         Ok(SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads })
     }
 
@@ -4415,6 +4427,7 @@ impl SharedPoolDatasetOwner {
         self.direct_manifest_stats.lock().unwrap().datasets.insert(dataset, DirectManifestCacheStats::default());
         Ok(Self {
             owner: Arc::clone(&self.owner),
+            read_wake: self.read_wake.clone(),
             published_dataset_space: Arc::clone(&self.published_dataset_space),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),

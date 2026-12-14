@@ -719,6 +719,7 @@ impl<T: Send + 'static> PreparationLane<T> {
         }
         let pending = self.pending.take().expect("terminal job");
         drop(owner);
+        shared.read_wake.owner_released();
         Some(pending.finish())
     }
 }

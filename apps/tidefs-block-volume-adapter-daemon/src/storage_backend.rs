@@ -1193,7 +1193,9 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
             }
             PoolVolumeOwner::Mounted(owner) => 'mounted: {
                 use tidefs_pool_runtime::MountedVolumeRead;
-                let mut guard = match volume.read_mounted_repeat(start_block, block_count, || owner.borrow()) {
+                let mut guard = match volume.read_mounted_repeat(
+                    start_block, block_count, || owner.try_borrow_mut(), || owner.borrow(),
+                ) {
                     MountedVolumeRead::Complete(payload) => break 'mounted payload,
                     MountedVolumeRead::Guarded => break 'mounted volume
                         .read_blocks(owner.borrow().pool_runtime(), start_block, block_count)
