@@ -2039,3 +2039,40 @@ successful pair, and this result does not qualify performance.
 | Candidate CLI | `fe72957b1007cae1d390b980b2b4d005e1cf9fbe2928ae661f669f3dcf7c6e0a` |
 | Summary log (identical for both builds) | `4d2d55735a587ef869b5acdb34a509669db40f5d37cd0dafdc028e39aae69078` |
 | Rocq audit | `a401329a3a99a15cb0691b039c8ead1060423fbfd56dcf1889b6f076ab015045` |
+
+### Exact logical digest receipts
+
+Use `experiment/cluster-fs-root-receipt` at `tidefs/tidefs@38a7b7536`.
+Compare the full CLI at `tidefs/tidefs@15def3e1c` against the experiment.
+Run `voter.py` with `--mounted --overwrite --read-siblings 13
+--measure-digest-receipt --measure-read trace` in fresh output directories
+in private network and mount namespaces. Use `--measure-read time` for
+three untraced pairs in control/candidate, candidate/control,
+control/candidate order.
+
+One volatile receipt records a successful logical digest for the exact
+physical root and enrollment. It skips logical rehashing, not media
+reads, frame authentication, predecessor checks, or fresh quorum. It
+retains no file bytes and does not change write planning or recovery.
+
+On Linux `6.8.0-147-generic`, each traced build issued 1,792 member
+`pread` calls for 7,864,320 bytes over 64 exact partial reads. All eight
+runs rejected damage to a sibling and to the preceding file version and
+recovered on the same descriptor after restoration. Minority refusal,
+EOF, cold readback, committed handback, and the Rocq audit passed.
+
+| Build | Median reads/s | Median run p95 | Rate spread | p95 spread |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 904.6 | 1.311 ms | 3.87% | 18.23% |
+| Candidate | 986.7 | 1.248 ms | 15.53% | 23.96% |
+
+Each timing run verified 512 17-byte reads. Spread is the range divided
+by the median. This is a TideFS-only diagnostic on one Linux host, not
+an OpenZFS or CephFS comparison. The run did not pass the noise gate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `af0754376b836ce8a3d1b6ba5ff677701d2d58c7f36aaf218438d9ed1854885b` |
+| Candidate CLI | `52ce8ec109c8d5408e2ccd7d19b2c672ec923afdc0e045d97f631457a28bd8fb` |
+| Trace summary (both builds) | `1c4da04c7d8e8734b3b0f78aeb78d4ab8884cd5dde0c16dc9051e5f0180cd877` |
+| Rocq audit | `a401329a3a99a15cb0691b039c8ead1060423fbfd56dcf1889b6f076ab015045` |

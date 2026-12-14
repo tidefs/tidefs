@@ -29217,10 +29217,11 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
-**Taken — Pool cache delivery: memoize the exact clustered filesystem logical root.**
-Try one digest receipt per voter member. Re-read and authenticate the full
-retained graph and payloads; a receipt may skip only logical rehashing.
-Measure the populated Linux FUSE path and keep the result experimental.
+**Experimental — reuse the digest of an exact clustered filesystem root.**
+The [matched FUSE trial](../validation/clustered-filesystem/README.md#exact-logical-digest-receipts)
+kept every media and quorum check. Median partial-read throughput rose
+from 904.6 to 986.7 reads/s, but run-to-run variation exceeded the 5%
+gate. No runtime change landed.
 
 **Rejected experimentally — pair adjacent clustered filesystem payloads.**
 In the [matched FUSE read trial](../validation/clustered-filesystem/README.md#adjacent-payload-reads),
