@@ -192,3 +192,22 @@ Proof. exact (fun H => H). Qed.
 
 Print Assumptions copy_source_ignores_replacement.
 Print Assumptions copy_source_does_not_mask_read_failure.
+
+(* The selected hole edit replaces only the body owned by the destination
+   descriptor. Refusal leaves every body unchanged. *)
+Definition install_hole_copy (staged : bool) (bodies : body_table)
+    (opened updated inode : nat) :=
+  if andb staged (opened =? inode) then updated else bodies inode.
+
+Theorem hole_copy_updates_only_open_destination staged bodies opened replacement updated :
+  opened <> replacement ->
+  install_hole_copy staged bodies opened updated opened =
+    (if staged then updated else bodies opened) /\
+  install_hole_copy staged bodies opened updated replacement = bodies replacement.
+Proof.
+  intros Different. unfold install_hole_copy.
+  rewrite Nat.eqb_refl, (proj2 (Nat.eqb_neq _ _) Different).
+  now destruct staged.
+Qed.
+
+Print Assumptions hole_copy_updates_only_open_destination.

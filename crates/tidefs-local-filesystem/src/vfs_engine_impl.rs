@@ -8411,11 +8411,10 @@ impl VfsEngine for VfsLocalFileSystem {
             })
             .map_err(|e| map_errno(&e))?;
 
-        let dest_path = self.inode_path(dest_fh.inode_id).ok();
-        if dest_path.is_some() {
+        {
             let mut fs = self.fs.borrow_mut();
-            // The open source may have lost its name, or a new file may
-            // own that name. Keep the hole observation and edit together.
+            // Either open inode may have lost its name. Keep the source
+            // hole observation and the destination edit under one borrow.
             let sparse_zero_copy = fs
                 .sparse_zero_range_copy_len(source_fh.inode_id, offset_in, requested)
                 .map_err(|e| map_errno(&e))?;
@@ -8440,6 +8439,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 return Ok(copied_u32);
             }
         }
+        let dest_path = self.inode_path(dest_fh.inode_id).ok();
         if dest_path.is_some() && self.inode_path(source_fh.inode_id).is_ok() {
             if let Some(copied) = self
                 .try_reflink_whole_file_copy(source_fh, offset_in, dest_fh, offset_out, requested)?
