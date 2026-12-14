@@ -60,6 +60,13 @@ the latter is one request. Add `--write-sibling` to check a synced sibling
 write, and `--check-range-fallback` for unreadable receipt and damaged
 payload checks.
 
+For the mirror comparison, use `--pair-mirror --hold-allocation-receipt
+--mapped-padding --write-sibling`. Add `--require-overlap
+--check-range-fallback` on the candidate: the sibling must sync during the
+held receipt read, and a damaged peer receipt must still return exact
+bytes and both holes. Replace `--mapped-padding` with `--same-leaf-receipt`
+and omit those two flags to verify that two allocations still wait.
+
 Use `--full-padded-pair` to hold the second allocation's receipt in the
 same 1 MiB range. Use `--full-padded-triple` without `--require-overlap`
 for the guarded control with three allocations.
