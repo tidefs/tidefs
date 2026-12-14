@@ -2652,6 +2652,16 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
         "--json",
     ];
     let run = |extra: &[&str]| cli(t.path(), &[&args[..], extra].concat());
+    let run_full = |extra: &[&str]| {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .current_dir(t.path()).args(args).args(extra)
+            .stdout(std::process::Stdio::from(full)).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("failed to write stdout:") && stderr.contains("No space left on device"), "{stderr}");
+        stderr
+    };
     let clean = fs::read(&path).unwrap();
     let digest = blake3::Hash::from_bytes(tip.digest).to_hex();
     let g = tip.generation.get().to_string();
@@ -2665,6 +2675,9 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
     assert_eq!(result["root_digest"], digest.as_str());
     assert_eq!(result["pass"], true);
     assert_eq!(result["missing_root_copies"], 0);
+    let passed = run_full(&["--minimum-generation", &g, "--expected-root-digest", digest.as_str()]);
+    let verified = format!("Canonical Pool {POOL} member {MEMBER} verified at generation {g} ({digest})");
+    assert!(passed.contains(&verified) && passed.contains("root descriptor copies agree"), "{passed}");
     let refusal = |out: Output| {
         assert!(!out.status.success(), "{out:?}");
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -2678,6 +2691,8 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
         .unwrap()
         .contains("RootDigestMismatch"));
     assert!(invalid.get("root_digest").is_none());
+    let refused = run_full(&["--expected-root-digest", wrong.as_str()]);
+    assert!(refused.contains("RootDigestMismatch") && !refused.contains(&verified), "{refused}");
     assert!(!run(&["--max-bytes", "4096"]).status.success());
     assert_eq!(fs::read(&path).unwrap(), clean);
 
@@ -2689,6 +2704,8 @@ fn canonical_integrity_checks_the_predecessor_and_reports_degraded_mirrors() {
     let result = refusal(run(&[]));
     assert_eq!(result["root_digest"], digest.as_str());
     assert_eq!(result["missing_root_copies"], 1);
+    let degraded = run_full(&[]);
+    assert!(degraded.contains(&verified) && degraded.contains("root descriptor copies missing: 1"), "{degraded}");
     assert_eq!(fs::read(&path).unwrap(), damaged);
 
     let mut damaged = clean.clone();
