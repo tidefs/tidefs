@@ -57,9 +57,13 @@ pub enum Stage {
     SelectorReadback,
     SelectedInstall,
     Derivatives,
+    ReclaimIndexRead,
+    ReclaimPageSweep,
+    ReclaimPageRead,
+    ReclaimPageBuild,
 }
 
-const STAGES: usize = Stage::Derivatives as usize + 1;
+const STAGES: usize = Stage::ReclaimPageBuild as usize + 1;
 
 pub struct Sample {
     pub nanos: [u64; STAGES],

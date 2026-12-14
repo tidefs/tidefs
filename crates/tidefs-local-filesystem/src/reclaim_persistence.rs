@@ -154,7 +154,7 @@ fn pending_queue(
     queue: &BPlusTreeReclaimQueue,
     checkpoint_only: bool,
 ) -> Result<Option<PendingQueue>> {
-    let current = runtime.filesystem_reclaim_index(keyspace.dataset_id())?;
+    let current = mounted_write_phase!(ReclaimIndexRead, || runtime.filesystem_reclaim_index(keyspace.dataset_id()))?;
     if current.is_none() {
         if !checkpoint_only && queue.encoded_len() <= INLINE_BYTES {
             return Ok(crate::pending_legacy_filesystem_reclaim_queue(
@@ -176,19 +176,24 @@ fn encode_paged(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
 ) -> Result<Option<PendingQueue>> {
-    let current_rows = current.map(index_rows).transpose()?;
-    let mut previous = std::collections::BTreeSet::new();
-    if let Some(rows) = current_rows {
-        // Missing or damaged predecessor authority must not be silently
-        // replaced. A selected page can be reused only after strict readback.
-        for (count, digest) in rows {
-            read_page(runtime, keyspace, count, digest)?;
-            if !previous.insert(*digest) {
-                return Err(corrupt("duplicate page in selected mounted reclaim index"));
+    let previous = mounted_write_phase!(ReclaimPageSweep, || {
+        let current_rows = current.map(index_rows).transpose()?;
+        let mut previous = std::collections::BTreeSet::new();
+        if let Some(rows) = current_rows {
+            // Missing or damaged predecessor authority must not be silently
+            // replaced. A selected page can be reused only after strict readback.
+            for (count, digest) in rows {
+                mounted_write_phase!(ReclaimPageRead, || read_page(runtime, keyspace, count, digest))?;
+                if !previous.insert(*digest) {
+                    return Err(corrupt("duplicate page in selected mounted reclaim index"));
+                }
             }
         }
-    }
-    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+        Ok::<_, FileSystemError>(previous)
+    })?;
+    Ok(mounted_write_phase!(ReclaimPageBuild, || {
+        encode_paged_from_checked_index(keyspace, queue, current, previous)
+    }))
 }
 
 fn encode_paged_from_checked_index(
