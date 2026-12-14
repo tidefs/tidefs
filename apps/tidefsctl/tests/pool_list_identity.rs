@@ -2360,8 +2360,30 @@ fn live_snapshot_list_requires_valid_rows_and_success() {
         assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
         assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
     }
+    let mut second_filesystem = complete["snapshots"][0].clone();
+    second_filesystem["name"] = json!("second@saved");
+    let mut second_volume_snapshot = complete["volume_snapshots"][0].clone();
+    second_volume_snapshot["path"] = json!("parent/vol@later");
+    let mut same_path = complete["volume_snapshots"][0].clone();
+    same_path["id"] = json!("11111111-2222-3333-4444-777777777777");
+    for (column, duplicate, reason) in [
+        ("snapshots", complete["snapshots"][0].clone(), "duplicate filesystem snapshot name"),
+        ("volume_snapshots", second_volume_snapshot.clone(), "duplicate volume snapshot path or ID"),
+        ("volume_snapshots", same_path, "duplicate volume snapshot path or ID"),
+    ] {
+        let mut reply = complete.clone();
+        reply[column].as_array_mut().unwrap().push(duplicate);
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
+    }
+    let mut distinct = complete.clone();
+    distinct["snapshots"].as_array_mut().unwrap().push(second_filesystem);
+    second_volume_snapshot["id"] = json!("11111111-2222-3333-4444-777777777777");
+    distinct["volume_snapshots"].as_array_mut().unwrap().push(second_volume_snapshot);
     let empty = json!({"pool_name": "exact", "pool_uuid": EXACT, "snapshots": [], "volume_snapshots": []});
-    for valid in [&complete, &empty] {
+    for valid in [&complete, &distinct, &empty] {
         let (output, report) = run(LivePoolAdminResponse::ok_machine_json(valid.to_string()));
         assert!(output.status.success(), "{output:?}");
         assert_eq!(&report, valid);
