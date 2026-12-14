@@ -23305,6 +23305,10 @@ restage only unreachable scratch or settle the selected image, without
 spending the range being returned. The [singleton design](design/recovered-ingest-drain.md#reserve-the-inventory-that-returns-the-log)
 does not change ordinary checkpoint planning or qualify recurring ingest.
 
+**Taken — snajpagent: specify the exact retained inventory after ingest reclaim.**
+Prove which rows survive and how an already-selected reclaim inventory
+can be checked without reading dropped log frames. No runtime changes.
+
 **Private Store trial — append into a returned ingest log range.**
 On Linux file and loop block members, partial writes to fixed scratch
 preserved the old inventory and log. After settling the reclaim inventory,
