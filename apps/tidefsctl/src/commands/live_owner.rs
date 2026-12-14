@@ -721,6 +721,8 @@ fn exit_owner_error(
             write_live_export_json_or_exit(&route, &out, message);
         } else if is_scrub_route(&route) {
             write_live_report_json_or_exit(&route, &out, "scrub", Some(message));
+        } else if is_pool_check_route(&route) {
+            write_live_report_json_or_exit(&route, &out, operation, Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1444,14 +1446,27 @@ fn print_live_owner_response(
         && (exit_code == 0 || !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }))
     {
         let value = parse_live_integrity_report(&response.body, route, exit_code == 0)?;
-        println!("{value:#}");
+        let verdict = if exit_code == 0 { "passed" } else { "reported issues" };
+        let outcome = format!("Pool '{}': live integrity check {verdict}", route.pool);
+        write_live_report_json_or_exit(route, &value, "integrity-check", Some(&outcome));
         return Ok(exit_code);
     }
     if route.json && (route.command, route.operation) == ("pool", "repair")
         && (exit_code == 0 || !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }))
     {
         let value = parse_live_repair_report(&response.body, route, exit_code == 0)?;
-        println!("{value:#}");
+        let outcome = value["outcome"].as_str().expect("validated repair outcome");
+        let reason = match outcome {
+            "refused" => value["refusal"]["message"].as_str(),
+            "incomplete" => value["failure"]["message"].as_str(),
+            _ => None,
+        };
+        let mut summary = format!("Pool '{}': live repair {outcome}", route.pool);
+        if let Some(reason) = reason {
+            summary.push_str(": ");
+            summary.push_str(reason);
+        }
+        write_live_report_json_or_exit(route, &value, "repair", Some(&summary));
         return Ok(exit_code);
     }
     let device_state_json = route.json
@@ -2023,6 +2038,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_pool_check_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("pool", "integrity-check" | "repair"))
 }
 
 fn is_scrub_route(route: &LivePoolRoute<'_>) -> bool {
