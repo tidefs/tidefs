@@ -15,13 +15,14 @@ from pathlib import Path
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
+full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only:
+if cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -90,6 +91,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
                   'crosssyncpendingfault', 'crosssyncpendingrepair', 'crosssyncreuse')},
               'dirfault': 'M3:ordinary-dirfault-cut',
               'dirrepair': 'M3:ordinary-dirrepair-cut',
+              'fullsync': 'M3:ordinary-fullsync-cut',
+              'fullsyncfault': 'M3:ordinary-fullsyncfault-cut',
               'metasync': 'M3:ordinary-metasync-cut',
               'metasyncfault': 'M3:ordinary-metasyncfault-cut',
               'metarepair': 'M3:ordinary-metarepair-cut',
@@ -140,7 +143,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
         faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault',
-                  'metasyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
+                  'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
             output += '\n' + signals.pop(0) + '\n'
@@ -647,7 +650,7 @@ def native_retained_frontier(seed):
         image.unlink()
 
 
-def native_metadata_sync(seed):
+def native_metadata_sync(seed, full_sync=False):
     slots = (282624, 286720, 290816)
 
     def selected(path):
@@ -668,13 +671,17 @@ def native_metadata_sync(seed):
     conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                     f'sector = "{sector}"\n')
     for armed in (False, True):
-        phase = 'metasyncfault' if armed else 'metasync'
+        phase = ('fullsync' if full_sync else 'metasync') + ('fault' if armed else '')
         image = work / f'{phase}.raw'
         sp.run(['cp', '--sparse=always', seed, image], check=True)
         fault = f'blkdebug:{conf}:{image}' if armed else None
         live = boot(image, 'inline', phase, fault=fault)
         before, expected = stamps(live, 'before'), stamps(live, 'expected')
-        assert len(before) == len(expected) == 1 and before != expected
+        assert len(before) == 1
+        if not (armed and full_sync):
+            assert len(expected) == 1 and before != expected
+        else:
+            assert expected == []
         stage = selected(image)
         assert u64(stage[2], 0) == generation + 1 and u64(stage[2], 8) > birth
         if armed:
@@ -683,7 +690,13 @@ def native_metadata_sync(seed):
             cold = boot(image, 'inline', 'metacold', 'metasync-original-selector')
             assert stamps(cold, 'observed') == before
             repaired = boot(image, 'inline', 'metarepair')
-            assert stamps(repaired, 'observed') == expected
+            observed = stamps(repaired, 'observed')
+            if full_sync:
+                assert len(observed) == 1 and observed != before
+                assert len(set(observed[0].split(':'))) == 1
+                expected = observed
+            else:
+                assert observed == expected
         assert selected(image) == [stage[2]] * 3
         cold = boot(image, 'inline', 'metahandoff', f'{phase}-native-fuse')
         assert stamps(cold, 'observed') == expected * 2
@@ -1348,6 +1361,15 @@ def read_only_fuse_prefix():
     expected = 'refused' if read_only_refusal_only else 'acknowledged'
     if seen != [expected] * 2:
         raise SystemExit(f'M3 read-only FUSE: expected {expected}, observed {seen[0]} for the acknowledged prefix')
+
+
+if full_sync_only:
+    disk = work / 'full-sync.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    native_metadata_sync(disk, full_sync=True)
+    raise SystemExit(0)
 
 
 if read_only_covered_only:

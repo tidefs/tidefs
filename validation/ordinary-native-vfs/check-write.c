@@ -94,6 +94,45 @@ int main(int argc, char **argv)
         REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
+    if (!strcmp(argv[1], "fullsync") || !strcmp(argv[1], "fullsyncfault")) {
+        const int failing = !strcmp(argv[1], "fullsyncfault");
+        struct stat before, data_only, after;
+        struct timespec delay = { .tv_nsec = 10000000 };
+        int dsync;
+        char byte;
+
+        content(buffered, old);
+        dsync = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(dsync >= 0);
+        REQUIRE(fstat(buffered, &before) == 0);
+        stamp("before", &before);
+        REQUIRE(pwrite(dsync, "fresh", 5, 9) == 5 && fdatasync(dsync) == 0);
+        REQUIRE(close(dsync) == 0);
+        REQUIRE(fstat(buffered, &data_only) == 0);
+        REQUIRE(nanosleep(&delay, NULL) == 0);
+        fd = open(argv[2], O_RDWR | O_SYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(lseek(fd, 11, SEEK_SET) == 11);
+        if (failing) {
+            REQUIRE(write(fd, "ZY", 2) == -1 && errno == EIO);
+            REQUIRE(lseek(fd, 0, SEEK_CUR) == 11);
+            REQUIRE(fsync(buffered) == -1 && errno == EIO);
+            REQUIRE(pread(buffered, &byte, 1, 0) == -1 && errno == EIO);
+        } else {
+            REQUIRE(write(fd, "ZY", 2) == 2);
+            REQUIRE(lseek(fd, 0, SEEK_CUR) == 13);
+            REQUIRE(fstat(buffered, &after) == 0);
+            REQUIRE(!same_time(before.st_mtim, after.st_mtim));
+            REQUIRE(!same_time(data_only.st_mtim, after.st_mtim));
+            REQUIRE(same_time(after.st_mtim, after.st_ctim));
+            REQUIRE(same_time(before.st_atim, after.st_atim));
+            REQUIRE(before.st_ino == after.st_ino && before.st_size == after.st_size);
+            stamp("expected", &after);
+            content(buffered, "ordinary frZYh filesystem\n");
+        }
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "metaverify")) {
         struct stat st;
         REQUIRE(fstat(buffered, &st) == 0);

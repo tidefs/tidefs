@@ -13,7 +13,7 @@ signal() {
     case "$1" in
         M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
         M3:ordinary-dirfault-cut|M3:ordinary-growfault-cut|\
-        M3:ordinary-metasyncfault-cut|M3:ordinary-livefault-cut|\
+        M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
         M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut|M3:ordinary-crosssyncpendingfault-cut)
             # Record the same kernel error before permitting the host to cut.
@@ -641,7 +641,7 @@ growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid|growspanf
         export_pool
     fi
     echo "M3:ordinary-named-$phase-verified";;
-metasync|metasyncfault)
+metasync|metasyncfault|fullsync|fullsyncfault)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
@@ -650,8 +650,8 @@ metasync|metasyncfault)
     # nanosecond timestamp. Keep messages in the ring and print them only
     # after the userspace records have been sent.
     $bb dmesg -n 1
-    /bin/check-write "$phase" /native/subdir/ordinary >/meta-observation
-    if [ "$phase" = metasyncfault ]; then
+    /bin/check-write "$phase" /native/subdir/ordinary >/meta-observation || { $bb cat /meta-observation; exit 1; }
+    if [ "$phase" = metasyncfault ] || [ "$phase" = fullsyncfault ]; then
         $bb umount /native
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 35; fi
         $bb grep -F 'Structure needs cleaning' /refusal
