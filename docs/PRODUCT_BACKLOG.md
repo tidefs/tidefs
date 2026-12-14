@@ -51920,6 +51920,12 @@ clustered FUSE, ublk, virtiofs and vhost-user-blk recovery. Keep one package
 identity across all rows; stop at the first unexplained failure. This does
 not change the carrier implementations or qualify independent power cuts.
 
+**Taken — session b851, run the Linux card fixture from an installed profile.**
+Let the existing Linux acceptance fixture use both installed binaries without
+building Rust or substituting a checkout binary. Run the existing owner-loss
+row from one signed installation. This covers the fixture entry point and
+installed path only, not the snapshot work, card protocol, or physical board.
+
 **Signed offline installation includes the existing card owner.**
 `fab4c5b3ac05` installs `bin/tidefs-card-owner` and checks that
 it resolves to the signed workspace output before publishing the profile.
