@@ -1902,7 +1902,7 @@ fn dispatch_request(
             unsupported_admin_command_response(&request)
         }
         LivePoolAdminCommand::SnapshotScrub => {
-            snapshot_scrub(&request, admin, export_completion, shutdown)
+            snapshot_scrub(&request, manifest, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::SnapshotExtract => {
             snapshot_extract(&request, admin, export_completion, shutdown)
@@ -2288,6 +2288,7 @@ fn snapshot_extract(
 
 fn snapshot_scrub(
     request: &LivePoolAdminRequest,
+    manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
     completion: &PoolExportCompletion,
     shutdown: &AtomicBool,
@@ -2324,7 +2325,7 @@ fn snapshot_scrub(
         Ok(None) => return mounted_filesystem_request(request, source, admin, completion, shutdown),
         Err(error) => (Err(error), resolved_volume),
     };
-    report_volume_scrub(request, target, result, scope_known)
+    report_volume_scrub(request, target, result, scope_known, Some(manifest))
 }
 
 fn volume_scrub(
@@ -2341,7 +2342,7 @@ fn volume_scrub(
     };
     let result = volume_scrub_turn(admin, shutdown, |runtime| runtime.begin_volume_scrub(target))
         .and_then(|scrub| finish_volume_scrub(admin, shutdown, scrub));
-    report_volume_scrub(request, target, result, true)
+    report_volume_scrub(request, target, result, true, None)
 }
 
 fn finish_volume_scrub(
@@ -2362,6 +2363,7 @@ fn report_volume_scrub(
     target: &str,
     result: Result<tidefs_pool_runtime::VolumeScrubReport, String>,
     scope_known: bool,
+    snapshot_owner: Option<&LiveOwnerManifest>,
 ) -> LivePoolAdminResponse {
     let (scope, scope_text, kind) = if request.command == LivePoolAdminCommand::VolumeScrub {
         ("committed-volume", "committed volume", "committed")
@@ -2371,7 +2373,7 @@ fn report_volume_scrub(
     let exit = i32::from(result.is_err());
     if request.output.wants_json() {
         let report = result.as_ref().ok();
-        let output = json!({
+        let mut output = json!({
             "pool": request.pool,
             "target": format!("{}/{}", request.pool, target),
             "scope": scope_known.then_some(scope),
@@ -2385,6 +2387,10 @@ fn report_volume_scrub(
             "payloads": report.map(|r| r.payloads),
             "scan_error": result.as_ref().err(),
         });
+        if let Some(owner) = snapshot_owner {
+            output["pool_name"] = json!(owner.pool_name);
+            output["pool_uuid"] = json!(owner.pool_uuid);
+        }
         return LivePoolAdminResponse::command_report_machine_json(exit, output.to_string());
     }
     let (command, operation) = request.command.parts();

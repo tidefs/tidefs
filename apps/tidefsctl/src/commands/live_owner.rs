@@ -1203,14 +1203,14 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
-    if route.json && (route.command, route.operation) == ("pool", "scrub")
+    if route.json && matches!((route.command, route.operation), ("pool" | "snapshot", "scrub"))
         && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })
     {
         let malformed = |message| {
             live_admin_error_to_request_error(LivePoolAdminError::malformed(message))
         };
         let LivePoolAdminResponseBody::MachineJson(body) = &response.body else {
-            return Err(malformed("expected a machine JSON Pool scrub report"));
+            return Err(malformed("expected a machine JSON scrub report"));
         };
         let value = parse_live_owner_machine_json(body)?;
         if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {

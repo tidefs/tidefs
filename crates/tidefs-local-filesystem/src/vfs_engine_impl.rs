@@ -3143,6 +3143,8 @@ impl VfsLocalFileSystem {
             Ok(summary) if wants_json => live_admin_ok_json(json!({
                 "pool": pool,
                 "snapshot": selector,
+                "pool_name": fs.pool_runtime().pool().config().name,
+                "pool_uuid": live_admin_hex_encode(&fs.pool_runtime().pool().pool_guid()),
                 "pass": true,
                 "state_source": "live-owner",
                 "repair_attempted": false,
@@ -3156,6 +3158,8 @@ impl VfsLocalFileSystem {
             Err(error) if wants_json => live_admin_report_json(1, json!({
                 "pool": pool,
                 "snapshot": selector,
+                "pool_name": fs.pool_runtime().pool().config().name,
+                "pool_uuid": live_admin_hex_encode(&fs.pool_runtime().pool().pool_guid()),
                 "pass": false,
                 "state_source": "live-owner",
                 "repair_attempted": false,

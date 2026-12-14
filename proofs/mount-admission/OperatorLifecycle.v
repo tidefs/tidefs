@@ -841,6 +841,21 @@ Qed.
 
 Print Assumptions live_scrub_findings_require_matching_identity.
 
+(* A failed snapshot scan is still a report about an exact Pool, unlike a
+   typed refusal before dispatch. The scan verdict never bypasses identity. *)
+Definition live_snapshot_scrub_report (_passed : bool) := live_pool_scrub_report.
+
+Theorem live_snapshot_scrub_refuses_other_pool passed expected reply legacy_name :
+  reply <> Some expected ->
+  live_snapshot_scrub_report passed expected reply legacy_name = false.
+Proof.
+  intros Different. unfold live_snapshot_scrub_report.
+  destruct (live_pool_scrub_report expected reply legacy_name) eqn:Reported; [|reflexivity].
+  apply live_scrub_findings_require_matching_identity in Reported. tauto.
+Qed.
+
+Print Assumptions live_snapshot_scrub_refuses_other_pool.
+
 (* Exit success alone is not a passing live filesystem integrity report. *)
 Definition live_integrity_evidence success expected reply passing_filesystem_check :=
   lists_pool success expected reply && passing_filesystem_check.
