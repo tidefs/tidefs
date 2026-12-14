@@ -756,7 +756,7 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 6 if self.opts.cancel_writer_ticket else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
+        successor = 6 if self.opts.cancel_writer_ticket or self.opts.writer_host_refusal else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                           self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
@@ -989,7 +989,8 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.cancel_writer_ticket or self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
+                            if (self.opts.writer_host_refusal or self.opts.cancel_writer_ticket or
+                                self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                                 self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
@@ -1136,6 +1137,25 @@ def check_successor(lab, slot, mode, blocks):
             if next_marker is None:
                 return
     raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
+
+
+def writer_host_refusal(lab):
+    lab.spawn(4, 'write')
+    lab.wait('original writer synced and returned', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, 'CUT-EXACT read 2 ') and lab.has(4, 'CUT-HOLDER-DONE write'), 'no original data')
+    lab.spawn(5, 'write-host-refusal')
+    lab.wait('writer preflight refusal with quorum up', lambda: 5 not in lab.vm, 90, holders=(5,))
+    require(lab.has(5, 'CUT-WRITER-HOST-REFUSED'), 'missing writer preflight refusal')
+    for phase in ('BEFORE', 'immediate', 'handoff'):
+        prefix = f'CUT-WRITER-HOST-{phase} '
+        report, = [json.loads(line[len(prefix):]) for line in lab.lines[5] if line.startswith(prefix)]
+        require(report['status'] == 'confirmed' and report['grants'] == [] and
+                report['own_pending_writer_ticket'] is None, f'{phase} left reservations: {report}')
+    lab.spawn(6, 'write-after-recovery')
+    lab.wait('distinct writer reads, syncs and returns', lambda: 6 not in lab.vm, 120, holders=(6,))
+    check_successor(lab, 6, 'write-after-recovery', lab.opts.blocks)
+    require(len(lab.boot_ids) == 6, 'missing a separate kernel for each voter and writer')
+    print('PASS: incompatible writer spent no activation, grant or ticket; distinct writer verified exact blocks', flush=True)
 
 
 def linux_zeroout(lab, votes, leader):
@@ -2713,6 +2733,9 @@ def run(opts, tmp, expiry_window):
         if opts.linux_zeroout:
             linux_zeroout(lab, votes, leader)
             return
+        if opts.writer_host_refusal:
+            writer_host_refusal(lab)
+            return
         if opts.writer_machine_cut:
             writer_machine_cut(lab, votes, leader)
             return
@@ -3814,6 +3837,8 @@ def main():
     parser.add_argument('--fragment-recall', action='store_true',
                         help='queue a writer between RXE fragments of one direct read')
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
+    parser.add_argument('--writer-host-refusal', action='store_true',
+                        help='refuse an incompatible writer without spending its activation, grant or ticket')
     parser.add_argument('--writer-machine-cut', action='store_true',
                         help='cut the writer VM with its grant held; refuse another writer before and after voter reopen')
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
@@ -4064,6 +4089,11 @@ def main():
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'consensus_reissue', 'linux_zeroout')
                           if getattr(opts, name)), None)
+    if opts.writer_host_refusal:
+        conflicting = {name for name, value in vars(opts).items()
+                       if type(value) is bool and value and name != 'writer_host_refusal'}
+        require(opts.blocks == 2 and not conflicting and not opts.rxe_root,
+                '--writer-host-refusal requires the isolated two-block writer fixture')
     if opts.cancel_after_expiry:
         conflicting = {name for name, value in vars(opts).items() if type(value) is bool and value
                        and name not in {'cancel_writer_ticket', 'cancel_after_expiry'}}
@@ -4101,7 +4131,7 @@ def main():
             require(opts.blocks == 2 and opts.rxe_root and not conflicting and
                     opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                     f'--{recovery.replace("_", "-")} requires the isolated two-block RXE fixture')
-    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.writer_host_refusal or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.service_reissue or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)

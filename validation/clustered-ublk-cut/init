@@ -908,7 +908,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -938,6 +938,28 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
+    if [ "$mode" = write-host-refusal ]; then
+        grant_view CUT-WRITER-HOST-BEFORE
+        : > /invalid-control
+        busybox mount --bind /invalid-control /dev/ublk-control || fail 'mask ublk control in this guest'
+        [ -f /dev/ublk-control ] && [ ! -c /dev/ublk-control ] || fail 'failed to mask ublk control'
+        for attempt in immediate handoff; do
+            set --
+            [ "$attempt" = immediate ] || set -- --handoff-timeout 5
+            status=0
+            (writer "$@") >/holder.log 2>&1 || status=$?
+            cat /holder.log
+            grant_view "CUT-WRITER-HOST-$attempt"
+            [ "$status" = 1 ] && grep -Fq 'ublk host preflight: UblkControlNotCharacterDevice' /holder.log ||
+                fail 'expected local writer host refusal before quorum'
+            [ ! -e "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'refused writer exposed an endpoint'
+            set -- /state/private/*.once
+            [ ! -e "$1" ] || fail 'refused writer consumed the activation marker'
+        done
+        busybox umount /dev/ublk-control || fail 'restore ublk control'
+        echo 'CUT-WRITER-HOST-REFUSED'
+        poweroff -f
+    fi
     if [ "$mode" = check-abandoned-ticket ] || [ "$mode" = cancel-writer-ticket ]; then
         socket_identity() { if [ -S "$socket" ]; then busybox stat -c '%i' "$socket"; fi; }
         original_socket=$(socket_identity) || fail 'unreadable original socket identity'
