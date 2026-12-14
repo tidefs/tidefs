@@ -53848,6 +53848,10 @@ This covers two moves to vacant names, not replacement of an open inode.
 a missing 255-byte name returned `ENOENT` with a majority and `EIO`
 without one. Refused renames left commit indexes and member bytes unchanged.
 
+**Taken — session 6952, verify directory sync of a pending rename after leader loss.**
+Lose the rename reply, require `fsync` on the retained directory to fail
+with one voter, then confirm the exact rename on a new majority.
+
 **Clustered FUSE sync after a lost reply and leader loss.** Explicit
 sync now shares one election window between recovering the exact edit
 and checking the final barrier. In the [mounted test](../validation/clustered-filesystem/README.md#sync-a-pending-overwrite-during-election),
