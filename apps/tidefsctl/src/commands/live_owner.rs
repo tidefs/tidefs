@@ -900,15 +900,16 @@ pub(crate) fn report_inventory(
                 _ => Err(format!("owner returned exit code {}", response.exit_code)),
             }
         } else if list_pools {
-            if json {
-                rows.push(serde_json::json!({"pool_name": pool, "pool_uuid": hex_uuid(&uuid)}));
-            } else {
-                if !found {
-                    println!("{:<24} POOL UUID", "NAME");
+            verify_pool_list_reply(response.body, pool, &uuid).map(|()| {
+                if json {
+                    rows.push(serde_json::json!({"pool_name": pool, "pool_uuid": hex_uuid(&uuid)}));
+                } else {
+                    if !found {
+                        println!("{:<24} POOL UUID", "NAME");
+                    }
+                    println!("{pool:<24} {}", hex_uuid(&uuid));
                 }
-                println!("{pool:<24} {}", hex_uuid(&uuid));
-            }
-            Ok(())
+            })
         } else if json {
             append_inventory_json(&route, response.body, &mut rows)
         } else {
@@ -945,6 +946,23 @@ pub(crate) fn report_inventory(
     if !errors.is_empty() {
         process::exit(1);
     }
+}
+
+fn verify_pool_list_reply(
+    body: LivePoolAdminResponseBody,
+    pool: &str,
+    uuid: &[u8; 16],
+) -> Result<(), String> {
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err("expected a machine JSON Pool status reply".into());
+    };
+    let value = parse_live_owner_machine_json(&body).map_err(request_error_message)?;
+    let name = value.get("pool_name").and_then(serde_json::Value::as_str);
+    let id = value.get("pool_uuid").and_then(serde_json::Value::as_str).and_then(parse_hex_uuid);
+    if name != Some(pool) || id.as_ref() != Some(uuid) {
+        return Err("live status reply did not confirm the requested Pool name and UUID".into());
+    }
+    Ok(())
 }
 
 fn append_inventory_json(

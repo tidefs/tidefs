@@ -561,6 +561,24 @@ Proof. destruct live_reply, admitted; cbn; intuition discriminate. Qed.
 
 Print Assumptions exported_pool_health_requires_label_admission.
 
+(* A cached identity locates the endpoint, but only a successful status
+   reply can corroborate that candidate. There is no row from the cache alone. *)
+Definition lists_pool success (expected : nat * nat) (reply : option (nat * nat)) :=
+  match reply with
+  | Some actual => success && Nat.eqb (fst expected) (fst actual) &&
+                   Nat.eqb (snd expected) (snd actual)
+  | None => false
+  end.
+
+Theorem pool_list_requires_matching_live_identity success expected reply :
+  lists_pool success expected reply = true -> success = true /\ reply = Some expected.
+Proof.
+  destruct expected as [name uuid], reply as [[name' uuid']|]; simpl; [|discriminate].
+  rewrite !andb_true_iff, !Nat.eqb_eq. intros [[H ->] ->]. auto.
+Qed.
+
+Print Assumptions pool_list_requires_matching_live_identity.
+
 (* After device discovery selects the offline path, a valid key is needed
    to open the filesystem for inspection. Refusal uses the requested format. *)
 Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.
