@@ -27245,6 +27245,12 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+**Taken — snajpagent a013, preserve destination on a failed partial hole copy.**
+Check the Linux FUSE `copy_file_range` path when the copied hole overlaps
+destination data and crosses EOF. A refused copy must not leave the
+preliminary growth behind. Preserve the whole-file copy path and its
+existing owner, along with ordinary punch and allocation behavior.
+
 **Not landed: reusing the checked plain copy buffer.** The installed
 control and candidate both returned `EIO` on an injected member seal
 failure, preserved the empty destination, and recovered the exact sparse
