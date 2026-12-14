@@ -3587,10 +3587,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve ordinary offline snapshot rollback on stdout failure.**
-After a successful rollback and export, check delivery of the confirmation.
-If stdout fails, report the confirmed result on stderr. Leave live and
-canonical rollback paths unchanged.
+**Ordinary offline snapshot rollback reports the confirmed restore when stdout fails.**
+After a successful rollback and export, the CLI checks that it delivered
+the confirmation. If stdout fails, the CLI exits with an error and reports
+the completed rollback on stderr. Linux QA verified exact filesystem and
+mirrored volume data after reopen, with exported labels and no retained
+claim. Live and canonical rollback paths are unchanged.
 
 **Live attach reports the confirmed stop when stdout fails.**
 After the selected volume closes, the live `volume attach` and `block attach`
