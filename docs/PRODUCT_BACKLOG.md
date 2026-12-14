@@ -11400,10 +11400,20 @@ reporting overall failure and the outstanding claim error. Refusals before
 verification completes still produce no findings. The check changed no
 member bytes, and retry after clearing the exact test claim passed.
 
-**Taken — snajpagent 065d, preserve offline Pool integrity output completion.**
-Check stdout delivery for completed text and JSON verdicts and JSON
-refusals. On output failure, report the exact checked outcome or refusal
-on stderr without changing verification, identity, or claim custody.
+**Offline Pool integrity reports stdout failure without losing its verdict.**
+On Linux, `/dev/full` previously panicked with exit 101 on both a completed
+check and a JSON setup refusal. The checked writer exits 1 and reports the
+output error separately from the original refusal or completed filesystem
+verdict. The stderr verdict retains the verified identity and a failed claim
+release when present. Successful output keeps its existing text or JSON shape.
+A stream may still contain a prefix if a later write fails.
+
+The matched check used text and JSON, with and without an injected claim
+release failure. Member bytes stayed unchanged, and retry after clearing the
+exact test claim passed. All 15 focused Linux integrity, scan, status, and
+export tests passed on the candidate based on `a4086677f`; focused Clippy
+completed with existing warnings, and Rocq rechecked `SnapshotOutput.v`.
+Runtime and proof `0fdc02378`; regression `187349f4b`.
 
 **Offline integrity rechecks the Pool name after discovery.** On Linux,
 the previous CLI passed under the requested name even when the member
