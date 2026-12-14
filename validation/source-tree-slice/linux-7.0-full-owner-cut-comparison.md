@@ -114,3 +114,42 @@ crash correctness, not a comparison of the elapsed times.
 | Installed TideFS CLI | `8389023e6c7b06873d56ccf5d4461cf565d214857dc8bb9e8128a1687732c486` |
 | Full inode stat oracle | `d81892e9727c7b562e77df4b442bdc2738ca246af38e7529be69a7e325155cd6` |
 | Full matched run log | `1862db505658836a900be9e16d6658dbdeafc59c5011606c2854b723cfac724f` |
+
+## Repeat on the shipped manifest change
+
+The December 14 repeat used default TideFS FUSE built from the exact
+shipped `tidefs/tidefs@7d4224525`, which includes the
+[manifest key-range change](manifest-delta.md). Both filesystems recovered
+all 99,132 paths, 85 symlink targets, and 1,568,394,719 file bytes after
+the cut, on both fresh-mount passes. Types, modes, and sizes matched.
+The inode checker found no mtime, UID, GID, or link-count mismatches at
+any of its three checks. This passes correctness, not performance.
+
+| Phase | TideFS (s) | OpenZFS (s) |
+| --- | ---: | ---: |
+| Extract | 515.40 | 66.41 |
+| Explicit file sync | 86.81 | 4.75 |
+| Explicit directory sync | 3.86 | 0.31 |
+| Extract through final sync | 606.08 | 71.47 |
+| Fresh import to mount ready | 71.53 | 3.39 |
+| First list / `lstat` / read | 23.65 / 20.59 / 114.93 | 28.42 / 7.13 / 103.15 |
+| Second list / `lstat` / read | 22.95 / 18.95 / 135.30 | 15.55 / 3.63 / 100.22 |
+
+Both arms used fresh 12 GiB singleton images with the same guest, carrier,
+and cache policy as the preceding run. The runner cut at the same
+acknowledged 92,939 file and 6,109 directory syncs, observed the exact
+TideFS owner exit 137, and reaped the write guests 32.6 ms (TideFS)
+and 24.8 ms (OpenZFS) after their serial markers. Both reopened writable
+and exported cleanly. The guest cuts do not simulate physical power loss.
+
+TideFS took 8.48 times as long through the final sync. The 600-second
+cutoff applies to extraction alone, not extraction plus sync. OpenZFS
+extraction took about three times longer than in the preceding pair, and
+TideFS still issued 94,281 backing-device flushes during extraction. The
+runs do not isolate an extraction speedup from the manifest change.
+
+| Exact input or result | SHA-256 |
+| --- | --- |
+| Installed TideFS CLI | `19d13032cf3ba4037cb1be09812800017c324212ca2ab4849cbd5815e693e715` |
+| Full run guest initramfs | `4c192c4f4404bbd6e259c0b3c8e7d5f99164d8689c9030026f4d0e1a235e0048` |
+| Full matched run log | `f4c13e2111e6547281318618f5e50313fb00103f2949e522b6e87474d4a35ddb` |
