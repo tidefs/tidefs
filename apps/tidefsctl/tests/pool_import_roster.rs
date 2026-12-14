@@ -1610,7 +1610,7 @@ fn offline_destroy_preserves_conflicting_redundant_labels() {
 }
 
 #[test]
-#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
 fn offline_export_reports_an_unconfirmed_label_rollback() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("member.img");
@@ -1634,7 +1634,8 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
         .collect::<String>();
     let claim = Path::new("/run/tidefs/import").join(&uuid);
     let backup = CAPACITY - POOL_LABEL_SIZE as u64;
-    let export = |force, json, limited| {
+    let library = import_claim_unlink_fault(work.path());
+    let export = |force, json, limited, fail_release| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.args(["pool", "export", name]);
         if force {
@@ -1647,10 +1648,13 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
         if limited {
             limit_child_file_size(&mut command, (backup + 320) as libc::rlim_t);
         }
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
         command.output().unwrap()
     };
     let before = digest(&path);
-    let interrupted = export(true, true, true);
+    let interrupted = export(true, true, true, false);
     assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
     assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
     let report: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
@@ -1678,17 +1682,31 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
     );
     assert!(!claim.exists(), "{}", claim.display());
 
-    let text = export(true, false, true);
+    let dual = export(true, true, true, true);
+    assert_eq!(dual.status.code(), Some(1), "{dual:?}");
+    assert!(dual.stderr.is_empty(), "{dual:?}");
+    assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+    fs::remove_file(&claim).unwrap();
+    let mut dual_report: serde_json::Value = serde_json::from_slice(&dual.stdout).unwrap();
+    assert!(dual_report.as_object_mut().unwrap().remove("claim_release_error")
+        .and_then(|error| error.as_str().map(|message| message.contains("release import lock")))
+        .unwrap_or(false), "expected release error alongside unconfirmed rollback: {dual:?}");
+    assert_eq!(dual_report, report);
+
+    let text = export(true, false, true, true);
     assert_eq!(text.status.code(), Some(1), "{text:?}");
     assert!(text.stdout.is_empty(), "{text:?}");
+    assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+    fs::remove_file(&claim).unwrap();
     let error = String::from_utf8_lossy(&text.stderr);
     assert!(
-        error.contains("Pool label rollback unconfirmed") && error.contains(&write_error),
+        error.contains("Pool label rollback unconfirmed") && error.contains(&write_error)
+            && error.contains("release import lock"),
         "{error}"
     );
-    let no_write = export(false, true, true);
+    let no_write = export(false, true, true, false);
     assert!(no_write.status.success(), "{no_write:?}");
-    let retry = export(true, true, false);
+    let retry = export(true, true, false, false);
     assert!(retry.status.success(), "{retry:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
     assert_eq!(receipt["state"], "Exported", "{receipt}");

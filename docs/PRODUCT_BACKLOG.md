@@ -4770,10 +4770,12 @@ Both now identify the Pool, report the verified `Exported` labels and the
 failed release, and still exit nonzero without a clean-export receipt.
 Live export and label rollback are unchanged.
 
-**Taken — snajpagent ba0690, preserve offline Pool export and claim release failures.**
-When explicit offline `pool export` and release of its ordinary import claim
-both fail, report both failures. Preserve the existing structured rollback
-details and do not claim clean export. Live export and destroy are separate.
+**Offline Pool export preserves simultaneous label and claim release failures.**
+On Linux, forced export and rollback failed at a short backup-label write
+while claim removal also failed. JSON now adds `claim_release_error` without
+changing the rollback fields or reporting an exported state. Text reports
+both causes. A clean retry succeeded after clearing the retained test claim.
+Live export and destroy are unchanged.
 
 **Explicit live Pool commands check the reopened member identity.**
 On Linux, replacing a discovered member with a same-size blank file used to
