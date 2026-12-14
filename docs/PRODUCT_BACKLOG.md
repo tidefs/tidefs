@@ -17167,11 +17167,13 @@ same-mount stream matched the external control byte-for-byte, an attempt to
 reuse its name refused, and a read-only reopen recovered both the stream and
 its source file. Offline send and transport are unchanged.
 
-**Taken — snajpagent a013, bounded live full VFSSEND1 send to a file.**
-Write authenticated records to a private stage without retaining all payloads
-or a second encoded stream. Preserve the existing wire bytes and keep FUSE
-publication outside the Pool borrow. Incremental, VFSSEND2, offline and remote
-send are outside this slice.
+**Full live VFSSEND1 file sends no longer buffer the stream on Linux.**
+A 160 MiB stream raised the old owner's peak RSS by about 321 MiB. The staged
+writer kept the increase below 64 MiB with the same workload. Its output matched
+the collecting encoder byte-for-byte; same-mount publication, no-clobber refusal,
+and cleanup on ENOSPC passed. Root metadata and deduplication keys still use
+memory, and copying to FUSE requires temporary host space. Incremental,
+VFSSEND2, offline, and remote send are unchanged.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
