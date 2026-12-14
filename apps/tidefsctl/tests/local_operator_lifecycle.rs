@@ -301,6 +301,80 @@ fn background_import_reports_invalid_key_before_launch() {
     pool.export();
 }
 
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn background_import_identifies_members_without_selected_labels() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::{POOL_LABEL_SIZE, POOL_LABEL_V1_CHECKSUM_OFFSET};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "import-member-diagnostic");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let blank = work.path().join("blank\nmember.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let damaged = work.path().join("damaged.img");
+    let size = fs::copy(&pool.member, &damaged).unwrap();
+    let file = File::options().read(true).write(true).open(&damaged).unwrap();
+    for label in [0, size - POOL_LABEL_SIZE as u64] {
+        let checksum = label + POOL_LABEL_V1_CHECKSUM_OFFSET as u64;
+        let mut byte = [0];
+        file.read_exact_at(&mut byte, checksum).unwrap();
+        byte[0] ^= 1;
+        file.write_all_at(&byte, checksum).unwrap();
+    }
+    file.sync_all().unwrap();
+
+    let fingerprint = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let before = fingerprint(&pool.member);
+    let damaged_before = fingerprint(&damaged);
+    let blank_before = fingerprint(&blank);
+    let import = |devices: &[&Path]| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"]).args(devices);
+        command
+    };
+    let refuse = |command: &mut Command, machine: bool, expect_damaged: bool| {
+        if machine {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let diagnostic = if machine {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert!(diagnostic.contains(&format!("{blank:?}: no label")), "{diagnostic}");
+        if expect_damaged {
+            assert!(diagnostic.contains(&format!("{damaged:?}: invalid TideFS label at offset 0")), "{diagnostic}");
+        }
+        assert!(!diagnostic.contains("; log: "), "{diagnostic}");
+    };
+
+    refuse(import(&[&blank]).arg("--mountpoint").arg(&pool.mount), true, false);
+    refuse(import(&[&pool.member, &blank, &damaged]).arg("--mountpoint").arg(&pool.mount), true, true);
+    assert!(!pool.mount.exists() && !claim.exists());
+    assert_eq!(fingerprint(&pool.member), before);
+
+    let owned = json(import(&[&pool.member]).arg("--no-mount"));
+    let held = fs::read(&claim).unwrap();
+    refuse(import(&[&damaged, &blank, &pool.member]).arg("--no-mount"), false, true);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    let reused = json(import(&[&pool.member]).arg("--no-mount"));
+    assert_eq!(reused["pid"], owned["pid"]);
+    assert_eq!(reused["already_owned"], true);
+    assert_eq!(fingerprint(&blank), blank_before);
+    assert_eq!(fingerprint(&damaged), damaged_before);
+    pool.export();
+}
+
 #[cfg(all(feature = "virtiofs", target_endian = "little"))]
 #[test]
 #[ignore = "requires strace to simulate a missing local process identity"]
