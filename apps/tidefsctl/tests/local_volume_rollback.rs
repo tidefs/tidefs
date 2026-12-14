@@ -775,6 +775,70 @@ fn offline_snapshot_hold_export_label_failure_releases_the_claim_without_export(
     );
 }
 
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_snapshot_prune_reports_commit_when_claim_removal_fails() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-prune-claim", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let created = json(ctl()
+        .args(["pool", "create", &pool, "--file-devices", "--no-mount", "--devices"])
+        .args(&members));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let open = |policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path(), &members, &pool, PoolRedundancyPolicy::default(), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), policy,
+    ).unwrap();
+    let kept = {
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.write_file("/payload", 0, b"old!").unwrap();
+        fs.create_snapshot("old").unwrap();
+        fs.replace_file("/payload", b"keep").unwrap();
+        let kept = fs.create_snapshot("keep").unwrap();
+        fs.replace_file("/payload", b"live").unwrap();
+        fs.close_mounted().unwrap();
+        kept
+    };
+    let fault = work.path().join("fail-import-claim.so");
+    success(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&fault)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+        .output().unwrap());
+    assert!(!claim.exists());
+    let failure = ctl()
+        .args(["snapshot", "prune", &pool, "--keep-latest", "1", "--devices"])
+        .args(&members)
+        .env("LD_PRELOAD", &fault)
+        .env("TIDEFS_TEST_IMPORT_CLAIM", &claim)
+        .output().unwrap();
+    assert!(std::fs::symlink_metadata(&claim).unwrap().is_file(), "{failure:?}");
+    // The failed test process has exited. Remove only its exact retained claim.
+    std::fs::remove_file(&claim).unwrap();
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    let devices = scan["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1, "{scan}");
+    assert_eq!(devices[0]["pool_state"], "EXPORTED", "{scan}");
+    let mut reopened = open(RecoveryPolicy::ReadOnly);
+    assert_eq!(reopened.list_snapshots_checked().unwrap(), vec![kept]);
+    assert_eq!(reopened.extract_snapshot_file_from_open_pool("keep", "/payload").unwrap(), b"keep");
+    assert_eq!(reopened.read_file("/payload").unwrap(), b"live");
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(error.contains("snapshot change committed"), "{error}");
+    assert!(error.contains("labels verified as Exported"), "{error}");
+    assert!(error.contains("release import claim"), "{error}");
+    assert!(!error.contains("reopen to establish the durable outcome"), "{error}");
+}
+
 fn check_faulted_offline_snapshot_hold(fault_env: &str, marker: &str, expected_holds: Option<u32>) {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
