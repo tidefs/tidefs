@@ -5818,9 +5818,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, reject report bodies on failed live Pool and device status.**
-Require an error response when live status fails. Do not print failed report
-bodies as status facts, and preserve typed and retryable owner refusals.
+**A failed live Pool or device status reply cannot publish status facts.**
+The CLI treats nonzero replies with report bodies as protocol errors in text
+and JSON. Typed refusals keep their diagnostics and exit codes, including
+retryable Pool owner busy responses. Successful status still checks Pool identity.
 
 **Failed live Pool export cannot print a completion receipt.**
 The CLI treats a report with a nonzero export exit code as a protocol error
