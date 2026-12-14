@@ -43582,10 +43582,15 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
-**Taken — Pool cache delivery: require local pack custody and disk ceilings together.**
-Use the experimental node custody policy and the installed project/group
-quota path. Check an owner loss while the pack is still charged. Keep
-cluster accounting and authoritative packs out of this slice.
+**Experimental — require local pack custody and disk ceilings together.**
+The [Linux ublk owner-loss test](../validation/auxiliary-project-quota/README.md#keep-the-disk-charge-after-pack-owner-loss)
+passed twice with the runtime at `tidefs/tidefs@163619dc8`. The node range
+became available after owner loss, but the abandoned pack still filled
+the shared ext4 group quota. The waiter served exact member bytes through
+two `EDQUOT` refusals, then installed a verified pack on the same device
+after the last descriptor closed. This is local to cooperating followers
+using one node policy and one quota filesystem. It does not qualify
+physical NVMe or a cluster-wide limit.
 
 **Experimental — guarded auxiliary node policy initialization and resize.**
 The prototype at `tidefs/tidefs@2dda2454a` adds a local-only

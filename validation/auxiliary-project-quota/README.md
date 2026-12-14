@@ -507,6 +507,47 @@ with the same fixture. A lower ext4 limit prevents growth; it does not
 immediately evict existing bytes. This tests that filesystem behavior,
 not a TideFS quota or a cluster-wide limit.
 
+## Keep the disk charge after pack owner loss
+
+Run `node-quota-loss` in a fresh disposable Linux guest using
+`tidefs/tidefs@163619dc8` (`experiment/auxiliary-tier-death`). Do not
+initialize the node policy beforehand; the fixture first tests refusal.
+The optimized CLI SHA-256 was
+`118235ead02d6964d689f09d2e3c3163937b026eb0f43ee5d01aad24d30bb22d`.
+
+The experimental `--require-pack-node-custody` option requires a following
+auxiliary attachment, hard project and group block ceilings, and a
+matching Pool and volume marker. Without an installed node policy, it
+refuses before device allocation and leaves the member and disk charges
+unchanged. The fixture then initializes a three-page node policy. The
+separate ext4 projects have 20 and 40 KiB limits and share a 28 KiB group
+limit. The marked directories account for 16 KiB of that shared charge.
+
+Two Linux ublk owners read exact data. The first uses all three node
+pages. The second keeps serving from its member. After `SIGKILL`, the
+second can acquire that same node range, but ext4 returns `EDQUOT`: the
+abandoned pack's 12 KiB still fills the shared group. Unlinking the exact
+abandoned inode leaves its charge intact while a descriptor is open. The
+next allocation still refuses. After final close, the second device
+installs a verified pack without another write or reattachment. Both
+members reopen with exact data, including the first volume's saved
+snapshot. The fixture does not adopt or automatically remove abandoned
+packs.
+
+| Linux `7.0.0-44-generic` carrier | Log SHA-256 |
+| --- | --- |
+| Node and disk ceilings, first owner loss | `d35672b58b429dd4f52b8550b62b079d66cd4a4fce334ae6ed30e9993a3b5a9f` |
+| Node and disk ceilings, repeat | `490f2be3e714c12e863b893c77ef7345f01df8173a633d4be1ebdbb8ec1fa63c` |
+| Node custody with uncertain retirement | `3e59a5279cf6b5e9e0bf16cc146e3e581809e435601e7540a19aa9d2cd2d2581` |
+| Node custody with independent disk quotas | `fb3e6adc7a959491d6b8fc74ee777b321b4be432629b30c58071a6839a71b961` |
+| Guarded node policy changes | `4c87214ee09b7a60533f53c03b6af3d38c65e77feb0f6b0b589fb41ded0ba317` |
+
+The live-pack Rocq suite also checked the abstract rule that releasing
+node credit cannot release disk credit. This test covers local Linux
+quota allocation and pack custody. It does not cover physical NVMe,
+shared limits across filesystems or nodes, or an OpenZFS performance
+comparison. The runtime remains experimental.
+
 ## Charge a synced pack before it has a name
 
 Append `anonymous-sync-eio` or `anonymous-write-eio` to inject two Linux
