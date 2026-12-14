@@ -161,6 +161,13 @@ pub enum ImportError {
         /// The failure releasing the exact local claim.
         release: Box<ImportError>,
     },
+    /// Offline inspection was refused and its diagnostic claim could not be released.
+    InspectionClaimRelease {
+        /// The original inspection refusal.
+        inspection: Box<ImportError>,
+        /// The failure releasing the exact local claim.
+        release: Box<ImportError>,
+    },
     /// Offline destroy reached label publication or resumed label zeroing,
     /// but did not confirm the requested terminal state on every member.
     DestroyLabelPublicationUnconfirmed {
@@ -288,6 +295,9 @@ impl std::fmt::Display for ImportError {
             }
             Self::ExportedLabelsClaimRelease { release } => {
                 write!(f, "Pool labels verified as Exported; release import claim: {release}")
+            }
+            Self::InspectionClaimRelease { inspection, release } => {
+                write!(f, "{inspection}; additionally failed to release the diagnostic import claim: {release}")
             }
             Self::DestroyLabelPublicationUnconfirmed { source, .. } => {
                 write!(f, "{source}; Pool destroy label publication is unconfirmed")
@@ -1302,7 +1312,7 @@ pub fn with_exported_pool_inspection<T>(
     expected_pool: [u8; 16],
     inspect: impl FnOnce(&PoolConfig) -> T,
 ) -> Result<T, ImportError> {
-    with_scoped_import_claim(lock_dir, expected_pool, ImportClaim::Diagnostic, || {
+    with_diagnostic_import_claim(lock_dir, expected_pool, || {
         let (config, mut members) = open_exported_members(device_paths, expected_pool)?;
         // The labels and assembled roster agree, but a surviving label may
         // still describe bytes past the end of the held backing.
@@ -1336,7 +1346,7 @@ pub fn with_exported_read_only_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
-    with_scoped_import_claim(lock_dir, expected_pool, ImportClaim::Diagnostic, || {
+    with_diagnostic_import_claim(lock_dir, expected_pool, || {
         let selected = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
             .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
         let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
@@ -1388,7 +1398,7 @@ pub fn with_exported_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
-    with_scoped_import_claim(lock_dir, expected_pool, ImportClaim::Diagnostic, || {
+    with_diagnostic_import_claim(lock_dir, expected_pool, || {
         let (config, members) = open_exported_members(paths, expected_pool)?;
         if members.len() == 1 {
             require_complete_singleton(&config)?;
@@ -1555,14 +1565,19 @@ fn with_offline_label_admin_claim<T>(
     result.and_then(|value| release.map(|()| value).map_err(after_publication))
 }
 
-fn with_scoped_import_claim<T>(
+fn with_diagnostic_import_claim<T>(
     lock_dir: &Path,
     pool_uuid: [u8; 16],
-    claim: ImportClaim,
     operation: impl FnOnce() -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
-    let (result, release) = run_scoped_import_claim(lock_dir, pool_uuid, claim, operation)?;
-    result.and_then(|value| release.map(|()| value))
+    match run_scoped_import_claim(lock_dir, pool_uuid, ImportClaim::Diagnostic, operation)? {
+        (Ok(value), Ok(())) => Ok(value),
+        (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Err(inspection), Err(release)) => Err(ImportError::InspectionClaimRelease {
+            inspection: Box::new(inspection),
+            release: Box::new(release),
+        }),
+    }
 }
 
 type ScopedImportResult<T> = (Result<T, ImportError>, Result<(), ImportError>);

@@ -188,6 +188,25 @@ Theorem admitted_missing_members_are_degraded :
   offline_status OfflineAdmin true true true true true = Some Degraded.
 Proof. reflexivity. Qed.
 
+(* Report inspection and release failures independently. Even a verified
+   inspection does not report health if its claim cannot be released. *)
+Definition finish_read_only_inspection {fact failure : Type}
+    (inspected : fact + failure) (release_error : option failure) :
+    fact + (option failure * option failure) :=
+  match inspected, release_error with
+  | inl value, None => inl value
+  | inl _, Some release => inr (None, Some release)
+  | inr problem, release => inr (Some problem, release)
+  end.
+
+Theorem failed_inspection_and_release_report_both_without_facts
+    {fact failure : Type} (problem release : failure) :
+  @finish_read_only_inspection fact failure (inr problem) (Some release) =
+  inr (Some problem, Some release).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_inspection_and_release_report_both_without_facts.
+
 (* A reachable owner answers for the discovered Pool. It cannot authorize
    unused inputs, overlapping ranges, or backing shorter than declared. *)
 Definition live_inspection_admitted supplied selected reachable disjoint capacity_fits :=
