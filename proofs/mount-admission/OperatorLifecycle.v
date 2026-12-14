@@ -665,6 +665,26 @@ Proof. reflexivity. Qed.
 
 Print Assumptions invalid_offline_property_key_refuses_before_inspection.
 
+(* Permission and the exported roster are checked before this decision.
+   Raw filesystem slots may veto a volume-only no-op but cannot authorize
+   filesystem bootstrap. Real updates still use the existing writer path. *)
+Inductive volume_only_property_action := KeepMembers | RefuseRawSlots | OpenPropertyWriter.
+
+Definition volume_only_property_step (changed raw_slots : bool) :=
+  if changed then OpenPropertyWriter
+  else if raw_slots then RefuseRawSlots else KeepMembers.
+
+Theorem volume_only_property_noop_never_opens_writer raw_slots :
+  volume_only_property_step false raw_slots <> OpenPropertyWriter.
+Proof. destruct raw_slots; discriminate. Qed.
+
+Theorem volume_only_property_noop_requires_absent_slots raw_slots :
+  volume_only_property_step false raw_slots = KeepMembers <-> raw_slots = false.
+Proof. destruct raw_slots; cbn; intuition discriminate. Qed.
+
+Print Assumptions volume_only_property_noop_never_opens_writer.
+Print Assumptions volume_only_property_noop_requires_absent_slots.
+
 (* The import claim already pins the Pool UUID. The name that qualifies
    inventory rows must also match the name on the retained opened Pool. *)
 Definition offline_inventory {A : Type} requested opened (rows : A) :=

@@ -2419,8 +2419,21 @@ fn update_offline_pool_properties(
             }
             "root".into()
         } else {
-            if named.is_some() && plan(runtime.pool_properties())?.is_none() {
-                return Ok(());
+            if plan(runtime.pool_properties())?.is_none() {
+                if named.is_some() {
+                    return Ok(());
+                }
+                let mut has_volume = false;
+                runtime.dataset_catalog().for_each_identity(|_, kind| {
+                    has_volume |= kind == tidefs_dataset_lifecycle::DatasetType::Volume;
+                });
+                if has_volume {
+                    // Raw filesystem slots can rule out a volume-only view;
+                    // they cannot supply a root. Keep the existing key check.
+                    tidefs_local_filesystem::check_canonical_root_bootstrap(&runtime, key)
+                        .map_err(|error| error.to_string())?;
+                    return Ok(());
+                }
             }
             drop(runtime);
             named.unwrap_or_else(|| "root".into())
