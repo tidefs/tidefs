@@ -5515,6 +5515,10 @@ later healthy owner. It now checks the opened file, reports the invalid
 record, and keeps the healthy Pool row. A real headless owner still passed
 inventory and export.
 
+**Taken — snajpagent deeb, bounded local live-owner request frames.**
+Bound the bytes the daemon reads for one admin request and check the same
+limit before the CLI sends it. Verify the cutoff with a headless Pool owner.
+
 **Live owners dispatch only complete newline-delimited requests.**
 A real headless owner previously handled a valid status request followed by
 EOF without a newline. It now reports a malformed request before dispatch,
