@@ -41783,6 +41783,22 @@ uncertain outcomes. Test on the owned admitted singleton with the named
 volume advancing; no change to reserve, stock reclaim, disk layout or
 reader verification.
 
+The exact-debt candidate selected 320 truncate checkpoints without
+persisting completed nominations. It wrote 264,896,512 bytes on each
+refill, but all five left short files and the named writer got `ENOSPC`
+after 238 acknowledged flushes. Cold recovery returned the exact bytes.
+Do not ship it. With the earlier publisher and 1 MiB data records, first
+fill passed at 266,469,376 bytes; all five refills stayed short despite
+2,300 overlapping named flushes and exact cold recovery. Linux evidence:
+`6e77b3efd556480fd40c30fd356b0fdf04a427287ddce4d691abd040236a2441` and
+`7441f03c19f91a71fde4c36cd590c04a25c3cd318f59bf5050b23c3984acf33b`.
+
+**Taken — session three, quote the mapped placement tree before assigning
+payload offsets.** The current Store chooses body offsets before it knows
+which COW pages the same transaction requires. Try one immutable plan for
+the exact tree and payloads, with no fixed lane or changed reserve. This
+is on the private mapped singleton, not the shared serial or mirror planner.
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and

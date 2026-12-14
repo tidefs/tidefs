@@ -113,6 +113,24 @@ moves no unselected credit into staging, does not weaken the 64 KiB floor,
 and removes work rather than requiring another barrier. It is rejected by
 the existing uncapped mixed gate or a cut that loses outstanding debt.
 
+**Plan the exact placement tree before assigning payload offsets.**
+Route order and encoded page sizes are determined by the selected tree,
+exact edits, and reserved birth numbers. Body locations and hashes are
+fixed-width references, so they need not choose the tree shape. Plan the
+changed pages once, fit their exact half/full slots against the selected
+member's free sectors, and then fit the bodies and finalize the typed
+pointers from leaves to root. Keep a single unchanged disjointness and
+successor-floor check. No candidate page may refer to a temporary address
+or an unverified predecessor. Unlike a fixed control lane, this charges
+only the exact pages of the current commit. Packing the page and body
+classes together is not assumed to be optimal: a plan can still fail if
+exactly usable space or run count is insufficient. Constrain scratch with
+the existing prepared-page and route bounds; do not make a whole-member
+search part of the foreground path. Compare the same uncapped mixed loop
+fixture, both profiles, and recovery of the previous and next roots at
+selector cuts. If all staging fits but the next-turn floor still fails
+at the same lengths, this layout change does not meet the release gate.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
