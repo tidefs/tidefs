@@ -10,17 +10,19 @@ use std::process;
 const RUNTIME_POOL_ROOT: &str = "/run/tidefs/pools";
 
 pub(crate) fn metadata_dir(command: &str, operation: &str, pool_uuid: &[u8; 16]) -> PathBuf {
+    prepare_metadata_dir(pool_uuid).unwrap_or_else(|error| {
+        eprintln!("tidefsctl {command} {operation}: {error}");
+        process::exit(1);
+    })
+}
+
+pub(crate) fn prepare_metadata_dir(pool_uuid: &[u8; 16]) -> Result<PathBuf, String> {
     let path = std::env::temp_dir()
         .join("tidefs-offline-pools")
         .join(hex_uuid(pool_uuid));
-    if let Err(err) = std::fs::create_dir_all(&path) {
-        eprintln!(
-            "tidefsctl {command} {operation}: cannot create offline pool metadata dir {}: {err}",
-            path.display()
-        );
-        process::exit(1);
-    }
-    path
+    std::fs::create_dir_all(&path)
+        .map_err(|error| format!("cannot create offline pool metadata dir {}: {error}", path.display()))?;
+    Ok(path)
 }
 
 pub(crate) fn refuse_runtime_pool_path(command: &str, operation: &str, path: &Path) {

@@ -1878,8 +1878,8 @@ fn handle_pool_integrity_check(
             Ok(key) => key,
             Err(error) => exit_offline_integrity_error(&pool, device_paths.len(), json, &error),
         };
-    let metadata_dir =
-        super::offline_pool::metadata_dir("pool", "integrity-check", &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
+        .unwrap_or_else(|error| exit_offline_integrity_error(&pool, device_paths.len(), json, &error));
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
     let report = tidefs_pool_import::with_exported_pool(
