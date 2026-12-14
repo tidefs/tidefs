@@ -28084,6 +28084,11 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+**Taken — snajpagent a013, source atime on partial mounted copies.**
+Compare `copy_file_range` through a source opened with `O_NOATIME` with ext4.
+Check sparse and materialized partial ranges and keep whole-file clone
+placement and barriers out of scope.
+
 **A partial hole copy also follows an open unlinked destination.**
 After the destination name was reused, the Linux FUSE baseline charged the
 open file 48 blocks. The inode-based edit retained 24 blocks and the exact
