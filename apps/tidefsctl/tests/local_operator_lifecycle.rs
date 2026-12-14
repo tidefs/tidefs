@@ -3794,6 +3794,41 @@ fn kernel_access_flags_conflict_is_reported_in_the_requested_format() {
 }
 
 #[test]
+fn kernel_filesystem_mount_preserves_refusals_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let missing = work.path().join("missing");
+    let present = work.path().join("nonempty");
+    fs::create_dir(&present).unwrap();
+    let sentinel = present.join("sentinel");
+    fs::write(&sentinel, b"unchanged").unwrap();
+    let request = |path: &Path, flags: &[&str]| {
+        let mut cmd = ctl();
+        cmd.args(["filesystem", "mount", "exact/root"]).arg(path)
+            .args(["--owner", "kernel", "--json"]).args(flags);
+        cmd
+    };
+    for (path, flags, reason) in [
+        (&missing, &["--read-only", "--range-writes"][..], "--read-only and --range-writes cannot be used together"),
+        (&present, &["--read-only"][..], "kernel filesystem mountpoint must be empty"),
+    ] {
+        let control = request(path, flags).output().unwrap();
+        assert_eq!(control.status.code(), Some(1), "{control:?}");
+        assert!(control.stderr.is_empty(), "{control:?}");
+        let report: Value = serde_json::from_slice(&control.stdout).unwrap();
+        assert_eq!(report, serde_json::json!({"ok": false, "target": "exact/root", "owner": "kernel", "error": reason}));
+
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let blocked = request(path, flags).stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&blocked.stderr);
+        assert_eq!(blocked.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("tidefsctl filesystem mount: {reason}")), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+    }
+    assert!(!missing.exists());
+    assert_eq!(fs::read(sentinel).unwrap(), b"unchanged");
+}
+
+#[test]
 #[ignore = "requires /dev/full, /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn kernel_import_refuses_before_changing_exported_or_live_pool() {
     let work = tempfile::tempdir().unwrap();
