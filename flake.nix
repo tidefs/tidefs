@@ -208,7 +208,7 @@
         rec {
           rustBindgenLinuxKbuild = pkgs.rust-bindgen;
 
-          default = import ./nix/packages/tidefs.nix {
+          default = (import ./nix/packages/tidefs.nix {
             inherit (pkgs) lib pkg-config;
             inherit (pkgs) fuse3 rdma-core;
             rustPlatform = rustPlatform;
@@ -223,7 +223,22 @@
               "--features" "tidefs-card-peer/named-pool,tidefs-guest-ring/canonical-lookup,tidefs-local-filesystem/full,tidefs-posix-filesystem-adapter-daemon/full,tidefs-validation/full,tidefsctl/full"
             ];
             workspaceBins = workspaceBins;
-          };
+          }).overrideAttrs (old: {
+            postInstall = old.postInstall + ''
+              source=${./gateware/frame/linux}
+              scripts="$out/libexec/tidefs-sume"
+              install -d "$scripts"
+              for module in manager packet packet_bootstrap paired_owner sume_control tap; do
+                install -m644 "$source/$module.py" "$scripts/$module.py"
+              done
+              {
+                printf '%s\n' '#!${pkgs.python3}/bin/python3 -EsB'
+                cat "$source/sume_launch.py"
+              } > "$scripts/sume_launch.py"
+              chmod 755 "$scripts/sume_launch.py"
+              ln -s ../libexec/tidefs-sume/sume_launch.py "$out/bin/tidefs-sume-launch"
+            '';
+          });
 
           tidefsStorageNode = import ./nix/packages/tidefs.nix {
             inherit (pkgs) lib pkg-config;

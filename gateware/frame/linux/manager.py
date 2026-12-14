@@ -37,7 +37,7 @@ def start_manager(peer, path, selection, root, board, ethernet, stderr=None):
         raise ValueError('invalid selection length')
     parent, local = socket.socketpair()
     with parent, local:
-        args = [sys.executable, '-B', Path(__file__).with_name('manager.py'), peer, path, str(local.fileno())]
+        args = [sys.executable, '-EsB', Path(__file__).with_name('manager.py'), peer, path, str(local.fileno())]
         child = sp.Popen(args, stdin=ethernet, stdout=board, stderr=stderr,
                          pass_fds=(local.fileno(),), start_new_session=True)
         local.close()

@@ -315,12 +315,12 @@ gateware/frame/linux/check.sh "/boot/vmlinuz-$release" \
 
 To test an [offline installation](../../validation/offline-transfer/README.md#install-a-transferred-pilot-bundle),
 use the source at the installed revision and pass its profile before the
-kernel path. The fixture takes both `tidefs-card-owner` and `tidefsctl`
-from that profile; it does not use Cargo or fall back to a checkout
-binary. The C and RTL simulation tools are still required.
+kernel path. The fixture uses `tidefs-sume-launch`, `tidefs-card-owner`,
+and `tidefsctl` from that profile, without building them from the checkout.
+The C and RTL simulation tools are still required.
 
 ```sh
-gateware/frame/linux/check.sh --recovery --profile "$install_dir/profile" \
+gateware/frame/linux/check.sh --shared-pool --wide-ddr --profile "$install_dir/profile" \
     "/boot/vmlinuz-$release" "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
 ```
 
@@ -862,7 +862,7 @@ keys, use a network management port, or write durable history on the FPGA.
 A CRC detects transmission errors; it does not authenticate the supervisor.
 Keep the console connection exclusive and physically trusted.
 
-For cold deployment, start `python3 -B gateware/frame/linux/sume_launch.py
+For cold deployment, start `"$install_dir/profile/bin/tidefs-sume-launch"
 deployment.json` under the trusted, unprivileged platform supervisor.
 Use the local serial character device in `serial` and the path to the
 `tidefs-card-owner` executable in `peer`. In the top-level `block` and
@@ -888,7 +888,7 @@ already holds the fence stream and the filesystem key pipe:
 /usr/bin/setpriv --reuid="$TIDEFS_UID" --regid="$TIDEFS_GID" --init-groups \
     --bounding-set=-all,+net_raw --inh-caps=-all,+net_raw \
     --ambient-caps=-all,+net_raw --no-new-privs \
-    /usr/bin/python3 -E -s -B /opt/tidefs/linux/sume_launch.py \
+    "$install_dir/profile/bin/tidefs-sume-launch" \
     --open-ports /etc/tidefs/sume.json
 ```
 
@@ -942,7 +942,7 @@ For `shared_pool`, specify `retired_session` for both selections. Use
 the exact numbers recorded in the histories, even if a crash between
 history writes left one clean. At least one history must be busy. A
 history with a torn or invalid record still stops admission; do not edit
-it to force a restart. To inspect the candidate, run `sume_launch.py
+it to force a restart. To inspect the candidate, run `tidefs-sume-launch
 --probe-paired-root` with the same configuration, frame descriptors and
 key pipe, but omit both `approved_root` entries. Send `R` only after
 fencing. This prints the selected generation and digest without opening

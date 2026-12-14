@@ -30,10 +30,11 @@ need QEMU, access to the build host, or a signing key.
    native modules, use the packaged `profile/bzImage` kernel. Keep the
    install directory in place and use a separate directory for each revision.
    The `revision` file records the exact installed Git revision. The
-   profile also includes `bin/tidefs-card-owner`, which the
-   [local card manager](../../gateware/frame/README.md#restart-the-local-manager)
-   starts with inherited Ethernet and control descriptors. Do not launch
-   it as a CLI command. Its presence does not qualify a physical card.
+   profile also includes `bin/tidefs-sume-launch` and `bin/tidefs-card-owner`.
+   Use the [SUME deployment procedure](../../gateware/frame/README.md#provision-sume-from-named-storage-owners)
+   to run the installed launcher with the trusted supervisor. It starts
+   the card owner with inherited Ethernet and control descriptors. The
+   installation does not qualify a physical card.
 
 The installer rejects an unauthenticated bundle before import. If a later
 check fails, the requested `profile` is not published; already imported

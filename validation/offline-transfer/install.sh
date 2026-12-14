@@ -53,6 +53,9 @@ for program in tidefsctl tidefs-virtiofs-worker tidefs-card-owner; do
     path=$(readlink -e -- "$candidate/bin/$program") || fail "missing $program in the profile"
     [ "$path" = "${roots[0]}/bin/$program" ] && [ -x "$path" ] || fail "incorrect installed $program"
 done
+launcher=$(readlink -e -- "$candidate/bin/tidefs-sume-launch") || fail 'missing SUME launcher in the profile'
+[ "$launcher" = "${roots[0]}/libexec/tidefs-sume/sume_launch.py" ] && [ -x "$launcher" ] ||
+    fail 'incorrect installed SUME launcher'
 [ "$(readlink -e -- "$candidate/bzImage")" = "$kernel" ] || fail 'incorrect installed boot image'
 modules=(tidefs_posix_vfs.ko tidefs_block_kmod.ko)
 for i in "${!modules[@]}"; do
