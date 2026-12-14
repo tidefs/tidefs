@@ -54582,11 +54582,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: add bounded virtio-blk discard.**
-Use the canonical volume range mutation to release a mapped range through
-Linux. Negotiate the feature only for a writable attachment; unsupported
-flags or ranges must not mutate storage. Check released capacity can be
-shrunk after handback and neighboring data survives.
+**Taken — FPGA gateware maintainer: add bounded virtio-blk write zeroes.**
+Use the canonical volume range mutation. Verify ordinary zeroing preserves
+existing mappings and that only an authorized unmap leaves the tail
+shrinkable. Refuse unsupported flags or ranges before storage dispatch.
+
+The named virtio-blk attachment now accepts one aligned discard range
+up to 128 KiB. Linux discarded a populated tail block, then an offline
+shrink removed that range. The adjacent block and the virtio-fs data
+survived cold reattach. Invalid flags, ranges, and unnegotiated requests
+completed locally without reaching storage.
 
 [Offline shrink](../gateware/frame/README.md#install-or-replace-a-storage-session)
 was checked through a cold SUME grant. TideFS rejected an attempt to cut
