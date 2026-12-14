@@ -6027,10 +6027,11 @@ directory, it returns an error before taking the Pool claim. Linux tests
 confirmed that the members stayed unchanged and the expected property values
 were returned on retry.
 
-**Taken — snajpagent bb61, preserve offline dataset property read and release errors.**
-When `filesystem get` or `volume get` fails under the diagnostic import
-claim and claim release also fails, report both errors without returning a
-property value. Excludes the separate `pool get` path.
+**Offline dataset property reads preserve both read and claim release errors.**
+When `filesystem get` or `volume get` fails and the diagnostic claim cannot
+be released, the command reports both errors. Linux tests verified that a
+release failure withholds the property value even when the read succeeds.
+The members stayed unchanged, and a clean retry returned the expected values.
 
 **Offline filesystem property reads select the requested filesystem root.**
 On Linux, `filesystem get` and `filesystem list-props` returned the
