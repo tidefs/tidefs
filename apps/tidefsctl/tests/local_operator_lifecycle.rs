@@ -10003,6 +10003,98 @@ fn ordinary_volume_snapshot_create_respects_readonly_source() {
 }
 
 #[test]
+fn offline_volume_resize_refuses_voter_bound_volume_before_writes() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "bound-volume-resize");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = |name| format!("{}/{name}", pool.name);
+    let offline = |args: &[&str]| {
+        ctl()
+            .args(args)
+            .arg("--devices")
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    for name in ["bound", "local"] {
+        success(offline(&[
+            "volume",
+            "create",
+            &target(name),
+            "--size",
+            "4MiB",
+        ]));
+    }
+    let metadata = work.path().join("runtime");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let journal = [42; 32];
+    let original = {
+        let mut runtime =
+            PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options)
+                .unwrap();
+        let id = runtime.dataset_catalog().lookup("bound").unwrap();
+        let reference = *runtime.dataset_root(id).unwrap();
+        runtime
+            .bind_replicated_volume("bound", *id.as_bytes(), reference.digest, journal)
+            .unwrap();
+        reference
+    };
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    for size in ["2MiB", "8MiB"] {
+        let output = offline(&["volume", "resize", &target("bound"), "--size", size]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("replicated volume requires the voter quorum"),
+            "{output:?}"
+        );
+    }
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    assert!(
+        matches!(
+            inotify::Reader::new(&watch, &mut buffer).next(),
+            Err(rustix::io::Errno::WOULDBLOCK)
+        ),
+        "refused resize wrote the Pool member"
+    );
+
+    success(offline(&[
+        "volume",
+        "resize",
+        &target("local"),
+        "--size",
+        "8MiB",
+    ]));
+    let runtime =
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap();
+    assert_eq!(runtime.dataset_root(original.dataset_id), Some(&original));
+    assert_eq!(
+        runtime
+            .replicated_volume_journal("bound", *original.dataset_id.as_bytes(), original.digest)
+            .unwrap(),
+        Some(journal)
+    );
+    assert_eq!(
+        runtime
+            .open_volume("local")
+            .unwrap()
+            .geometry()
+            .capacity_bytes,
+        8 << 20
+    );
+}
+
+#[test]
 fn offline_volume_growth_refuses_an_unreadable_map_before_writes() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::os::unix::fs::FileExt;
