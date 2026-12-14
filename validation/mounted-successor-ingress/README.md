@@ -789,8 +789,8 @@ not model errors between live admission and materialization.
 The fixture excludes other mutations while preparing the write. It
 leaves member writes, allocation, and root publication with the owner.
 The next trial adds a fence for failures after live admission.
-Provider loss, real cancellation, and matched write performance remain
-unqualified for this route.
+A later trial covers codec reply loss and kernel interruption before
+admission. Matched write performance remains unqualified.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -839,3 +839,41 @@ simulate partial device writes or loss of the final selector barrier.
 | Twelve paired mounted writes and 74 focused checks | `57da7297c3e4c4afe74d8b1ac80357e0188f797702030989f46c51031a63e9da` |
 | Nine paired read/sync regressions and 89 focused checks | `991c4654127cd7ce361612ec303b5df4d7e5c9886f45b0bf4e195d393f759d5d` |
 | Control with owner fence removed: teardown unexpectedly succeeded | `cd4ac57b8b11d629059d22816dde6deab539d5a1f397099408fc014e3c468967` |
+
+## Retry a write after codec reply loss or interruption
+
+A mounted write can fail before the Pool admits any dirty bytes. In
+three paired Linux runs, the codec worker closed its reply stream but
+kept the input bytes and its worker slot until released. The mounted
+`pwrite` returned `EIO`. A retry got `EAGAIN` while both workers were
+still occupied. The caller could `fsync` the old state and then retry
+on the same open handle once the worker released its slot.
+
+In three more runs, the client signalled its blocked `pwrite` thread.
+The fixture observed a real `FUSE_INTERRUPT` for that request before
+allowing the worker to return a valid result. The Pool refused the
+result and the syscall returned `EINTR`. The test does not require the
+worker to stop immediately when the kernel signals interruption.
+
+In both cases, the live mount and a read-only import returned the old
+bytes before retry. The new write used different bytes from the failed
+one. The other Pool's worker remained held until the retry completed
+and `fsync` selected the new bytes. A repair-enabled reopen also found
+the retry's exact bytes and the untouched second chunk and peer file.
+
+A control build removed the abort check after codec completion. The
+kernel still delivered the interrupt, but `pwrite` returned 131072
+instead of `EINTR`. The test stopped at that assertion. The control
+build is not on either branch.
+
+The fixture still handles one qualified 128 KiB overwrite at a time.
+It does not test a whole service process crash, a client with multiple
+outstanding writes, or performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `3dcedc0bca9d8d7e4334239fb8c04014ec5b3fa0` |
+| Linux adapter executable with `data-policy` | `acda8f8664a2fef3007a25d745b719ddc4c63d35c8379b8e17153e3b6f19c80e` |
+| Non-restarting signal shim | `bfbf6f184d53b18f00ef8c306251272026c946d740f687530de85981b107d103` |
+| Eighteen paired mounted writes and 74 focused checks | `4a70afed62166266333b7aaa6c514f27f22998f19839eb1a4404fbda34bba5a3` |
+| Control without the post-codec abort check | `c63e58775304dd76d8e75eec29205727989f6fa8688f28e6a5582bca94a8ce54` |

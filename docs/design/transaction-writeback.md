@@ -310,6 +310,11 @@ kept the previous root after faults on either side of materialization.
 The owner was clean before each request and required reopening after
 such a fault. General mutation concurrency and performance remain open.
 
+In the [pre-admission fault trial](../../validation/mounted-successor-ingress/README.md#retry-a-write-after-codec-reply-loss-or-interruption),
+transport loss and kernel interruption left the old bytes visible and
+allowed a retry on the same handle. The service kept its worker slot
+until the worker stopped holding the request, even after reply loss.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
