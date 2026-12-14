@@ -8,6 +8,86 @@ use std::process::Stdio;
 
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn live_block_snapshot_recovers_the_exact_capture_after_stdout_failure() {
+    let delivery = [false, true].map(|json| {
+        assert_eq!(std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(), Ok("1"));
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let member = directory.path().join("member");
+        let socket = directory.path().join("job.sock");
+        let mut pool = LocalPool::create_replayable(&member, ID, 4 << 20).unwrap();
+        let tip = pool.create_volume(VOL, 8192).unwrap();
+        drop(pool);
+        let mut attach = export_command(&member, VOL, tip.generation.get(), None);
+        attach.arg("--job-socket").arg(&socket);
+        let (owner, dev, _) = wait_for_device(Server(attach.spawn().unwrap()), true);
+        let direct = OpenOptions::new().read(true).write(true).custom_flags(libc::O_DIRECT)
+            .open(format!("/proc/self/fd/{}", dev.as_raw_fd())).unwrap();
+        let status = || cli(&["block", "reclaim", "status", "--json", "--socket", socket.to_str().unwrap()]);
+        let before = status();
+        let generation = before["generation"].as_u64().unwrap();
+        let instance = before["instance"].as_str().unwrap().to_owned();
+        let bytes = Page([if json { 0x57 } else { 0x36 }; 4096]);
+        direct.write_all_at(&bytes.0, 0).unwrap();
+        assert_eq!(status()["generation"], generation);
+        let id = [0x29; 16];
+        let snapshot = "29".repeat(16);
+        let capture = |expected: u64| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let full = File::options().write(true).open("/dev/full").unwrap();
+                let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+                command.args([
+                    "block", "snapshot", &snapshot, "--expected-generation", &expected.to_string(),
+                    "--instance", &instance, "--socket",
+                ]).arg(&socket);
+                if json {
+                    command.arg("--json");
+                }
+                let output = command.stdout(Stdio::from(full)).output().unwrap();
+                if !String::from_utf8_lossy(&output.stderr).contains("live writer busy") {
+                    break output;
+                }
+                assert!(Instant::now() < deadline, "{output:?}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let confirmation = capture(generation);
+        let captured = generation + 1;
+        let published = generation + 2;
+        let after = status();
+        assert_eq!(after["instance"], instance);
+        assert_eq!(after["generation"], published);
+        let duplicate = capture(published);
+        assert_eq!(status()["generation"], published);
+        drop(direct);
+        drop(dev);
+        stop_export(owner);
+
+        let reader = MemberReader::open(&member, ID).unwrap();
+        let view = reader.recover_pool(published).unwrap();
+        let stamp = view.stamp();
+        assert_eq!(stamp.generation.get(), published);
+        assert_eq!(view.read_volume_snapshot(VOL, id, 0, bytes.0.len()).unwrap(), bytes.0);
+        assert_eq!(view.volume_snapshots().map(|(volume, id, g, _)| (volume, id, g.get())).collect::<Vec<_>>(),
+            [(VOL, id, captured)]);
+        let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+        let expected = format!("attachment instance {instance} confirmed: Snapshot {snapshot} captured generation {captured}. Published generation {published} ({digest}).");
+        (confirmation, duplicate, expected)
+    });
+    for (confirmation, duplicate, expected) in &delivery {
+        let stderr = String::from_utf8_lossy(&confirmation.stderr);
+        assert_eq!(confirmation.status.code(), Some(1), "{delivery:?}");
+        assert!(stderr.starts_with("tidefsctl block snapshot: failed to write live snapshot receipt to stdout:"), "{stderr}");
+        assert!(stderr.contains(expected) && !stderr.contains("panicked"), "{stderr}");
+        let refused = String::from_utf8_lossy(&duplicate.stderr);
+        assert_eq!(duplicate.status.code(), Some(1), "{refused}");
+        assert!(refused.contains("snapshot already exists") && !refused.contains("confirmed"), "{refused}");
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn reclaim_stdout_failure_keeps_confirmed_change_on_the_same_attachment() {
     let (f, initial) = Fixture::with_slots(192, Some(2));
     let (owner, dev, direct) = f.attach(
