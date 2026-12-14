@@ -674,9 +674,10 @@ fn run_ublk_data_queue_io_loop_impl(
 
     super::validate_ublk_drain_deadline(drain_deadline_secs)?;
     let require_safe_stop = shutdown_needs_safe_stop || require_no_openers;
-    // Delegated shutdown and the associated diagnostics cannot wait for
-    // a pipe reader. Preserve ordinary stderr behavior for standalone modes.
-    let progress: fn(std::fmt::Arguments<'_>) = if require_no_openers {
+    // Named standalone and delegated carriers cannot wait for a pipe reader,
+    // including before their first I/O and during the final drain.
+    let best_effort_output = require_no_openers || publish_disk.is_some() || reconnect_device.is_some();
+    let progress: fn(std::fmt::Arguments<'_>) = if best_effort_output {
         tidefs_diagnostic_output::message
     } else {
         |line| eprintln!("{line}")
@@ -1196,7 +1197,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                             queue_id,
                                                             backend.geometry(),
                                                         );
-                                                        if require_no_openers {
+                                                        if best_effort_output {
                                                             worker.barrier_audit.use_best_effort_output();
                                                         }
                                                         worker

@@ -17,6 +17,7 @@ default = []
 block-volume = [
     "rustix/net", "rustix/event",
     "dep:tidefs-guest-block",
+    "dep:tidefs-diagnostic-output",
     "dep:tidefs-block-volume-adapter-core",
     "dep:tidefs-block-volume-adapter-daemon",
     "dep:tidefs-block-volume-adapter-ublk-control-runtime",

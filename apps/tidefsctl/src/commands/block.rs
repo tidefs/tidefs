@@ -362,7 +362,7 @@ pub fn handle_block(cmd: BlockCommand) {
                 queue_depth,
                 drain_deadline_secs,
             ) {
-                eprintln!("tidefsctl block attach: {err}");
+                tidefs_diagnostic_output::message(format_args!("tidefsctl block attach: {err}"));
                 process::exit(1);
             }
         }
@@ -828,7 +828,7 @@ fn handle_attach(
                         format!("inspect recorded ublk slot {} before recovery: {error}", disk.dev_id)
                     })?;
                     if retired {
-                        eprintln!("tidefsctl block attach: recorded ublk slot {} retired; allocating a fresh disk", disk.dev_id);
+                        tidefs_diagnostic_output::message(format_args!("tidefsctl block attach: recorded ublk slot {} retired; allocating a fresh disk", disk.dev_id));
                     }
                     (!retired).then_some(disk)
                 }
@@ -978,12 +978,12 @@ fn handle_attach(
     }
 
     if let Some(disk) = &recovery_disk {
-        eprintln!(
+        tidefs_diagnostic_output::message(format_args!(
             "tidefsctl block attach: recovering exact ublk device {}",
             disk.dev_id
-        );
+        ));
     } else {
-        eprintln!("tidefsctl block attach: launching ublk live device (queues={nr_hw_queues} depth={queue_depth})");
+        tidefs_diagnostic_output::message(format_args!("tidefsctl block attach: launching ublk live device (queues={nr_hw_queues} depth={queue_depth})"));
     }
 
     let owner_config = LiveOwnerConfig {
@@ -997,7 +997,7 @@ fn handle_attach(
     };
     let (request_stop, export_requests) = std::sync::mpsc::channel();
     let named_packs = backend.enable_named_pack_control().unwrap_or_else(|error| {
-        eprintln!("tidefsctl block attach: named-pack control unavailable: {error}");
+        tidefs_diagnostic_output::message(format_args!("tidefsctl block attach: named-pack control unavailable: {error}"));
         None
     });
     let mut live_owner = match start_block_owner(
@@ -1043,12 +1043,12 @@ fn handle_attach(
                                 && runtime.raw_retirement_retryable(&error) =>
                         {
                             retirement_retries += 1;
-                            eprintln!(
+                            tidefs_diagnostic_output::message(format_args!(
                                 "standalone Pool retirement transfer failed; retry {retirement_retries}/{RETIREMENT_RETRIES}: {error}"
-                            );
+                            ));
                         }
                         Err(error) => {
-                            eprintln!("standalone Pool retirement stopped: {error}");
+                            tidefs_diagnostic_output::message(format_args!("standalone Pool retirement stopped: {error}"));
                             break;
                         }
                     }
