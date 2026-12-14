@@ -180,6 +180,57 @@ Proof. intros F H I. destruct low; try discriminate. split; [reflexivity|lia]. Q
 
 Print Assumptions ceiling_split_never_licenses_receipts_above_old.
 Print Assumptions interrupted_repair_cannot_reuse_burned_generation.
+
+(* An admitted plain mirror holds both open descriptions and excludes other
+   writers. Raw replay writes neither member. The authenticated marker and
+   receipt observation at writable open is therefore the same observation
+   the separate read-only preflight would have made. This is a refinement
+   assumption, not true for an unheld path or mutating replay. *)
+Definition mirror_open_checked (observed : option (nat * option nat))
+    inventory_valid deletions_valid (verified_low_copy : ceiling_copy) :=
+  match observed with
+  | Some (old, None) => if inventory_valid then Some (Ready old) else None
+  | Some (old, Some high) =>
+      if inventory_valid && deletions_valid
+      then Some (recover_ceiling verified_low_copy old high) else None
+  | None => None
+  end.
+
+Definition mirror_open_with_preflight consulted current inventory_valid
+    deletions_valid verified_low_copy :=
+  match consulted, current with
+  | Some (seen, None), Some (old, None) =>
+      if seen =? old
+      then mirror_open_checked current inventory_valid deletions_valid verified_low_copy else None
+  | Some (seen, Some proposed), Some (old, Some high) =>
+      if (seen =? old) && (proposed =? high)
+      then mirror_open_checked current inventory_valid deletions_valid verified_low_copy else None
+  | _, _ => None
+  end.
+
+Theorem one_held_mirror_observation_matches_repeated_preflight consulted current
+    inventory_valid deletions_valid verified_low_copy :
+  consulted = current ->
+  mirror_open_with_preflight consulted current inventory_valid deletions_valid verified_low_copy =
+  mirror_open_checked current inventory_valid deletions_valid verified_low_copy.
+Proof.
+  intros ->. destruct current as [[old [high|]]|];
+    cbn [mirror_open_with_preflight mirror_open_checked];
+    repeat rewrite Nat.eqb_refl; reflexivity.
+Qed.
+
+Theorem mirror_open_split_requires_inventory_deletions_and_verified_copy old high
+    inventory_valid deletions_valid verified_low_copy n :
+  mirror_open_checked (Some (old, Some high)) inventory_valid deletions_valid verified_low_copy
+    = Some (Ready n) ->
+  inventory_valid = true /\ deletions_valid = true /\ verified_low_copy = HighCeiling /\ n = high.
+Proof.
+  destruct inventory_valid, deletions_valid, verified_low_copy; simpl; try discriminate.
+  intros E. inversion E. auto.
+Qed.
+
+Print Assumptions one_held_mirror_observation_matches_repeated_preflight.
+Print Assumptions mirror_open_split_requires_inventory_deletions_and_verified_copy.
 (* The cold shortcut buys no new authority: before it writes either marker,
    both final bounds must fit, including the marker and protected Data credit.
    After the barrier, the shared publisher still needs the ordinary fresh

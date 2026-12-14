@@ -6194,7 +6194,21 @@ impl Pool {
                 reason: "offline rebake requires a plain, settled, retained raw singleton",
             });
         }
-        let one_pass_writer = held_plain_singleton && matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake);
+        // A complete, held plain mirror also uses non-mutating raw Store
+        // replay. Validate on the serving handles before any split repair
+        // or mutation guard is installed, just as on the held singleton.
+        let held_plain_mirror = allow_split
+            && mode == PoolOpenMode::Writable
+            && options.replica_count() == 0
+            && config.devices.iter().all(|member| {
+                matches!(member.kind, DeviceKind::Block { .. })
+                    && member.backing.is_byte_addressable_pool_member()
+                    && member.encryption.is_none()
+                    && member.compression.is_none()
+            });
+        let one_pass_writer = held_plain_mirror
+            || (held_plain_singleton
+                && matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake));
         let preflight_ceiling = if mode.opens_writable_devices() && !one_pass_writer {
             let preflight_devices =
                 open_devices_preflight_existing(&config, options, &identities, &held)?;
@@ -29621,13 +29635,20 @@ mod tests {
                 assert!(opened.put_with_receipt(IoClass::Data, key, b"no write").is_err());
             }
             if !allowed {
+                let before: Vec<_> = config.devices.iter()
+                    .map(|member| fs::read(&member.path).unwrap()).collect();
                 assert_invalid_options_reason_contains(admitted(AdmittedPoolOpen::Writable), reason);
+                for (member, expected) in config.devices.iter().zip(before) {
+                    assert_eq!(fs::read(&member.path).unwrap(), expected);
+                }
                 continue;
             }
             assert_invalid_options_reason_contains(Pool::open_for_mount_access_probe(config.clone(), properties.clone(), &options), "markers conflict");
             assert_invalid_options_reason_contains(Pool::open_read_only_existing(config.clone(), properties.clone(), &options), "markers conflict");
             assert_invalid_options_reason_contains(Pool::open(config.clone(), properties.clone(), &options), "markers conflict");
+            let scans = crate::store::BLOCK_STORE_OPEN_SCANS.get();
             let mut recovered = admitted(AdmittedPoolOpen::Writable).unwrap();
+            assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.get() - scans, 2);
             assert_eq!(receipt_generation_high_water_for_devices(&recovered.devices, recovered.pool_guid).unwrap(), high);
             assert_eq!(recovered.next_placement_receipt_generation, high + 1);
             assert_eq!(recovered.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
