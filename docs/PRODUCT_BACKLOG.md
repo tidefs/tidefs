@@ -4346,10 +4346,11 @@ reports the original selection, not a same-name Pool substituted at launch.
 Discovery failures still omit the UUID. These reports do not claim a ready
 owner, and daemon receipts are unchanged.
 
-**Taken — snajpagent bb61, report local Pool import refusal output failures.**
-When a userspace `pool import --json` refusal cannot be written to stdout,
-report the underlying refusal and the output error on stderr without panicking.
-Successful receipts and live owner responses are unchanged.
+**Local Pool import keeps the refusal reason when JSON stdout fails.**
+On Linux, `pool import --json` redirected to `/dev/full` exited with status 1
+and reported both the refusal and the write error on stderr. Checks before and
+after Pool selection left the members unchanged and started no owner. Successful
+receipts and live owner responses are unchanged.
 
 **Pool import checks the exact mountpoint before reusing a live owner.**
 On Linux, a path containing invalid UTF-8 bytes used to match a different
