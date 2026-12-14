@@ -3713,10 +3713,12 @@ or a symlink without changing the record or member bytes. Takeover locks the
 same predecessor descriptor it read. Idle status and valid carrier recovery
 still pass.
 
-**Taken — snajpagent 065d, exact import record release.**
-Recheck the acquired record identity under the directory lock before
-removing it. Preserve replacements and report refusal. Check the real
-exported-Pool inspection path and existing carrier release controls.
+**Import release preserves replaced records.** Linux exported-Pool
+inspection previously reported success and removed a replacement record.
+Release now checks the acquired inode under the import-directory lock and
+requires exclusive custody before unlinking it. A byte-identical replacement
+stays in place and the inspection reports refusal. Normal release and
+carrier recovery still pass.
 
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
