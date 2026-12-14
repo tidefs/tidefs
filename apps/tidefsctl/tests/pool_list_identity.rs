@@ -907,6 +907,37 @@ fn pool_list_refuses_a_fifo_manifest_and_keeps_healthy_rows() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn direct_live_status_json_reports_stdout_failure_without_panicking() {
+    for (surface, request) in [
+        ("pool", LivePoolAdminCommand::PoolStatus),
+        ("device", LivePoolAdminCommand::DeviceStatus),
+    ] {
+        let refusal = "owner declined direct status";
+        for owner_refuses in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let response = if owner_refuses {
+                LivePoolAdminResponse::error(2, refusal)
+            } else {
+                status("exact", EXACT)
+            };
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::MachineJson, response);
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &[surface, "status", "exact"], true)
+                .stdout(Stdio::from(full))
+                .output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("tidefsctl {surface} status: failed to write live status JSON to stdout:")), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+            assert_eq!(stderr.contains(refusal), owner_refuses, "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn direct_status_does_not_wait_for_a_late_partial_reply() {
     for (surface, command, mode) in [
         ("pool", LivePoolAdminCommand::PoolStatus, LivePoolAdminOutput::MachineJson),
