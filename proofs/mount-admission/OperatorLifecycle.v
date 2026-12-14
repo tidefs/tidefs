@@ -854,6 +854,28 @@ Qed.
 
 Print Assumptions late_live_owner_request_never_dispatches.
 
+(* Startup or dispatch does not start the reply drain clock. Only a reply
+   writer observing shutdown starts it; further progress keeps that deadline. *)
+Definition live_reply_drain_deadline (previous : option nat) shutting_down now budget :=
+  match previous with
+  | Some deadline => Some deadline
+  | None => if shutting_down : bool then Some (now + budget) else None
+  end.
+
+Definition may_continue_live_reply now deadline :=
+  match deadline with None => true | Some stop => Nat.ltb now stop end.
+
+Theorem live_reply_progress_cannot_extend_drain stop shutting_down now budget :
+  live_reply_drain_deadline (Some stop) shutting_down now budget = Some stop.
+Proof. reflexivity. Qed.
+
+Theorem expired_live_reply_drain_stops_writes now stop :
+  stop <= now -> may_continue_live_reply now (Some stop) = false.
+Proof. simpl. apply Nat.ltb_ge. Qed.
+
+Print Assumptions live_reply_progress_cannot_extend_drain.
+Print Assumptions expired_live_reply_drain_stops_writes.
+
 (* Reporting live status uses the same reply identity gate, plus the
    requested projection. A malformed human projection supplies no facts. *)
 Definition live_pool_status_facts success expected reply projection :=

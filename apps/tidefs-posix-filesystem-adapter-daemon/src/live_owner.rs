@@ -1540,6 +1540,8 @@ fn combine_completion_results(
 
 const LIVE_OWNER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const LIVE_OWNER_REQUEST_TIMEOUT_MESSAGE: &str = "live-owner request deadline elapsed";
+const LIVE_OWNER_REPLY_POLL: Duration = Duration::from_millis(250);
+const LIVE_OWNER_REPLY_DRAIN: Duration = Duration::from_secs(5);
 
 struct RequestReader<'a> {
     stream: &'a UnixStream,
@@ -1606,19 +1608,51 @@ fn handle_client(
         Err(err) => live_admin_malformed(format!("read live-owner request: {err}")),
     };
 
-    match serde_json::to_vec(&response) {
-        Ok(mut out) => {
-            out.push(b'\n');
-            let _ = stream.write_all(&out);
+    let mut out = serde_json::to_vec(&response).unwrap_or_else(|err| {
+        format!(
+            "{{\"version\":{},\"exit_code\":2,\"body\":{{\"kind\":\"error\",\"value\":{{\"message\":\"encode response: {err}\",\"machine_json\":null}}}}}}",
+            LIVE_POOL_ADMIN_PROTOCOL_VERSION
+        )
+        .into_bytes()
+    });
+    out.push(b'\n');
+    let _ = write_live_owner_reply(&mut stream, &out, shutdown);
+}
+
+fn write_live_owner_reply(
+    stream: &mut UnixStream,
+    mut reply: &[u8],
+    shutdown: &AtomicBool,
+) -> io::Result<()> {
+    let mut drain_deadline = None;
+    while !reply.is_empty() {
+        let now = Instant::now();
+        if drain_deadline.is_none() && shutdown.load(Ordering::Acquire) {
+            drain_deadline = Some(now + LIVE_OWNER_REPLY_DRAIN);
         }
-        Err(err) => {
-            let _ = writeln!(
-                stream,
-                "{{\"version\":{},\"exit_code\":2,\"body\":{{\"kind\":\"error\",\"value\":{{\"message\":\"encode response: {err}\",\"machine_json\":null}}}}}}",
-                LIVE_POOL_ADMIN_PROTOCOL_VERSION
-            );
+        let remaining = drain_deadline.map_or(LIVE_OWNER_REPLY_POLL, |deadline| {
+            deadline.saturating_duration_since(now).min(LIVE_OWNER_REPLY_POLL)
+        });
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "live-owner reply drain deadline elapsed",
+            ));
+        }
+        // Wake a blocked writer to observe shutdown, but do not limit an
+        // active owner's response just because its client is slow.
+        stream.set_write_timeout(Some(remaining))?;
+        match stream.write(reply) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => reply = &reply[written..],
+            Err(error) if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) => {}
+            Err(error) => return Err(error),
         }
     }
+    Ok(())
 }
 
 fn decode_live_pool_admin_request(line: &str) -> Result<LivePoolAdminRequest, LivePoolAdminError> {
