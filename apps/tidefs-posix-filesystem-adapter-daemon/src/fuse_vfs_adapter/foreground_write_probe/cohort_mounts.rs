@@ -174,13 +174,6 @@ fn cohort_mount() {
     };
     assert_eq!(index, second);
     await_marker(&root.join(format!("hold-{second}"))).unwrap();
-    assert_eq!(
-        files[first]
-            .write_at(&vec![0xa7; WRITE_BYTES], 0)
-            .unwrap_err()
-            .raw_os_error(),
-        Some(libc::EAGAIN)
-    );
     let mut bytes = [0; 4096];
     peer.read_exact_at(&mut bytes, 0).unwrap();
     assert_eq!(bytes, [0x59; 4096]);
@@ -192,7 +185,7 @@ fn cohort_mount() {
         Err(mpsc::TryRecvError::Empty)
     ));
     assert_eq!(
-        files[second].sync_all().unwrap_err().raw_os_error(),
+        peer.sync_all().unwrap_err().raw_os_error(),
         Some(libc::EBUSY)
     );
     if cancel {
@@ -228,6 +221,15 @@ fn cohort_mount() {
         Err(mpsc::TryRecvError::Empty)
     ));
     check(OLD, RecoveryPolicy::ReadOnly);
+    // Linux serializes buffered pwrite calls to the same inode. Check
+    // exact-range refusal after the first syscall replies but before fsync.
+    assert_eq!(
+        files[first]
+            .write_at(&vec![0xa7; WRITE_BYTES], 0)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EAGAIN)
+    );
     files[first].sync_all().unwrap();
     let mut expected = OLD;
     expected[first] = NEW[first];
