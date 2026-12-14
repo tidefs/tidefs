@@ -4340,6 +4340,11 @@ Both now refuse without changing the generation, selected volume root, or
 raw checkpoint frontier. Restoring the node allows rollback and exact reopen.
 This bounded check does not replace full snapshot scrub.
 
+**Taken — session e384, validate the retained map root before volume cloning.**
+Authenticate the captured top-level map node under ordinary live and offline
+clone admission. Refuse an unreadable root before publishing the clone; keep
+ordinary snapshot inventory and full scrub separate.
+
 **Ordinary volume resize honors read-only access.** Linux offline resize
 previously shrank a read-only volume from 8 MiB to 4 MiB. Offline grow and
 shrink now refuse without writing the member, and live resize leaves the
