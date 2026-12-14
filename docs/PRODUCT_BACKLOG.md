@@ -5362,9 +5362,11 @@ A successful mounted Linux upgrade enabled fourteen flags, and the same
 flags were visible after export. The broader live test filter reported the
 same eight failures on the exact parent and candidate.
 
-**Taken — snajpagent deeb, preserve live filesystem strategy reports on stdout failure.**
-Check the text write and flush after a live strategy edit or listing.
-Keep the owner's report on stderr without changing admission or offline edits.
+**Live filesystem strategy preserves its report when stdout fails.**
+If writing or flushing a flag listing or edit confirmation fails, the CLI
+exits 1 and prints the owner's report to stderr. Linux verified the enabled
+flag on exported members and after read-only reimport. Normal output,
+refusals, and offline behavior are unchanged.
 
 **Live strategy keeps confirmed flags after a persistence error.** On Linux,
 an injected member write failure previously left the attempted flag visible
