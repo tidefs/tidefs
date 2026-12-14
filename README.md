@@ -253,10 +253,36 @@ the log named in the error. Then use `tidefsctl filesystem mount <pool>/<path>
 <empty-dir>` with an existing empty host directory. The explicit mount inherits
 read-only access.
 `--owner userspace` is the explicit form of the default.
-`--owner kernel` (also `native`) is rejected before opening member devices:
-the existing kernel validation mount does not implement a Pool owner that can
-outlive a filesystem mount. TideFS does not substitute a FUSE owner for a
-kernel request.
+
+For native VFS validation, `--owner kernel` (also `native`) selects a
+separate kernel owner. This is not the FUSE pilot. On a test host, boot the
+matching packaged Linux kernel and load its TideFS VFS module. Use a clean
+exported test Pool on one plain block device and the same root authentication
+key used to create the filesystem. The kernel refuses Pools using named packs.
+TideFS does not fall back to FUSE if the kernel refuses the request.
+
+For example, to mount the `home` filesystem of the exported Pool `tank`
+read-only, run the commands as root. Replace `/dev/DEVICE` with its exact
+member device and use an existing empty `/mnt/native`:
+
+```sh
+tidefsctl pool import tank --owner kernel --read-only --no-mount --devices /dev/DEVICE
+tidefsctl filesystem mount tank/home /mnt/native --owner kernel --read-only
+```
+
+Unmounting does not release the Pool. Unmount all its filesystems before
+exporting it:
+
+```sh
+umount /mnt/native
+tidefsctl pool export tank --owner kernel
+```
+
+Kernel export refuses while a native mount is active and does not accept
+`--devices` or `--force`. Import requires `--no-mount` and one of
+`--read-only` or `--range-writes`. For the bounded write path, see the
+[native VFS validation](validation/ordinary-native-vfs/README.md) for its
+tested operations and recovery limits.
 
 To serve a block volume through the imported pool owner, run
 `tidefsctl vol attach <pool>/<volume>` in the foreground. In a separate

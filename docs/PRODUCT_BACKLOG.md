@@ -2754,10 +2754,6 @@ cut. Candidate discovery, broader carriers, and durable-write parity
 remain open.
 
 
-**Taken — snajpagent 326b, correct the README's kernel Pool owner guidance.**
-Replace the unconditional import refusal with the tested native VFS sequence
-and its limits. Do not change the FUSE pilot or claim broader native support.
-
 **Native Pool import refuses selected named-pack roots.** On Linux 7.3.8,
 the installed `pool import --owner kernel --no-mount` accepted a plain
 singleton in both read-only and range-writes modes. The unpatched module
