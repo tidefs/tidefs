@@ -672,7 +672,7 @@ fullsynccold)
     $bb umount /native
     tidefsctl pool export "$p" --owner kernel
     $bb sha256sum -c /before
-    echo "M3:ordinary-named-$phase-verified";;
+    echo M3:ordinary-named-fullsynccold-verified;;
 metacold|metarepair|metahandoff)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     access=read-only
