@@ -4493,6 +4493,11 @@ member IDs, verified generation and root digest on stderr and exited with status
 1. Reopening the member confirmed those values. Invalid sizes and attempts to
 recreate an existing member retained their original diagnostics and exit codes.
 
+**Taken — snajpagent ba0690, preserve canonical Pool creation text receipts when stdout fails.**
+Retain the verified genesis and member identity on stderr when text delivery
+fails. Verify exact reopen and no reformat on retry; leave JSON and ordinary
+Pool creation unchanged.
+
 **Canonical Pool integrity checks preserve findings when JSON delivery fails.**
 On Linux with stdout redirected to `/dev/full`, the CLI exited with status 1
 and reported the verified root and whether its descriptor copies agreed.
