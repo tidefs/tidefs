@@ -44,6 +44,8 @@ def disconnect(peer, cli):
             for sock in (wire, ethernet, card, local):
                 stack.enter_context(sock)
             card.settimeout(120)
+            wrong_name = dict(selection, pool_name='different-pool')
+            refused(peer, history, wrong_name, root, b'devices belong to Pool', ethernet)
             wrong = dict(selection, attachment=selection['attachment'] + 1)
             refused(peer, history, wrong, root, b'mismatched attachment history', ethernet)
             with manager(peer, history, selection, root, local, ethernet) as (child, report, errors):
