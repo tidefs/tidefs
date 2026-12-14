@@ -791,6 +791,29 @@ view must leave the request inline. If a disjoint durable operation must
 wait for worker credit, or if an edit can leak an obsolete reply from a
 withdrawn view, leave writable mounts serial.
 
+### Dispatch a pinned read on a writable child mount
+
+At `tidefs/tidefs@dcaf78833`, a writable Linux child already has
+noatime, scoped open views and the shared Pool worker budget. But the
+root-only worker gate keeps its FUSE receiver waiting for direct I/O.
+Allow a writable child to dispatch against the already-selected dataset
+and its existing member view. Keep the saved direct handle, worker and
+raw pin limits, and one pending job per FUSE session.
+
+Use the child's keyspace for every payload lookup. After releasing the
+raw pin, reselect the same child under the Pool owner and accept the
+result only while the exact view and handle generation remain current.
+An edit, replacement, or other withdrawal takes the current child's
+guarded read path. A read-only child of a writable Pool is not a fixed
+view and stays inline. Leave manifest caching on the root worker: the
+child reads its manifest afresh and does not change the root's counters.
+
+Test the mounted child during a held member read, with a warm read on
+the same child, an overwrite that withdraws the view, and a file with
+the same name in a sibling. Check live Pool and child worker counters,
+zero-credit refusal, and exact bytes after unmount and reimport. Do not
+claim a throughput win from the injected hold.
+
 ### Rebuild a withdrawn direct-read view on demand
 
 At `tidefs/tidefs@07fecf5de`, a writable direct handle can keep

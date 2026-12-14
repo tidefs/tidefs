@@ -130,6 +130,24 @@ this workload. It does not establish a throughput gain or Ceph parity.
 The held-overwrite regression, four focused filesystem tests, Clippy,
 and the Rocq check of `CachedWholeFileRead.v` also passed.
 
+### Check a writable child during a pinned read
+
+Run `child-read.py TIDEFSCTL SCRATCH MODE` in the same private mount
+namespace. Use `serial` with `tidefs/tidefs@dcaf78833` and `worker` with
+the candidate. The script holds a direct read on a writable child,
+then reads a warm file on that child. On the candidate, it also checks
+the sibling's different bytes and writes to the held file before
+releasing the read. The direct reply must return the updated bytes.
+Check the Pool and child worker counters, the unchanged root manifest
+counters, and exact bytes from both children after export and reimport.
+Run `without-credit` and `read-only-child` on the candidate to check
+that both keep the direct read inline.
+
+On Linux 6.8.0-147, alternating baseline and candidate runs measured
+1,024 and 1,028 ms for the buffered read on the baseline and 1.6 and
+3.5 ms on the candidate. Both controls waited for the release. The
+hold tests request progress, not sustained throughput.
+
 ### Check pinned manifest status and Pool isolation
 
 Run `pinned-manifest.py TIDEFSCTL SCRATCH --check-status` in the same

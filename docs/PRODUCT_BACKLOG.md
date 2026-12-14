@@ -28863,10 +28863,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, dispatch direct reads off writable child mounts.**
-Use the existing attached view and Pool worker credit. Verify the child
-reply across an edit and keep root manifest accounting and read-only
-attachments unchanged.
+**Writable child mounts can dispatch pinned direct reads.**
+On a writable Linux child, a held direct payload read no longer blocked a
+warm buffered read or a same-file overwrite. The direct reply returned
+the updated bytes. Pool and child counters showed the worker handoff.
+Read-only children and the zero-credit control stayed inline. See the
+[matched mounted runs](../validation/local-read-progress/README.md#check-a-writable-child-during-a-pinned-read).
 
 **Pool status reports pinned manifest reuse and residency.**
 Text and JSON show the Pool and root dataset sample. Exact mounted reads

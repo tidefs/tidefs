@@ -3304,7 +3304,8 @@ impl SharedPoolDatasetOwner {
     fn prepare_fixed_open_read(
         &self, inode: InodeId, binding: (u64, u64), offset: u64, len: usize, read_only: bool,
     ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
-        if self.attached || self.dataset != ROOT_DATASET_ID {
+        // A read-only child mount does not fix a writable Pool's view.
+        if !self.supports_open_read() || (self.attached && read_only) {
             return None;
         }
         let permit = self.worker_budget.try_reserve_optional()?;
@@ -3329,13 +3330,18 @@ impl SharedPoolDatasetOwner {
         Some(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
-                let read = MemberReadPlan::prepare_for_open(
-                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
-                )
-                    .and_then(|plan| match plan {
-                        Some(plan) => plan.read(None),
-                        None => Ok(None),
-                    });
+                let plan = if owner.attached {
+                    // The retained manifest slot and telemetry are root-only.
+                    MemberReadPlan::prepare_detached(reader, keyspace, view.file, offset, len)
+                } else {
+                    MemberReadPlan::prepare_for_open(
+                        reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
+                    )
+                };
+                let read = plan.and_then(|plan| match plan {
+                    Some(plan) => plan.read(None),
+                    None => Ok(None),
+                });
                 let bytes = if read_only {
                     read.and_then(|bytes| match bytes {
                         Some(bytes) => Ok(bytes),

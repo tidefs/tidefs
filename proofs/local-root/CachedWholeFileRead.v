@@ -1744,6 +1744,23 @@ Print Assumptions manifest_cache_refuses_changed_receipt.
 Print Assumptions manifest_cache_refuses_changed_payload.
 Print Assumptions manifest_cache_refuses_withdrawn_view.
 
+(* An attached worker uses the same mounted dataset after the pin drops.
+   Failure of any identity check sends the reply to its guarded read. *)
+Definition accepts_child_read
+    (requested selected : nat) (view binding : bool) : bool :=
+  Nat.eqb requested selected && view && binding.
+Theorem child_read_refuses_sibling requested selected view binding :
+  requested <> selected -> accepts_child_read requested selected view binding = false.
+Proof.
+  intros H. unfold accepts_child_read.
+  apply Nat.eqb_neq in H. now rewrite H.
+Qed.
+Theorem child_read_refuses_withdrawn_view requested selected binding :
+  accepts_child_read requested selected false binding = false.
+Proof. unfold accepts_child_read. now destruct (Nat.eqb requested selected). Qed.
+Print Assumptions child_read_refuses_sibling.
+Print Assumptions child_read_refuses_withdrawn_view.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.
