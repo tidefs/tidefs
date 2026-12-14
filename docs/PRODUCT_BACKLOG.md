@@ -5248,9 +5248,11 @@ and releases the import claim. A clean retry answered a guest control
 request and removed its socket and claim on disconnect. The guest data path
 and barrier recovery are unchanged.
 
-**Taken — snajpagent bb61, prepare local block guest metadata before taking custody.**
-When offline metadata setup fails, leave neither an import claim nor a guest
-socket. Verify refusal and a clean retry on the standalone guest path.
+**Local `block guest` prepares metadata before taking custody.**
+On Linux, a blocked metadata directory previously left a stale import claim.
+The command now refuses without touching the member, creating a claim, or
+binding a socket. A retry answered a guest control request and released its
+socket and claim on disconnect.
 
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
