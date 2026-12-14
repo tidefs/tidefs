@@ -9976,6 +9976,110 @@ fn ordinary_volume_snapshot_create_respects_readonly_source() {
 }
 
 #[test]
+fn offline_volume_growth_refuses_an_unreadable_map_before_writes() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "unreadable-growth-map");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = format!("{}/vol", pool.name);
+    let offline = |args: &[&str]| {
+        ctl()
+            .args(args)
+            .arg("--devices")
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    success(offline(&["volume", "create", &target, "--size", "4MiB"]));
+    let metadata = work.path().join("runtime");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let payload = [0x6a; 4096];
+    let original = {
+        let mut runtime =
+            PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options)
+                .unwrap();
+        let id = runtime.dataset_catalog().lookup("vol").unwrap();
+        let mut volume = runtime.open_volume("vol").unwrap();
+        volume.write_blocks(&runtime, 0, &payload).unwrap();
+        volume.flush(&mut runtime).unwrap();
+        *runtime.dataset_root(id).unwrap()
+    };
+
+    // This fixture writes one map node: the first block of a 4 MiB volume.
+    let at = {
+        let image = fs::read(&pool.member).unwrap();
+        let mut offsets = image.windows(8).enumerate().filter_map(|(at, bytes)| {
+            (bytes == b"TFSVMAP1"
+                && at >= RECORD_HEADER_LEN
+                && &image[at - RECORD_HEADER_LEN..at - RECORD_HEADER_LEN + 8]
+                    == &RECORD_MAGIC_BYTES)
+                .then_some(at)
+        });
+        let at = offsets.next().expect("volume map node");
+        assert!(offsets.next().is_none(), "ambiguous map fixture");
+        at as u64
+    };
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(b"!", at).unwrap();
+    raw.sync_all().unwrap();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let grow = |size| offline(&["volume", "resize", &target, "--size", size]);
+    let sizes = ["8MiB", "260MiB"];
+    let attempts = sizes.map(grow);
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let no_write = matches!(
+        inotify::Reader::new(&watch, &mut buffer).next(),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    raw.write_all_at(b"T", at).unwrap();
+    raw.sync_all().unwrap();
+    for (size, output) in sizes.into_iter().zip(attempts) {
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{size}: growth published with an unreadable map: {output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("referenced immutable object is missing"),
+            "{output:?}"
+        );
+    }
+    assert!(no_write, "refused growth wrote the Pool member");
+
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    assert_eq!(inspect().dataset_root(original.dataset_id), Some(&original));
+    success(grow("260MiB"));
+    let runtime = inspect();
+    let volume = runtime.open_volume("vol").unwrap();
+    assert_eq!(volume.geometry().capacity_bytes, 260 << 20);
+    assert_eq!(volume.read_blocks(&runtime, 0, 1).unwrap(), payload);
+    assert_eq!(
+        volume.read_blocks(&runtime, (260 << 8) - 1, 1).unwrap(),
+        [0; 4096]
+    );
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn ordinary_volume_resize_respects_readonly_source() {
     let work = tempfile::tempdir().unwrap();
