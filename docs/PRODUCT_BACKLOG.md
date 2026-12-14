@@ -28495,6 +28495,10 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, report live pinned manifest cache use.**
+Expose retained manifest bytes and worker reuse in Pool status. Keep the
+root dataset's counters after the last open view is released.
+
 **Keep the split reader for pinned chunk payloads.**
 The Linux trial read the indexed header and tail in one transfer, then
 moved the verified payload to the front of the buffer. Against
