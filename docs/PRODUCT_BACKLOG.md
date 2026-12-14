@@ -2326,17 +2326,12 @@ also refused retirement without unlinking at 135,121 bytes. Both cases
 recovered exact live and snapshot volumes. The fast replacement limit
 and foreground durability rules did not change.
 
-**Taken — keep pending coalescing candidates across a no-op (snajpagent).**
-After the standalone ublk owner finishes a timed-out coalesce, check
-that a later no-op cannot erase the former keys before status can recover
-them. Retire on the same live attachment, prove a refused allocation can
-then reuse space, and check both images after a separate guest cut.
-
-**Live status preserves the last completed coalescing result.**
-After a real [ublk coalescing timeout](../validation/pack-power/README.md#recover-a-coalescing-result-after-a-timeout),
-status reported the same attachment and turn with both former pack keys.
-The original descriptor reused the space. The result is informational and
-clears on a new attachment; it does not authorize retirement.
+**Live status keeps retirement candidates across a coalescing no-op.**
+After a real [ublk coalescing timeout and no-op retry](../validation/pack-power/README.md#keep-the-coalescing-result-across-a-no-op-retry),
+status still reports the earlier turn and both former pack keys. Retiring
+those packs freed 36 backing blocks and let the original attachment
+complete the same move that failed with `ENOSPC`. The keys remain hints;
+the Pool checks reachability before each retirement.
 
 **Live ublk pack admission refuses loops with no block source identity.**
 The [real ublk test](../validation/pack-power/README.md#refuse-an-unidentified-loop-source)

@@ -315,10 +315,10 @@ and holes unchanged. The returned `retirement_candidates` are the former pack
 keys, not a guarantee that you can retire them. An empty list means no
 coalescing took place. If coalescing reports an unknown result, run
 `status` on the same attachment before retrying. Match the attachment
-instance and coalescing turn from the error to the last successful turn
-in `status`. A match reports the former keys without another coalesce.
-Each successful turn replaces that result, and a new attachment starts
-without one.
+instance and coalescing turn from the error to the turn in `status`.
+A match reports the former keys without another coalesce. Status keeps
+the most recent turn that returned retirement candidates. A no-op doesn't
+replace it, and a new attachment starts without one.
 
 To free backing space, pass the pack's 64-digit hexadecimal custody filename
 to `tidefsctl block local-packs tank/data retire "$key" --instance "$instance"`.

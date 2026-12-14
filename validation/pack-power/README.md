@@ -1076,6 +1076,36 @@ is not durable job status or recovery of an older turn.
 | Seven integrated cases | `a60f3513d537449c533a5674da6ace33fb297ab2b8132eba504483df96bc5dfe` |
 | Rocq check and generated rule comparison | `970237b09d6c0fab9958c34bfbdf2c4e28f08167e06366af8cf07e1dcb03c695` |
 
+### Keep the coalescing result across a no-op retry
+
+The `coalesce-late` case now retries after the timed-out turn commits but
+before reading status. On `tidefs/tidefs@5a739fe2c`, the new turn returned
+an empty list and replaced the result for turn 1 in status. With the former
+keys missing, the test stopped at a pack move that still needed space.
+
+On `tidefs/tidefs@63468669e`, the retry still returned an empty list.
+Status reported turn 1 with both exact keys. The fixture used those keys
+to retire the former packs. Free 4 KiB blocks rose from 663 to 699; the
+move that hit `ENOSPC` then succeeded and left 681. Three more churn cycles
+returned to the same free space on the original ublk disk and descriptor
+(disk sequence 12). A separate boot after SIGKILL verified the full 64 MiB
+live volume and 64 MiB snapshot, empty status for the new attachment and
+refusal of the old instance. Ordinary coalescing and cuts before and after
+the first selector also passed on Linux `7.0.0-44-generic` in KVM.
+
+Status keeps one nonempty result in memory; a later coalesce with new
+candidates replaces it. It is not a job history or retirement authority.
+The checked transition ignores no-ops, failures and reply delivery when
+deciding whether to replace the saved result.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `f06e1ddb2905e3730065e4c1a7a0887f26112272acae833228592a60bbfeb45f` |
+| Integrated CLI | `01557f85087aa7e290f2f57eedf14abe6ecdb904cb24d6651cbe608243b2ce8b` |
+| Retry and reuse console | `fbc3cc9caeecf20aac536050d64e11a59ffba50032a60589b39e2e60b1bc7a43` |
+| Cold recovery console | `0b9a1ef4d797ba3a7fc5b8fa15fcfd7d2ef86861d700c3cbc2a59c5cca6075da` |
+| Rocq/refinement check | `6256fef3610981b97005e69100d46e4f058367de05545995245c39ebc2d226d8` |
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
