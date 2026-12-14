@@ -3805,6 +3805,10 @@ claim. Linux checks preserved the member bytes and restored the same selected
 composition after restoring the labels. Paths stay redacted. A successful
 layout check alone does not establish Store integrity or import authority.
 
+**Taken — snajpagent ba0690, report disagreeing Store label TXGs in offline diagnostics.**
+Distinguish a split commit-group publication before taking an inspection
+claim. Keep segment-format root selection and ordinary import unchanged.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
