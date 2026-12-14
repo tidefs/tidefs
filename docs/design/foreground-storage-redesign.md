@@ -138,28 +138,19 @@ staged bodies but neither left the unchanged 64 KiB floor. Named writes
 also stopped partway through the third refill. The observed cold bytes
 were exact. Do not carry this allocator order into the next trial.
 
-**Keep each mapped object's exact receipt in its selected leaf.** An ordinary
-singleton pair currently spends a separate physical allocation and locator on
-its compact sealed receipt. Bind the receipt bytes and the body reference
-under one authenticated leaf. Derive the receipt route only for that exact
-body and treat its storage as a subrange of the page, not another reusable
-range. Do not synthesize a receipt from current policy or recompute its seal.
-Use the normal generation, target, replay and body checks. The canonical
-root receipt used by election and unrelated or unrepresentable records stay
-on their existing paths. Serial and mirror formats do not change.
-
-Page COW must carry surviving receipts unchanged. An older leaf or a held
-read keeps custody of the old bytes until existing protection releases it;
-retiring a receipt by itself must not free a subrange of a selected leaf.
-Keep both publication barriers. This mechanism removes a body write and a
-locator, but moving bytes into leaves can use more page sectors or make a
-single update rewrite more neighbors. Reject it if it cannot pass the same
-first fill and all five mixed refills with named progress in both profiles,
-including exact cold reopen and a cut on each side of selection. Damage the
-receipt, wrong subject, stale birth and its selected body independently;
-a failed verification must not recover older data. Compare actual sectors,
-member writes and OpenZFS with the same durability, including drain, before
-delivery. No additional foreground search or fixed receipt lane.
+**Rejected: put the exact receipt in its selected leaf.** This trial removed
+the separate ordinary receipt allocation, reconstructed the exact compact
+receipt from its selected route and unchanged tail, and kept the canonical
+receipt and both durability barriers. Both native modules compiled. On a
+real Strict loop/FUSE and ublk carrier, the first refill gained about
+512 KiB over page-first, but the named writer hit `ENOSPC` and the fourth
+refill stopped at 116,785,152 bytes. The harness detected a replacement
+metadata mismatch before it reached cold recovery. The earliest short
+replacement still failed the 64 KiB floor. Later offers could allocate
+bodies but not the complete COW tree in the remaining gaps. Removing a
+receipt write did not remove the need for the old and new placement trees
+to coexist until selection. Do not carry the new leaf layout into the
+replacement design or claim native recovery from the successful build.
 
 ### What the comparison demands
 

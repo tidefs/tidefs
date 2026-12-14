@@ -42055,19 +42055,24 @@ is on the private mapped singleton, not the shared serial or mirror planner.
 
 The page-first trial selected 265,814,016 bytes and 63 full files on
 first fill. The five 264,765,440-byte refills had 55, 54, 54, 54 and
-53 full files. The named writer stopped at `ENOSPC` after 1,649 flushes.
+53 full files. The named writer stopped at `ENOSPC` on write 1,649; the refills
+overlapped 1,647 successful flushes.
 Cold recovery was exact. The first short full-file offer had 4,280,320
 bytes free, but its selected successor failed the 64 KiB floor. Do not
 ship this placement order. Linux log SHA-256:
 `a59684e1322f2025364493e965a8529168816e9ae8d07926f687445a2bebc272`.
 
-**Taken — session three, store exact mapped object receipts in the
-placement leaf.** Replace the independent receipt allocation for eligible
-ordinary object/receipt pairs on the private mapped singleton. Preserve the
-exact sealed receipt, current body and owner checks, and the canonical root
-receipt. Compare whole-sector occupancy, required writes, six mixed passes
-and cold recovery at unchanged durability. No change to serial or mirror
-imports, receipt policy, or the native namespace work.
+**Rejected — session three, store exact mapped object receipts in the
+placement leaf.** Replacing the standalone ordinary receipt with the exact
+sealed bytes in the selected page improved first fill to 265,945,088 bytes
+and left the canonical receipt and both durability waits unchanged. The
+first three refills reached 265,289,728 bytes. Named I/O failed at `pwrite`
+1,062 with `ENOSPC`. The fourth refill stopped at 116,785,152 bytes and 23
+full files, then the fixture found mismatched replacement metadata for
+`blob-028`. It stopped before completing the cold-recovery check. Both
+native modules built; that is not runtime verification. Do not select this
+format. Linux log SHA-256:
+`2160d8ec60ac3799ead2f44a8f2be48105bac33cbd6fd1506650faad9b311fb0`.
 
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
