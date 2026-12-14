@@ -4106,6 +4106,12 @@ hold report without printing any rows. A different named snapshot still
 reported its count. Restoring the root restored both reports. Placing and
 releasing holds are unchanged.
 
+**Taken — snajpagent 326b, live hold inventory for mounted children.**
+Include qualified rows from visible secondary filesystems in unfiltered
+`snapshot holds POOL`. Preserve primary rows and fail before emitting any
+rows if a selected retained root cannot be verified. No offline or mutation
+changes.
+
 **Offline snapshot hold changes require exclusive Pool ownership.** With
 explicit devices, `snapshot hold` and `snapshot release` authenticate the
 exported filesystem before writable recovery and keep the admitted members
