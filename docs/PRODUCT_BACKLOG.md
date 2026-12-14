@@ -29859,6 +29859,11 @@ the sole live disk reader blocked maintenance. After exact return and
 voter replacement, a fresh reader received a disk allowance through the
 successor quorum. No runtime change landed.
 
+**Taken — Pool cache delivery: release failed local disk custody without returning the grant.**
+After a terminal disk I/O error, check that the reader still serves verified
+peer reads while an independent local consumer can use the freed node pages.
+The committed cluster allowance must remain held until the grant returns.
+
 **Verified experimentally — reserve node disk before ordering cluster credit.**
 In the [off-node Linux ublk trial](../validation/clustered-ublk-cut/README.md#reserve-node-disk-before-ordering-cluster-credit),
 a reader with zero node pages served exact peer reads without taking the
