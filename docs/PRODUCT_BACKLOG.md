@@ -3783,6 +3783,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, keep one local writer in snapshot receive staging.**
+Give both remote snapshot receive protocols the same exclusive receive guard.
+A competing receive must refuse before reading or cleaning the active staging.
+
 **Storage-node JSON launch uses the file as its only configuration source.**
 Linux loopback verified that `server --config PATH` uses the address and trust
 settings from the file and reopens the exact snapshot data. Combining `--config`
