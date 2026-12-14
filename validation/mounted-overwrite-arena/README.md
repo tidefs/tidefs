@@ -122,3 +122,12 @@ completion at both caps. It also checks exact selected bytes, cold
 payload and delta refusal, and recovery after losing the host READ
 service. The runner supplies the `tidefsd <poolname>` argument. This
 fixture does not exercise mounted writes or measure performance.
+
+With the same private binaries, run `compact-write.py --bin-dir
+<build-directory> --disposable-host <exact-hostname>` in the same kind of
+private namespace. This runner uses `--write` and separate shared READ
+and WRITE services. It checks aligned 128 KiB overwrites with `fsync`,
+three checkpoint folds, disjoint and cross-Pool progress, staged-body
+readback, and process cuts at the selector. It also kills the WRITE
+service while a live mount awaits a terminal reply. The tests do not
+simulate power loss or benchmark the format.
