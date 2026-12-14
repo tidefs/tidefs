@@ -625,6 +625,9 @@ then block the original holder-service ports to the operator and fresh
 writer. The promoted leader must confirm the held status and exact resume
 using the saved route and serve exact Linux ublk reads, writes and grant
 return. After cutting Raft connectivity, fresh status must be unconfirmed.
+The same test sends the first save receipt to `/dev/full`. An exact retry
+must succeed without replacing the file. It must refuse different bytes and
+a symlink to the exact file, leaving each unchanged.
 
 Use `--live-block-promotion` instead to cut the original leader after final
 commit, leaving the promoted process running with one surviving voter. Slot

@@ -401,6 +401,11 @@ follower answer as leader. If no original service is reachable and no
 trusted route was saved, restore access to an original service. Do not
 substitute the proposed address or certificate into the sealed roster.
 
+If the save command loses its output, rerun it while an authenticated original
+service is still reachable. It confirms an existing file only if it matches
+the published route byte for byte and both the file and directory sync.
+It does not replace a conflicting file or follow a symlink.
+
 When restarting an admitted candidate, use its recorded consensus address,
 name, certificate, and key. After the replacement intent commits, keep the
 recorded holder-service address, name, certificate, and key too. The

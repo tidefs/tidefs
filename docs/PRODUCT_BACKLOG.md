@@ -633,9 +633,19 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
-**Taken — session nine, retry a saved block successor route after a lost receipt.**
-Confirm the same authenticated final route without overwriting an existing
-file. Check the installed promotion path and keep the live quorum requirement.
+**Fixed — retry a saved block successor route after a lost receipt.**
+The [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)
+lost the save receipt after publication. The old CLI refused the retry with
+`EEXIST`; the new CLI confirmed the exact file without replacing its inode.
+Different bytes and a symlink were refused without change. With original
+holder services blocked, the promoted quorum resumed the exact hold, served
+ublk reads and a synced write, and confirmed grant return. Losing the live
+majority still blocked fresh status.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `9507c076cbe4b8ef693453902436aba880e97a6fe53a47548c8c8f1aef3672e9` |
+| Linux promotion consoles and switch trace | `6bff79fdbd8a6c5864d59aebdfab8efd683e8f0c6c88e27b575c997e3ca9c4c0` |
 
 **Save the committed block successor route before losing original routes.**
 `volume-learner save-route` saves the final route reported by an authenticated

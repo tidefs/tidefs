@@ -2798,11 +2798,29 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             if [ "$saved_successor_route" = 1 ]; then
                 action REPLACEMENT-SAVE-ROUTE
                 save_route() { tidefsctl cluster volume-learner --deployment "$saved_deployment" save-route --private-key /cert/operator.key; }
-                retry_unconfirmed save_route || fail 'could not save published successor route'
-                cp "$saved_deployment.successor" /saved-copy || fail 'copy saved route for comparison'
-                if save_route; then fail 'save route overwrote an existing route'; fi
-                cmp "$saved_deployment.successor" /saved-copy || fail 'save route changed existing route'
-                printf 'CUT-SAVED-SUCCESSOR %s\n' "$(busybox base64 "$saved_deployment.successor" | tr -d '\n')"
+                saved_route=$saved_deployment.successor
+                if save_route >/dev/full 2>/save-receipt.log; then fail 'saved route receipt unexpectedly delivered'; fi
+                [ -s "$saved_route" ] || { cat /save-receipt.log; fail 'lost receipt preceded route publication'; }
+                cp "$saved_route" /saved-copy || fail 'copy saved route for comparison'
+                inode=$(stat -c %i "$saved_route") || fail 'stat saved route'
+                echo CUT-SAVED-ROUTE-RECEIPT-LOST
+                save_route >/save-retry.log 2>&1 || { cat /save-retry.log; fail 'could not confirm exact saved route'; }
+                grep -Fq 'live quorum still required' /save-retry.log || fail 'missing route confirmation'
+                cmp "$saved_route" /saved-copy && [ "$(stat -c %i "$saved_route")" = "$inode" ] || fail 'retry rewrote the route'
+                mv "$saved_route" "$saved_route.exact" || fail 'retain the confirmed route'
+                printf '%s\n' 'different saved route' >/different-route
+                cp /different-route "$saved_route" || fail 'place different saved route'
+                if save_route >/save-conflict.log 2>&1; then fail 'confirmed a different saved route'; fi
+                grep -Fq 'saved successor route differs from the published route' /save-conflict.log ||
+                    { cat /save-conflict.log; fail 'missing route conflict refusal'; }
+                cmp "$saved_route" /different-route || fail 'save replaced the different route'
+                rm "$saved_route" && ln -s "$saved_route.exact" "$saved_route" || fail 'place a route symlink'
+                if save_route >/save-conflict.log 2>&1; then fail 'followed a saved route symlink'; fi
+                grep -Fq 'os error 40' /save-conflict.log || { cat /save-conflict.log; fail 'missing route symlink refusal'; }
+                [ -L "$saved_route" ] && cmp "$saved_route.exact" /saved-copy || fail 'save changed the route or link'
+                mv -f "$saved_route.exact" "$saved_route" || fail 'restore exact saved route'
+                echo CUT-SAVED-ROUTE-EXACT-RETRY
+                printf 'CUT-SAVED-SUCCESSOR %s\n' "$(busybox base64 "$saved_route" | tr -d '\n')"
             fi
             action REPLACEMENT-OLD-MAJORITY
             rc=0

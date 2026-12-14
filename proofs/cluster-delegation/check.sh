@@ -78,7 +78,8 @@ set -- "$@" preflight_expiry_after_last_valid_second expired_pair_reopens_only_t
 set -- "$@" replacement_receipt_requires_saved_exact_intent replacement_without_intent_requires_probe
 set -- "$@" saved_intent_needs_exact_local_service pure_learner_without_service_cannot_nominate
 set -- "$@" learner_reopen_requires_exact_admitted_consensus
-set -- "$@" saved_route_requires_exact_final_identity saved_route_does_not_authorize_a_minority
+set -- "$@" saved_route_requires_exact_final_identity saved_route_does_not_authorize_a_minority \
+  saved_route_retry_requires_exact_durable_file
 set -- "$@" expired_endpoint_stops_block_exchange block_exchange_ends_at_first_leaf
 set -- "$@" service_expiry_stops_both_listeners stopped_service_does_not_restart_on_clock_change
 set -- "$@" reissued_return_cannot_start_recall reissued_release_still_needs_saved_drain_exact_round_and_commit \

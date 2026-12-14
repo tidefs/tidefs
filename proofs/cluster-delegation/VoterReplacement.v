@@ -309,6 +309,28 @@ Proof.
   rewrite Final in Live. contradiction.
 Qed.
 
+(* Saving a hint requires a newly fetched, authenticated final route. An
+   existing trusted file is compared without replacing its name or bytes. *)
+Definition confirm_saved_route (fetched existing : option nat)
+    (trusted file_synced dir_synced : bool) : bool :=
+  match fetched, existing with
+  | Some expected, Some actual =>
+      trusted && Nat.eqb expected actual && file_synced && dir_synced
+  | _, _ => false
+  end.
+
+Theorem saved_route_retry_requires_exact_durable_file fetched existing trusted fs ds :
+  confirm_saved_route fetched existing trusted fs ds = true <->
+  exists exact, fetched = Some exact /\ existing = Some exact /\
+                trusted = true /\ fs = true /\ ds = true.
+Proof.
+  destruct fetched as [expected|], existing as [actual|]; simpl;
+    try (split; [discriminate|intros (? & ? & ? & ? & ? & ?); discriminate]).
+  rewrite !andb_true_iff, Nat.eqb_eq.
+  split; [intros [[[-> ->] ->] ->]; now exists actual|].
+  intros (? & [= ->] & [= ->] & -> & -> & ->). intuition.
+Qed.
+
 Module SiteLoss.
 (* Rename the retiring slot to Three. Each slot belongs to one site.
    For a fixed candidate and round, ready is an upper bound on usable
