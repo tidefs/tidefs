@@ -359,6 +359,24 @@ Proof. destruct labels_verified, claim_removed; simpl; intuition discriminate. Q
 
 Print Assumptions reports_verified_labels_with_retained_claim_only_after_verification.
 
+(* Separate the acknowledged mutation, verified labels, and clean export. *)
+Definition offline_snapshot_mutation_report
+    (mutation_confirmed labels_verified claim_removed : bool) :=
+  (mutation_confirmed,
+   verified_labels_with_retained_claim labels_verified claim_removed,
+   mutation_confirmed && labels_verified && claim_removed).
+
+Theorem confirmed_snapshot_with_retained_claim_is_not_success :
+  offline_snapshot_mutation_report true true false = (true, true, false).
+Proof. reflexivity. Qed.
+
+Theorem refused_snapshot_with_retained_claim_is_not_confirmed :
+  offline_snapshot_mutation_report false true false = (false, true, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions confirmed_snapshot_with_retained_claim_is_not_success.
+Print Assumptions refused_snapshot_with_retained_claim_is_not_confirmed.
+
 (* A refusal may name the original selection, even if the opened roster
    is incomplete or changes. It never certifies the exported state. *)
 Definition offline_export_json_identity {UUID : Type} (selected : option UUID)

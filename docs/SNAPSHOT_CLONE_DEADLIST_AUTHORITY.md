@@ -104,6 +104,13 @@ before deleting the first target. An unreadable manifest during read-only
 admission prevents writable activation, even if an earlier target was valid.
 This checks manifest authority, not every retained file payload.
 
+Offline snapshot mutation reports distinguish a confirmed mutation from
+final Pool export. If the operation returned success and the full roster's
+labels were verified as exported, a failed import claim removal reports both
+confirmed facts on stderr and still returns failure. A refused operation
+keeps its own error alongside the claim failure. An uncertain selection or
+an unverified label export is not a clean export.
+
 A mounted owner that cannot couple reclaim to deletion (including a raw
 mirror) checks every selected manifest before deleting the first target.
 It still publishes deletions individually, so a later publication failure

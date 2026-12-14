@@ -1879,6 +1879,21 @@ fn release_snapshot_claim_for_recovery(
     }
 }
 
+fn finish_offline_snapshot_mutation<T>(
+    result: Result<T, String>,
+    exported: Result<(), tidefs_pool_import::ImportError>,
+) -> Result<T, String> {
+    match (result, exported) {
+        (result, Ok(())) => result,
+        (result, Err(error @ tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { .. })) => {
+            let mutation = result.err().unwrap_or_else(|| "snapshot change committed".into());
+            Err(format!("{mutation}; {error}; inspect the local import claim before re-importing the Pool"))
+        }
+        (Ok(_), Err(error)) => Err(offline_snapshot_reopen(format!("export Pool: {error}"))),
+        (Err(error), Err(export)) => Err(offline_snapshot_reopen(format!("{error}; additionally export Pool: {export}"))),
+    }
+}
+
 fn with_admitted_snapshot_mutation<S, T>(
     pool: &str,
     devices: &[PathBuf],
@@ -1942,12 +1957,7 @@ fn with_admitted_snapshot_mutation<S, T>(
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Ok(value) => Ok(value),
     };
-    let exported = owner.export_offline().map_err(|error| format!("export Pool: {error}"));
-    match (result, exported) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(offline_snapshot_reopen(error)),
-        (Err(error), Err(export)) => Err(offline_snapshot_reopen(format!("{error}; additionally {export}"))),
-    }
+    finish_offline_snapshot_mutation(result, owner.export_offline())
 }
 
 fn rollback_offline_filesystem(
@@ -3013,12 +3023,7 @@ fn change_exported_filesystem_snapshot<A, T>(
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(release_snapshot_claim_for_recovery(owner, error)),
     };
-    let exported = owner.export_offline().map_err(|error| format!("export Pool: {error}"));
-    match (result, exported) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(offline_snapshot_reopen(error)),
-        (Err(error), Err(export)) => Err(offline_snapshot_reopen(format!("{error}; additionally {export}"))),
-    }
+    finish_offline_snapshot_mutation(result, owner.export_offline())
 }
 
 fn mutate_admitted_filesystem_snapshot<T>(
