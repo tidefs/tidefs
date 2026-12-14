@@ -38,3 +38,28 @@ count, p50 and p95 in milliseconds, guest CPU steal percentage, timed reads
 per second and reads per second including the conditioning work. Equal raw
 disk sizes do not make BlueStore and TideFS persistence layouts equivalent.
 This compares the delivered read paths, not physical media or durability.
+
+## Time a warm 128 KiB read
+
+Use the range-witness build and the same consumer source for both carriers.
+Append `--wide` to the RBD command and use these options for TideFS:
+
+```text
+--member-mib 2048 --rxe-root <rxe-root> --blocks 2 --warm-minority-read
+--read-window-order wide-first --read-window-queue range --read-window-timing
+```
+
+Run three pairs in order: RBD/TideFS, TideFS/RBD, RBD/TideFS. Both arms
+seed blocks 2049 and 2050 before the read-only export. The consumer issues
+one aligned direct read per sample from block 2048 and checks all 128 KiB,
+including 30 holes. After priming, each run records three batches of 64
+samples. Check that the TideFS arm fetched no peer payload while timing
+and that each RBD batch saw network traffic through the private switch.
+
+Each `WIDE-SAMPLES` line contains the carrier, batch number, wall time
+in ns, and 64 individual syscall durations in ns. For each batch, take the
+61st sorted duration as nearest-rank p95. Divide 8 MiB by the wall time to
+include application verification in throughput. Use the median of three
+batches per run, then the median across the three runs for each carrier.
+Compare the spread across runs with the acceptance allowance; do not treat
+any difference in protection or network transport as matched durability.
