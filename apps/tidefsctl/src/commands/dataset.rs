@@ -1057,7 +1057,7 @@ fn inspect_offline_catalog(
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
     let metadata_dir = super::offline_pool::metadata_dir("dataset", "list", &config.pool_uuid);
-    let result = tidefs_pool_import::with_exported_pool(
+    let result = tidefs_pool_import::with_exported_pool_diagnostics(
         devices, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
             if admitted.config().name != pool {
