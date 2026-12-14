@@ -3266,6 +3266,36 @@ publication and data path. Before changing authority or barriers,
 measure how much time a candidate can save against a fresh, same-batch
 OpenZFS control and test exact recovery at the affected cuts.
 
+#### Gate the next publication change on a complete comparison
+
+On December 14, 2026, the rerun ended before it produced an OpenZFS
+sample. The 64-grain OpenZFS file-vdev pool suspended with `ENOSPC`
+in its I/O events. Both clients remained blocked in the kernel after
+the harness timed out. The 256-grain run did not start. The guest ext4
+filesystem still reported about 11 GiB free, while its thin-provisioned
+backing storage reported 98.86% used at the first check. The evidence
+does not identify which layer returned `ENOSPC`. The disposable guest
+rebooted, came up without an imported pool, and was shut down. Exclude
+both completed TideFS rows from comparative performance claims.
+
+Require verified headroom in both the guest and its backing storage
+before rerunning. Use fresh scratch and require all three repetitions,
+exact live and retained reopen, and complete flush counts before scoring
+a change. Keep the two-barrier publisher as the control. The earlier
+complete same-member-length batch implies a gap of about 0.28 and
+0.16 ms per completed write at 64 and 256 grains, respectively. These
+figures divide elapsed time by write count; neither is a per-request
+latency target or a result from the interrupted run.
+
+One candidate is to start writeback of the staged body while the job
+waits for publication. Test it as a scheduling hint, not a durability
+primitive: neither publisher barrier moves; a writeback result never
+authorizes selection or releases custody. Use the existing compact
+phase trace and a block trace to check that this moves actual work
+ahead of the witness wait. Drop the candidate if it adds a wait or
+merely shifts time from the publisher to the worker. Check exact
+cold cuts and cross-Pool progress before claiming any gain.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3332,6 +3362,7 @@ OpenZFS control and test exact recovery at the affected cuts.
 | Pair scratch build, traced and untraced comparisons, and fault manifest | `18fa86d6218a3f93ccc6b5a90b598e1c972ee369d0dc8f615ce364a1eeadf0a4` |
 | Compact broker admission trace and native stale owner test | `652752788d59a95da8b4e668887b33d7d6a5f478` |
 | Admission trace build, controls, regression and stale owner manifest | `90b934220966492f9d2b391804ad8f5facc34a543d6083f11d69be3c3343eef5` |
+| Incomplete matched run, failure and guest recovery manifest | `2e297f0effa29e043da99415cbebd3bfbc0d35a876f4140bdee79d88e4083e63` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
