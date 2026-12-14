@@ -1908,6 +1908,18 @@ fn print_live_owner_response(
             }
             Ok(exit_code)
         }
+        LivePoolAdminResponseBody::Text(text) if !route.json && is_property_read_route(route) => {
+            let result = {
+                let mut stdout = io::stdout().lock();
+                writeln!(stdout, "{text}").and_then(|()| stdout.flush())
+            };
+            if let Err(error) = result {
+                let _ = writeln!(io::stderr().lock(),
+                    "tidefsctl {command} {operation}: failed to write live property text to stdout: {error}");
+                return Ok(1);
+            }
+            Ok(exit_code)
+        }
         LivePoolAdminResponseBody::Text(text)
             if !route.json && (is_scrub_route(route) || is_pool_check_route(route)
                 || (exit_code == 0 && (filesystem_carrier || device_state || device_topology.is_some()))) =>

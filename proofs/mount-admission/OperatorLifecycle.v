@@ -233,6 +233,24 @@ Proof. unfold live_status_text_delivered. rewrite !andb_true_iff. tauto. Qed.
 
 Print Assumptions live_status_text_requires_complete_delivery.
 
+(* Property output has no classification header. Success still requires the
+   body and flush, and a delivery error cannot return a property on stderr. *)
+Definition live_property_text_delivery written flushed : nat * option nat :=
+  (if live_status_text_delivered true written flushed then 0 else 1, None).
+
+Theorem live_property_text_requires_complete_delivery written flushed :
+  fst (live_property_text_delivery written flushed) = 0 <->
+  written = true /\ flushed = true.
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Theorem live_property_text_failure_never_copies_value written flushed :
+  written = false \/ flushed = false ->
+  live_property_text_delivery written flushed = (1, None).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions live_property_text_requires_complete_delivery.
+Print Assumptions live_property_text_failure_never_copies_value.
+
 (* Offline export can verify labels without releasing custody. Delivery
    failure must not turn that result into a complete export. *)
 Inductive OfflineExportOutcome := LabelsAndClaimComplete | LabelsOnly | ExportFailed.
