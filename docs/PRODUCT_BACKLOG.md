@@ -5678,10 +5678,12 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
-**Taken — snajpagent deeb, preserve offline bookmark receipts when claim removal fails.**
-After verifying exported labels, preserve the original root or named
-filesystem bookmark create/delete receipt on stderr if claim removal fails.
-Keep exit 1 and empty stdout; do not change refusals or live routing.
+**Offline bookmark edits preserve their receipts when claim removal fails.**
+After verifying exported labels, the CLI exits 1 and reports the confirmed
+bookmark edit and claim error on stderr. It emits no success receipt.
+Linux verified creation and deletion for root and named filesystems and
+matched the reported generations against a read-only inventory. A duplicate
+create still reports its refusal without claiming a committed edit.
 
 **Offline bookmark edits preserve their receipts when stdout fails.**
 On Linux, bookmark creation and deletion now return status 1 and report the
