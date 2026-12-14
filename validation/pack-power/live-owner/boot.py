@@ -2,6 +2,8 @@ import mmap, re, subprocess as sp, sys, time
 from pathlib import Path
 
 pack_case = sys.argv[2]
+volatile_leaves = {'volatile-backing': 'ram0', 'null-blk-backing': 'nullb0',
+                   'null-blk-named-backing': 'tidevolatile'}
 barrier_case = pack_case in ('ext4-barrier-backing', 'ext4-barrier-loop-backing', 'btrfs-barrier-backing')
 
 def start(mode):
@@ -96,7 +98,9 @@ try:
                 assert re.search(r'PACK-ISCSI-BACKING-REFUSED diskseq=\d+', log)
             if pack_case == 'dm-snapshot-backing':
                 assert re.search(r'PACK-DM-SNAPSHOT-(?:REFUSED|VOLATILE-SELECTED) diskseq=\d+', log)
-            if pack_case == 'volatile-backing':
+            if pack_case in volatile_leaves:
+                leaf = volatile_leaves[pack_case]
+                assert re.search(rf'(?m)^PACK-VOLATILE-STACK /dev/dm-\d+ diskseq={m[1]} leaf={leaf}$', log)
                 assert re.search(r'PACK-VOLATILE-(?:BACKING-REFUSED diskseq=\d+|SELECTED-ON-RAM)', log)
             if barrier_case:
                 assert f'PACK-BARRIER-CONFIGURE-REFUSED diskseq={m[1]}' in log
@@ -175,14 +179,18 @@ if pack_case in ('large-root', 'retirement-over-budget'):
         print(f'PACK-SELECTED-ROOT bytes={size} receipt_birth={birth}', flush=True)
 vm, file = start('cold')
 try:
-    rc = vm.wait(180 if pack_case == 'cold-nbd-backing' else 90)
+    # The volatile scans read the entire 256 MiB member twice and copy
+    # the 128 MiB filesystem before checking the recovered images. Retain
+    # the separate, short guest deadline on the refused attach itself.
+    cold_timeout = 300 if pack_case in volatile_leaves else 180 if pack_case == 'cold-nbd-backing' else 90
+    rc = vm.wait(cold_timeout)
     log = file.read_text(errors='replace').splitlines()
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'sibling-backing':
         assert log.count('PACK-SIBLING-COLD-OK') == 1
     if pack_case == 'dm-snapshot-backing':
         assert log.count('PACK-COLD-DM-SNAPSHOT-REFUSED') == 1
-    if pack_case == 'volatile-backing':
+    if pack_case in volatile_leaves:
         assert log.count('PACK-COLD-VOLATILE-BACKING-REFUSED') == 1
     elif barrier_case:
         assert log.count('PACK-COLD-BARRIER-REFUSED') == 1

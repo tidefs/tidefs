@@ -22,6 +22,29 @@ done
 dm_linear() {
     dmsetup --noudevsync --noudevrules create "$1" --table "0 $3 linear $2 0"
 }
+open_volatile_disk() {
+    case "$pack_case" in
+        null-blk-backing|null-blk-named-backing)
+            insmod /null_blk.ko nr_devices=0
+            mount -t configfs configfs /sys/kernel/config
+            volatile_disk=nullb0
+            if [ "$pack_case" = null-blk-named-backing ]; then volatile_disk=tidevolatile; fi
+            config="/sys/kernel/config/nullb/$volatile_disk"
+            mkdir "$config"
+            echo $(( $1 / 1024 )) >"$config/size"
+            echo 1 >"$config/memory_backed"
+            echo 1 >"$config/power";;
+        *)
+            insmod /brd.ko rd_nr=1 rd_size="$1"
+            volatile_disk=ram0;;
+    esac
+    [ "$(readlink -f "/sys/block/$volatile_disk")" = "/sys/devices/virtual/block/$volatile_disk" ]
+}
+volatile_linear() {
+    dm_linear volatile "/dev/$volatile_disk" "$(cat "/sys/block/$volatile_disk/size")"
+    ram_map=$(dm_path volatile)
+    [ "$(readlink -f "/sys/block/${ram_map##*/}/slaves/$volatile_disk")" = "/sys/devices/virtual/block/$volatile_disk" ]
+}
 dm_snapshot() {
     dmsetup --noudevsync --noudevrules create "$1" --table "0 $dm_sectors snapshot $2 $3 $4 8"
     dmsetup table --target snapshot "$1" | grep -q " $4 8$"
@@ -150,7 +173,7 @@ target=$pool/data
 ctl() { /bin/tidefsctl "$@"; }
 packs() (
     case "$pack_case" in
-        cold-nbd-backing|volatile-backing|dm-snapshot-backing|btrfs-backing|btrfs-loop-backing|*-barrier-*) ;;
+        cold-nbd-backing|volatile-backing|null-blk-backing|null-blk-named-backing|dm-snapshot-backing|btrfs-backing|btrfs-loop-backing|*-barrier-*) ;;
         *) ctl block local-packs "$target" --json "$@"; exit;;
     esac
     # The kernel can issue probe I/O during setup. Retry only an explicit
@@ -230,7 +253,7 @@ write)
         while :; do sleep 60; done
     fi
     case "$pack_case" in
-    placement|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|volatile-backing|null-blk-backing|null-blk-named-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -602,17 +625,14 @@ write)
         mount -t ext4 "$(dm_path snapshot)" /dmtest
         echo "PACK-DM-SNAPSHOT-REFUSED diskseq=$seq1"
     fi
-    if [ "$pack_case" = volatile-backing ]; then
-        insmod /brd.ko rd_nr=1 rd_size=16384
-        [ "$(readlink -f /sys/block/ram0)" = /sys/devices/virtual/block/ram0 ]
-        dd if=/volatile.raw of=/dev/ram0 bs=1048576 conv=fsync
-        dm_linear volatile /dev/ram0 "$(cat /sys/block/ram0/size)"
-        ram_map=$(dm_path volatile)
-        [ "$(readlink -f "/sys/block/${ram_map##*/}/slaves/ram0")" = /sys/devices/virtual/block/ram0 ]
+    if [ "$pack_case" = volatile-backing ] || [ "${pack_case#null-blk}" != "$pack_case" ]; then
+        open_volatile_disk 16384
+        dd if=/volatile.raw of="/dev/$volatile_disk" bs=1048576 conv=fsync
+        volatile_linear
         mkdir /volatile
         mount -t ext4 "$ram_map" /volatile
         mkdir -m 700 /volatile/packs
-        echo "PACK-VOLATILE-STACK $ram_map diskseq=$seq1"
+        echo "PACK-VOLATILE-STACK $ram_map diskseq=$seq1 leaf=$volatile_disk"
         if packs configure /volatile/packs --instance "$inst" >/tmp/refused 2>&1; then
             cat /tmp/refused
             head -c 65536 /dev/urandom >/tmp/volatile.bytes
@@ -635,7 +655,7 @@ write)
         [ -z "$(ls -A /volatile/packs)" ]
         umount /volatile
         dmsetup --noudevsync --noudevrules remove volatile
-        mount -t ext4 /dev/ram0 /volatile
+        mount -t ext4 "/dev/$volatile_disk" /volatile
         if packs configure /volatile/packs --instance "$inst" >/tmp/refused 2>&1; then
             cat /tmp/refused
             exit 69
@@ -842,12 +862,12 @@ cold)
         mount -t ext4 "$persistent" /dmtest
         echo PACK-COLD-DM-SNAPSHOT-REFUSED
     fi
-    if [ "$pack_case" = volatile-backing ] && [ -f /backing/volatile-selected ]; then
-        insmod /brd.ko rd_nr=1 rd_size=16384
-        dd if=/volatile.raw of=/dev/ram0 bs=1048576 conv=fsync
-        dm_linear volatile /dev/ram0 "$(cat /sys/block/ram0/size)"
+    if { [ "$pack_case" = volatile-backing ] || [ "${pack_case#null-blk}" != "$pack_case" ]; } && [ -f /backing/volatile-selected ]; then
+        open_volatile_disk 16384
+        dd if=/volatile.raw of="/dev/$volatile_disk" bs=1048576 conv=fsync
+        volatile_linear
         mkdir /volatile
-        mount -t ext4 "$(dm_path volatile)" /volatile
+        mount -t ext4 "$ram_map" /volatile
         mkdir -m 700 /volatile/packs
         if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then
             cat /tmp/custody-refused; exit 70
@@ -858,14 +878,14 @@ cold)
         echo PACK-VOLATILE-SELECTED-BYTES-LOST
         exit 69
     fi
-    if [ "$pack_case" = volatile-backing ]; then
+    if [ "$pack_case" = volatile-backing ] || [ "${pack_case#null-blk}" != "$pack_case" ]; then
         before=$(member_digest)
         # Copy the whole filesystem to RAM, retaining the exact sealed pack
         # and path. Missing bytes must not be the reason this open refuses.
         umount /backing
-        insmod /brd.ko rd_nr=1 rd_size=131072
-        dd if=/dev/vdb of=/dev/ram0 bs=1048576 conv=fsync
-        mount -t ext4 /dev/ram0 /backing
+        open_volatile_disk 131072
+        dd if=/dev/vdb of="/dev/$volatile_disk" bs=1048576 conv=fsync
+        mount -t ext4 "/dev/$volatile_disk" /backing
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
         if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then
             cat /tmp/custody-refused; exit 69
@@ -920,7 +940,7 @@ cold)
         echo PACK-NBD-COLD-OK
     elif [ "$pack_case" = dm-snapshot-backing ]; then
         [ "$(ls /dmtest/packs/.selected | wc -l)" = 1 ]
-    elif [ -n "$barrier_mount" ] || [ "$pack_case" = placement ] || [ "$pack_case" = volatile-backing ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
+    elif [ -n "$barrier_mount" ] || [ "$pack_case" = placement ] || [ "$pack_case" = volatile-backing ] || [ "${pack_case#null-blk}" != "$pack_case" ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
             [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
             [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then
