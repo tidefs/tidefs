@@ -3156,6 +3156,42 @@ also varied. The fold result does not justify a throughput claim or
 another matched OpenZFS run. Keep both-barrier exact readback as the
 control, and measure worker-to-owner body turnaround next.
 
+#### Separate the shared WRITE handoff from worker execution
+
+Three runs per capacity on disposable Linux joined owner and host
+records by Pool, member, authenticated peer, serial, birth, and grain.
+Each measured run joined 384 writes, half single-grain and half
+pairs. A held pair spanned the worker gate while another Pool's narrow
+write completed. A pair rejected for lack of credit had no worker
+interval. Fresh readback, publication counts and both barriers stayed
+unchanged.
+
+| WRITE interval, median (µs) | 64 grains | 256 grains |
+| --- | ---: | ---: |
+| Reserve and hash on the owner | 181 | 184 |
+| Take custody and prepare the sealed buffer | 211 | 205 |
+| Start socket submission to broker receive | 134 | 129 |
+| Broker receive and admission | 216 | 223 |
+| Worker queue | 67 | 68 |
+| Worker execution | 346 | 344 |
+| Worker finish to broker response | 120 | 120 |
+| Broker response to owner receipt | 62 | 61 |
+| Owner submission to receipt | 1,348 | 1,340 |
+
+Worker execution includes reopening and checking the member, copying
+and hashing the sealed input, and placing the body. The socket and
+response intervals include scheduling. The table shows medians of
+individual intervals, which need not add to the total median.
+
+At 64 and 256 grains the full trace recorded 64.60 and 65.73 MiB/s.
+Untraced arms in the same batch recorded 64.62 and 63.42 MiB/s. Use
+these controls to bound observation effects, not as evidence of a
+speedup. This batch did not include OpenZFS. The small queue interval
+does not justify adding workers for this workload. Measure the exact
+ownership and buffer costs within admission and preparation before
+changing transport, or test a change that preserves the existing
+identity, custody and failure rules.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3216,6 +3252,8 @@ control, and measure worker-to-owner body turnaround next.
 | Closure proof, fault tests, and matched throughput manifest | `0385dad54e46b150d88554e81f9eb41c26e80707d9186ee1ca06e7f4debe964e` |
 | Combined checked fold and mounted comparison | `355ed0bb2b582ac7389f0f319458953f7c9dd592` |
 | Fold comparison, corruption control, regressions, and proof manifest | `bade5b0da7c6eeaa4e3853fd6534d16c305b3e04ff1c3a265a1702a0b6189ea5` |
+| Mounted WRITE phase join and gate tests | `a9fb6f01cd9247f9defc2a2127422f4a6d6d29bf` |
+| WRITE phase release build, matched trace controls and regression manifest | `07c9eb42a93ed63f7776f7fc303f4035c232430e3d1f53726ebb6b41871f8854` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
