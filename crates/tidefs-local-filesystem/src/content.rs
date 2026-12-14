@@ -2008,6 +2008,25 @@ impl MemberReadPlan {
         let Some(output) = read.read(workers) else {
             return Ok(None);
         };
+        Self::verify_and_project(manifest, offset, len, output)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    pub(crate) fn submit_read_probe(
+        self,
+        reservation: tidefs_local_object_store::pool::checkpoint_service_probe::Reservation,
+        mode: tidefs_local_object_store::pool::foreground_read_service_probe::ReadProbe,
+    ) -> Result<Option<RemoteFileRead>> {
+        let Self { manifest, read, offset, len } = self;
+        let Some(read) = read else { return Ok(None); };
+        let provider = read.submit_foreground_read(reservation, mode)?;
+        Ok(Some(RemoteFileRead { manifest, offset, len, provider }))
+    }
+
+    fn verify_and_project(
+        manifest: ContentManifestObject, offset: u64, len: usize,
+        output: Vec<tidefs_local_object_store::Result<Vec<u8>>>,
+    ) -> Result<Option<Vec<u8>>> {
         // Policy may have changed since the chunk was written. Redirects
         // and compressed chunks must use the existing read path.
         let algorithm = CONTENT_CHUNK_MAGIC.len() + 2;
@@ -2031,6 +2050,30 @@ impl MemberReadPlan {
                     reason: "Pool-authorized content chunk checksum or decode mismatch",
                 })
         }).map(Some)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+pub struct RemoteFileRead {
+    manifest: ContentManifestObject,
+    offset: u64,
+    len: usize,
+    provider: tidefs_local_object_store::pool::foreground_read_service_probe::ReadInFlight,
+}
+
+#[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+impl RemoteFileRead {
+    pub fn completion_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.provider.completion_fd()
+    }
+
+    pub fn collect(&mut self) -> Result<Option<Vec<u8>>> {
+        let bytes = self.provider.collect()?.into_iter().map(Ok).collect();
+        MemberReadPlan::verify_and_project(self.manifest.clone(), self.offset, self.len, bytes)
+    }
+
+    pub fn wait_terminal(&mut self) -> std::io::Result<()> {
+        self.provider.wait_terminal()
     }
 }
 

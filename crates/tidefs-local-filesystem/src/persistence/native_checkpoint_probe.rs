@@ -16,6 +16,26 @@ use tidefs_pool_runtime::{
 
 pub use tidefs_local_object_store::pool::{SharedCheckpointSync, SharedCheckpointSyncResult};
 
+pub use crate::content::RemoteFileRead;
+use crate::SharedPoolDatasetOwner;
+use tidefs_local_object_store::pool::{
+    checkpoint_service_probe::Reservation, foreground_read_service_probe::ReadProbe,
+};
+
+impl SharedPoolDatasetOwner {
+    /// A native adapter must validate its real handle before admitting this
+    /// read. The open view repeats the exact inode, handle and generation.
+    pub fn submit_native_read_probe(
+        &self, inode: InodeId, handle: u64, generation: u64, offset: u64,
+        len: usize, reservation: Reservation, mode: ReadProbe,
+    ) -> Result<Option<RemoteFileRead>> {
+        let Some((_view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len)? else {
+            return Ok(None);
+        };
+        plan.submit_read_probe(reservation, mode)
+    }
+}
+
 #[must_use]
 pub struct Pending {
     submitted: SubmittedFilesystemCheckpoint,

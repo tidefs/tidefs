@@ -3164,6 +3164,22 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Option<Vec<u8>>> {
+        let Some((view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len)? else {
+            return Ok(None);
+        };
+        let bytes = self.read_admitted_member_plan(plan);
+        drop(view);
+        bytes
+    }
+
+    fn prepare_open_range(
+        &self,
+        inode: InodeId,
+        handle: u64,
+        generation: u64,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<(Arc<OpenFileRead>, MemberReadPlan)>> {
         if !self.supports_open_read() || !MemberReadPlan::detached_request_size(len) {
             return Ok(None);
         }
@@ -3183,9 +3199,7 @@ impl SharedPoolDatasetOwner {
         let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, view.file, offset, len)? else {
             return Ok(None);
         };
-        let bytes = self.read_admitted_member_plan(plan);
-        drop(view);
-        bytes
+        Ok(Some((view, plan)))
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,

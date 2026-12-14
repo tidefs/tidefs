@@ -3151,6 +3151,9 @@ mod parked_sync_probe;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "fuse_vfs_adapter/native_checkpoint_probe.rs"]
 mod native_checkpoint_probe;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "fuse_vfs_adapter/foreground_read_probe.rs"]
+mod foreground_read_probe;
 
 /// Extends lower write ordering through adapter dirty-mirror reconciliation
 /// for the same inode. Stripe collisions only reduce concurrency; the fixed
@@ -3382,6 +3385,8 @@ pub struct FuseVfsAdapter {
     parked_sync_probe: Option<parked_sync_probe::Probe>,
     #[cfg(all(test, target_os = "linux"))]
     native_checkpoint_probe: Option<native_checkpoint_probe::Probe>,
+    #[cfg(all(test, target_os = "linux"))]
+    foreground_read_probe: Option<foreground_read_probe::Probe>,
     write_dispatch: Mutex<DaemonWriteDispatch<256>>,
     /// Short-lived getattr result cache: (FuseAttrOut, expiry). Invalidation
     /// on setattr or write to the same inode.
@@ -3509,6 +3514,8 @@ impl FuseVfsAdapter {
             parked_sync_probe: None,
             #[cfg(all(test, target_os = "linux"))]
             native_checkpoint_probe: None,
+            #[cfg(all(test, target_os = "linux"))]
+            foreground_read_probe: None,
             write_dispatch: Mutex::new(DaemonWriteDispatch::new()),
             getattr_cache: Arc::new(Mutex::new(GetattrCache::default())),
             path_lookup_cache: Arc::new(Mutex::new(PathLookupCache::new(
@@ -3719,6 +3726,10 @@ impl FuseVfsAdapter {
     fn admit_fuse_request(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
         use crate::observability::FuseAdmissionReason;
 
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(probe) = &self.foreground_read_probe {
+            probe.admit(op)?;
+        }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(probe) = &self.native_checkpoint_probe {
             probe.admit(op)?;
@@ -9916,6 +9927,9 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(all(test, target_os = "linux"))]
     fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         use std::os::fd::AsFd;
+        if let Some(fd) = self.foreground_read_probe.as_ref().and_then(|probe| probe.completion_fd()) {
+            return Some(fd);
+        }
         if let Some(fd) = self.native_checkpoint_probe.as_ref().and_then(|probe| probe.completion_fd()) {
             return Some(fd);
         }
@@ -9924,6 +9938,9 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(all(test, target_os = "linux"))]
     fn collect_completions(&mut self) -> std::io::Result<()> {
+        if let Some(probe) = self.foreground_read_probe.as_mut().filter(|probe| probe.completion_fd().is_some()) {
+            return probe.collect();
+        }
         if let Some(mut probe) = self.native_checkpoint_probe.take() {
             let result = probe.collect(self);
             self.native_checkpoint_probe = Some(probe);
@@ -9937,6 +9954,10 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(all(test, target_os = "linux"))]
     fn completion_source_lost(&mut self, _error: std::io::Error) {
+        if let Some(probe) = self.foreground_read_probe.as_mut().filter(|probe| probe.completion_fd().is_some()) {
+            probe.lose_source();
+            return;
+        }
         if let Some(probe) = &mut self.native_checkpoint_probe {
             probe.lose_source();
         }
@@ -10004,6 +10025,10 @@ impl Filesystem for FuseVfsAdapter {
     fn destroy(&mut self) -> Result<(), i32> {
         #[cfg(all(test, target_os = "linux"))]
         let checkpoint_result = self.native_checkpoint_probe.as_mut().map_or(Ok(()), |probe| probe.drain());
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(probe) = &mut self.foreground_read_probe {
+            probe.drain();
+        }
 
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
@@ -10419,6 +10444,13 @@ impl Filesystem for FuseVfsAdapter {
                 );
                 self.signature_cache.refresh(stats);
             }
+        }
+        #[cfg(all(test, target_os = "linux"))]
+        if self.foreground_read_probe.as_ref().is_some_and(|probe| probe.targets(ino, size)) {
+            let mut probe = self.foreground_read_probe.take().unwrap();
+            probe.submit(self, &Self::ctx_from_req(req), ino, fh, offset, size, lock_owner, reply);
+            self.foreground_read_probe = Some(probe);
+            return;
         }
         match self.dispatch_read_with_context(
             || Self::ctx_from_req(req), ino, fh, offset, size, lock_owner,
