@@ -63,7 +63,7 @@ fn run_list(root: &Path, json: bool) -> Output {
 fn serve_reply(
     root: &Path,
     name: &'static str,
-    uuid: &'static str,
+    uuid: &str,
     expected_command: LivePoolAdminCommand,
     mode: LivePoolAdminOutput,
     response: LivePoolAdminResponse,
@@ -75,7 +75,7 @@ fn serve_reply(
 fn serve_raw_reply(
     root: &Path,
     name: &'static str,
-    uuid: &'static str,
+    uuid: &str,
     expected_command: LivePoolAdminCommand,
     mode: LivePoolAdminOutput,
     reply: String,
@@ -93,6 +93,7 @@ fn serve_raw_reply(
         .to_string(),
     )
     .unwrap();
+    let uuid = uuid.to_owned();
     thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
@@ -121,7 +122,7 @@ fn serve_raw_reply(
             assert_eq!(request.command, expected_command);
             assert_eq!(request.output, mode);
             assert_eq!(request.pool, name);
-            assert_eq!(request.pool_uuid.as_deref(), Some(uuid));
+            assert_eq!(request.pool_uuid.as_deref(), Some(uuid.as_str()));
             stream.write_all(reply.as_bytes()).unwrap();
             return;
         }
@@ -581,6 +582,68 @@ fn pool_import_reuse_requires_the_requested_modes() {
             } else {
                 assert!(output.stderr.is_empty(), "{output:?}");
                 assert!(String::from_utf8_lossy(&output.stdout).starts_with("pool already imported: exact\n"), "{output:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_import_reuse_requires_the_requested_mountpoint() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(256 << 20).unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", "exact", "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member)
+        .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+        .output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+
+    let mount = work.path().join("mount");
+    let other = work.path().join("other");
+    fs::create_dir(&mount).unwrap();
+    fs::create_dir(&other).unwrap();
+    let alias = work.path().join("alias");
+    std::os::unix::fs::symlink(&mount, &alias).unwrap();
+    let mount = fs::canonicalize(mount).unwrap();
+    let reason = "live import receipt did not confirm the requested mountpoint";
+    for machine in [true, false] {
+        for (reported, matching) in [(Some(other.as_path()), false), (None, false), (Some(mount.as_path()), true)] {
+            let root = tempfile::tempdir().unwrap();
+            let response = LivePoolAdminResponse::ok_machine_json(json!({
+                "pool_name": "exact", "pool_uuid": uuid, "state": "Active", "operation": "import",
+                "already_owned": true, "owner_kind": "fuse", "pid": 4800, "read_only": false,
+                "mountpoint": reported,
+            }).to_string());
+            let server = serve_reply(root.path(), "exact", &uuid, LivePoolAdminCommand::PoolImport,
+                LivePoolAdminOutput::MachineJson, response);
+            let output = run_command(root.path(), &[
+                "pool", "import", "exact", "--mountpoint", alias.to_str().unwrap(),
+                "--devices", member.to_str().unwrap(),
+            ], machine);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(output.status.code(), Some(if matching { 0 } else { 2 }), "{output:?}");
+            if machine {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(receipt["pool_uuid"], uuid, "{receipt}");
+                if matching {
+                    assert_eq!(receipt["already_owned"], true);
+                    assert_eq!(receipt["mountpoint"], json!(mount));
+                } else {
+                    assert_eq!(receipt["ok"], false, "{receipt}");
+                    assert!(receipt.get("already_owned").is_none(), "{receipt}");
+                    assert_eq!(receipt["error"], reason, "{receipt}");
+                }
+            } else if matching {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stdout).contains(mount.to_str().unwrap()), "{output:?}");
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
             }
         }
     }
