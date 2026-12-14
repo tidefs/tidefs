@@ -3223,6 +3223,8 @@ fn read_snapshot_holds(fs: &LocalFileSystem, name: Option<&str>) -> Result<Vec<H
 }
 
 fn handle_prune(args: SnapshotPruneArgs) {
+    use std::io::{self, Write};
+
     let _guard = super::authz::require_local_only("snapshot prune");
 
     let policy = match retention_policy_from_args(&args) {
@@ -3275,12 +3277,23 @@ fn handle_prune(args: SnapshotPruneArgs) {
         prune(&mut fs)
     };
 
-    match report {
-        Ok(report) => println!("{report}"),
-        Err(err) => {
-            eprintln!("tidefsctl snapshot prune: {err}");
-            process::exit(1);
+    let report = report.unwrap_or_else(|err| {
+        eprintln!("tidefsctl snapshot prune: {err}");
+        process::exit(1);
+    });
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let mut stderr = io::stderr().lock();
+        let count = report.pruned_snapshots.len();
+        if count == 0 {
+            let _ = writeln!(stderr, "tidefsctl snapshot prune: no snapshots pruned; failed to write report to stdout: {error}");
+        } else {
+            let _ = writeln!(stderr, "tidefsctl snapshot prune: deletions committed (count={count}, generation={}); failed to write report to stdout: {error}", report.published_generation);
         }
+        process::exit(1);
     }
 }
 

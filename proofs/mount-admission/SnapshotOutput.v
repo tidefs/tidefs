@@ -64,6 +64,17 @@ Proof. unfold stdout_report_succeeded. now rewrite !andb_true_iff; tauto. Qed.
 
 Print Assumptions stdout_report_success_requires_complete_delivery.
 
+(* Deliver the local prune report after obtaining the confirmed count. *)
+Definition local_prune_stdout (committed : nat) formatted written flushed :=
+  (committed, stdout_report_succeeded formatted written flushed).
+
+Theorem local_prune_stdout_failure_keeps_committed_count committed formatted written flushed :
+  stdout_report_succeeded formatted written flushed = false ->
+  local_prune_stdout committed formatted written flushed = (committed, false).
+Proof. unfold local_prune_stdout. now intros ->. Qed.
+
+Print Assumptions local_prune_stdout_failure_keeps_committed_count.
+
 (* Snapshot capture owns a Pool borrow. Once the bytes have been captured,
    publishing them needs neither that borrow nor the FUSE engine lock. *)
 Definition may_write_on_mount captured pool_borrowed engine_locked :=

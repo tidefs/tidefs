@@ -111,6 +111,11 @@ confirmed facts on stderr and still returns failure. A refused operation
 keeps its own error alongside the claim failure. An uncertain selection or
 an unverified label export is not a clean export.
 
+A local manual prune writes and flushes its summary after obtaining the
+result. If stdout fails, the command exits nonzero and reports whether any
+deletions committed. Failed delivery does not undo those deletions or turn
+an empty prune into a mutation.
+
 A mounted owner that cannot couple reclaim to deletion (including a raw
 mirror) checks every selected manifest before deleting the first target.
 It still publishes deletions individually, so a later publication failure
