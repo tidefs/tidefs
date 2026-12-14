@@ -114,3 +114,19 @@ Theorem replaced_or_readonly_attachment_cannot_advance {A : Type}
   attached = false \/ writable = false \/ same_cursor = false ->
   finish_idle_envelope (admit_attached_idle_envelope attached writable same_cursor exact) old next debt = (old, debt).
 Proof. destruct attached, writable, same_cursor, exact; cbn; intuition discriminate. Qed.
+
+(* Same-turn handoff is an admission to the existing strict retirement path,
+   not a proof of absence or an unconditional removal from the queue. *)
+Definition same_idle_turn scheduled singleton exact complete room checkpoint_due :=
+  scheduled && singleton && exact && complete && room && negb checkpoint_due.
+
+Theorem same_idle_turn_requires_complete_current_protection
+    scheduled singleton exact complete room checkpoint_due :
+  same_idle_turn scheduled singleton exact complete room checkpoint_due = true ->
+  exact = true /\ complete = true /\ room = true /\ checkpoint_due = false.
+Proof. destruct scheduled, singleton, exact, complete, room, checkpoint_due; cbn; intuition discriminate. Qed.
+
+Theorem same_idle_turn_keeps_debt_without_strict_retirement
+    scheduled singleton exact complete room checkpoint_due debt :
+  handoff (same_idle_turn scheduled singleton exact complete room checkpoint_due && false) debt = debt.
+Proof. now rewrite andb_false_r. Qed.

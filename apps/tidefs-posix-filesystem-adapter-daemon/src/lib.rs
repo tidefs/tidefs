@@ -1599,7 +1599,7 @@ impl BackgroundService for MountedIdleReclaim {
             items_consumed: if slice.preparing {
                 slice.entries_checked.max(1) as u64
             } else {
-                drained + u64::from(slice.checkpoint_bytes != 0)
+                drained + slice.entries_checked as u64 + u64::from(slice.checkpoint_bytes != 0)
             },
             bytes_consumed: slice.checkpoint_bytes,
             has_more: work_pending,

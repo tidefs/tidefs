@@ -2370,6 +2370,7 @@ struct IdleReclaimEnvelope {
 #[derive(Clone, Copy)]
 enum IdleReclaimTrigger {
     Ordinary,
+    MountedScheduler,
     BeforeVolumeWrite,
 }
 
@@ -2946,7 +2947,7 @@ impl SharedPoolOwnerGuard<'_> {
     ) -> Result<IdleReclaimSlice> {
         let open_reads = self.open_reads;
         self.owner.idle_reclaim_slice_with_barrier(
-            max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::Ordinary,
+            max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::MountedScheduler,
             || { open_reads.lock().unwrap().fill(None); },
         )
     }
@@ -9206,46 +9207,14 @@ impl PoolDatasetOwner {
             self.filesystem.idle_reclaim_turn_owed = false;
             return Ok(IdleReclaimSlice::default());
         }
-        let pool_generation = generation;
-        if let Some(protection) = &self.filesystem.idle_reclaim_protection {
-            if protection.pool_generation == pool_generation {
-                self.filesystem.idle_reclaim_turn_owed = false;
-                let keys = Arc::clone(&protection.keys);
-                let batch = self.peek_reclaim_batch(max_items, true);
-                if matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
-                    && batch.iter().all(|(key, _)| keys.contains(&ObjectKey::from_bytes(key.0)))
-                {
-                    // No file handoff is possible in this turn. Advance to
-                    // the next batch without changing either reclaim queue.
-                    self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
-                    return Ok(IdleReclaimSlice::default());
-                }
-                before_mutation();
-                return match self.drain_idle_queue(batch, &keys) {
-                    Ok(stats) => Ok(IdleReclaimSlice {
-                        entries_drained: stats.entries_drained,
-                        ..IdleReclaimSlice::default()
-                    }),
-                    Err(error) => {
-                        eprintln!("background-reclaim: mounted reclaim requires reopen: {error}");
-                        self.filesystem.idle_reclaim_error = Some(error);
-                        self.arm_mutation_reopen_fence();
-                        Err(FileSystemError::MutationRequiresReopen {
-                            operation: "drain mounted reclaim queue",
-                        })
-                    }
-                };
-            }
+        if let Some(keys) = authority {
+            return self.handoff_idle_reclaim(max_items, trigger, keys, before_mutation);
         }
         self.filesystem.idle_reclaim_protection = None;
-        match self.advance_idle_reclaim_protection(
-            pool_generation, max_checks, max_visits, max_check_time,
+        let entries_checked = match self.advance_idle_reclaim_protection(
+            generation, max_checks, max_visits, max_check_time,
         ) {
-            Ok(entries_checked) => Ok(IdleReclaimSlice {
-                entries_checked,
-                preparing: true,
-                ..IdleReclaimSlice::default()
-            }),
+            Ok(checked) => checked,
             Err(error) => {
                 // No partial result is authoritative. Do not lose or mutate
                 // a queued obligation when a protected read is uncertain.
@@ -9253,7 +9222,54 @@ impl PoolDatasetOwner {
                 self.filesystem.idle_reclaim_evidence.clear();
                 self.filesystem.idle_reclaim_turn_owed = false;
                 eprintln!("background-reclaim: root protection is uncertain; keeping obligations pending: {error}");
-                Ok(IdleReclaimSlice::default())
+                return Ok(IdleReclaimSlice::default());
+            }
+        };
+        let remaining = max_visits - entries_checked;
+        if matches!(trigger, IdleReclaimTrigger::MountedScheduler) && singleton
+            && !checkpoint_due && !self.store.has_mounted_volume_reclaim_work() && remaining != 0
+        {
+            // A complete walk may spend the rest of its current owner turn.
+            // Only allow the small retirement batch, never a checkpoint here.
+            // The time budget admits visits; it cannot cancel a member call.
+            if self.filesystem.idle_reclaim_preparation.as_ref().is_some_and(|plan| {
+                plan.roots.as_slice().is_empty()
+                    && plan.current_walk.as_ref().is_none_or(recovery::CanonicalReclaimWalk::is_complete)
+            }) {
+                self.seal_idle_reclaim_protection();
+            }
+            if let Some(protection) = &self.filesystem.idle_reclaim_protection {
+                let keys = Arc::clone(&protection.keys);
+                let mut slice = self.handoff_idle_reclaim(max_items.min(remaining), trigger, keys, before_mutation)?;
+                slice.entries_checked = entries_checked;
+                return Ok(slice);
+            }
+        }
+        Ok(IdleReclaimSlice { entries_checked, preparing: true, ..IdleReclaimSlice::default() })
+    }
+
+    fn handoff_idle_reclaim(
+        &mut self, max_items: usize, trigger: IdleReclaimTrigger, keys: Arc<HashSet<ObjectKey>>,
+        mut before_mutation: impl FnMut(),
+    ) -> Result<IdleReclaimSlice> {
+        self.filesystem.idle_reclaim_turn_owed = false;
+        let batch = self.peek_reclaim_batch(max_items, true);
+        if matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
+            && batch.iter().all(|(key, _)| keys.contains(&ObjectKey::from_bytes(key.0)))
+        {
+            // No file handoff is possible in this turn. Advance to
+            // the next batch without changing either reclaim queue.
+            self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
+            return Ok(IdleReclaimSlice::default());
+        }
+        before_mutation();
+        match self.drain_idle_queue(batch, &keys) {
+            Ok(stats) => Ok(IdleReclaimSlice { entries_drained: stats.entries_drained, ..IdleReclaimSlice::default() }),
+            Err(error) => {
+                eprintln!("background-reclaim: mounted reclaim requires reopen: {error}");
+                self.filesystem.idle_reclaim_error = Some(error);
+                self.arm_mutation_reopen_fence();
+                Err(FileSystemError::MutationRequiresReopen { operation: "drain mounted reclaim queue" })
             }
         }
     }
@@ -9397,6 +9413,14 @@ impl PoolDatasetOwner {
         Ok(())
     }
 
+    fn seal_idle_reclaim_protection(&mut self) {
+        let plan = self.filesystem.idle_reclaim_preparation.take().expect("completed reclaim walk");
+        self.filesystem.idle_reclaim_protection = Some(IdleReclaimProtection {
+            pool_generation: plan.pool_generation,
+            keys: Arc::new(plan.keys),
+        });
+    }
+
     fn advance_idle_reclaim_protection(
         &mut self,
         pool_generation: u64,
@@ -9423,15 +9447,7 @@ impl PoolDatasetOwner {
                     &mut plan.keys,
                 )?);
             } else {
-                let plan = self
-                    .filesystem
-                    .idle_reclaim_preparation
-                    .take()
-                    .expect("created above");
-                self.filesystem.idle_reclaim_protection = Some(IdleReclaimProtection {
-                    pool_generation,
-                    keys: Arc::new(plan.keys),
-                });
+                self.seal_idle_reclaim_protection();
             }
             return Ok(0);
         }

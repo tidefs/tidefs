@@ -1894,6 +1894,10 @@ impl CanonicalReclaimWalk {
         keys.insert(self.keyspace.transaction_manifest(self.root.transaction_id));
     }
 
+    pub(crate) fn is_complete(&self) -> bool {
+        self.entries.as_slice().is_empty()
+    }
+
     /// Check one edge. A cache miss consumes the strict-check budget;
     /// every edge consumes the caller's visit budget. Deferral does not
     /// consume the unchecked edge or make a partial walk usable.
