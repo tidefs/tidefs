@@ -1150,6 +1150,24 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
+    if route.json && (route.command, route.operation) == ("pool", "scrub")
+        && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })
+    {
+        let malformed = |message| {
+            live_admin_error_to_request_error(LivePoolAdminError::malformed(message))
+        };
+        let LivePoolAdminResponseBody::MachineJson(body) = &response.body else {
+            return Err(malformed("expected a machine JSON Pool scrub report"));
+        };
+        let value = parse_live_owner_machine_json(body)?;
+        if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+            return Err(malformed(
+                "live scrub report did not confirm the requested Pool name and UUID",
+            ));
+        }
+        println!("{value:#}");
+        return Ok(exit_code);
+    }
     if exit_code == 0 {
         match (route.command, route.operation) {
             ("pool", "import") => {

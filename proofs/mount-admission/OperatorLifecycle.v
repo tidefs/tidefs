@@ -668,6 +668,22 @@ Qed.
 
 Print Assumptions live_pool_status_facts_require_matching_live_identity.
 
+(* Scrub findings need the selected Pool even when the report failed. The
+   legacy Pool name field must agree with the structured identity. *)
+Definition live_pool_scrub_report expected reply legacy_name :=
+  lists_pool true expected reply && Nat.eqb (fst expected) legacy_name.
+
+Theorem live_scrub_findings_require_matching_identity expected reply legacy_name :
+  live_pool_scrub_report expected reply legacy_name = true ->
+  reply = Some expected /\ legacy_name = fst expected.
+Proof.
+  unfold live_pool_scrub_report. rewrite andb_true_iff, Nat.eqb_eq.
+  intros [Matches Name]. apply pool_list_requires_matching_live_identity in Matches.
+  intuition congruence.
+Qed.
+
+Print Assumptions live_scrub_findings_require_matching_identity.
+
 (* Reusing a live owner needs the exact identity and a receipt for reuse,
    not a status reply for the same Pool. Projection happens afterward. *)
 Definition live_pool_import_reuse success expected reply reuse_receipt :=

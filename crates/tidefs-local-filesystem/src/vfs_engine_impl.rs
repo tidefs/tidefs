@@ -3810,6 +3810,7 @@ impl SharedPoolDatasetOwner {
         const SCOPE: &str = "mounted-filesystem-content";
         const SCOPE_TEXT: &str = "current mounted filesystem content (not the whole Pool)";
         let fs = self.borrow();
+        let retained_pool = fs.store.pool();
         let report = match fs.scrub_mounted_content() {
             Ok(report) => report,
             Err(err) => {
@@ -3818,7 +3819,9 @@ impl SharedPoolDatasetOwner {
                     return live_admin_report_json(
                         1,
                         json!({
-                            "pool": pool,
+                            "pool": retained_pool.config().name,
+                            "pool_name": retained_pool.config().name,
+                            "pool_uuid": live_admin_hex_encode(&retained_pool.pool_guid()),
                             "scope": SCOPE,
                             "pass": false,
                             "state_source": "live-owner",
@@ -3852,7 +3855,9 @@ impl SharedPoolDatasetOwner {
                 .map(|violation| mounted_scrub_finding_json(&report, violation))
                 .collect::<Vec<_>>();
             let output = json!({
-                "pool": pool,
+                "pool": retained_pool.config().name,
+                "pool_name": retained_pool.config().name,
+                "pool_uuid": live_admin_hex_encode(&retained_pool.pool_guid()),
                 "scope": SCOPE,
                 "pass": pass,
                 "state_source": "live-owner",
