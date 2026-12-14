@@ -4433,13 +4433,13 @@ member image. Named lookups and hold edits are unchanged.
 **Qualified hold lookup reads the exact exported filesystem.** Linux
 returned the exported Pool's count while a same-named live Pool held a
 different count. A zero count produced a row; a missing snapshot or wrong
-key did not. The member image was unchanged. Qualified hold and release
-still require a live mount.
+key did not. The member image was unchanged.
 
-**Taken — snajpagent 841f, qualified hold and release on exported filesystems.**
-Edit the selected named filesystem snapshot through explicit exported members.
-Keep the filesystem and retained snapshot identities across recovery and leave
-other Pools and snapshots unchanged. Preserve live routing and hold lookup.
+**Qualified hold and release work on exported filesystems.** Linux QA
+changed the count on the selected named filesystem while a same-named live
+Pool kept its own count. The new count survived reimport. A missing snapshot,
+wrong key, read-only filesystem, or release at zero left the member bytes
+unchanged. Live and legacy root commands passed their regression tests.
 
 **Offline hold inspection already refuses a damaged captured root.** On Linux,
 damage to one retained root blocked the complete inventory and both named
