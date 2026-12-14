@@ -5088,6 +5088,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
+**Taken — snajpagent deeb, exact live reply identity for `pool status`.**
+Require a successful live status reply to identify the selected Pool before
+reporting its facts. Keep the existing human and JSON views and the separate
+offline path.
+
 **`pool list` checks the live reply before reporting a cached Pool identity.**
 With isolated Unix sockets, the old CLI listed Pools whose replies supplied
 a different name, a different UUID, text instead of status, or invalid JSON.
