@@ -5051,12 +5051,39 @@ fn offline_strategy_edits_the_selected_named_filesystem_without_bootstrapping_ro
     assert_eq!(digest(), before);
     assert_eq!(success(strategy(&selected, &["--list"]).output().unwrap()), rows);
 
-    success(strategy(&selected, &["--disable", feature]).output().unwrap());
+    let full_stdout = |options: &[&str]| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        strategy(&selected, options).stdout(Stdio::from(full)).output().unwrap()
+    };
+    let listed = full_stdout(&["--list"]);
+    let cancelled = full_stdout(&[
+        "--enable", "org.tidefs:xattr_support", "--disable", "org.tidefs:xattr_support",
+    ]);
+    assert_eq!(fs::metadata(&pool.member).unwrap().modified().unwrap(), modified);
+    assert_eq!(digest(), before);
+    assert_eq!(success(strategy(&selected, &["--list"]).output().unwrap()), rows);
+
+    let edited = full_stdout(&["--disable", feature]);
     assert_eq!(success(strategy(&selected, &["--list"]).output().unwrap()),
         b"filesystem 'selected' has no feature flags enabled\n");
     assert_untouched_neighbors();
     assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"],
         "EXPORTED");
+
+    let delivery = [&listed, &cancelled, &edited];
+    for output in delivery {
+        assert_eq!(output.status.code(), Some(1), "{delivery:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("filesystem set-strategy: failed to write stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+    let completed = format!("strategy request completed for '{selected}':");
+    assert!(!String::from_utf8_lossy(&listed.stderr).contains(&completed), "{listed:?}");
+    let cancelled = String::from_utf8_lossy(&cancelled.stderr);
+    assert!(cancelled.contains(&completed), "{cancelled}");
+    assert!(cancelled.contains(&output), "{cancelled}");
+    let edited = String::from_utf8_lossy(&edited.stderr);
+    assert!(edited.contains(&completed) && edited.contains(&format!("disabled feature '{feature}'")), "{edited}");
 }
 
 #[test]
