@@ -251,6 +251,26 @@ Qed.
 Theorem offline_rebuild_does_not_restore_live_authority receipt : rebuilt_can_serve receipt false = false.
 Proof. now destruct receipt. Qed.
 
+(* Reporting follows both replay and release of the local member claim.
+   A failed delivery retains the local completion but supplies no authority. *)
+Inductive rebuild_report := RebuildUnconfirmed | RebuildReported (position : nat)
+  | RebuildReportLost (position : nat).
+Definition report_rebuild (local : option nat) (released delivered : bool) :=
+  match local, released, delivered with
+  | Some position, true, true => RebuildReported position
+  | Some position, true, false => RebuildReportLost position
+  | _, _, _ => RebuildUnconfirmed
+  end.
+
+Theorem rebuild_lost_report_requires_completed_local_replay local released delivered position :
+  report_rebuild local released delivered = RebuildReportLost position ->
+  local = Some position /\ released = true /\ delivered = false /\
+  rebuilt_can_serve local false = false.
+Proof. destruct local, released, delivered; simpl; try discriminate.
+ intros [= <-]. auto. Qed.
+
+Print Assumptions rebuild_lost_report_requires_completed_local_replay.
+
 (* Both writer carriers consume a projection of the validated deployment.
    Local arguments select one writer and supply its matching key; they do not
    supply a second domain or roster. Preparing a client is not a grant. *)

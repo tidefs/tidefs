@@ -1684,8 +1684,14 @@ fn rebuild_member_offline(
     let released = export(owner);
     let index = result?;
     released?;
-    println!("Rebuilt slot {slot} through local committed index {index}; no voter started and no quorum checked.");
-    Ok(())
+    use std::io::Write;
+    let receipt = format!("Rebuilt slot {slot} through local committed index {index}; no voter started and no quorum checked.");
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{receipt}")
+        .and_then(|()| stdout.flush())
+        .map_err(|error| io::Error::other(format!(
+            "{receipt} Could not deliver the rebuild receipt to stdout: {error}; to confirm, repeat the same offline rebuild with the same journal ID and devices",
+        )))
 }
 
 pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
