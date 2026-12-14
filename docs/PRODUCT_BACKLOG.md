@@ -7976,7 +7976,9 @@ unknown. Keep this separate from clustered handback.
 
 On the same QA-signed `tidefs/tidefs@fab4ade97` package, the offline
 receiver passed all eight refusal checks and all three local carrier
-gates. The [mounted mirror replay and fresh cuts](../validation/power-cut/README.md#repeat-on-the-exact-landed-package)
+gates. The [offline rollback cuts](../validation/offline-rollback-cut/README.md)
+also passed with the installed CLI on the receiver's Linux 6.8 kernel.
+The [mounted mirror replay and fresh cuts](../validation/power-cut/README.md#repeat-on-the-exact-landed-package)
 and [clustered FUSE overwrite and rename](../validation/clustered-filesystem/README.md#signed-repeat-on-the-landed-mirror-fix)
 also passed. The [clustered ublk repeat](../validation/clustered-ublk-cut/README.md#signed-restart-and-handoff-on-the-landed-mirror-fix)
 passed one uncut 1,024-block restart, one deliberate source-witness cut,

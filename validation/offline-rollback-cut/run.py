@@ -84,12 +84,14 @@ class Case:
 
     def mount(self, phase, readonly=False, snapshot=False):
         assert self.owner is None and not self.source()
-        cmd = [self.cli, 'pool', 'mount', self.name, self.mnt, '--devices', self.loop,
-               '--fs-name', self.name, '--options', 'noatime,dev,allow_other']
-        if readonly:
-            cmd += ['--read-only']
+        cmd = [self.cli, 'pool', 'import', self.name, '--foreground', '--mountpoint', self.mnt,
+               '--devices', self.loop, '--fs-name', self.name, '--options', 'noatime,dev,allow_other']
         if snapshot:
-            cmd += ['--snapshot', 'retained']
+            assert readonly
+            cmd = [self.cli, 'snapshot', 'export', self.name + '@retained', self.mnt,
+                   '--devices', self.loop]
+        elif readonly:
+            cmd += ['--read-only']
         log = self.work / f'{phase}.fuse.log'
         with log.open('xb') as f:
             self.owner = sp.Popen(cmd, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=self.env)
@@ -97,7 +99,7 @@ class Case:
         while time.monotonic() < end and self.owner.poll() is None:
             row = self.source()
             if row:
-                assert row[:2] == [self.name, 'fuse'], row
+                assert row[1] == 'fuse' and (snapshot or row[0] == self.name), row
                 assert ('ro' if readonly else 'rw') in row[2].split(','), row
                 return
             time.sleep(.05)
@@ -106,7 +108,7 @@ class Case:
     def unmount(self):
         row = self.source()
         if row:
-            assert row[:2] == [self.name, 'fuse'], row
+            assert row[1] == 'fuse', row
             sp.run(['fusermount3', '-u', '--', self.mnt], check=True, timeout=15)
         assert not self.source()
 
@@ -210,8 +212,8 @@ def main():
             print(f"INPUT {label}={path} sha256={hashlib.file_digest(f, 'sha256').hexdigest()}", flush=True)
     stage = offset(cli, 'tidefs_local_filesystem::persistence::'
                    'persist_state_with_runtime_at_transaction_and_snapshot_rewrites')
-    publish = offset(cli, 'tidefs_pool_runtime::PoolRuntime::publish_metadata_with_roots_and_reclaim')
-    export = offset(cli, 'tidefs_pool_import::PoolImportOwner::export')
+    publish = offset(cli, 'tidefs_pool_runtime::PoolRuntime::try_publish_combined_filesystem_checkpoint')
+    export = offset(cli, 'tidefs_pool_import::PoolImportOwner::export_offline')
     cuts = {'before-publication': (stage, publish), 'after-publication': (publish, export)}
     for phase, (arm, cut) in cuts.items():
         print(f'BOUNDARY {phase} arm=0x{arm} cut=0x{cut}', flush=True)
@@ -223,8 +225,13 @@ def main():
             case.rollback(phase, cuts)
             case.mount('live-reopen', readonly=True)
             case.verify(phase != 'before-publication')
-            case.unmount()
-            case.join_owner()
+            case.export()
+            if phase != 'acknowledged':
+                # The retained snapshot requires EXPORTED labels. Verify
+                # the crash outcome before a writable owner changes them.
+                case.mount('recovery-export')
+                case.verify(phase != 'before-publication')
+                case.export()
             case.mount('snapshot-reopen', readonly=True, snapshot=True)
             case.verify(True)
             case.unmount()
