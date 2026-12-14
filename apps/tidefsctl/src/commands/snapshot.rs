@@ -2284,7 +2284,8 @@ fn list_exported_pool_snapshots(
         json,
         LivePoolAdminArgs::default(),
     );
-    let metadata_dir = super::offline_pool::metadata_dir("snapshot", "list", &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
+        .unwrap_or_else(|error| volume_snapshot_exit("list", error, json));
     let options = StoreOptions::default();
     let inspected = tidefs_pool_import::with_exported_read_only_pool(
         devices,
