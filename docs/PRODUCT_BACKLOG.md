@@ -5154,10 +5154,12 @@ Pool name when the PID, carrier kind, and mountpoint matched. Readiness now
 also requires the expected Pool name and UUID. The fixture accepts the exact
 reply, and a real background import still becomes ready and exports normally.
 
-**Taken — snajpagent deeb, exact live Pool identity for `device status`.**
-Bind the device topology report to the retained Pool name and UUID. Require
-both fields before accepting live device facts, preserving text formatting
-and the existing unsupported-owner refusal.
+**Live `device status` confirms the selected Pool identity.**
+In a Linux socket fixture, the old command accepted a successful reply for
+a different Pool name. The command now rejects mismatched names and UUIDs
+before reporting device facts. A real owner still reported the completed
+replacement and the correct Pool identity. Update CLI and owner together:
+new clients refuse older device-status replies without a structured identity.
 
 **Live `pool status` confirms the selected Pool identity.**
 In a Linux socket fixture, the old command accepted another Pool's status and
