@@ -53292,6 +53292,11 @@ power-cut result.
 | Installed CLI | `35c0bf07d9eba4ab57deb0dfc2c4435c9ecb80bb68d36609226ee5b1c17d0735` |
 | Both candidate cut consoles | `83ea27a5b904f1b11c306596cd2c3d2e7bebd25fad4eda7cafd69498358cca9a` |
 
+**Taken — session nine, report an installed block seed when stdout fails.**
+On installed Linux, full stdout makes the CLI panic after publishing both
+labels. Report that installation completed and point to exact `--resume`.
+Do not change device custody, label order, or the resume write rules.
+
 **Fixed — confirm an installed block seed after a lost receipt.**
 Before enrollment, rerun `cluster volume-install-seed --resume` with the
 same offline source, trusted report, and dedicated target. If both label
