@@ -203,7 +203,7 @@ impl Probe {
                 }
             }
             Pending::Codec(mut job, contract, write) => {
-                let mut finish = || {
+                let finish = || {
                     let prepared = job.collect().map_err(|error| {
                         eprintln!("write result: {error}");
                         Errno::EIO
