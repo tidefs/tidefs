@@ -29303,10 +29303,11 @@ Linux testing verified that bookmark creation and deletion both refuse while
 covered, and that the bookmark inventory is unchanged after uncovering the
 filesystem. Prune execution, volume routing, and offline admission are unchanged.
 
-**Taken — snajpagent 326b, exact root routing for two-operand live snapshot holds.**
-`snapshot hold|holds|release POOL NAME` must select the visible root, not
-the primary mounted child. Keep the existing output spelling, qualified
-targets, unfiltered listing, and exported behavior.
+**Two-operand live snapshot hold commands require the visible root.** The old
+`snapshot holds POOL NAME` reported a child snapshot when the child was the
+only mount. Linux tests verified that `hold`, `holds`, and `release` refuse
+when the root is absent or covered and work when it is visible. Qualified
+targets, unfiltered inventory, and exported behavior are unchanged.
 
 **Qualified live snapshot holds select the mounted filesystem.** Linux
 placed, inspected, and released a hold on `POOL/FILESYSTEM@SNAP` without
