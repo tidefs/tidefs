@@ -4,6 +4,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -61,8 +62,30 @@ def provision(label, node_id):
     return credential, identity
 
 
+def config_launch(directory, address, store, received, **trust_fields):
+    config = directory / "receiver.json"
+    with os.fdopen(os.open(config, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+        json.dump(dict(node_id=2, bind=address, store_paths=[str(store)],
+                       fs_root=str(received), root_auth_key_hex=receiver_key,
+                       **trust_fields), file)
+    return [node, "server", "--node-id", "2", "--bind", address, "--config", config]
+
+
+def reject_config(case, diagnostic, **trust_fields):
+    directory = work / case
+    directory.mkdir()
+    store = directory / "store"
+    received = directory / "received"
+    launch = config_launch(directory, "127.0.0.1:0", store, received, **trust_fields)
+    result = sp.run(launch, capture_output=True, timeout=8, env=receiver_env)
+    assert result.returncode == 1 and not result.stdout, (case, result.returncode, result.stderr)
+    assert diagnostic in result.stderr, result.stderr
+    assert b"listening on" not in result.stderr and not store.exists() and not received.exists()
+    print(f"{case}: refused before starting the receiver", flush=True)
+
+
 def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None,
-         stream_file=None):
+         stream_file=None, json_config=False):
     directory = work / case
     directory.mkdir()
     store = directory / "store"
@@ -76,11 +99,16 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
         address = f"127.0.0.1:{reserve.getsockname()[1]}"
     log = directory / "receiver.log"
     with log.open("wb") as diagnostics:
-        launch = [node, "server", "--node-id", "2", "--bind", address,
-                  "--store", store, "--fs-root", received, "--root-auth-key", receiver_key]
-        if trust:
-            launch.extend(["--transport-node-credential", receiver_credential,
-                           "--transport-trusted-peer-identity", sender_identity])
+        if json_config:
+            fields = dict(transport_node_credential=str(receiver_credential),
+                          transport_trusted_peer_identities=[str(sender_identity)]) if trust else {}
+            launch = config_launch(directory, address, store, received, **fields)
+        else:
+            launch = [node, "server", "--node-id", "2", "--bind", address,
+                      "--store", store, "--fs-root", received, "--root-auth-key", receiver_key]
+            if trust:
+                launch.extend(["--transport-node-credential", receiver_credential,
+                               "--transport-trusted-peer-identity", sender_identity])
         process = sp.Popen(launch, stdout=diagnostics, stderr=diagnostics, env=receiver_env)
         try:
             deadline = time.monotonic() + 8
@@ -171,6 +199,19 @@ push("different-receiver-key-same-id", pin=other_receiver_identity)
 push("different-sender-key-same-id", client=other_sender_credential)
 normal = push("normal", full=False)
 assert normal.startswith(b"VFSSEND2") and payload in normal
+assert push("json-config", json_config=True) == normal
+push("json-config-wrong-sender", json_config=True, client=other_sender_credential)
+push("json-config-unprovisioned", json_config=True, trust=False)
+trust_error = b"transport trust requires a node credential and at least one trusted peer identity"
+reject_config("json-missing-peers", trust_error, transport_node_credential=str(receiver_credential))
+reject_config("json-empty-peers", trust_error, transport_node_credential=str(receiver_credential),
+              transport_trusted_peer_identities=[])
+reject_config("json-missing-credential", trust_error,
+              transport_trusted_peer_identities=[str(sender_identity)])
+reject_config("json-null-trust", b"invalid type: null", transport_node_credential=None)
+reject_config("json-wrong-local-id", b"expected configured storage node 2",
+              transport_node_credential=str(sender_credential),
+              transport_trusted_peer_identities=[str(sender_identity)])
 stream_file = work / "normal" / "copy.vfs2"
 push("file-receive-unprovisioned", trust=False, stream_file=stream_file)
 push("file-receive", stream_file=stream_file)

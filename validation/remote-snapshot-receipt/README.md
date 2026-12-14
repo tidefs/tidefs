@@ -21,6 +21,13 @@ root key to verify exact file contents. It checks both `snapshot send` and
 longer takes a root key for `receive`: set the key at the receiver and pass
 the two transport credential flags before the `receive` subcommand.
 
+For `tidefs-storage-node server --config`, set `transport_node_credential` to
+the receiver's private credential path and `transport_trusted_peer_identities`
+to a nonempty array of trusted sender public identity paths. Use absolute paths
+or paths relative to the daemon's working directory. Omit both fields to start
+without snapshot trust. The daemon rejects an incomplete pair instead of
+starting without trust. The test checks both launch modes.
+
 With stdout redirected to `/dev/full`, the snapshot sender
 must exit 1, report the receiver's acknowledgement on stderr, and still write
 the requested local copy. If the local file already exists, the sender must
