@@ -2167,6 +2167,57 @@ This pair is diagnostic, not throughput acceptance.
 | Untraced control | `83d073ad79a8f6fa2b7cbbe466ad5159a6316dfff95f67567c934c4f6fdf5adf` |
 | Traced run | `b7e923e2de2e06cfd18039ba601d0f565b153cf85b2f3c50641a2593d0069bcf` |
 
+### Queue preparation inside the mirrored file reclaim drain
+
+On December 14, 2026 UTC, two file-only arms ran the unchanged signed
+`tidefs/tidefs@0fbbd8279a31294c41c88012c610487ecd07dd03` CLI on fresh
+256 MiB mirror members under Linux `7.0.0-44-generic`. Each arm synced
+1,536 file writes through FUSE. The ublk volume was attached but did not
+write during measurement. Both arms exported and then verified exact
+file data, the saved views, and the unchanged volume in an independent
+cold guest. The untraced control took 228.781 seconds in `fsync`
+at 6.636 writes/s through export. The traced arm took
+251.913 seconds at 6.013 writes/s. Outer-VM CPU steal was
+6.7% and 2.4%, respectively. This is a diagnostic pair, not a tracing
+overhead estimate or an OpenZFS comparison.
+
+The capture retained all 2,670,954 records and matched one completed
+FUSE request to each `fsync`. The live parser's 200 MiB decoded limit
+rejected the capture after both guest checks passed. Offline replay
+raised just that limit to 256 MiB and checked the same capture without
+relaxing event counts, nesting, or request matching.
+
+| Scope | Calls | Wall seconds |
+| --- | ---: | ---: |
+| Mounted commit | 1,536 | 241.183 |
+| Checkpoint publisher | 1,536 | 89.711 |
+| Reclaim drain | 1,380 | 150.572 |
+| Queue preparation within reclaim | 3,206 | 89.399 |
+| Strict receipt reads within reclaim | 835,044 | 83.709 |
+| Queue publication within reclaim | 1,380 | 32.087 |
+| Raw retirement within reclaim | 1,380 | 15.679 |
+| Serial retirement within reclaim | 447 | 8.694 |
+| Pool barriers within reclaim | 4,586 | 8.114 |
+| Canonical protection within reclaim | 1,380 | 1.243 |
+| Final file sync barrier, outside commit | 1,536 | 0.907 |
+
+These are inclusive timings; don't add nested rows. In this workload
+queue preparation was the largest measured reclaim stage. It encodes
+queue rows and verifies the current paged queue against Pool receipts.
+The receipt counter also includes calls outside preparation. The trace
+counts function calls, not physical reads. Neither removing the final
+barrier nor speeding up the retained-root walk addresses this cost.
+The [selected-debt design](../../docs/design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
+must bound queue updates and retirements, not just foreground additions.
+Keep exact protection, ordered handoff and bounded progress under pressure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Untraced control | `498ae6d8fc63dabb802a26b2255e6a4c2aace234cc41c50625b0c6c3d449064c` |
+| Full trace capture | `7a937f83af5fd14e833fe0416aa3b653586b8a26a449da189b8cd4d02a29add3` |
+| Exact traced cold guest | `09cd29f064d90f54e061678d8be3128ba58bebb7c16f80bae2a412a42f7ac47f` |
+| Offline trace accounting | `794f5b5ea712561f3b3e5548b524532f6b06420add24722d5ca6a16a4e18ee7d` |
+
 ### Same-commit reclaim queue reuse
 
 This experiment is not on `master`. On December 14, 2026 UTC, two matched

@@ -44683,13 +44683,13 @@ arms recovered exact bytes. Keep durable debt and verified handoff;
 test any reduced foreground work through capacity pressure and cold
 recovery. Checkpoint publication remains a separate cost.
 
-**Taken — session four, timing inside the mirrored file reclaim drain.**
-Use an unchanged shipped CLI to separate protection checks, strict
-receipt reads, retirement, and queue acknowledgment in the mounted
-`fsync` trace. Keep the untraced control and independent cold readback.
-This covers stock mirror scheduling and timing, not mapped-owner queue
-layout or the selected-debt format. Keep progress and the existing
-durability barriers until the measured path identifies a safe change.
+**Measured — queue preparation inside the mirrored reclaim drain.** The
+[matched signed pair](../validation/sustained-mirror-zvol/README.md#queue-preparation-inside-the-mirrored-file-reclaim-drain)
+recovered exact bytes in both arms. Queue preparation used 89.399 of
+150.572 seconds inside the drain. The canonical protection walk took
+1.243 seconds, and the final file sync barrier took 0.907 seconds outside
+commit. Keep the barriers and exact handoff. Bound queue retirement as
+well as new debt in the selected-queue design; this is not acceptance.
 
 **Measured — scheduled file offers expose mixed mirror backlog.** In one
 [loop-backed pair](../validation/sustained-mirror-zvol/README.md#same-guest-loop-device-check),
