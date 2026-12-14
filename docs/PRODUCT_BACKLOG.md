@@ -11276,10 +11276,12 @@ filesystem, a claim-removal failure no longer hides the filesystem error.
 Linux verified both errors in JSON and text, no verifier result, and unchanged
 member bytes. The command still fails; it does not recover the retained claim.
 
-**Taken — snajpagent 065d, retain completed offline integrity findings on claim release failure.**
-Keep the checked filesystem verdict and exact identity when the verifier
-finishes but the diagnostic import claim cannot be released. The command
-still fails; setup and verifier refusals do not produce findings.
+**Offline Pool integrity retains completed findings when claim release fails.**
+On Linux, an injected release failure used to discard the verifier results.
+Text and JSON now keep the checked filesystem identity and findings while
+reporting overall failure and the outstanding claim error. Refusals before
+verification completes still produce no findings. The check changed no
+member bytes, and retry after clearing the exact test claim passed.
 
 **Offline integrity rechecks the Pool name after discovery.** On Linux,
 the previous CLI passed under the requested name even when the member
