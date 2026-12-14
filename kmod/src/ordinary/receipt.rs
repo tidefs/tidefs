@@ -68,6 +68,18 @@ pub(crate) fn verify_record(
     footer: &[u8; RECORD_FOOTER_LEN],
     payload: &[u8],
 ) -> Result<()> {
+    checked_trailer(member, record, header, range, footer, payload).map(|_| ())
+}
+
+#[inline(never)]
+fn checked_trailer(
+    member: &Member,
+    record: Header,
+    header: &[u8; RECORD_HEADER_LEN],
+    range: CheckedRecordRange,
+    footer: &[u8; RECORD_FOOTER_LEN],
+    payload: &[u8],
+) -> Result<[u8; INTEGRITY_TRAILER_V2_LEN]> {
     if record_wire::checksum64(payload) != record.payload_checksum {
         return Err(corrupt(range.payload_offset, "payload checksum mismatch"));
     }
@@ -97,7 +109,7 @@ pub(crate) fn verify_record(
     if full != trailer.record_digest {
         return Err(corrupt(at + 48, "record digest mismatch"));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 pub(crate) fn read_receipt_choice(
@@ -631,12 +643,11 @@ fn admit<'a>(
 }
 
 #[inline(never)]
-pub(crate) fn read_plain(
-    member: &Member,
+fn plain_payload_len(
     record: Header,
     range: CheckedRecordRange,
     max: usize,
-) -> Result<KVVec<u8>> {
+) -> Result<usize> {
     let len = usize::try_from(record.payload_len)
         .ok()
         .filter(|len| *len <= max)
@@ -655,14 +666,67 @@ pub(crate) fn read_plain(
         );
         return Err(unsupported());
     }
-    let mut header = [0; RECORD_HEADER_LEN];
-    let mut footer = [0; RECORD_FOOTER_LEN];
-    member.read_exact(range.payload_offset - RECORD_HEADER_LEN_U64, &mut header)?;
-    member.read_exact(range.footer_offset, &mut footer)?;
-    record_wire::decode_footer(&footer, record)
+    Ok(len)
+}
+
+pub(crate) struct RecordEnvelope {
+    header: [u8; RECORD_HEADER_LEN],
+    footer: [u8; RECORD_FOOTER_LEN],
+    trailer: [u8; INTEGRITY_TRAILER_V2_LEN],
+}
+
+impl RecordEnvelope {
+    const EMPTY: Self = Self {
+        header: [0; RECORD_HEADER_LEN],
+        footer: [0; RECORD_FOOTER_LEN],
+        trailer: [0; INTEGRITY_TRAILER_V2_LEN],
+    };
+
+    fn read_frame(&mut self, member: &Member, range: CheckedRecordRange) -> Result<()> {
+        member.read_exact(range.payload_offset - RECORD_HEADER_LEN_U64, &mut self.header)?;
+        member.read_exact(range.footer_offset, &mut self.footer)
+    }
+
+    #[inline(never)]
+    pub(crate) fn matches(&self, member: &Member, range: CheckedRecordRange) -> Result<()> {
+        let mut observed = Self::EMPTY;
+        observed.read_frame(member, range)?;
+        member.read_exact(range.integrity_trailer_offset.ok_or(dirty())?, &mut observed.trailer)?;
+        if observed.header != self.header || observed.footer != self.footer
+            || observed.trailer != self.trailer
+        {
+            return Err(corrupt(range.payload_offset, "selected record envelope changed"));
+        }
+        Ok(())
+    }
+}
+
+#[inline(never)]
+pub(crate) fn read_checked_envelope(
+    member: &Member,
+    record: Header,
+    range: CheckedRecordRange,
+    max: usize,
+) -> Result<(KVVec<u8>, RecordEnvelope)> {
+    let len = plain_payload_len(record, range, max)?;
+    let mut envelope = RecordEnvelope::EMPTY;
+    envelope.read_frame(member, range)?;
+    record_wire::decode_footer(&envelope.footer, record)
         .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
     let mut payload = KVVec::from_elem(0u8, len, GFP_KERNEL)?;
-    member.read_exact(range.payload_offset, payload.as_mut_slice())?;
-    verify_record(member, record, &header, range, &footer, payload.as_slice())?;
-    Ok(payload)
+    member.read_exact(range.payload_offset, &mut payload)?;
+    envelope.trailer = checked_trailer(
+        member, record, &envelope.header, range, &envelope.footer, &payload,
+    )?;
+    Ok((payload, envelope))
+}
+
+#[inline(never)]
+pub(crate) fn read_plain(
+    member: &Member,
+    record: Header,
+    range: CheckedRecordRange,
+    max: usize,
+) -> Result<KVVec<u8>> {
+    read_checked_envelope(member, record, range, max).map(|(payload, _)| payload)
 }

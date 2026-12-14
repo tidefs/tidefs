@@ -7,13 +7,13 @@ use super::{
 use crate::{
     ordinary::{
         dirty,
-        object::{Object, Objects},
+        object::{Object, Objects, SelectedObject},
         record_wire::checksum64,
         unsupported, Member,
     },
     root_authentication_wire as wire,
 };
-use kernel::{prelude::*, rbtree::RBTree, sync::Arc};
+use kernel::{alloc::KBox, prelude::*, rbtree::RBTree, sync::Arc};
 
 pub(super) type Manifest = RBTree<[u8; 32], (u16, u64)>;
 pub(super) const RESIDENT_BUDGET: usize = 32 * 1024 * 1024;
@@ -36,14 +36,14 @@ enum Backing {
         chunk: Option<(Object, u64)>,
     },
     // Exact read-only, mount-verified chunk on the still-held member.
-    Selected(Object),
+    Selected(KBox<SelectedObject>),
 }
 
 impl Extent {
     pub(super) fn charge(&self) -> usize {
         let payload = match &self.data {
             Backing::Resident { bytes, .. } => bytes.len(),
-            Backing::Selected(_) => 0,
+            Backing::Selected(_) => core::mem::size_of::<SelectedObject>(),
         };
         core::mem::size_of::<Self>() + payload
     }
@@ -65,9 +65,7 @@ impl Extent {
         match &self.data {
             Backing::Resident { bytes, .. } => Ok(with(self.slice(bytes, offset, len)?)),
             Backing::Selected(object) => {
-                // The exact receipt's full digest binds the whole checked
-                // header and body, including the inode and chunk birth.
-                let bytes = object.read(member, self.payload + self.len)?;
+                let bytes = object.read(member)?;
                 Ok(with(self.slice(&bytes, offset, len)?))
             }
         }
@@ -108,34 +106,24 @@ fn read_layout(
     Ok(Some(layout))
 }
 
-#[inline(never)]
-fn read_chunk(
-    objects: &Objects<'_>,
-    record: &Object,
-    inode: u64,
-    index: u64,
-    version: u64,
-    len: usize,
-    checksum: u64,
-) -> Result<KVVec<u8>> {
-    let bytes = record.read(objects.member, CHUNK_HEADER + len)?;
+fn check_chunk(bytes: &[u8], inode: u64, index: u64, version: u64, len: usize, checksum: u64) -> Result<()> {
     if !bytes.starts_with(&wire::CONTENT_CHUNK_MAGIC) {
         return Err(unsupported());
     }
-    if u16_at(&bytes, 10)? != 0 {
+    if u16_at(bytes, 10)? != 0 {
         return Err(unsupported());
     }
-    if u16_at(&bytes, 8)? != wire::FILESYSTEM_FORMAT_VERSION
-        || u64_at(&bytes, 12)? != inode
-        || u64_at(&bytes, 20)? != version
-        || u64_at(&bytes, 28)? != index
-        || u64_at(&bytes, 36)? != len as u64
+    if u16_at(bytes, 8)? != wire::FILESYSTEM_FORMAT_VERSION
+        || u64_at(bytes, 12)? != inode
+        || u64_at(bytes, 20)? != version
+        || u64_at(bytes, 28)? != index
+        || u64_at(bytes, 36)? != len as u64
         || bytes.len() != CHUNK_HEADER + len
-        || checksum64(&bytes) != checksum
+        || checksum64(bytes) != checksum
     {
         return Err(dirty());
     }
-    Ok(bytes)
+    Ok(())
 }
 
 #[inline(never)]
@@ -241,8 +229,9 @@ pub(super) fn load(
         // receipt generation. Still bind the candidate to this layout row.
         let len = len as usize;
         let backing = if stream_chunks {
-            read_chunk(objects, &record, inode, index, data, len, checksum)?;
-            Backing::Selected(record)
+            let (bytes, selected) = record.select(objects.member, CHUNK_HEADER + len)?;
+            check_chunk(&bytes, inode, index, data, len, checksum)?;
+            Backing::Selected(selected)
         } else {
             let reused = resident.peek().and_then(|extent| match &extent.data {
                 Backing::Resident { bytes, chunk: Some(checked) }
@@ -256,7 +245,11 @@ pub(super) fn load(
             });
             let bytes = match reused {
                 Some(bytes) => bytes,
-                None => Arc::new(read_chunk(objects, &record, inode, index, data, len, checksum)?, GFP_KERNEL)?,
+                None => {
+                    let bytes = record.read(objects.member, CHUNK_HEADER + len)?;
+                    check_chunk(&bytes, inode, index, data, len, checksum)?;
+                    Arc::new(bytes, GFP_KERNEL)?
+                }
             };
             Backing::Resident { bytes, chunk: Some((record, checksum)) }
         };

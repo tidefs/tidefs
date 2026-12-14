@@ -3,11 +3,12 @@
 use super::{
     blake3, dirty, placement, pool_keys_wire,
     raw_inventory_wire::Row,
-    receipt::{corrupt, read_plain},
+    receipt::{corrupt, read_checked_envelope, read_plain, RecordEnvelope},
     record_wire::{self, CheckedRecordRange, Header, RecordKind, RECORD_HEADER_LEN},
     unsupported, Member,
 };
 use kernel::{
+    alloc::KBox,
     prelude::*,
     rbtree::{RBTree, RBTreeNode},
 };
@@ -203,6 +204,29 @@ pub(crate) struct Object {
     digest: [u8; 32],
     generation: Option<u64>,
 }
+
+/// A read-only object whose exact body and record envelope passed admission.
+/// The member stays held by the immutable view that owns this evidence.
+pub(crate) struct SelectedObject {
+    range: CheckedRecordRange,
+    len: usize,
+    digest: [u8; 32],
+    envelope: RecordEnvelope,
+}
+
+impl SelectedObject {
+    #[inline(never)]
+    pub(crate) fn read(&self, member: &Member) -> Result<KVVec<u8>> {
+        self.envelope.matches(member, self.range)?;
+        let mut body = KVVec::from_elem(0u8, self.len, GFP_KERNEL)?;
+        member.read_exact(self.range.payload_offset, &mut body)?;
+        if *blake3::hash(&body).as_bytes() != self.digest {
+            return Err(corrupt(self.range.payload_offset, "selected object body changed"));
+        }
+        Ok(body)
+    }
+}
+
 impl Object {
     pub(crate) fn payload_offset(&self) -> u64 {
         self.range.payload_offset
@@ -228,13 +252,30 @@ impl Object {
     #[inline(never)]
     pub(crate) fn read(&self, member: &Member, max: usize) -> Result<KVVec<u8>> {
         let bytes = read_plain(member, self.record, self.range, max)?;
-        if *blake3::hash(bytes.as_slice()).as_bytes() != self.digest {
+        self.verify_body(&bytes)?;
+        Ok(bytes)
+    }
+
+    #[inline(never)]
+    pub(crate) fn select(
+        &self, member: &Member, max: usize,
+    ) -> Result<(KVVec<u8>, KBox<SelectedObject>)> {
+        let (body, envelope) = read_checked_envelope(member, self.record, self.range, max)?;
+        self.verify_body(&body)?;
+        let checked = KBox::new(SelectedObject {
+            range: self.range, len: body.len(), digest: self.digest, envelope,
+        }, GFP_KERNEL)?;
+        Ok((body, checked))
+    }
+
+    fn verify_body(&self, body: &[u8]) -> Result<()> {
+        if *blake3::hash(body).as_bytes() != self.digest {
             return Err(corrupt(
                 self.range.payload_offset,
                 "referenced immutable object digest mismatch",
             ));
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 
