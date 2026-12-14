@@ -6688,7 +6688,7 @@ marker and its receipt are absent. Refusal kept the selected roots and
 the member write cursor unchanged. Writable recovery removed the inode,
 and the next destroy removed only the requested filesystem.
 
-**Taken — session e384, recover space after destroying a named filesystem.**
+**Open — recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
 than keeping it. The root's control file was exact in both runs. Follow the
@@ -6696,10 +6696,13 @@ than keeping it. The root's control file was exact in both runs. Follow the
 for the ordinary singleton before extending to other modes. No reclaim change
 has landed.
 
-**Taken — session e384, bound paged manifest reads in singleton idle reclaim.**
-Authenticate the existing logical transcript before using any rows. Read at
-most one manifest page per idle turn, and recheck each page before using its
-rows. This slice does not change the writer or persist detached ownership.
+**Singleton idle reclaim checks one manifest page per turn.** The Linux
+6,100-directory fixture refused damage in the final page without using an
+earlier row. It also refused a page changed between authentication and use.
+After repair, the walk protected exactly the synchronous graph plus the
+Pool-owned roots, with no writes. Page data no longer accumulates, but the
+page directory and key sets still scale with the manifest. This does not
+change the writer or persist detached ownership.
 
 **Detached filesystem destroy distinguishes selection failure from export failure.**
 On a Linux mirror, refusing the first member's root-selector write left the
