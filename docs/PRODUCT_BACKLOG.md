@@ -42102,6 +42102,11 @@ none. Both recovered exact bytes and saved views. This diagnostic keeps
 one sync per write and is separate from unpaced performance acceptance
 and reclaim changes.
 
+**Taken — snajpagent: repeat the paced mixed mirror on current code.**
+Use the existing file offer schedule and exact reopen checks; determine
+whether the post-file volume tail still falls mostly inside `pwrite`.
+No changes to scheduling, reclaim, or acknowledgments.
+
 **Taken — session four: reuse the same commit's selected reclaim queue.**
 Test removing the foreground drain's separate queue preparation and
 ordering sync only when this complete raw mirror's canonical filesystem
