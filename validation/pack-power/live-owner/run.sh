@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
+    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -43,6 +43,24 @@ fi
 if [[ $pack_case == ext4-loop-journal ]]; then
     truncate -s16M root/journal-loop.raw
     mkfs.ext4 -q -b4096 -m 0 -O verity -E lazy_itable_init=0,lazy_journal_init=0 root/journal-loop.raw
+fi
+if [[ $pack_case == f2fs-loop-backing ]]; then
+    mkfs_f2fs=$(realpath -e -- "${MKFS_F2FS:-$(command -v mkfs.f2fs)}")
+    install "$mkfs_f2fs" root/bin/tfs-mkfs-f2fs
+    ldd "$mkfs_f2fs" >> ldlibs
+    mkdir root/f2fs-modules
+    i=0
+    while read -r action mod; do
+        [[ $action == insmod ]]; ((i+=1))
+        case "$mod" in
+            *.zst) zstd -dq -c "$mod" > "root/f2fs-modules/$i.ko";;
+            *.ko) install -m 644 "$mod" "root/f2fs-modules/$i.ko";;
+            *) exit 1;;
+        esac
+    done < <(modprobe --show-depends f2fs)
+    truncate -s96M f2fs-data.raw
+    truncate -s16M root/f2fs-loop.raw
+    mkfs.ext4 -q -b4096 -m 0 -O verity -E lazy_itable_init=0,lazy_journal_init=0 root/f2fs-loop.raw
 fi
 if [[ $pack_case == xfs-*-log ]]; then
     truncate -s384M xfs-data.raw

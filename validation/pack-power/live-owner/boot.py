@@ -12,6 +12,9 @@ def start(mode):
     if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
         extra += ['-drive', 'file=journal-spare.raw,format=raw,if=none,id=journal-spare,cache=none',
                   '-device', 'virtio-blk-pci,drive=journal-spare,serial=tidefs-pack-spare']
+    if pack_case == 'f2fs-loop-backing':
+        extra = ['-drive', 'file=f2fs-data.raw,format=raw,if=none,id=f2fs-data,cache=none',
+                 '-device', 'virtio-blk-pci,drive=f2fs-data,serial=tidefs-pack-f2fs,logical_block_size=4096,physical_block_size=4096']
     if pack_case.startswith('xfs-'):
         extra = ['-drive', 'file=xfs-data.raw,format=raw,if=none,id=xfs-data,cache=none',
                  '-device', 'virtio-blk-pci,drive=xfs-data,serial=tidefs-pack-xfs-data',
@@ -81,6 +84,8 @@ try:
                 assert 'PACK-EXT4-LOOP-JOURNAL' in log
             if pack_case in ('xfs-self-log', 'xfs-loop-log'):
                 assert 'PACK-XFS-LOG-REFUSED' in log
+            if pack_case == 'f2fs-loop-backing':
+                assert 'PACK-F2FS-LOOP-REFUSED' in log
             if pack_case == 'xfs-independent-log':
                 assert 'PACK-XFS-LOG-INDEPENDENT' in log
             if pack_case == 'ext4-independent-journal':
@@ -166,7 +171,7 @@ try:
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
     elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
-                           'btrfs-loop-backing', 'ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal', 'xfs-self-log', 'xfs-loop-log', 'xfs-independent-log'):
+                           'btrfs-loop-backing', 'ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal', 'xfs-self-log', 'xfs-loop-log', 'xfs-independent-log', 'f2fs-loop-backing'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
 finally:

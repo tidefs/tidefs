@@ -34,6 +34,10 @@ attach_loop() {
     printf '%s\n' "$loop_node"
 }
 case "$pack_case" in
+    f2fs-loop-backing)
+        [ "$(cat /sys/block/vdc/serial)" = tidefs-pack-f2fs ]
+        for module in /f2fs-modules/*.ko; do insmod "$module"; done
+        ;;
     xfs-*-log)
         [ "$(cat /sys/block/vdc/serial)" = tidefs-pack-xfs-data ]
         [ "$(cat /sys/block/vdd/serial)" = tidefs-pack-xfs-log ]
@@ -108,11 +112,11 @@ write)
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     volume_bytes=67108864
     case "$pack_case" in
-        xfs-self-log|xfs-loop-log) volume_bytes=134217728;;
+        xfs-self-log|xfs-loop-log|f2fs-loop-backing) volume_bytes=134217728;;
     esac
     ctl volume create "$target" --size "$volume_bytes" --devices /dev/vda1
     case "$pack_case" in
-    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log) ;;
+    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -304,6 +308,34 @@ write)
             umount /xfsbase
             ;;
     esac
+    if [ "$pack_case" = f2fs-loop-backing ]; then
+        move_chunk=108
+        /bin/tfs-mkfs-f2fs -f -t 0 -c /dev/ublkb0 /dev/vdc || { dmesg | tail -40; exit 70; }
+        mkdir /f2fs-host /f2fs-loop /f2fs-alias
+        mount -t f2fs -o nodiscard /dev/vdc /f2fs-host || { dmesg | tail -40; exit 70; }
+        cp /f2fs-loop.raw /f2fs-host/backing.img
+        sync
+        f2fs_loop=$(attach_loop /f2fs-host/backing.img)
+        mount -t ext4 "$f2fs_loop" /f2fs-loop
+        mkdir -m 700 /f2fs-loop/packs
+        mount -o bind /f2fs-loop/packs /f2fs-alias
+        echo "PACK-F2FS-LOOP-TRY $(cat "/sys/block/${f2fs_loop##*/}/loop/backing_file")"
+        for candidate in /f2fs-loop/packs /f2fs-alias; do
+            if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
+                cat /tmp/refused
+                exit 69
+            fi
+            cat /tmp/refused
+            grep -q 'cannot verify pack backing filesystem dependencies' /tmp/refused
+        done
+        [ -z "$(ls -A /f2fs-loop/packs)" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        echo PACK-F2FS-LOOP-REFUSED
+        umount /f2fs-alias
+        umount /f2fs-loop
+        losetup -d "$f2fs_loop"
+        umount /f2fs-host
+    fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
@@ -354,7 +386,8 @@ cold)
     grep -q 'stale attachment instance' /tmp/refused
     if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
             [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
-            [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ]; then
+            [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
+            [ "$pack_case" = f2fs-loop-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
