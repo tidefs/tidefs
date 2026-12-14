@@ -802,7 +802,10 @@ the command refuses rather than reading a snapshot from the primary filesystem.
 
 Use the same qualified target with `snapshot hold`, `snapshot holds`, or
 `snapshot release` to manage a live filesystem's snapshot holds. A read-only
-mount permits inspection, but cannot place or release a hold.
+mount permits inspection, but cannot place or release a hold. If two live
+Pools share a name, pass `--devices MEMBER...` to select the intended Pool.
+The named filesystem must still be mounted; these commands do not open an
+exported Pool for a qualified hold.
 
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
