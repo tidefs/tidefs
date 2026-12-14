@@ -1255,25 +1255,25 @@ fn print_live_owner_response(
         println!("{value:#}");
         return Ok(exit_code);
     }
-    if (route.command, route.operation) == ("pool", "import") {
+    if route.command == "pool" && matches!(route.operation, "import" | "export") {
         if exit_code == 0 {
-            print_live_import_receipt(&response.body, route)?;
+            if route.operation == "import" {
+                print_live_import_receipt(&response.body, route)?;
+            } else {
+                print_live_export_receipt(&response.body, route)?;
+            }
             return Ok(exit_code);
         }
-        // A reused owner either returns a success receipt or refuses the
-        // request. Unlike scrub, import has no findings report on failure.
+        // Unlike scrub, these operations have no findings report on failure.
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
-            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                "failed live Pool import response must carry an error, not a report",
-            )));
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(format!(
+                "failed live Pool {} response must carry an error, not a report",
+                route.operation,
+            ))));
         }
     }
     if exit_code == 0 {
         match (route.command, route.operation) {
-            ("pool", "export") => {
-                print_live_export_receipt(&response.body, route)?;
-                return Ok(exit_code);
-            }
             ("pool", "integrity-check") if route.json => {
                 let value = parse_live_integrity_report(&response.body, route)?;
                 println!("{value:#}");
