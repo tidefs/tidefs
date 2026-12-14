@@ -1356,6 +1356,17 @@ pub fn with_exported_pool_inspection<T>(
     expected_pool: [u8; 16],
     inspect: impl FnOnce(&PoolConfig) -> T,
 ) -> Result<T, ImportError> {
+    try_with_exported_pool_inspection(device_paths, lock_dir, expected_pool, |config| Ok(inspect(config)))
+}
+
+/// Inspect admitted member labels under the diagnostic import claim. If the
+/// inspection and claim release both fail, return both errors.
+pub fn try_with_exported_pool_inspection<T>(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    inspect: impl FnOnce(&PoolConfig) -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
     with_diagnostic_import_claim(lock_dir, expected_pool, || {
         let (config, mut members) = open_exported_members(device_paths, expected_pool)?;
         // The labels and assembled roster agree, but a surviving label may
@@ -1374,7 +1385,7 @@ pub fn with_exported_pool_inspection<T>(
                 })?;
             verify_admin_label_root_extent(raw, &label, path, offset)?;
         }
-        Ok(inspect(&config))
+        inspect(&config)
     })
 }
 

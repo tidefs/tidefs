@@ -1766,18 +1766,21 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
 
     // A read-only owner leaves EXPORTED labels behind while holding its import
     // claim. Report only labels and ranges selected under local import exclusion.
-    let admitted = tidefs_pool_import::with_exported_pool_inspection(
+    use tidefs_pool_import::ImportError;
+    let config = tidefs_pool_import::try_with_exported_pool_inspection(
         &device_paths,
         std::path::Path::new("/run/tidefs/import"),
         config.pool_uuid,
-        Clone::clone,
+        |admitted| {
+            check_device_pool_name(&pool_name, admitted)
+                .map_err(|msg| ImportError::Inspection { msg })?;
+            Ok(admitted.clone())
+        },
     )
-    .unwrap_or_else(|error| {
-        exit_offline_status_error(&pool_name, Some(config.pool_uuid), json, &error.to_string())
+    .unwrap_or_else(|error| match error {
+        ImportError::Inspection { msg } => exit_offline_status_error(&pool_name, None, json, &msg),
+        error => exit_offline_status_error(&pool_name, Some(config.pool_uuid), json, &error.to_string()),
     });
-    check_device_pool_name(&pool_name, &admitted)
-        .unwrap_or_else(|error| exit_offline_status_error(&pool_name, None, json, &error));
-    let config = admitted;
     let source = super::classification::StatusSource::OfflineMemberLabels.label();
     if json {
         let json_out = serde_json::json!({
