@@ -2883,3 +2883,78 @@ fn bounded_reclaim_reuses_arena_frames_with_pending_intents_on_one_export() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires an isolated ublk guest and private /run"]
+fn read_only_catalog_obeys_host_ram() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use tidefs_cache_core::{PeerReadReservation, initialize_mounted_ram_slots, set_mounted_ram_slots};
+    use tidefs_cache_core::governor::Governor;
+
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    assert_eq!(std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(), Ok("1"));
+    let member = Path::new("/member/catalog-ram");
+    let mut pool = LocalPool::create_new(member, ID, 8 << 20).unwrap();
+    pool.create_volume(VOL, 16384).unwrap();
+    pool.create_volume(DatasetId([5; 16]), 16384).unwrap();
+    let tip = pool.write_volume(VOL, 4096, &[0x34; 4096]).unwrap();
+    drop(pool);
+    let floor = tip.generation.get();
+    let original = fs::read(member).unwrap();
+    let slot = (1 + floor % 2) as usize * 4096;
+    assert_eq!(&original[slot..slot + 8], b"TIDEROOT");
+    let catalog = u64::from_le_bytes(original[slot + 136..slot + 144].try_into().unwrap());
+    assert_eq!(&original[catalog as usize + 64..catalog as usize + 72], b"TIDELEAF");
+    // Damage an unrelated catalog row, not the selected volume's row.
+    let sibling_byte = catalog + 64 + 24 + 96 + 8;
+    assert_eq!(original[sibling_byte as usize], 5);
+    initialize_mounted_ram_slots(1).unwrap();
+
+    for full in [true, false] {
+        let whole = full.then(Governor::mounted_read_cache_on_host);
+        if let Some(whole) = &whole {
+            assert_eq!(whole.mounted_read_cache_host_status(), "reserved");
+        }
+        let mut cmd = export_command(member, VOL, floor, None);
+        cmd.args(["--read-only", "--expected-root-digest", blake3::Hash::from_bytes(tip.digest).to_hex().as_str()]);
+        let (server, dev, sys) = wait_for_device(Server(cmd.spawn().unwrap()), false);
+        let block = OpenOptions::new().read(true).custom_flags(libc::O_DIRECT)
+            .open(Path::new("/dev").join(sys.file_name().unwrap())).unwrap();
+        drop(dev);
+        assert_eq!(fs::read_to_string(sys.join("ro")).unwrap().trim(), "1");
+        let seq = fs::read_to_string(sys.join("diskseq")).unwrap();
+        let check = || {
+            for (offset, fill) in [(0, 0), (4096, 0x34)] {
+                let mut page = Page([0xff; 4096]);
+                block.read_exact_at(&mut page.0, offset).unwrap();
+                assert_eq!(page.0, [fill; 4096]);
+            }
+        };
+        check();
+        let raw = OpenOptions::new().write(true).open(member).unwrap();
+        raw.write_all_at(&[0x85], sibling_byte).unwrap();
+        raw.sync_all().unwrap();
+        let errors = [0, 4096].map(|offset| block.read_at(&mut Page([0; 4096]).0, offset));
+        raw.write_all_at(&[5], sibling_byte).unwrap();
+        raw.sync_all().unwrap();
+        for result in errors {
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+        }
+        check();
+        assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), seq);
+        drop(whole);
+        if full {
+            assert_eq!(set_mounted_ram_slots(1).unwrap(), 1);
+        } else {
+            assert!(!PeerReadReservation::on_host(ID.pool, VOL.0).permits_retention(),
+                "read-only carrier retained no shared dataset cell");
+            assert_eq!(set_mounted_ram_slots(1).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
+        println!("CATALOG-RAM full={full}: exact bytes and holes, sibling damage refused, original device retained");
+        drop(block);
+        stop_export(server);
+        assert_eq!(set_mounted_ram_slots(1).unwrap(), 1);
+    }
+    assert_eq!(fs::read(member).unwrap(), original);
+}
