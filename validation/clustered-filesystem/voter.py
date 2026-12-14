@@ -156,6 +156,72 @@ def member_reads(label, count, traces, start, end):
     print(f'{count} {label}: {calls} member preads, {total} bytes', flush=True)
 
 
+def refuse_frame_damage(fd, targets, expected, label):
+    damaged = []
+    try:
+        for member, at in targets:
+            with member.open('r+b', buffering=0) as backing:
+                before = os.pread(backing.fileno(), 1, at)
+                require(len(before) == 1, f'missing {label} byte')
+                require(os.pwrite(backing.fileno(), bytes([before[0] ^ 1]), at) == 1,
+                        f'cannot damage {label}')
+                damaged.append((member, at, before))
+                os.fsync(backing.fileno())
+        try:
+            os.pread(fd, 17, 7)
+        except OSError as error:
+            require(error.errno == errno.EIO, f'expected EIO for {label} damage, got {error.errno}')
+        else:
+            raise RuntimeError(f'read served despite {label} damage')
+    finally:
+        for member, at, before in damaged:
+            with member.open('r+b', buffering=0) as backing:
+                require(os.pwrite(backing.fileno(), before, at) == 1, f'cannot restore {label}')
+                os.fsync(backing.fileno())
+    require(os.pread(fd, 17, 7) == expected[7:24], 'restored read changed bytes')
+    print(f'partial read rejected {label} damage and recovered exact bytes on the same descriptor', flush=True)
+
+
+def refuse_payload_damage(lab, fd, payload, expected, label):
+    targets = []
+    for slot in SLOTS:
+        member, _ = lab.member(slot)
+        image = member.read_bytes()
+        matches = [at + 64 for at in range(0, len(image) - BLOCK + 1, BLOCK)
+                   if image[at + 64:at + 64 + len(payload)] == payload]
+        # The same-byte edit may publish another copy of the old contents.
+        require(matches, f'missing frame-aligned {label} payload')
+        targets.extend((member, at) for at in matches)
+    refuse_frame_damage(fd, targets, expected, label)
+
+
+def root_metadata_targets(lab):
+    results = [[], []]
+    for slot in SLOTS:
+        member, _ = lab.member(slot)
+        roots = root_slots(member)
+        require(roots[:2] == roots[2:], 'expected two mirrored descriptor pairs')
+        tip = max(roots, key=root_generation)
+        # Physical catalog and allocator references in the published descriptor.
+        offsets = [int.from_bytes(tip[i:i + 8], 'little') for i in (136, 200)]
+        require(all(LABEL_AREA <= at < member.stat().st_size - LABEL_AREA and at % BLOCK == 0
+                    for at in offsets), 'invalid root metadata placement')
+        require(abs(offsets[0] - offsets[1]) == BLOCK, 'selected catalog and allocator are not adjacent')
+        for targets, at in zip(results, offsets):
+            targets.append((member, at + 64))
+    return results
+
+
+def observe_root_metadata(lab, fd, siblings, traces):
+    targets = root_metadata_targets(lab)
+    measure_observation('partial reads', lambda: os.pread(fd, 17, 7), DATA[7:24], traces)
+    require(os.pread(fd, 8, len(DATA) - 3) == DATA[-3:]
+            and os.pread(fd, 4, len(DATA) + 1) == b'', 'wrong EOF range')
+    for offsets, label in zip(targets, ('catalog', 'allocator')):
+        refuse_frame_damage(fd, offsets, DATA, label)
+    refuse_payload_damage(lab, fd, next(reversed(siblings.values())), DATA, 'sibling')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
@@ -239,6 +305,8 @@ def main():
                    help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
+    p.add_argument('--measure-root-metadata', action='store_true',
+                   help='measure partial reads and check damage to a sibling on each member')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -337,6 +405,8 @@ def main():
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
+    if args.measure_root_metadata and (not args.measure_read or not args.read_siblings or not args.mounted):
+        p.error('--measure-root-metadata requires --mounted --measure-read and --read-siblings')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
     if args.read_siblings and not (args.measure_read or args.measure_overwrite):
@@ -2195,7 +2265,9 @@ def main():
             require(opened.read() == DATA, 'initial clustered read mismatch')
             if args.delay_read_reply:
                 delayed_read(opened.fileno())
-            if args.measure_read:
+            if args.measure_root_metadata:
+                observe_root_metadata(lab, opened.fileno(), siblings, traces.values())
+            elif args.measure_read:
                 print(f'measuring source with {len(siblings)} sibling files', flush=True)
                 fd = opened.fileno()
                 measure_observation('reads', lambda: os.pread(fd, len(DATA), 0), DATA, traces.values())
@@ -2627,6 +2699,11 @@ def main():
             require((mount / dest).read_bytes() == expected, 'wrong bytes after mutation')
             require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected, 'pre-existing FD lost bytes')
             os.fsync(opened.fileno())
+            if args.measure_root_metadata:
+                rows = committed_edits(journal(current_leader()[0]), 2)
+                wait_for(lambda: all(applied(slot, 2, rows[-1][0]) for slot in SLOTS),
+                         'not all voters applied the selected overwrite')
+                refuse_payload_damage(lab, opened.fileno(), DATA, expected, 'predecessor')
             if args.rename_preflight:
                 # Put a different file under the old path. Both descriptors
                 # must still address their own inodes after every voter dies.

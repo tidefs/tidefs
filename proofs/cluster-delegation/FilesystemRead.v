@@ -251,3 +251,36 @@ Proof.
   intros S B [[[K U] Y] R].
   apply observation_stream_discards_incomplete_or_recalled in K. intuition lia.
 Qed.
+
+(* The paired read can provide two slices only after each raw sector matches
+   its own expected frame. A failure falls back to the original checks. *)
+Definition root_frames_single (allocator catalog : option nat) :=
+  match allocator, catalog with
+  | Some a, Some c => Some (a, c)
+  | _, _ => None
+  end.
+
+Definition root_frames_paired (adjacent complete : bool)
+    (allocator catalog : option nat) :=
+  if adjacent && complete then root_frames_single allocator catalog else None.
+
+Definition root_frames_acquire adjacent complete allocator catalog :=
+  match root_frames_paired adjacent complete allocator catalog with
+  | Some pair => Some pair
+  | None => root_frames_single allocator catalog
+  end.
+
+Theorem root_frames_pair_preserves_verification adjacent complete allocator catalog :
+  root_frames_acquire adjacent complete allocator catalog = root_frames_single allocator catalog.
+Proof.
+  unfold root_frames_acquire, root_frames_paired.
+  destruct (adjacent && complete), (root_frames_single allocator catalog); reflexivity.
+Qed.
+
+Theorem root_frames_pair_needs_both_frames adjacent complete allocator catalog a c :
+  root_frames_acquire adjacent complete allocator catalog = Some (a, c) ->
+  allocator = Some a /\ catalog = Some c.
+Proof.
+  rewrite root_frames_pair_preserves_verification. unfold root_frames_single.
+  destruct allocator, catalog; intros H; inversion H; auto.
+Qed.
