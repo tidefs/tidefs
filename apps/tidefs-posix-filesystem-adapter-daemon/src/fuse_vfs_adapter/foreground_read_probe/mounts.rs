@@ -154,6 +154,7 @@ fn shared_read_mount() {
         // FUSE checks sector-aligned offset and length, not buffer address.
         let mut bytes = vec![0xd3; 128 << 10];
         let result = target.read_at(&mut bytes, 128 << 10);
+        eprintln!("foreground client returned {:?}", result);
         completed.send((result, bytes)).unwrap();
         target
     });

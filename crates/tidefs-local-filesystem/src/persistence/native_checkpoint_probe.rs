@@ -23,16 +23,42 @@ use tidefs_local_object_store::pool::{
 };
 
 impl SharedPoolDatasetOwner {
-    /// A native adapter must validate its real handle before admitting this
-    /// read. The open view repeats the exact inode, handle and generation.
+    /// The caller validates the engine id, inode and open flags against
+    /// the live handle table. Inode generation is not handle generation.
     pub fn submit_native_read_probe(
-        &self, inode: InodeId, handle: u64, generation: u64, offset: u64,
-        len: usize, reservation: Reservation, mode: ReadProbe,
+        &self,
+        inode: InodeId,
+        handle: u64,
+        offset: u64,
+        len: usize,
+        reservation: Reservation,
+        mode: ReadProbe,
     ) -> Result<Option<RemoteFileRead>> {
-        let Some((_view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len)? else {
+        let generation = {
+            let views = self.open_file_reads.lock().unwrap();
+            views[self.open_read_slots()]
+                .iter()
+                .flatten()
+                .find_map(|view| {
+                    if view.dataset != self.dataset || view.read.file.inode != inode {
+                        return None;
+                    }
+                    view.bindings
+                        .iter()
+                        .flatten()
+                        .find_map(|&(id, generation)| (id == handle).then_some(generation))
+                })
+        };
+        let Some(generation) = generation else {
             return Ok(None);
         };
-        plan.submit_read_probe(reservation, mode)
+        let Some((view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len)?
+        else {
+            return Ok(None);
+        };
+        let read = plan.submit_read_probe(reservation, mode)?;
+        drop(view);
+        Ok(read)
     }
 }
 

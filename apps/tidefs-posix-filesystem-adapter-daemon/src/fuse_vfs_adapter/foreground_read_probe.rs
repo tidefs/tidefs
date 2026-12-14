@@ -18,6 +18,9 @@ pub(super) struct Probe {
 
 impl Probe {
     pub(super) fn targets(&self, ino: u64, size: u32) -> bool {
+        if self.inode.get() == ino {
+            eprintln!("foreground read kernel request size={size}");
+        }
         self.inode.get() == ino && size == 128 * 1024
     }
 
@@ -75,18 +78,16 @@ impl Probe {
             {
                 return Err(Errno::EINVAL);
             }
-            let attr =
-                adapter
-                    .engine
-                    .lock()
-                    .unwrap()
-                    .getattr(handle.inode_id, Some(&handle), ctx)?;
+            adapter
+                .engine
+                .lock()
+                .unwrap()
+                .getattr(handle.inode_id, Some(&handle), ctx)?;
             let reservation = self.reservation.take().ok_or(Errno::EAGAIN)?;
             self.owner
                 .submit_native_read_probe(
                     handle.inode_id,
                     handle.fh_id.0,
-                    attr.generation.0,
                     plan.offset,
                     plan.size as usize,
                     reservation,
@@ -100,7 +101,10 @@ impl Probe {
         })();
         match admitted {
             Ok(read) => self.pending = Some((read, Some(reply))),
-            Err(errno) => reply.reply_errno(errno),
+            Err(errno) => {
+                eprintln!("foreground read admission: {errno:?}");
+                reply.reply_errno(errno);
+            }
         }
     }
 
