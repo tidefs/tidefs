@@ -1870,6 +1870,19 @@ fn print_live_owner_response(
             }
             Ok(exit_code)
         }
+        LivePoolAdminResponseBody::Text(text) if !route.json && is_scrub_route(route) => {
+            let result = {
+                let mut stdout = io::stdout().lock();
+                writeln!(stdout, "{text}").and_then(|()| stdout.flush())
+            };
+            if let Err(error) = result {
+                let mut stderr = io::stderr().lock();
+                let _ = writeln!(stderr, "tidefsctl {command} {operation}: failed to write live scrub text to stdout: {error}");
+                let _ = writeln!(stderr, "{text}");
+                return Ok(1);
+            }
+            Ok(exit_code)
+        }
         LivePoolAdminResponseBody::Text(text) => {
             let response_json = live_owner_status_text_json(route, &text);
             if route.json {
