@@ -20893,10 +20893,12 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
-**Taken — snajpagent deeb, check manual merge inventory stdout delivery.**
-Check the write and flush for `merge show` and stdout `merge resolve`.
-Report output failure without copying inventory rows or resolution JSON to
-stderr. Leave resolution validation and `--output` handling unchanged.
+**Manual merge inventory commands report stdout failures without panicking.**
+With `receive-merge` enabled on its own, `merge show` and `merge resolve`
+check the stdout write and flush. On failure they exit 1 and report the
+error without copying inventory contents to stderr. Linux verified the
+normal report bytes and confirmed `merge resolve --output` still writes an
+inventory that passes `merge validate` even when stdout is unusable.
 
 **Live snapshot send reports the published stream when stdout fails.**
 After the owner publishes a local `--output` file, the CLI checks the text
