@@ -141,7 +141,20 @@ impl Adapter<'_, '_> {
         match self
             .runtime
             .block_on(self.queue.read_range(inode, offset, size))
-            .map_err(|_| libc::EIO)?
+            .map_err(|error| {
+                self.report.first_read_failure.get_or_insert_with(|| {
+                    let (stage, route) = if self.queue.pending() {
+                        ("pending edit", None)
+                    } else {
+                        ("range observation", self.queue.first_failed_route())
+                    };
+                    routed_failure(
+                        format!("first read EIO during READ ({stage}: {:?})", error.kind()),
+                        route,
+                    )
+                });
+                libc::EIO
+            })?
         {
             FilesystemResult::File(file, bytes) => Ok((file, bytes)),
             FilesystemResult::Absent => Err(libc::ENOENT),
@@ -672,6 +685,7 @@ pub struct QuorumMountReport {
     pub first_resize_failure: Option<String>,
     pub first_directory_failure: Option<String>,
     pub first_inode_failure: Option<String>,
+    pub first_read_failure: Option<String>,
     pub first_lookup_failure: Option<String>,
     pub first_sync_failure: Option<String>,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
