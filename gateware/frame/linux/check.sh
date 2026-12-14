@@ -40,16 +40,18 @@ if [ "${1:-}" = --wide-ddr ]; then
     shift
 fi
 profile=
+unset TIDEFS_TEST_SUME_LAUNCHER
 if [ "${1:-}" = --profile ]; then
     [ "$#" = 4 ] || usage
     profile=$(realpath -e -- "$2")
     shift 2
-    for program in tidefs-card-owner tidefsctl; do
+    for program in tidefs-card-owner tidefs-sume-launch tidefsctl; do
         if ! [ -f "$profile/bin/$program" ] || ! [ -x "$profile/bin/$program" ]; then
             echo "profile needs an executable bin/$program" >&2
             exit 2
         fi
     done
+    export TIDEFS_TEST_SUME_LAUNCHER="$profile/bin/tidefs-sume-launch"
 fi
 [ "$#" = 2 ] || usage
 kernel=$(realpath "$1")
