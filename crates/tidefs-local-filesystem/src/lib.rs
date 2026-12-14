@@ -10856,6 +10856,25 @@ impl PoolDatasetOwner {
 
     #[cfg(feature = "replication-io")]
     pub fn export_changed_records(&mut self) -> Result<ChangedRecordExport> {
+        self.admit_mounted_full_send()?;
+        self.export_selected_changed_records(None)
+    }
+
+    #[cfg(all(feature = "replication-io", target_os = "linux"))]
+    pub(crate) fn stage_vfssend1_full(
+        &mut self, path: &std::path::Path, stage: &mut StagedSnapshotOutput,
+    ) -> Result<send_receive::FullSendFileSummary> {
+        self.admit_mounted_full_send()?;
+        let root = self.selected_current_root_summary()?;
+        send_receive::write_full_export_from_root(
+            self.store.pool_mut(), &root, &self.filesystem.state,
+            self.filesystem.root_authentication_key, self.filesystem.placement_epoch,
+            path, stage.file_mut(),
+        )
+    }
+
+    #[cfg(feature = "replication-io")]
+    fn admit_mounted_full_send(&mut self) -> Result<()> {
         self.ensure_mutation_allowed("export mounted changed records")?;
         if self.filesystem.mounted_dataset_id != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
             return Err(FileSystemError::Unsupported {
@@ -10864,8 +10883,7 @@ impl PoolDatasetOwner {
             });
         }
         self.ensure_snapshot_authority_consistent()?;
-        self.sync_all()?;
-        self.export_selected_changed_records(None)
+        self.sync_all()
     }
 
     /// Export the already-selected root from a read-only Pool inspection.

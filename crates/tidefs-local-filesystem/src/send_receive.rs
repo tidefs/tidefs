@@ -72,20 +72,9 @@ pub(crate) fn export_changed_records_from_root(
     root_authentication_key: RootAuthenticationKey,
     placement_epoch: Option<u64>,
 ) -> Result<ChangedRecordExport> {
-    let mut source_roots = roots_with_snapshot_roots(vec![current_root.clone()], current_state);
-    source_roots.sort_by_key(|root| root.transaction_id);
-
-    let mut seen = BTreeSet::new();
-    let mut roots = Vec::new();
-    for source_root in source_roots {
-        if seen.insert(RootIdentity::from_summary(&source_root)) {
-            roots.push(export_changed_record_root(
-                pool,
-                &source_root,
-                root_authentication_key,
-            )?);
-        }
-    }
+    let roots = full_export_roots(current_root, current_state).iter()
+        .map(|root| export_changed_record_root(pool, root, root_authentication_key))
+        .collect::<Result<Vec<_>>>()?;
 
     let total_records = roots
         .iter()
@@ -115,6 +104,65 @@ pub(crate) fn export_changed_records_from_root(
         placement_epoch,
         transform_contract: ChangedRecordTransformContract::StoredFrameNoDeviceTransforms,
     })
+}
+
+fn full_export_roots(current_root: &CommittedRootSummary, state: &FileSystemState) -> Vec<CommittedRootSummary> {
+    let mut roots = roots_with_snapshot_roots(vec![current_root.clone()], state);
+    roots.sort_by_key(|root| root.transaction_id);
+    let mut seen = BTreeSet::new();
+    roots.retain(|root| seen.insert(RootIdentity::from_summary(root)));
+    roots
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct FullSendFileSummary {
+    pub(crate) bytes: u64,
+    pub(crate) total_records: u64,
+    pub(crate) payload_bytes: u64,
+    pub(crate) roots: usize,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn write_full_export_from_root(
+    pool: &mut Pool, current_root: &CommittedRootSummary, state: &FileSystemState,
+    key: RootAuthenticationKey, placement_epoch: Option<u64>, path: &Path,
+    file: &mut fs::File,
+) -> Result<FullSendFileSummary> {
+    use std::io::{BufWriter, Seek, SeekFrom, Write};
+
+    let roots = full_export_roots(current_root, state);
+    let mut out = BufWriter::with_capacity(64 * 1024, file);
+    let output_error = |error| fs_io_error("stage VFSSEND1 stream", path, error);
+    out.write_all(&encode_changed_record_header(
+        current_root, None, placement_epoch,
+        ChangedRecordTransformContract::StoredFrameNoDeviceTransforms, roots.len(),
+    )).map_err(output_error)?;
+    let mut total_records = 0;
+    let mut payload_bytes = 0_u64;
+    let mut prefix = Vec::new();
+    for root in &roots {
+        prefix.clear();
+        encode_committed_root_summary(&mut prefix, root);
+        out.write_all(&prefix).map_err(output_error)?;
+        let count_pos = out.stream_position().map_err(output_error)?;
+        out.write_all(&[0; 8]).map_err(output_error)?;
+        let mut count = 0_u64;
+        visit_changed_records(pool, root, key, |record| {
+            write_changed_record(&mut out, &mut prefix, &record).map_err(output_error)?;
+            count += 1;
+            payload_bytes = payload_bytes.checked_add(record.payload.len() as u64)
+                .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+            Ok(())
+        })?;
+        let end = out.stream_position().map_err(output_error)?;
+        out.seek(SeekFrom::Start(count_pos)).map_err(output_error)?;
+        out.write_all(&count.to_le_bytes()).map_err(output_error)?;
+        out.seek(SeekFrom::Start(end)).map_err(output_error)?;
+        total_records += count;
+    }
+    out.flush().map_err(output_error)?;
+    let bytes = out.stream_position().map_err(output_error)?;
+    Ok(FullSendFileSummary { bytes, total_records, payload_bytes, roots: roots.len() })
 }
 
 /// Export only new or changed records between two committed roots.
@@ -262,6 +310,20 @@ pub(crate) fn export_changed_record_root(
     source_root: &CommittedRootSummary,
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<ChangedRecordRoot> {
+    let mut records = Vec::new();
+    visit_changed_records(pool, source_root, root_authentication_key, |record| {
+        records.push(record);
+        Ok(())
+    })?;
+    Ok(ChangedRecordRoot { source_root: source_root.clone(), records })
+}
+
+fn visit_changed_records(
+    pool: &mut Pool,
+    source_root: &CommittedRootSummary,
+    root_authentication_key: RootAuthenticationKey,
+    mut emit: impl FnMut(ChangedObjectRecord) -> Result<()>,
+) -> Result<()> {
     if !source_root.has_transaction_manifest || !source_root.has_root_authentication {
         return Err(FileSystemError::Unsupported {
             operation: "send/receive export",
@@ -297,12 +359,12 @@ pub(crate) fn export_changed_record_root(
         });
     }
 
-    let mut records = vec![ChangedObjectRecord {
+    emit(ChangedObjectRecord {
         role: ChangedRecordObjectRole::TransactionManifest,
         object_key: manifest_key,
         checksum: checksum64(&manifest_bytes),
         payload: manifest_bytes,
-    }];
+    })?;
     let mut canonical_dedup_keys: BTreeSet<ObjectKey> = BTreeSet::new();
     for entry in manifest.entries {
         let class = if manifest_role_is_content(entry.role) {
@@ -331,12 +393,12 @@ pub(crate) fn export_changed_record_root(
                 canonical_dedup_keys.insert(canonical_key);
             }
         }
-        records.push(ChangedObjectRecord {
+        emit(ChangedObjectRecord {
             role: ChangedRecordObjectRole::from_manifest_role(entry.role),
             object_key: entry.object_key,
             checksum: entry.checksum,
             payload,
-        });
+        })?;
     }
 
     // Include canonical dedup objects in the export.  These are not
@@ -348,19 +410,16 @@ pub(crate) fn export_changed_record_root(
             tidefs_local_object_store::DeviceIoClass::Data,
             *canonical_key,
         )? {
-            records.push(ChangedObjectRecord {
+            emit(ChangedObjectRecord {
                 role: ChangedRecordObjectRole::VersionedContentChunk,
                 object_key: *canonical_key,
                 checksum: checksum64(&payload),
                 payload,
-            });
+            })?;
         }
     }
 
-    Ok(ChangedRecordRoot {
-        source_root: source_root.clone(),
-        records,
-    })
+    Ok(())
 }
 
 /// Validate sender authority evidence carried by a receive stream.

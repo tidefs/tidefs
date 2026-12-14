@@ -608,46 +608,62 @@ pub(crate) fn decode_committed_root_summary(
 #[cfg(feature = "replication-io")]
 mod replication_encoding {
     use super::*;
+    use std::io::{self, Write};
 
     pub(crate) fn encode_changed_record_export(export: &ChangedRecordExport) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&SEND_RECEIVE_STREAM_MAGIC_BYTES);
-        let stream_version = changed_record_stream_version(
-            export.from_root.is_some(),
-            export.placement_epoch.is_some(),
+        let mut out = encode_changed_record_header(
+            &export.current_root, export.from_root.as_ref(), export.placement_epoch,
+            export.transform_contract, export.roots.len(),
         );
-        push_u16(&mut out, stream_version);
-        push_u16(&mut out, CHANGED_RECORD_STREAM_HAS_TRANSFORM_CONTRACT);
-        encode_committed_root_summary(&mut out, &export.current_root);
-        // For incremental streams (version >= 2), encode the baseline root.
-        if let Some(ref from_root) = export.from_root {
-            encode_committed_root_summary(&mut out, from_root);
-        }
-        // For placement-epoch streams (version >= 3), encode the epoch.
-        if let Some(epoch) = export.placement_epoch {
-            push_u64(&mut out, epoch);
-        }
-        push_u16(&mut out, export.transform_contract.as_u16());
-        push_u16(
-            &mut out,
-            encode_changed_record_typed_transform_metadata(
-                ChangedRecordTypedTransformMetadata::for_contract(export.transform_contract),
-            ),
-        );
-        push_u64(&mut out, export.roots.len() as u64);
+        let mut prefix = Vec::new();
         for root in &export.roots {
             encode_committed_root_summary(&mut out, &root.source_root);
             push_u64(&mut out, root.records.len() as u64);
             for record in &root.records {
-                push_u16(&mut out, record.role.as_u16());
-                push_u16(&mut out, 0); // reserved
-                out.extend_from_slice(&record.object_key.as_bytes32());
-                push_u64(&mut out, record.checksum.get());
-                push_u64(&mut out, record.payload.len() as u64);
-                out.extend_from_slice(&record.payload);
+                write_changed_record(&mut out, &mut prefix, record).expect("writing to Vec cannot fail");
             }
         }
         out
+    }
+
+    pub(crate) fn encode_changed_record_header(
+        root: &CommittedRootSummary, from_root: Option<&CommittedRootSummary>,
+        placement_epoch: Option<u64>, contract: ChangedRecordTransformContract, roots: usize,
+    ) -> Vec<u8> {
+        let mut header = Vec::new();
+        header.extend_from_slice(&SEND_RECEIVE_STREAM_MAGIC_BYTES);
+        let stream_version = changed_record_stream_version(from_root.is_some(), placement_epoch.is_some());
+        push_u16(&mut header, stream_version);
+        push_u16(&mut header, CHANGED_RECORD_STREAM_HAS_TRANSFORM_CONTRACT);
+        encode_committed_root_summary(&mut header, root);
+        // For incremental streams (version >= 2), encode the baseline root.
+        if let Some(from_root) = from_root {
+            encode_committed_root_summary(&mut header, from_root);
+        }
+        // For placement-epoch streams (version >= 3), encode the epoch.
+        if let Some(epoch) = placement_epoch {
+            push_u64(&mut header, epoch);
+        }
+        push_u16(&mut header, contract.as_u16());
+        push_u16(
+            &mut header,
+            encode_changed_record_typed_transform_metadata(
+                ChangedRecordTypedTransformMetadata::for_contract(contract),
+            ),
+        );
+        push_u64(&mut header, roots as u64);
+        header
+    }
+
+    pub(crate) fn write_changed_record(out: &mut impl Write, prefix: &mut Vec<u8>, record: &ChangedObjectRecord) -> io::Result<()> {
+        prefix.clear();
+        push_u16(prefix, record.role.as_u16());
+        push_u16(prefix, 0); // reserved
+        prefix.extend_from_slice(&record.object_key.as_bytes32());
+        push_u64(prefix, record.checksum.get());
+        push_u64(prefix, record.payload.len() as u64);
+        out.write_all(prefix)?;
+        out.write_all(&record.payload)
     }
 
     pub(crate) fn decode_changed_record_export(bytes: &[u8]) -> Result<ChangedRecordExport> {

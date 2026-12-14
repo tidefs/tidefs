@@ -146,11 +146,26 @@ impl StagedSnapshotOutput {
         Ok(Self(SnapshotStage::File { file, destination: path.to_owned(), _directory: directory }))
     }
 
-    fn file_mut(&mut self) -> &mut std::fs::File {
+    pub(crate) fn file_mut(&mut self) -> &mut std::fs::File {
         match &mut self.0 {
             SnapshotStage::File { file, .. } => file.as_file_mut(),
             SnapshotStage::Stdout(file) => file,
         }
+    }
+
+    /// Publish a dense staged stream after dropping the Pool borrow.
+    #[cfg(all(feature = "replication-io", target_os = "linux"))]
+    pub(crate) fn finish_live_stream(mut self, path: &Path, copy_from_host: bool, len: u64) -> io::Result<()> {
+        if !copy_from_host {
+            return self.finish(io::sink());
+        }
+        let mut output = Self::new(Some(path))?;
+        let src = self.file_mut();
+        src.rewind()?;
+        if io::copy(src, output.file_mut())? != len {
+            return Err(io::Error::other("incomplete staged snapshot send stream"));
+        }
+        output.finish(io::sink())
     }
 
     /// Copy the completed host spool only after dropping the Pool borrow.

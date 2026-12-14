@@ -105,6 +105,26 @@ Adding a new envelope field requires a new envelope version and focused
 decode/round-trip coverage. Changing local record payload layout requires the
 appropriate local filesystem record format version change instead.
 
+### Full live VFSSEND1 file export
+
+Keep the current root selection, authentication, object order, and wire
+format. Visit one authenticated record at a time and write its header and
+payload to a private, seekable file. Backfill each root's record count after
+its last record, including the deduplicated objects found while reading it.
+Publish only the complete, synced file and never replace an existing name.
+
+The live owner may write to a non-FUSE stage with the Pool borrowed. For a
+FUSE destination it writes to a host spool and releases the Pool before
+copying; writing through FUSE during the borrow can deadlock. This keeps
+payload memory independent of stream length without pinning roots across
+multiple owner requests or reading the payload twice just to count it. Root
+metadata and deduplication keys still need memory. The owner is busy while
+capturing the stream, and FUSE output consumes temporary host space.
+
+The Linux check compares the staged bytes to the existing encoder and
+checks a large full send from a fresh owner, same-mount publication, and
+no-clobber refusal. Incremental, VFSSEND2, and transport are separate paths.
+
 ### Local record payloads
 
 The local filesystem record format version, currently

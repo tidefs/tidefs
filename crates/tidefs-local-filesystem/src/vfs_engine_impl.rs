@@ -3626,52 +3626,45 @@ impl SharedPoolDatasetOwner {
             LiveSnapshotSendDestination::Output(output) => output,
             LiveSnapshotSendDestination::TargetAddress { .. } => unreachable!(),
         };
+        let export_error = |err| live_admin_error(1, format!(
+            "snapshot send: failed to export {} stream: {err}", plan.mode.label()
+        ));
+        let output_error = |err| live_admin_error(1, format!(
+            "snapshot send: failed to write stream to {}: {err}", output.display()
+        ));
+        #[cfg(target_os = "linux")]
+        if plan.format == LiveSnapshotSendFormat::Vfssend1 && !plan.mode.is_incremental() {
+            // Opening or identifying the output may call into this FUSE mount.
+            drop(fs);
+            let (mut stage, copy_from_host) = match crate::StagedSnapshotOutput::new_live_file(output) {
+                Ok(stage) => stage,
+                Err(err) => return Ok(output_error(err)),
+            };
+            let summary = match self.borrow_mut().stage_vfssend1_full(output, &mut stage) {
+                Ok(summary) => summary,
+                Err(err) => return Ok(export_error(err)),
+            };
+            // The temporary owner borrow above has been dropped.
+            if let Err(err) = stage.finish_live_stream(output, copy_from_host, summary.bytes) {
+                return Ok(output_error(err));
+            }
+            return Ok(live_snapshot_send_report(request, &plan, output,
+                summary.bytes, summary.roots, summary.total_records, summary.payload_bytes,
+            ));
+        }
         let stream = match live_snapshot_send_export(&mut fs, &plan) {
             Ok(stream) => stream,
-            Err(err) => {
-                return Ok(live_admin_error(
-                    1,
-                    format!(
-                        "snapshot send: failed to export {} stream: {err}",
-                        plan.mode.label()
-                    ),
-                ));
-            }
+            Err(err) => return Ok(export_error(err)),
         };
 
         drop(fs);
         if let Err(err) = crate::write_new_snapshot_output(output, &stream.encoded) {
-            return Ok(live_admin_error(
-                1,
-                format!(
-                    "snapshot send: failed to write stream to {}: {err}",
-                    output.display()
-                ),
-            ));
+            return Ok(output_error(err));
         }
 
-        Ok(if request.output.wants_json() {
-            live_admin_ok_json(json!({
-                "output": output.display().to_string(),
-                "bytes": stream.encoded.len(),
-                "format": plan.format.label(),
-                "incremental": plan.mode.is_incremental(),
-                "roots": stream.roots_len,
-                "records": stream.total_records,
-                "payload_bytes": stream.payload_bytes,
-            }))
-        } else {
-            live_admin_ok_text(format!(
-                "wrote {} stream to {} ({}, format={}, roots={}, records={}, payload={})",
-                plan.mode.label(),
-                output.display(),
-                request.byte_units.display(stream.encoded.len() as u64),
-                plan.format.label(),
-                stream.roots_len,
-                stream.total_records,
-                request.byte_units.display(stream.payload_bytes as u64),
-            ))
-        })
+        Ok(live_snapshot_send_report(request, &plan, output,
+            stream.encoded.len() as u64, stream.roots_len, stream.total_records, stream.payload_bytes,
+        ))
     }
 
     /// List one published catalog/accounting view without taking the Pool writer lock.
@@ -6414,6 +6407,26 @@ struct LiveSnapshotEncodedStream {
     total_records: u64,
     payload_bytes: u64,
     roots_len: usize,
+}
+
+#[cfg(feature = "replication-io")]
+fn live_snapshot_send_report(
+    request: &LivePoolAdminRequest, plan: &LiveSnapshotSendPlan, output: &std::path::Path,
+    bytes: u64, roots: usize, records: u64, payload_bytes: u64,
+) -> LivePoolAdminResponse {
+    if request.output.wants_json() {
+        live_admin_ok_json(json!({
+            "output": output.display().to_string(), "bytes": bytes, "format": plan.format.label(),
+            "incremental": plan.mode.is_incremental(), "roots": roots, "records": records,
+            "payload_bytes": payload_bytes,
+        }))
+    } else {
+        live_admin_ok_text(format!(
+            "wrote {} stream to {} ({}, format={}, roots={}, records={}, payload={})",
+            plan.mode.label(), output.display(), request.byte_units.display(bytes), plan.format.label(),
+            roots, records, request.byte_units.display(payload_bytes),
+        ))
+    }
 }
 
 #[cfg(feature = "replication-io")]
