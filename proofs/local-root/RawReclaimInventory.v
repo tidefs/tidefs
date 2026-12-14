@@ -379,6 +379,23 @@ Definition guarded img owns_exact_member exact_projection exact_completion recei
 
 Definition ordinary_open img := match img with Ordinary => true | _ => false end.
 
+(* This observation has no receipt input and returns no guarded action. *)
+Definition observe_marked img spans sealed :=
+  match img, spans with
+  | Reclaim, Settled => sealed
+  | _, _ => false
+  end.
+
+Theorem observed_marked_requires_two_matching_copies img spans sealed :
+  observe_marked img spans sealed = true ->
+  img = Reclaim /\ spans = Settled /\ sealed = true.
+Proof. destruct img, spans, sealed; simpl; intuition discriminate. Qed.
+
+Example observing_a_marked_image_does_not_replace_receipt_authority :
+  observe_marked Reclaim Settled true = true /\
+  guarded Reclaim true true false Conflict Settled = Refuse.
+Proof. split; reflexivity. Qed.
+
 Theorem reclaim_cannot_fall_back_to_ordinary_open : ordinary_open Reclaim = false.
 Proof. reflexivity. Qed.
 
@@ -406,6 +423,7 @@ Theorem a_conflicting_copy_prevents_either_repair owns projection completion rec
 Proof. destruct owns, projection, completion, receipts, spans; simpl; intuition discriminate. Qed.
 
 Print Assumptions reclaim_cannot_fall_back_to_ordinary_open.
+Print Assumptions observed_marked_requires_two_matching_copies.
 Print Assumptions open_trial_requires_exact_settled_authority.
 Print Assumptions span_repair_requires_settled_receipt.
 Print Assumptions receipt_repair_requires_a_verified_reclaim_survivor.

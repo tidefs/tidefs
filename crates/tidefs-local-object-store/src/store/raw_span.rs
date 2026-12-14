@@ -39,6 +39,68 @@ fn selector_seal(selection: Selector, id: BlockStoreIdentity) -> Option<[u8; 32]
     selection.encode(id).last_chunk::<32>().copied()
 }
 
+/// Observe one settled marked checkpoint. No Active, receipt choice, or
+/// selector repair is produced. The caller must retain member custody.
+#[allow(dead_code)] // Not yet called by guarded startup.
+pub(super) fn observe_settled_reclaim(
+    file: &File,
+    path: &Path,
+    id: BlockStoreIdentity,
+    limit: u64,
+) -> Result<Checkpoint> {
+    let read = RawPositionedIo::SingleAttempt;
+    let settled = || {
+        let mut copies = [None; 2];
+        for (copy, at) in copies.iter_mut().zip([SELECTOR, SELECTOR + ALIGN]) {
+            let mut bytes = [0; SELECTOR_LEN];
+            read.read_at(file, &mut bytes, at)
+                .map_err(|source| io_error("read raw span selector", path, source))?;
+            *copy = Selector::decode(&bytes, id);
+        }
+        copies[0].filter(|choice| copies[1] == Some(*choice))
+            .ok_or_else(|| invalid("guarded inspection requires settled raw span selectors"))
+    };
+    let selection = settled()?;
+    let mut chain = Chain::new(id, selection, None, limit);
+    let offset = chain.descriptor_offset().map_err(invalid)?
+        .ok_or_else(|| invalid("settled ingest reclaim requires a marked checkpoint"))?;
+    let mut bytes = [0; DESCRIPTOR_LEN];
+    read.read_at(file, &mut bytes, offset)
+        .map_err(|source| io_error("read raw span descriptor", path, source))?;
+    let Step::Inventory { start, end, metadata_end, len, digest } =
+        chain.step_settled_reclaim(&bytes).map_err(invalid)?
+    else {
+        return Err(invalid("settled ingest reclaim requires a marked checkpoint"));
+    };
+    let payload = read_checkpoint_payload(file, path, read, offset, len, digest)?;
+    let metadata = offset..metadata_end;
+    let window = start..end;
+    if super::raw_inventory::decode_hold(&payload, metadata.clone(), window.clone(), limit)?.is_some() {
+        return Err(invalid("marked ingest reclaim cannot hold a workspace"));
+    }
+    if settled()? != selection {
+        return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+    }
+    Ok(Checkpoint { device_end: limit, metadata, window, hold: None, payload })
+}
+
+fn read_checkpoint_payload(
+    file: &File,
+    path: &Path,
+    read: RawPositionedIo,
+    offset: u64,
+    len: usize,
+    digest: [u8; 32],
+) -> Result<Vec<u8>> {
+    let mut payload = vec![0; len];
+    read.read_at(file, &mut payload, offset + ALIGN)
+        .map_err(|source| io_error("read selected raw checkpoint", path, source))?;
+    if blake3::hash(&payload).as_bytes() != &digest {
+        return Err(invalid("selected raw checkpoint digest differs"));
+    }
+    Ok(payload)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Active {
     id: BlockStoreIdentity,
@@ -169,12 +231,7 @@ impl Active {
                     ranges.push(start..end);
                 }
                 Step::Inventory { start, end, metadata_end, len, digest } => {
-                    let mut payload = vec![0; len];
-                    read.read_at(file, &mut payload, offset + ALIGN)
-                        .map_err(|source| io_error("read selected raw checkpoint", path, source))?;
-                    if blake3::hash(&payload).as_bytes() != &digest {
-                        return Err(invalid("selected raw checkpoint digest differs"));
-                    }
+                    let payload = read_checkpoint_payload(file, path, read, offset, len, digest)?;
                     hold = super::raw_inventory::decode_hold(&payload, offset..metadata_end, start..end, limit)?;
                     if hold.is_some() && selection.generation > 2 {
                         let parent = Selector { generation: selection.generation - 1, tip: descriptor_parent(&bytes) };
