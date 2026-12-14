@@ -9613,6 +9613,8 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
         let status = json(ctl().args(["pool", "status"]));
         let dataset = json(ctl().args(["ds", "ls"]));
         for pool in [&a, &b] {
+            let pool_status = ready_pool_status(&pool.name);
+            let uuid = &pool_status["pool_uuid"];
             assert!(listed["pools"]
                 .as_array()
                 .unwrap()
@@ -9627,7 +9629,12 @@ fn create_mounts_and_unqualified_inventory_follows_live_owners() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|row| row["name"] == pool.name && row["path"] == ""));
+                .any(|row| row["name"] == pool.name && row["path"] == "" && &row["pool_uuid"] == uuid));
+            let qualified = json(ctl().args(["filesystem", "list", "--pool", &pool.name]));
+            assert_eq!(qualified["pool_name"], pool.name, "{qualified}");
+            assert_eq!(&qualified["pool_uuid"], uuid, "{qualified}");
+            assert!(qualified["items"].as_array().unwrap().iter()
+                .any(|row| row["path"] == "" && row["type"] == "filesystem" && &row["pool_uuid"] == uuid));
         }
         assert!(dataset["items"]
             .as_array()

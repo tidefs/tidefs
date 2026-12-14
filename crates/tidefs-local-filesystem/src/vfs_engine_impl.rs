@@ -9185,7 +9185,12 @@ mod tests {
     fn live_dataset_list_reads_published_space_without_entering_writer_turn() {
         let (engine, _td) = temp_fs();
         let engine = engine.with_live_mountpoint("/mnt/tank");
-        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetList, "tank");
+        let (pool_name, pool_uuid) = {
+            let fs = engine.fs.borrow();
+            let pool = fs.store.pool();
+            (pool.config().name.clone(), live_admin_hex_encode(&pool.pool_guid()))
+        };
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetList, "not-the-serving-pool");
         request.output = LivePoolAdminOutput::MachineJson;
         let row = || {
             let response = engine.live_pool_admin_request(&request).unwrap();
@@ -9194,13 +9199,16 @@ mod tests {
                 panic!("expected committed rows");
             };
             let parsed: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["pool_name"], pool_name);
+            assert_eq!(parsed["pool_uuid"], pool_uuid);
+            assert_eq!(parsed["items"][0]["pool_uuid"], pool_uuid);
             parsed["items"][0].clone()
         };
         let mut guard = engine.fs.borrow_mut();
         guard.create_file("/capacity-fixture", 0o644).unwrap();
         guard.write_file("/capacity-fixture", 0, &[1; 8192]).unwrap();
         let busy = row();
-        assert_eq!(busy["name"], "tank");
+        assert_eq!(busy["name"], pool_name);
         assert_eq!(busy["space_sample"], "published");
         assert_eq!(busy["used"], 0);
         assert!(busy["available"].is_u64());
@@ -9220,7 +9228,7 @@ mod tests {
         assert!(after["available"].as_u64().unwrap() <= busy["available"].as_u64().unwrap());
         engine.fs.borrow_mut().arm_mutation_reopen_fence();
         let fenced = row();
-        assert_eq!(fenced["name"], "tank");
+        assert_eq!(fenced["name"], pool_name);
         assert!(fenced["used"].is_null());
         assert!(fenced["available"].is_null());
     }
@@ -9267,7 +9275,7 @@ mod tests {
         assert_eq!(items.len(), 2, "filesystem list response: {listed}");
         let root = items
             .iter()
-            .find(|item| item["path"] == "" && item["name"] == "tank")
+            .find(|item| item["path"] == "" && item["name"] == listed["json"]["pool_name"])
             .expect("mounted root filesystem row");
         let child = items
             .iter()
@@ -9349,7 +9357,7 @@ mod tests {
         let items = listed["json"]["items"].as_array().expect("filesystem rows");
         let root = items
             .iter()
-            .find(|item| item["path"] == "" && item["name"] == "tank")
+            .find(|item| item["path"] == "" && item["name"] == listed["json"]["pool_name"])
             .expect("root filesystem row");
         let child = items
             .iter()

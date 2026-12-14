@@ -156,6 +156,73 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_dataset_inventory_checks_each_batch_before_printing_or_merging() {
+    let row = |pool: &str, uuid: &str| json!({
+        "pool": pool, "pool_uuid": uuid, "name": pool, "path": "", "type": "filesystem",
+    });
+    let report = |pool: &str, uuid: &str, items: Value| json!({
+        "ok": true, "pool": pool, "pool_name": pool, "pool_uuid": uuid, "items": items,
+    });
+    let root = tempfile::tempdir().unwrap();
+    let good = row("exact", EXACT);
+    let mut foreign = row("wrong-row", WRONG_NAME);
+    foreign["pool_uuid"] = json!(EXACT);
+    let owners = [
+        ("exact", EXACT, report("exact", EXACT, json!([good]))),
+        ("wrong-batch", WRONG_UUID, report("wrong-batch", EXACT, json!([row("wrong-batch", EXACT)]))),
+        ("wrong-row", WRONG_NAME, report("wrong-row", WRONG_NAME, json!([row("wrong-row", WRONG_NAME), foreign]))),
+        ("empty", NO_STATUS, report("empty", NO_STATUS, json!([]))),
+    ].map(|(pool, uuid, reply)| serve_reply(root.path(), pool, uuid, LivePoolAdminCommand::DatasetList,
+        LivePoolAdminOutput::MachineJson, LivePoolAdminResponse::ok_machine_json(reply.to_string())));
+    let output = run_command(root.path(), &["dataset", "list"], true);
+    for owner in owners {
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+    }
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(actual["ok"], false, "{actual}");
+    assert_eq!(actual["items"], json!([good]), "{actual}");
+    let errors = actual["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{actual}");
+    assert!(errors.iter().any(|e| e.as_str().unwrap().contains("wrong-batch")), "{actual}");
+    assert!(errors.iter().any(|e| e.as_str().unwrap().contains("wrong-row")), "{actual}");
+
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetList,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["filesystem", "list", "--pool", "exact"], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, result)
+    };
+    let mut wrong_type = good.clone();
+    wrong_type["name"] = json!("exact/vol");
+    wrong_type["path"] = json!("vol");
+    wrong_type["type"] = json!("volume");
+    let mut wrong_name = good.clone();
+    wrong_name["name"] = json!("different-pool");
+    let completed = report("exact", EXACT, json!([good]));
+    for response in [
+        LivePoolAdminResponse::ok_machine_json(report("exact", EXACT, json!([wrong_type])).to_string()),
+        LivePoolAdminResponse::ok_machine_json(report("exact", EXACT, json!([wrong_name])).to_string()),
+        LivePoolAdminResponse::command_report_machine_json(1, completed.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "list failed", completed.to_string()),
+    ] {
+        let (output, actual) = run(response);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(actual["ok"], false, "{actual}");
+        assert!(actual.get("items").is_none(), "{actual}");
+    }
+    let (output, actual) = run(LivePoolAdminResponse::ok_machine_json(completed.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(actual, completed);
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_refuses_an_unterminated_reply_and_keeps_healthy_rows() {
     const UNTERMINATED: &str = "00000000000000000000000000000005";
     let root = tempfile::tempdir().unwrap();
