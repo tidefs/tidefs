@@ -34907,10 +34907,11 @@ property reads and volume removal on the fresh disposable `tank`.
 Compression values are existing write observations, not current occupancy
 or durable lifetime totals. No counters or persistent fields were added.
 
-**Taken — snajpagent 1c37, truthful single-file defrag results.** Check
-ordinary `tidefsctl defrag <file>` on Linux FUSE when there is no extent map,
-when an existing map has nothing to merge, and on a read-only mount. Do not
-change recursive defrag, dataset defrag, or extent placement.
+**Single-file defrag reports no-ops on local Linux FUSE.** An existing file
+without an extent map no longer fails as missing. `tidefsctl defrag <file>`
+reports zero changed inodes when there is nothing to merge. Missing paths
+and read-only mounts still fail. The Linux regression checked an empty file,
+a file with one allocated extent, and unchanged file contents after reopen.
 
 `tidefsctl dataset defrag` routes a filesystem name to its exact writable
 mounted owner, including a child mounted alongside the root. It merges
