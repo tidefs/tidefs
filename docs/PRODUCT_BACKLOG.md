@@ -55457,10 +55457,17 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: deploy SUME raw ports without a custom supervisor script.**
-Provide a repeatable platform entrypoint that opens only the selected
-Ethernet interfaces, then runs the launcher and both owners without raw
-socket creation privileges. Verify both guest devices and cold handback.
+**Taken — FPGA gateware maintainer: serve a volume and filesystem from one Pool.**
+Use a single writable Pool import for both authorized datasets; do not
+relax exclusive import fencing to let two owners open the same Pool.
+Start with the paired admission and ownership boundary. Verify both guest
+devices, durable handback and independent rejection of a wrong dataset.
+
+The SUME launcher can now open both raw Ethernet interfaces without
+inherited frame sockets and drop startup capabilities before opening the
+board console. The Linux carrier checked launcher and owner credentials,
+synced both devices, and read the retained data after cold reattach. A
+missing second interface sent no command and changed neither Pool nor history.
 
 The SUME launcher checked both inherited raw Ethernet bindings before
 admission. Swapped, unbound, wrong-protocol and outgoing-copy-enabled
