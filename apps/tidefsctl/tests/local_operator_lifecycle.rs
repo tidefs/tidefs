@@ -6195,6 +6195,44 @@ fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_volume_destroy_preserves_the_receipt_on_stdout_failure() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "volume-destroy-output");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let create = |name| {
+        let target = format!("{}/{name}", pool.name);
+        json(ctl().args(["volume", "create", &target, "--size", "1MiB", "--devices"])
+            .arg(&pool.member))["id"].as_str().unwrap().to_owned()
+    };
+    let retained = format!("{}/retained", pool.name);
+    create("retained");
+    for (name, machine) in [("json-victim", true), ("text-victim", false)] {
+        let id = create(name);
+        let target = format!("{}/{name}", pool.name);
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args(["volume", "destroy", &target, "--devices"])
+            .arg(&pool.member).args(machine.then_some("--json"))
+            .stdout(Stdio::from(full)).output().unwrap();
+        assert!(!claim.exists(), "{}", claim.display());
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+        let rows = catalog["items"].as_array().unwrap();
+        assert!(!rows.iter().any(|row| row["name"] == target), "{catalog}");
+        assert!(rows.iter().any(|row| row["name"] == retained), "{catalog}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("logically destroyed") && stderr.contains(&target) && stderr.contains(&id), "{stderr}");
+        assert!(stderr.contains("reclaim authority=pool-delete") && stderr.contains("pending_objects=") && stderr.contains("secure_erasure=false"), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+    }
+}
+
+#[test]
 #[ignore = "requires tidefs-local-object-store/distributed-repair and writable TideFS runtime directories"]
 fn offline_erasure_volume_snapshot_scrub_refuses_a_reconstructible_shard() {
     check_offline_redundant_volume_snapshot_scrub(true);
