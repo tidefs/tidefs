@@ -84,6 +84,7 @@ enum Action {
     Activate(Nz),
     Recall { scope: Scope, grant: Nz },
     Release(PendingRecall),
+    SurrenderDisk(EnrolledHolder, Nz),
 }
 /// An immutable proposal. Retransmit this same value, not a new acquire request.
 /// Local planning commands compare `base`; returns match a pending recall.
@@ -131,6 +132,7 @@ pub enum Decision {
     OfferedCached(GrantOffer),
     OfferedDisk(GrantOffer),
     OfferedBoth(GrantOffer),
+    DiskSurrendered(Nz),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApplyError {
@@ -146,6 +148,7 @@ struct Row {
     closing: Option<LogPosition>,
     cached: bool,
     disk: bool,
+    disk_surrendered: Option<Nz>,
 }
 /// A scoped poll or voluntary close can observe an open row, return its current
 /// recall, or propose a recall that must commit before it can be delivered.
@@ -499,6 +502,41 @@ impl Reservations {
         let p = self.pending(r.scope, r.grant)?;
         evidence.matches(&p).then(|| self.cmd(Action::Release(p)))
     }
+    pub fn surrender_disk(&self, client: &EnrolledHolder, grant: Nz) -> Option<QueuePlan> {
+        let row = self.rows.iter().find(|r| {
+            r.client == *client && r.offer.serial == grant && r.offer.mode == Access::Read
+        })?;
+        if let Some(index) = row.disk_surrendered {
+            return Some(QueuePlan::Reply(Decision::DiskSurrendered(index)));
+        }
+        if !row.disk || row.closing.is_some() {
+            return None;
+        }
+        Some(QueuePlan::Propose(ReservationCommand {
+            pool: self.pool,
+            dataset: self.dataset,
+            base: 0,
+            action: Action::SurrenderDisk(client.clone(), grant),
+        }))
+    }
+
+    fn apply_disk_surrender(&mut self, client: &EnrolledHolder, grant: Nz, index: Nz) -> Decision {
+        let Some(row) = self.rows.iter_mut().find(|r| {
+            r.client == *client && r.offer.serial == grant && r.offer.mode == Access::Read
+        }) else {
+            return Decision::Stale;
+        };
+        if let Some(index) = row.disk_surrendered {
+            return Decision::DiskSurrendered(index);
+        }
+        if !row.disk || row.closing.is_some() {
+            return Decision::Stale;
+        }
+        row.disk = false;
+        row.disk_surrendered = Some(index);
+        Decision::DiskSurrendered(index)
+    }
+
     fn issue(&mut self, c: EnrolledHolder, mode: Access, view: BoundView, wants_cache: CacheTiers) -> Decision {
         // Every issue uses its own distinct log slot, so a valid next log index
         // implies there is still space for a new serial. Never wrap on overflow.
@@ -526,6 +564,7 @@ impl Reservations {
             closing: None,
             cached,
             disk,
+            disk_surrendered: None,
         });
         self.last_serial = serial.get();
         match CacheTiers::new(cached, disk) {
@@ -586,6 +625,9 @@ impl Reservations {
         if let Action::Withdraw(c, seq) = &cmd.action {
             return Ok(self.apply_withdraw(c, *seq));
         }
+        if let Action::SurrenderDisk(client, grant) = &cmd.action {
+            return Ok(self.apply_disk_surrender(client, *grant, pos.index));
+        }
         if let Action::Retire(c) = &cmd.action {
             return Ok(self.apply_retirement(c, pos.index));
         }
@@ -605,7 +647,7 @@ impl Reservations {
         }
         let result = match &cmd.action {
             Action::Try(..) | Action::Queue(..) | Action::Withdraw(..) | Action::Retire(_)
-            | Action::EnterMaintenance(_) | Action::ResumeMaintenance(_) => {
+            | Action::EnterMaintenance(_) | Action::ResumeMaintenance(_) | Action::SurrenderDisk(..) => {
                 unreachable!("handled above")
             }
             Action::Read(c) | Action::Wait(c) => {

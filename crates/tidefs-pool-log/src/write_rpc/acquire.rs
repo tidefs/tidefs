@@ -35,6 +35,8 @@ const DISK_READ: u8 = 18;
 const BOTH_READ: u8 = 19;
 const DISK_OFFER: u8 = 8;
 const BOTH_OFFER: u8 = 9;
+const SURRENDER_DISK: u8 = 20;
+const DISK_SURRENDERED: u8 = 11;
 
 fn charged_offer(code: u8) -> CacheTiers {
     match code {
@@ -361,6 +363,31 @@ impl Server {
         } else if len != REQUEST {
             return Err(bad());
         }
+        if b[40] == SURRENDER_DISK {
+            if is_operator || self.domain.peer_disk_slots.is_none()
+                || !self.domain.canonical_volume() || v.block_genesis_seal().is_none()
+            {
+                return Err(denied());
+            }
+            let client = &e.as_ref().ok_or_else(denied)?.holder;
+            v.barrier().await?;
+            let decision = match v.inspect(|table| table.surrender_disk(client, seq)) {
+                Some(QueuePlan::Reply(d)) => d,
+                Some(QueuePlan::Propose(cmd)) => v.propose(&cmd).await?.1,
+                None => Decision::Stale,
+            };
+            let mut reply = [0; RESULT];
+            reply[..32].copy_from_slice(&hash);
+            reply[32] = match decision {
+                Decision::DiskSurrendered(index) => {
+                    reply[33..41].copy_from_slice(&index.get().to_le_bytes());
+                    DISK_SURRENDERED
+                }
+                Decision::Stale => 3,
+                _ => return Err(bad()),
+            };
+            return send(s, &header(scope.pool, server_id(self.id), self.inc, round, REPLY, RESULT), &reply).await;
+        }
         if retire {
             let c = &e.ok_or_else(denied)?.holder;
             let decision = v.retire_block_holder(c, b[REQUEST..].try_into().unwrap()).await?;
@@ -587,6 +614,19 @@ impl Client {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.try_acquire_inner(id, h, Access::Read, seq, tiers).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn surrender_drained_disk(
+        &self, id: u64, holder: &Holder, offer: GrantOffer,
+    ) -> io::Result<Option<Nz>> {
+        self.check_read_offer(holder, offer)?;
+        let reply = self.acquire_exchange(id, offer.scope, SURRENDER_DISK, offer.serial.get(), None).await?;
+        match reply[32] {
+            DISK_SURRENDERED if reply[41..].iter().all(|&b| b == 0) => Ok(Some(nz(&reply, 33)?)),
+            3 if reply[33..].iter().all(|&b| b == 0) => Ok(None),
+            _ => Err(bad()),
+        }
     }
 
     async fn try_acquire_inner(&self, id: u64, h: &Holder, mode: Access, seq: Nz, cache: CacheTiers) -> io::Result<(TryGrant, CacheTiers)> {

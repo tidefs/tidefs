@@ -36,7 +36,17 @@ pub struct FrameSink<'a> {
     pending: Option<ReceiveDrain<'a>>,
     #[cfg(target_os = "linux")]
     disk: Option<super::frame_disk::DiskFrames>,
+    // A terminally drained disk never re-enters this grant, even if the
+    // committed surrender result is lost or a subsequent request fails.
+    #[cfg(target_os = "linux")]
+    disk_surrender: Option<DiskSurrender>,
 }
+#[cfg(target_os = "linux")]
+enum DiskSurrender {
+    Pending(Instant),
+    Settled,
+}
+
 impl Client {
     /// For an acquired canonical read grant; never imports a fixture map.
     pub fn canonical_frame_sink<'a>(
@@ -78,6 +88,8 @@ impl Client {
             pending: None,
             #[cfg(target_os = "linux")]
             disk: None,
+            #[cfg(target_os = "linux")]
+            disk_surrender: None,
         })
     }
 }
@@ -94,6 +106,9 @@ impl<'a> FrameSink<'a> {
     /// Bind an empty local reservation to the admitted reader's exact scope.
     #[cfg(target_os = "linux")]
     pub fn enable_frame_disk(&mut self, reservation: super::FrameDiskReservation) -> io::Result<()> {
+        if self.disk.is_some() || self.disk_surrender.is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         self.disk = Some(reservation.bind(self.lookup.own.scope)?);
         Ok(())
     }
@@ -101,10 +116,30 @@ impl<'a> FrameSink<'a> {
     #[cfg(target_os = "linux")]
     fn discard_failed_disk(&mut self, cause: io::Error) {
         // Disk operations are synchronous and serialized by this sink. No
-        // private payload borrows the extent; closing it releases node pages
-        // without changing the sink's grant or the ordered cluster charge.
+        // private payload borrows the extent. Propose only after it closes.
         drop(self.disk.take());
+        self.disk_surrender = Some(DiskSurrender::Pending(Instant::now()));
         eprintln!("cluster frame disk: local custody released: {cause}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn retry_disk_surrender(&mut self, rt: &Runtime) {
+        if !matches!(self.disk_surrender, Some(DiskSurrender::Pending(at)) if at <= Instant::now()) {
+            return;
+        }
+        // Use the slot that just supplied a fresh witness. A transport
+        // failure leaves the exact same request pending for a later read.
+        match rt.block_on(self.client.surrender_drained_disk(self.slot, self.holder, self.lookup.own)) {
+            Ok(Some(index)) => {
+                self.disk_surrender = Some(DiskSurrender::Settled);
+                eprintln!("cluster frame disk: surrendered at committed index {index}");
+            }
+            // A completed refusal cannot authorize local re-admission.
+            Ok(None) => self.disk_surrender = Some(DiskSurrender::Settled),
+            Err(_) => {
+                self.disk_surrender = Some(DiskSurrender::Pending(Instant::now() + WAIT));
+            }
+        }
     }
 
     pub fn preferred(&self) -> u64 {
@@ -136,6 +171,8 @@ impl<'a> FrameSink<'a> {
             Err(e) => return Err(e),
         };
         self.slot = slot;
+        #[cfg(target_os = "linux")]
+        self.retry_disk_surrender(rt);
         match self.cache
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
                 #[cfg(target_os = "linux")]

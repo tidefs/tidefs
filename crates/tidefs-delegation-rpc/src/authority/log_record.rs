@@ -5,6 +5,7 @@ use super::*;
 const CACHED_READ: u8 = 14;
 const DISK_READ: u8 = 15;
 const BOTH_READ: u8 = 16;
+const SURRENDER_DISK: u8 = 17;
 
 impl ReservationCommand {
     pub fn belongs_to(&self, pool: [u8; 16], dataset: [u8; 16]) -> bool {
@@ -28,6 +29,7 @@ impl ReservationCommand {
     pub(super) fn requested_tiers(&self) -> CacheTiers {
         match &self.action {
             Action::Try(_, _, _, tiers) => *tiers,
+            Action::SurrenderDisk(..) => CacheTiers::Disk,
             _ => CacheTiers::None,
         }
     }
@@ -38,7 +40,7 @@ impl ReservationCommand {
     }
 
     pub fn requires_block(&self) -> bool {
-        matches!(&self.action, Action::Retire(_) | Action::EnterMaintenance(_) | Action::ResumeMaintenance(_))
+        matches!(&self.action, Action::Retire(_) | Action::EnterMaintenance(_) | Action::ResumeMaintenance(_) | Action::SurrenderDisk(..))
     }
     pub fn log_payload(&self) -> Vec<u8> {
         let kind = match &self.action {
@@ -58,6 +60,7 @@ impl ReservationCommand {
             Action::Activate(_) => 4,
             Action::Recall { .. } => 5,
             Action::Release(_) => 6,
+            Action::SurrenderDisk(..) => SURRENDER_DISK,
         };
         let mut b = b"TDLG".to_vec();
         b.extend([1, kind, 0, 0]);
@@ -72,6 +75,11 @@ impl ReservationCommand {
             Action::Try(c, _, seq, _) | Action::Queue(c, seq) | Action::Withdraw(c, seq) => {
                 owner(&mut b, c.scope);
                 b.extend(seq.get().to_le_bytes());
+                b.extend(c.leaf.as_ref());
+            }
+            Action::SurrenderDisk(c, grant) => {
+                owner(&mut b, c.scope);
+                b.extend(grant.get().to_le_bytes());
                 b.extend(c.leaf.as_ref());
             }
             Action::Read(c) | Action::Wait(c) | Action::Retire(c) => {
@@ -171,6 +179,11 @@ impl ReservationCommand {
             }
             12 if base == 0 => Action::EnterMaintenance(u64::from_le_bytes(take(&mut b)?)),
             13 if base == 0 => Action::ResumeMaintenance(nz(&mut b)?),
+            SURRENDER_DISK if base == 0 => {
+                let scope = owner(&mut b)?;
+                let grant = nz(&mut b)?;
+                Action::SurrenderDisk(EnrolledHolder { scope, leaf: leaf(&mut b)? }, grant)
+            }
             3 => Action::Cancel(nz(&mut b)?),
             4 => Action::Activate(nz(&mut b)?),
             5 => Action::Recall {

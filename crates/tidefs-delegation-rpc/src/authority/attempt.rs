@@ -111,6 +111,11 @@ impl Reservations {
             return Some(Decision::Stale);
         }
         Some(match last.result {
+            // Never replay a disk-bearing offer after it was surrendered.
+            Decision::OfferedDisk(o) | Decision::OfferedBoth(o)
+                if self.rows.iter().any(|r| r.offer == o && r.disk_surrendered.is_some()) => {
+                Decision::Stale
+            }
             Decision::Offered(o) | Decision::OfferedCached(o) | Decision::OfferedDisk(o) | Decision::OfferedBoth(o)
                 if self.open_leaf(o.scope, o.serial, o.mode) != Some(&c.leaf) => {
                 Decision::Stale
