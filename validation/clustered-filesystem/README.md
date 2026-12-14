@@ -2239,6 +2239,36 @@ split vote. The minority run still refused, and a new open after quorum
 returned read the original bytes. These runs used one Linux VM and do
 not establish a failover time bound.
 
+#### Identify the first failed file inode check
+
+After the clustered FUSE session stops, the CLI reports the first `EIO`
+from a file inode check. The report distinguishes file `GETATTR` from
+ordinary `OPEN` and includes the error kind and the first failed voter
+route, when available. It does not expose file names or peer error text.
+It is separate from the directory report and does not change `O_TRUNC`,
+retries, or the kernel error.
+
+In two mounted minority controls, a gated ordinary open and an `fstat`
+on a retained descriptor each failed first. The next failed `fstat` did
+not replace the first report. The holder emitted the line only after
+unmount. Once quorum returned, the original and reopened descriptors
+read the same inode and bytes, and the holder returned its grant
+without submitting a filesystem edit. The baseline open control also
+recovered and returned the grant, but emitted no inode report.
+
+After rebasing onto directory memory admission, both inode controls
+and the existing directory report passed. One earlier run on that build
+reported the expected first `OPEN` failure, then stopped on `EIO` when
+reopening after quorum returned. The repeat passed. These checks do not
+explain that later failure or the earlier intermittent `fstat` error.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI with inode reporting and directory memory admission | `76b687c3115c43818431ee96a8cafcee0871e86649cb84bbea4eaaf2ff8a8d55` |
+| First `OPEN` failure, passing run | `40cbc450b62544e3fab56ee83faf5d8a4e7801d5facd37143d5d335e2324ab5a` |
+| First file `GETATTR` failure | `d2f3493f154ebab80c82dd9c5e102cda5b58385df403b3d1a9ef151d06016238` |
+| Directory report regression | `75bda3e52dbdc83d3e0965b55fa03d0ed0b5c9bbcbab70a6d3553d6ea58f38d7` |
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one
