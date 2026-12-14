@@ -1515,7 +1515,7 @@ journals recorded the same successor acquisition at index 15 and release
 at index 17. Read-only verification confirmed all eight edits and both
 copies of the repaired root. The test did not change the copied member
 images or the original saved media. It did not explain the earlier timeout
-or complete the uninterrupted fixture run. The default fixture is unchanged.
+or complete the uninterrupted fixture run.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -1524,6 +1524,26 @@ or complete the uninterrupted fixture run. The default fixture is unchanged.
 | Staggered run's original holder log | `cef13a99e5906ad6a59e09842c5a7c4bfe88b5a52e770b505469ae78e39f183d` |
 | Staggered run's replacement holder log | `b47818a24dfca2ee4387bcc1e0bc8aa17e198ba31fd1bed8832a43e4b2bd7df4` |
 | Successor using copied repaired media | `79675da4d4d5f74de211c638241cd79034585de442d108493bfa5c6dfd059464` |
+
+#### Holder diagnostics before a VM cut
+
+The guest now writes holder stdout and stderr to the serial console
+instead of saving them in `/mount.log` until an error. Read the host's
+holder console log even if the host stops the VM before the guest's
+mount timeout. Neither deadline changed.
+
+A matched two-guest test used a stub holder that wrote to both streams
+and waited without mounting. The host killed each guest before its mount
+timeout. Both messages appeared with the new fixture and neither
+appeared with the old one. A separate raw reused-frame replay attempt
+stopped at the first voter boot with no serial output, before it could
+exercise a real holder. These checks do not qualify a full replay or
+explain the earlier timeout.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Stub holder console with guest-file logging | `449ebbd46066cb53ac20f32f8f405d99ab75d2744eef1c4048327a87b6180cdd` |
+| Stub holder console with serial logging | `617fd6d3e8f5d64b30a6ed7479032c14301d454c03fe673ae7c74a38a9f30ffd` |
 
 ### Cost of an offline voter
 

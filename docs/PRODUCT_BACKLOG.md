@@ -53701,10 +53701,6 @@ leader loss. The 18-frame case returned `ENOSPC` without changing member
 bytes, then replayed the accepted write and rename through leader loss.
 Independent raw-member crash recovery remains a separate case.
 
-**Taken — session 6952, preserve holder diagnostics at raw VM timeouts.**
-Send holder output to the console so it survives a host-side cut before
-the mount starts. Keep both startup deadlines unchanged.
-
 **Clustered FUSE reused-frame replay with pre-vote.** Two
 [pinned VM runs](../validation/clustered-filesystem/README.md#reused-frame-replay-with-pre-vote)
 reached both raw-member cuts and preserved all eight edits. In the
@@ -53712,7 +53708,9 @@ staggered cold-start run, only the missing primary root sector changed.
 The original holder read back the bytes and returned its grant. The
 replacement timed out before mounting in that run. In a separate cold
 restart on byte-for-byte copies, the successor read the same bytes and
-returned its grant without changing the repaired members.
+returned its grant without changing the repaired members. The fixture
+now [captures holder diagnostics on the serial console](../validation/clustered-filesystem/README.md#holder-diagnostics-before-a-vm-cut)
+before the host stops a guest. The full replay timeout remains open.
 
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames
