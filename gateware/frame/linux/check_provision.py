@@ -19,7 +19,7 @@ from pathlib import Path
 from boot import stop
 from manager import REPORT, ROOT, binding, enroll, receive, resume
 from recovery import approve, launch_config, run_guest
-from storage import manager, member_state, provision, refused, require
+from storage import command, manager, member_state, provision, refused, require
 
 
 def mapping(attachments):
@@ -245,6 +245,22 @@ def reopen_mirrors(kernel, initrd, card, peer, cli, live, raw, rebuild_members):
     print(f'PASSED Linux verified both mirrored Pools after {result}')
 
 
+def shrink_volume(cli, attachment, member):
+    selection, _, history, _ = attachment
+    target = selection['pool_name'] + '/' + selection['name']
+    before = history.read_bytes(), member_state(member)
+    args = [cli, 'volume', 'resize', target, '--json', '--size', '60KiB', '--devices', member]
+    bad = sp.run(args, stdin=sp.DEVNULL, stdout=sp.PIPE, timeout=120)
+    report = json.loads(bad.stdout)
+    require(bad.returncode == 1 and report['ok'] is False
+            and 'shrink would remove mapped tail blocks' in report['error'], 'mapped tail not refused')
+    require(before == (history.read_bytes(), member_state(member)),
+            'refused shrink changed the member or attachment history')
+    report = command(cli, member, b'', 'volume', 'resize', target, '--size', '64KiB')
+    require(report['ok'] and report['size'] == 64 << 10 and history.read_bytes() == before[0],
+            'safe shrink did not publish the exact size without changing attachment history')
+
+
 def run(kernel, initrd, card, peer, cli, mode=None):
     with tempfile.TemporaryDirectory() as work:
         live, members = [], []
@@ -259,6 +275,15 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--shrink':
+            run_guest(kernel, initrd, card, peer, live, 'shrink-seed', 1,
+                      b'PASSED Linux synced both shrink sources', board_map=raw, configured=True)
+            shrink_volume(cli, live[0], members[0])
+            print('PASSED offline mapped-tail refusal and exact hole-only shrink', flush=True)
+            run_guest(kernel, initrd, card, peer, live, 'shrink-read', 2,
+                      b'PASSED Linux saw the smaller disk and both retained payloads',
+                      board_map=raw, configured=True)
+            return
         if mirrors:
             reopen_mirrors(kernel, initrd, card, peer, cli, live, raw, mode == '--rebuild-mirrors')
             return

@@ -76,6 +76,32 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux recovered both devices after lost serial admission'
     exit 0 ;;
+*\ tidefs-shrink-seed\ *|*\ tidefs-shrink-read\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    $bb dd if=/bin/busybox of=/edge bs=4096 skip=1 count=1
+    if $bb grep -qw tidefs-shrink-seed /proc/cmdline; then
+        [ "$( $bb cat /sys/block/vda/size )" = 256 ]
+        $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        $bb dd if=/edge of=/dev/vda bs=4096 seek=15 count=1 conv=fsync
+        $bb cp /prefix /mnt/retained
+        $bb sync /mnt/retained
+        $bb sync /mnt
+        finish_pair
+        echo 'PASSED Linux synced both shrink sources'
+    else
+        [ "$( $bb cat /sys/block/vda/size )" = 128 ]
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+        $bb cmp /prefix /observed
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=15 count=1
+        $bb cmp /edge /observed
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=16 count=1
+        [ ! -s /observed ]
+        $bb cmp /prefix /mnt/retained
+        finish_pair
+        echo 'PASSED Linux saw the smaller disk and both retained payloads'
+    fi
+    exit 0 ;;
 *\ tidefs-recovery-write\ *|*\ tidefs-snapshot-seed\ *|*\ tidefs-snapshot-change\ *)
     $bb mount -t virtiofs "$tag" /mnt
     data=/bin/busybox
