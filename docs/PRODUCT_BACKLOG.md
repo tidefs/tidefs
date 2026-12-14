@@ -29386,6 +29386,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, try a bounded vectored read for pinned payloads.**
+Read the header and tail separately in memory without a payload move.
+Keep verification and the split fallback. Compare exact mounted reads
+and mixed batches against the split reader.
+
 **Keep the split reader for pinned chunk payloads.**
 The Linux trial read the indexed header and tail in one transfer, then
 moved the verified payload to the front of the buffer. Against
