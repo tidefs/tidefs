@@ -652,6 +652,20 @@ Proof. reflexivity. Qed.
 
 Print Assumptions userspace_import_refuses_range_writes.
 
+(* A local import refusal can carry the discovered identity before an
+   owner exists, but only after selection and the caller's name agree. *)
+Definition import_refusal_identity {UUID : Type} (discovered : option UUID)
+    exact_members name_matches :=
+  if exact_members && name_matches then discovered else None.
+
+Theorem import_refusal_identity_requires_confirmed_selection {UUID : Type}
+    discovered exact_members name_matches (uuid : UUID) :
+  import_refusal_identity discovered exact_members name_matches = Some uuid <->
+  discovered = Some uuid /\ exact_members = true /\ name_matches = true.
+Proof. destruct exact_members, name_matches; cbn; intuition discriminate. Qed.
+
+Print Assumptions import_refusal_identity_requires_confirmed_selection.
+
 (* There is no bounded verifier route. Presence of a parsed limit alone
    refuses, independently of whether it resolves to an integer byte count. *)
 Definition integrity_check_full_scope records bytes := negb (records || bytes).

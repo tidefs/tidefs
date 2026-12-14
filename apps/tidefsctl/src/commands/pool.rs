@@ -1194,16 +1194,17 @@ fn handle_pool_import(
         }
     }
 
+    let refuse = |error: &str| -> ! { exit_pool_import_error(&pool_name, json, None, error) };
+
     if range_writes {
-        exit_pool_import_error(&pool_name, json, "--range-writes requires --owner kernel");
+        refuse("--range-writes requires --owner kernel");
     }
 
     if lock_dir.as_deref().is_some_and(|path| path != std::path::Path::new("/run/tidefs/import")) {
-        exit_pool_import_error(&pool_name, json, "userspace import requires the standard /run/tidefs/import lock directory");
+        refuse("userspace import requires the standard /run/tidefs/import lock directory");
     }
     if encryption_envelope.is_some() {
-        exit_pool_import_error(
-            &pool_name, json,
+        refuse(
             &tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported.to_string(),
         );
     }
@@ -1221,7 +1222,7 @@ fn handle_pool_import(
     };
 
     if let Some(path) = mountpoint.as_ref().filter(|path| path.to_str().is_none()) {
-        exit_pool_import_error(&pool_name, json, &format!("mountpoint {path:?} is not valid UTF-8"));
+        refuse(&format!("mountpoint {path:?} is not valid UTF-8"));
     }
     if foreground {
         if !no_mount && mountpoint.is_none() {
@@ -1238,7 +1239,7 @@ fn handle_pool_import(
     }
 
     let selected = tidefs_pool_scan::scan_labels_with_offsets(&devices).unwrap_or_else(|error| {
-        exit_pool_import_error(&pool_name, json, &format!("label scan failed: {error}"))
+        refuse(&format!("label scan failed: {error}"))
     });
     // Assembly ignores unlabeled inputs. Report the scan result for each
     // unused path before routing to an owner or preparing a new mount.
@@ -1247,54 +1248,57 @@ fn handle_pool_import(
             .filter(|entry| !selected.offsets.contains_key(&entry.device_path))
             .map(|entry| format!("{:?}: {}", entry.device_path, entry.label_status.escape_debug()))
             .collect::<Vec<_>>().join("; ");
-        exit_pool_import_error(&pool_name, json, &format!(
+        refuse(&format!(
             "pool import requires every supplied device to be a selected Pool member: {unused}",
         ));
     }
     let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &format!("pool assembly failed: {error}")));
+        .unwrap_or_else(|error| refuse(&format!("pool assembly failed: {error}")));
     check_device_pool_name(&pool_name, &config)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error));
+        .unwrap_or_else(|error| refuse(&error));
     // Reusing an owner bypasses the importer's per-device admission.
     if config.device_tree.leaf_count() != devices.len() {
-        exit_pool_import_error(
-            &pool_name,
-            json,
+        refuse(
             "pool import requires every supplied device to be a selected Pool member",
         );
     }
+    // Refusals from here identify the selected Pool, not a launched owner.
+    let pool_uuid = json.then(|| config.pool_uuid.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let refuse = |error: &str| -> ! {
+        exit_pool_import_error(&pool_name, json, pool_uuid.as_deref(), error)
+    };
     // Both startup and reuse require usable filesystem labels. A new
     // owner still validates the labels on the devices it opens.
     tidefs_pool_import::verify_selected_filesystem_label_features(&selected.features)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        .unwrap_or_else(|error| refuse(&error.to_string()));
     tidefs_pool_import::verify_selected_commit_groups(&selected).unwrap_or_else(|error| {
-        exit_pool_import_error(&pool_name, json, &format!("committed transaction group: {error}"))
+        refuse(&format!("committed transaction group: {error}"))
     });
     tidefs_pool_import::verify_selected_device_layouts(&selected)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        .unwrap_or_else(|error| refuse(&error.to_string()));
     tidefs_pool_import::verify_selected_device_classes(&selected)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        .unwrap_or_else(|error| refuse(&error.to_string()));
     // Per-member fallback need not agree on the Pool state.
     tidefs_pool_import::verify_selected_pool_states(&selected)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        .unwrap_or_else(|error| refuse(&error.to_string()));
     tidefs_pool_import::verify_selected_label_feature_agreement(&selected)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        .unwrap_or_else(|error| refuse(&error.to_string()));
     tidefs_pool_import::verify_selected_pool_lifecycle(&selected)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        .unwrap_or_else(|error| refuse(&error.to_string()));
     if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
         // The live owner does not open the requester's paths. Check the
         // reopened roster before returning a receipt.
         tidefs_pool_import::verify_live_filesystem_members(&config, &selected)
-            .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+            .unwrap_or_else(|error| refuse(&error.to_string()));
         let mut owner_args = live_args;
         if let Some(path) = &mountpoint {
             // The owner resolves the mountpoint, but its working directory
             // is not the importing client's working directory.
             let absolute = std::path::absolute(path).unwrap_or_else(|error| {
-                exit_pool_import_error(&pool_name, json, &format!("resolve mountpoint {path:?}: {error}"));
+                refuse(&format!("resolve mountpoint {path:?}: {error}"));
             });
             let exact = absolute.to_str().unwrap_or_else(|| {
-                exit_pool_import_error(&pool_name, json, &format!("mountpoint {absolute:?} is not valid UTF-8"));
+                refuse(&format!("mountpoint {absolute:?} is not valid UTF-8"));
             });
             owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(exact.to_owned()));
         }
@@ -1307,7 +1311,7 @@ fn handle_pool_import(
     // Refuse a known-short member before launch; the child still admits its own handles.
     for member in selected.entries.iter().filter(|member| selected.offsets.contains_key(&member.device_path)) {
         if let Some(declared) = member.device_capacity_bytes.filter(|&bytes| bytes > member.size_bytes) {
-            exit_pool_import_error(&pool_name, json, &format!(
+            refuse(&format!(
                 "{}: member has {} bytes, label declares {declared}",
                 member.device_path.display(), member.size_bytes,
             ));
@@ -1316,7 +1320,7 @@ fn handle_pool_import(
 
     #[cfg(target_os = "linux")]
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
-        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        .unwrap_or_else(|error| refuse(&error.to_string()));
 
     // Check the selected replay IDs without taking write custody. The child
     // still checks its retained roster before activation.
@@ -1329,18 +1333,18 @@ fn handle_pool_import(
             let error = tidefs_pool_import::ImportError::UnavailableDevices {
                 missing: config.missing_indices.clone(),
             };
-            exit_pool_import_error(&pool_name, json, &error.to_string());
+            refuse(&error.to_string());
         }
         let members = config.device_tree.collect_leaves();
         tidefs_local_object_store::pool::validate_placement_replay_roster(
             members.iter().map(|member| member.device_guid),
-        ).unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        ).unwrap_or_else(|error| refuse(&error.to_string()));
     }
 
     // A new owner needs a key to authenticate its on-disk root. Check the
     // environment before preparing a mountpoint; the child authenticates the root.
     if let Err(error) = tidefs_local_filesystem::RootAuthenticationKey::from_environment() {
-        exit_pool_import_error(&pool_name, json, &format!(
+        refuse(&format!(
             "{error} (set {})", tidefs_local_filesystem::ROOT_AUTHENTICATION_ENV_VAR,
         ));
     }
@@ -1353,7 +1357,7 @@ fn handle_pool_import(
     match launch() {
         Ok((owner, path)) if json => println!("{}", serde_json::json!({
             "pool_name": pool_name,
-            "pool_uuid": config.pool_uuid.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "pool_uuid": pool_uuid,
             "state": "Active",
             "owner_kind": "fuse",
             "mountpoint": path,
@@ -1368,13 +1372,17 @@ fn handle_pool_import(
             path.as_deref().map_or_else(|| "not mounted".into(), |path| path.display().to_string()),
             if owner.read_only { "read-only" } else { "read-write" },
         ),
-        Err(error) => exit_pool_import_error(&pool_name, json, &error),
+        Err(error) => refuse(&error),
     }
 }
 
-fn exit_pool_import_error(pool: &str, json: bool, error: &str) -> ! {
+fn exit_pool_import_error(pool: &str, json: bool, pool_uuid: Option<&str>, error: &str) -> ! {
     if json {
-        println!("{}", serde_json::json!({"ok": false, "command": "pool import", "pool_name": pool, "error": error}));
+        let mut report = serde_json::json!({"ok": false, "command": "pool import", "pool_name": pool, "error": error});
+        if let Some(uuid) = pool_uuid {
+            report["pool_uuid"] = uuid.into();
+        }
+        println!("{report}");
     } else {
         eprintln!("tidefsctl pool import: {error}");
     }
