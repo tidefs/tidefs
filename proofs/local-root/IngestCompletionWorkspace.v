@@ -257,3 +257,66 @@ Proof. lia. Qed.
 Print Assumptions funded_landing_leaves_hold_untouched.
 Print Assumptions funded_landing_ends_before_both_inventories.
 End LandingRange.
+
+Module InstalledPrepare.
+
+(* The upstream check supplies the expected identity from the frozen
+   assignment and the authenticated selected predecessor. The observed
+   frame identity includes address, birth and full framed-byte identity.
+   A list here enumerates every retained row intersecting either slot. *)
+Inductive landing_status := Unused | Installed | Conflict.
+
+Definition inspect (expected_root expected_receipt : nat) (settled : bool) (rows : list nat) :=
+  if settled then
+    match rows with
+    | nil => Unused
+    | root :: receipt :: nil =>
+        if (root =? expected_root) && (receipt =? expected_receipt)
+        then Installed else Conflict
+    | _ => Conflict
+    end
+  else Conflict.
+
+Theorem installed_needs_exactly_the_assigned_pair root receipt settled rows :
+  inspect root receipt settled rows = Installed ->
+  settled = true /\ rows = root :: receipt :: nil.
+Proof.
+  unfold inspect. destruct settled, rows as [|r [|s [|extra rest]]]; try discriminate.
+  destruct (_ && _) eqn:Checked; try discriminate. intros _.
+  apply andb_true_iff in Checked as [Root Receipt].
+  apply Nat.eqb_eq in Root, Receipt. now subst.
+Qed.
+
+Theorem only_a_settled_empty_landing_is_unused root receipt settled rows :
+  inspect root receipt settled rows = Unused <-> settled = true /\ rows = nil.
+Proof.
+  unfold inspect. destruct settled; [| intuition discriminate].
+  destruct rows as [|r [|s rest]]; try (intuition discriminate).
+  destruct rest as [|extra rest]; [| intuition discriminate].
+  destruct ((r =? root) && (s =? receipt)); intuition discriminate.
+Qed.
+
+Definition retry_before_receipt span predecessor_exact landing :=
+  OrderedPublication.recover span Old predecessor_exact
+    (match landing with Installed => true | _ => false end)
+    (match landing with Unused => true | _ => false end).
+
+Theorem conflict_never_rewrites_or_selects span predecessor_exact :
+  retry_before_receipt span predecessor_exact Conflict = OrderedPublication.Refuse.
+Proof. destruct span, predecessor_exact; reflexivity. Qed.
+
+Theorem installed_never_rewrites span predecessor_exact :
+  retry_before_receipt span predecessor_exact Installed <> OrderedPublication.Rewrite.
+Proof. destruct span, predecessor_exact; discriminate. Qed.
+
+Theorem only_the_successor_with_both_closures_can_select span predecessor_exact landing :
+  retry_before_receipt span predecessor_exact landing = OrderedPublication.Select <->
+  span = OrderedPublication.NewOnly /\ predecessor_exact = true /\ landing = Installed.
+Proof. destruct span, predecessor_exact, landing; simpl; intuition discriminate. Qed.
+
+Print Assumptions installed_needs_exactly_the_assigned_pair.
+Print Assumptions only_a_settled_empty_landing_is_unused.
+Print Assumptions conflict_never_rewrites_or_selects.
+Print Assumptions installed_never_rewrites.
+Print Assumptions only_the_successor_with_both_closures_can_select.
+End InstalledPrepare.

@@ -21802,11 +21802,12 @@ refused bad geometry or overlap with the hold, append window or a retained
 frame without changing the member. This does not grant writes or recover
 an installed completion inventory.
 
-**Taken — snajpagent: bind the installed ingest prepare without a digest cycle.**
-Specify how closed recovery derives the expected completion from the
-selected predecessor, then authenticates both assigned frames. Cover the
-unused, exact installed and conflicting landing cases in the owning
-model. No new writer or inspection API.
+**Design — verify an installed ingest prepare without a digest cycle.**
+The [closed recovery design](design/recovered-ingest-drain.md#verify-the-installed-prepare-against-the-frozen-assignment)
+derives the expected completion from the frozen assignment and its
+selected predecessor. The model distinguishes an unused landing, the
+exact installed pair and a conflict. The Runtime and Store still need
+to implement the installed-pair check on the retained member.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

@@ -1068,6 +1068,70 @@ names those same frames; it does not copy them again. A future installer
 must also prove custody and fund retirement before selecting the
 assignment. The fixture verifies layout and selection, not that grant.
 
+#### Verify the installed prepare against the frozen assignment
+
+Do not treat an occupied landing or a valid child receipt as a completion.
+Store can verify the exact frame births, the receipt's prepared flag and
+parent birth, and that its bytes authenticate the root frame. It cannot
+tell whether that root completes the assigned filesystem operation.
+The current signed rebake path verifies that meaning separately, then
+Runtime encodes the next typed Pool composition and Store selects it.
+Keep that ownership split on cold recovery.
+
+Bind the expected completion in one direction. The selected predecessor
+commits to the exact immutable final mapping and typed filesystem root
+reference, their bounded receipted dependencies, and the inputs that
+fix the completion: assigned births, placement receipt generation,
+landing addresses and the resulting member record frontier. Fix or admit
+those inputs before selecting this closed assignment. Cold recovery must not
+allocate a generation, sign new filesystem bytes, or pick whichever
+mapping it finds in the landing. From those inputs and the verified
+predecessor, Runtime can construct the expected composition, including
+the exact stream closure and remaining charges. The completion may bind
+the now-known predecessor receipt digest. Do not put a hash of this final
+completion or its receipt in the predecessor: that would make each
+root's digest depend on the other. The receipt for the completion then
+authenticates its canonical bytes using the existing canonical format.
+Reject a plan if its inputs cannot fix those bytes without trusting any
+part of the prepared pair. A digest of the immutable mapping is not a
+substitute for its retained birth and checked receipt. Fixing the final
+mapping this early is a restriction of this closed trial. Do not put
+rebake work on the replayable reply path. That path needs a durable
+source and funded completion credit before replying, not an already
+rebaked mapping. If the background worker computes the mapping later,
+bind it under the existing canonical selection before installing `I1`;
+charge that publication to the background operation, not to each append.
+
+Classify the two slots from the same settled inventory and exact selected
+predecessor. Use the recovered history to check every framed intersection,
+including retired records and frames starting before a slot. Compare the
+span and receipt selections on the retained member before accepting the
+observation. Separately bind the inventory choice: require the exact
+assigned `I0` or its intended immediate successor linked to `I0`, not
+just a higher epoch or the same hold. For the closed trial, `I0` can be
+settled before the assignment is appended in its window, so the
+assignment can name `I0` without a self-reference. Do not adopt a newer
+choice mid-check. The link proves ancestry, not that `I1` contains the
+intended state. Check its assigned metadata address and append bounds,
+and the predecessor's recorded closure and charges, independently of
+the two frames. A correct pair in an unrelated inventory is a conflict.
+
+| Landing under the selected predecessor | Recovery result |
+| --- | --- |
+| Neither slot intersects any retained frame | Unused in this inventory. Ignore the slot bytes, which may contain a torn retry. This is not permission to write. |
+| Exactly the assigned root and prepared receipt occupy their respective slots | Verify both complete frames within their slot budgets. Match root bytes to the expected composition and the exact receipt to its assigned identity, generation, roster and selected parent. Preserve the predecessor's whole closure as well. If all checks pass, report an installed prepare; a later custody-bound attempt can verify and select it without rewriting. |
+| Mixed selectors, a partial pair, extra intersecting rows, wrong births, damaged frames or an inconsistent completion | Refuse. Do not search other births, free the slots, repair a selector or fall back to treating the landing as unused. |
+
+Scan the already recovered history once, retaining at most the two
+expected locations. An unused landing needs no frame reads. An installed
+one adds at most 8 KiB of framed reads to the closed inspection budget;
+neither path adds work to streaming writes.
+This favors inexpensive members without making replay constant-time.
+Do not turn this singleton pass into a cluster-wide checkpoint scan:
+wider carriers need member-local bounded lookups under the same selected
+identity. The design has no measured advantage over equal-durability
+OpenZFS or Ceph and does not change the mounted performance gate.
+
 The ordered publication model below permits `I1/R0` only for an inventory
 that preserves the entire predecessor closure and contains the exact
 completion. Different selector generations prove neither. This is a
