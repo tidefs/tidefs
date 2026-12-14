@@ -39,28 +39,42 @@ fn selector_seal(selection: Selector, id: BlockStoreIdentity) -> Option<[u8; 32]
     selection.encode(id).last_chunk::<32>().copied()
 }
 
+fn read_settled_span_choice(
+    file: &File,
+    path: &Path,
+    id: BlockStoreIdentity,
+) -> Result<Selector> {
+    let read = RawPositionedIo::SingleAttempt;
+    let mut copies = [None; 2];
+    for (copy, at) in copies.iter_mut().zip([SELECTOR, SELECTOR + ALIGN]) {
+        let mut bytes = [0; SELECTOR_LEN];
+        read.read_at(file, &mut bytes, at)
+            .map_err(|source| io_error("read raw span selector", path, source))?;
+        *copy = Selector::decode(&bytes, id);
+    }
+    copies[0].filter(|choice| copies[1] == Some(*choice))
+        .ok_or_else(|| invalid("guarded inspection requires settled raw span selectors"))
+}
+
+pub(super) fn recheck_settled_span_choice(
+    file: &File, path: &Path, id: BlockStoreIdentity, choice: Selector,
+) -> Result<()> {
+    if read_settled_span_choice(file, path, id)? != choice {
+        return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+    }
+    Ok(())
+}
+
 /// Observe one settled marked checkpoint. No Active, receipt choice, or
 /// selector repair is produced. The caller must retain member custody.
-#[allow(dead_code)] // Not yet called by guarded startup.
 pub(super) fn observe_settled_reclaim(
     file: &File,
     path: &Path,
     id: BlockStoreIdentity,
     limit: u64,
-) -> Result<Checkpoint> {
+) -> Result<(Selector, Checkpoint)> {
     let read = RawPositionedIo::SingleAttempt;
-    let settled = || {
-        let mut copies = [None; 2];
-        for (copy, at) in copies.iter_mut().zip([SELECTOR, SELECTOR + ALIGN]) {
-            let mut bytes = [0; SELECTOR_LEN];
-            read.read_at(file, &mut bytes, at)
-                .map_err(|source| io_error("read raw span selector", path, source))?;
-            *copy = Selector::decode(&bytes, id);
-        }
-        copies[0].filter(|choice| copies[1] == Some(*choice))
-            .ok_or_else(|| invalid("guarded inspection requires settled raw span selectors"))
-    };
-    let selection = settled()?;
+    let selection = read_settled_span_choice(file, path, id)?;
     let mut chain = Chain::new(id, selection, None, limit);
     let offset = chain.descriptor_offset().map_err(invalid)?
         .ok_or_else(|| invalid("settled ingest reclaim requires a marked checkpoint"))?;
@@ -78,10 +92,8 @@ pub(super) fn observe_settled_reclaim(
     if super::raw_inventory::decode_hold(&payload, metadata.clone(), window.clone(), limit)?.is_some() {
         return Err(invalid("marked ingest reclaim cannot hold a workspace"));
     }
-    if settled()? != selection {
-        return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
-    }
-    Ok(Checkpoint { device_end: limit, metadata, window, hold: None, payload })
+    recheck_settled_span_choice(file, path, id, selection)?;
+    Ok((selection, Checkpoint { device_end: limit, metadata, window, hold: None, payload }))
 }
 
 fn read_checkpoint_payload(

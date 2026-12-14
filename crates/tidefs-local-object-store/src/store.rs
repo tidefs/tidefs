@@ -13951,6 +13951,48 @@ impl LocalObjectStore {
         Self::read_indexed_frame_once(&self.current_file, &self.root, self.capacity_bytes(), location)
     }
 
+    /// Observe the selected raw completion on a member held by the caller.
+    /// The caller still has to verify typed receipt, roster, and projection
+    /// authority. The raw pair and digest confer no repair or replay access.
+    #[allow(dead_code)] // Not yet called by guarded startup.
+    fn observe_settled_reclaim_pair(
+        file: &File, path: &Path, id: BlockStoreIdentity, limit: u64,
+    ) -> Result<([u8; 32], Vec<u8>, Vec<u8>)> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "settled reclaim requires the exact selected raw pair",
+        };
+        let choice = raw_receipt_selection::observe_settled_receipt_choice(file, path, id)?;
+        let receipt = choice.receipt.ok_or_else(invalid)?;
+        let root_birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
+        let (span, checkpoint) = raw_span::observe_settled_reclaim(file, path, id, limit)?;
+        let ((index, history, _, _, _), projection) = raw_inventory::ingest_reclaim_projection(
+            &checkpoint, id, root_birth, receipt.sequence,
+        )?;
+        let root = index.get(&crate::pool::Pool::canonical_root_key()).copied()
+            .filter(|root| root.sequence == root_birth && root.payload_len <= 64 * 1024)
+            .ok_or_else(invalid)?;
+        let rows = history.get(&crate::pool::canonical_root_receipt_key()).ok_or_else(invalid)?;
+        let receipt_row = rows.binary_search_by_key(&receipt.sequence, |row| row.sequence)
+            .ok().map(|pos| rows[pos]).filter(|row| row.payload_len <= 4096).ok_or_else(invalid)?;
+        let selected = Self::read_indexed_frame_once(file, path, limit, receipt_row)?;
+        if !selected.header.raw_receipt_prepared || selected.header.compression_algorithm != 0
+            || Self::verified_raw_receipt_birth(selected.header, &selected.payload)? != receipt
+        {
+            return Err(invalid());
+        }
+        let root = Self::read_indexed_frame_once(file, path, limit, root)?;
+        if root.header.compression_algorithm != 0 {
+            return Err(invalid());
+        }
+        if raw_receipt_selection::observe_settled_receipt_choice(file, path, id)? != choice {
+            return Err(StoreError::InvalidOptions {
+                reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
+            });
+        }
+        raw_span::recheck_settled_span_choice(file, path, id, span)?;
+        Ok((projection, root.payload, selected.payload))
+    }
+
     fn read_indexed_frame_once(file: &File, path: &Path, end: u64, location: ObjectLocation) -> Result<DecodedStoredRecord> {
         Self::validate_indexed_payload_offset(location)?;
         let read = RawPositionedIo::SingleAttempt;
@@ -20230,7 +20272,10 @@ mod block_device_open_tests {
         let mut writer = open();
         writer.put(guard, b"retained body").unwrap();
         writer.put_pool_internal(root, guard.as_bytes()).unwrap();
-        writer.put_pool_internal(receipt, b"selected completion receipt fixture").unwrap();
+        let receipt_bytes = b"selected completion receipt fixture";
+        let receipt_birth = writer.stage_raw_canonical_receipt(receipt_bytes).unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        writer.select_raw_canonical_prepare(receipt_birth, receipt_bytes).unwrap();
         writer.sync_strict_pool_authority().unwrap();
         let limit = writer.capacity_bytes();
         let at = writer.current_offset.next_multiple_of(align);
@@ -20455,7 +20500,7 @@ mod block_device_open_tests {
             let prefix = read(0..raw_receipt_wire::DATA_START);
             let staged = read(scratch.clone());
             match observe() {
-                Ok(checkpoint) => {
+                Ok((_, checkpoint)) => {
                     assert_eq!((slots, descriptor, damage_inventory), (marked_slots, marked, false));
                     assert_eq!(checkpoint.metadata, scratch);
                     assert_eq!(checkpoint.window, returning);
@@ -20463,6 +20508,37 @@ mod block_device_open_tests {
                         &checkpoint, id, index[&root].sequence, index[&receipt].sequence,
                     ).unwrap();
                     assert_eq!(projection, planned_projection);
+                    let observe_pair = || LocalObjectStore::observe_settled_reclaim_pair(
+                        &observer, &member, id, limit,
+                    );
+                    let (projection, raw_root, raw_receipt) = observe_pair().unwrap();
+                    assert_eq!(projection, planned_projection);
+                    assert_eq!(raw_root.as_slice(), guard.as_bytes());
+                    assert_eq!(raw_receipt.as_slice(), receipt_bytes);
+
+                    let r1 = raw_receipt_selection::observe_settled_receipt_choice(
+                        &observer, &member, id,
+                    ).unwrap();
+                    let mut different = r1;
+                    different.receipt.as_mut().unwrap().digest[0] ^= 1;
+                    let witness = raw_receipt_wire::WITNESS;
+                    for rejected in [different.encode(id), [0; raw_receipt_wire::LEN]] {
+                        raw_receipt_selection::Selection::overwrite_slot(&disk, witness, &rejected);
+                        assert!(matches!(observe_pair(), Err(StoreError::InvalidOptions {
+                            reason: "reclaim requires a settled nonempty receipt choice",
+                        })));
+                        assert_eq!(raw_receipt_selection::Selection::read_slot(&disk, witness), rejected);
+                    }
+                    for slot in 0..raw_receipt_wire::OFFSETS.len() {
+                        raw_receipt_selection::Selection::overwrite_slot(&disk, slot, &different.encode(id));
+                    }
+                    assert!(matches!(observe_pair(), Err(StoreError::InvalidOptions {
+                        reason: "settled reclaim requires the exact selected raw pair",
+                    })));
+                    for slot in 0..raw_receipt_wire::OFFSETS.len() {
+                        assert_eq!(raw_receipt_selection::Selection::read_slot(&disk, slot), different.encode(id));
+                        raw_receipt_selection::Selection::overwrite_slot(&disk, slot, &r1.encode(id));
+                    }
                 }
                 Err(StoreError::InvalidOptions { reason }) => {
                     let observed_reason = if slots[0].1 != slots[1].1 {
