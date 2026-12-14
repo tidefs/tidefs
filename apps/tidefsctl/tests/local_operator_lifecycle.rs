@@ -2097,6 +2097,174 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, mount permissions, and writable TideFS runtime directories"]
+fn headless_reuse_waits_for_clean_carrier_close() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "headless-close");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let child = format!("{}/child", pool.name);
+    json(
+        ctl()
+            .args(["fs", "create", &child, "--devices"])
+            .arg(&pool.member),
+    );
+    fs::create_dir(&pool.mount).unwrap();
+
+    let log_path = work.path().join("headless.log");
+    let log = File::create(&log_path).unwrap();
+    pool.child = Some(
+        ctl()
+            .args([
+                "pool",
+                "import",
+                &pool.name,
+                "--foreground",
+                "--no-mount",
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let pid = loop {
+        let output = ctl()
+            .args(["pool", "status", &pool.name, "--json"])
+            .output()
+            .unwrap();
+        if output.status.success() {
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            break report["pid"].clone();
+        }
+        assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none());
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            fs::read_to_string(&log_path).unwrap()
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    let reuse = |explicit: bool| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--json"]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        command.output().unwrap()
+    };
+    let mount = || json(ctl().args(["fs", "mount", &child]).arg(&pool.mount));
+    let unmount = || ctl().args(["fs", "umount", &child]).output().unwrap();
+    mount();
+    let file = pool.mount.join("file");
+    fs::write(&file, b"synced child bytes").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    let active = reuse(false);
+    assert_eq!(active.status.code(), Some(1), "{active:?}");
+    assert!(
+        String::from_utf8_lossy(&active.stdout).contains("filesystems are mounted"),
+        "{active:?}"
+    );
+    success(unmount());
+    for explicit in [false, true] {
+        let accepted: Value = serde_json::from_slice(&success(reuse(explicit))).unwrap();
+        assert_eq!(accepted["already_owned"], true, "{accepted}");
+        assert_eq!(accepted["pid"], pid, "{accepted}");
+        assert!(accepted["mountpoint"].is_null(), "{accepted}");
+    }
+    mount();
+    assert_eq!(fs::read(&file).unwrap(), b"synced child bytes");
+    let device = success(
+        Command::new("findmnt")
+            .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+            .arg(&pool.mount)
+            .output()
+            .unwrap(),
+    );
+    let (device, kind) = std::str::from_utf8(&device)
+        .unwrap()
+        .trim()
+        .split_once(' ')
+        .unwrap();
+    assert!(kind == "fuse" || kind.starts_with("fuse."));
+    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+    fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !fs::read_to_string(&log_path)
+        .unwrap()
+        .contains("FUSE session run loop exiting")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            fs::read_to_string(&log_path).unwrap()
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    // The failed thread is no longer serving, but still occupies its
+    // registry entry until the owner joins it and records the result.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let listed = json(ctl().args(["fs", "list", "--pool", &pool.name]));
+        let row = listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == child)
+            .expect("child still in catalog");
+        if row["mountpoint"].is_null() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{listed}");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let unclosed = [reuse(false), reuse(true)];
+    let failed_close = unmount();
+    let abort = std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string();
+    assert_eq!(failed_close.status.code(), Some(1), "{failed_close:?}");
+    assert!(
+        String::from_utf8_lossy(&failed_close.stderr).contains(&abort),
+        "{failed_close:?}"
+    );
+    let after_failed_close = [reuse(false), reuse(true)];
+    assert_eq!(ready_pool_status(&pool.name)["pid"], pid);
+    assert!(claim.is_file());
+
+    let refused = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Pool label export withheld"),
+        "{refused:?}"
+    );
+    assert!(!pool.child.take().unwrap().wait().unwrap().success());
+    pool.mount_dataset_again(Some("child"), &[], &[]);
+    assert_eq!(fs::read(&file).unwrap(), b"synced child bytes");
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+    assert!(!claim.exists());
+
+    for (reports, expected) in [(unclosed, "has not closed"), (after_failed_close, &abort)] {
+        for output in reports {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(
+                report.get("already_owned").is_none() && report.get("pid").is_none(),
+                "{report}"
+            );
+            assert!(
+                report["error"].as_str().unwrap().contains(expected),
+                "{report}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn root_filesystem_remount_does_not_replace_the_imported_owner() {
     let work = tempfile::tempdir().unwrap();
@@ -2114,7 +2282,19 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
         if explicit {
             command.arg("--devices").arg(&pool.member);
         }
-        command.output().unwrap()
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let output = command.output().unwrap();
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            if report["kind"] != "owner_busy" {
+                return output;
+            }
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert_eq!(report["operation"], "import", "{report}");
+            assert_eq!(report["retryable"], true, "{report}");
+            assert!(Instant::now() < deadline, "{report}");
+            thread::sleep(Duration::from_millis(25));
+        }
     };
     let refuses_headless = || {
         for explicit in [false, true] {

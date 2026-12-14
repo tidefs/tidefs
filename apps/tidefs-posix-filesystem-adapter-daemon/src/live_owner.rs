@@ -5173,6 +5173,76 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn busy_mount_registry_refusal_matches_the_requested_pool_operation() {
+        use crate::fuse_vfs_adapter::FuseVfsAdapter;
+        use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
+        use tidefs_local_filesystem::{PoolDatasetOwner, RootAuthenticationKey};
+
+        let directory = tempfile::tempdir().unwrap();
+        let owner = SharedPoolDatasetOwner::new(
+            PoolDatasetOwner::open_with_root_authentication_key(
+                directory.path(),
+                tidefs_local_object_store::StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+            )
+            .unwrap(),
+        );
+        let adapter = FuseVfsAdapter::new(Box::new(VfsLocalFileSystem::from_shared_filesystem(
+            owner.clone(),
+        )))
+        .unwrap();
+        let completion =
+            PoolExportCompletion::for_fuse_mount(None, &owner, None, false, None).unwrap();
+        let admin = LiveOwnerAdmin::Fuse {
+            engine: adapter.engine_handle(),
+            dataset_replacement: adapter.dataset_replacement_handle(),
+            pool_owner: owner,
+            #[cfg(feature = "block-volume")]
+            local_shutdown_needs_safe_stop: true,
+        };
+        let mut manifest = manifest();
+        manifest.mountpoint.clear();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let _held = completion.state.secondary.as_ref().unwrap().lock().unwrap();
+        for command in [
+            LivePoolAdminCommand::PoolImport,
+            LivePoolAdminCommand::PoolStatus,
+        ] {
+            let (_, operation) = command.parts();
+            let mut request = LivePoolAdminRequest::new(command, &manifest.pool_name);
+            request.output = LivePoolAdminOutput::MachineJson;
+            if command == LivePoolAdminCommand::PoolImport {
+                request
+                    .args
+                    .0
+                    .insert("no_mount".into(), LivePoolAdminArg::Bool(true));
+            }
+            let response = dispatch_request(
+                request,
+                &manifest,
+                &admin,
+                #[cfg(feature = "block-volume")]
+                &Arc::new(BlockExportState::new(None)),
+                #[cfg(feature = "block-volume")]
+                None,
+                &completion,
+                &shutdown,
+            );
+            assert_eq!(response.exit_code, 1);
+            let LivePoolAdminResponseBody::Error {
+                machine_json: Some(body),
+                ..
+            } = response.body
+            else {
+                panic!("expected a structured refusal for {operation}");
+            };
+            let kind: LivePoolAdminErrorKind = serde_json::from_str(&body).unwrap();
+            assert_eq!(kind, LivePoolAdminError::owner_busy("pool", operation).kind);
+        }
+    }
+
     #[test]
     fn manifest_writer_preserves_the_published_record_when_replacement_is_oversized() {
         let dir = tempfile::tempdir().unwrap();
