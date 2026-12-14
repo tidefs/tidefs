@@ -3064,19 +3064,20 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             .map_err(|error| error.to_string())?;
         Ok::<_, String>(admission)
     };
-    let admission = edit_offline_dataset(
+    let (admission, deleted) = edit_offline_dataset(
         &target, object_type, "destroy", devices, args.json, live_args,
         |runtime| authenticate_leaf(runtime).map(|_| ()),
         |runtime, ()| {
             let admission = authenticate_leaf(runtime)?;
-            runtime.destroy_filesystem(&name).map_err(|error| error.to_string())?;
-            Ok(admission)
+            let deleted = runtime.destroy_filesystem(&name).map_err(|error| error.to_string())?;
+            Ok((admission, deleted))
         },
     )
     .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
 
-    if args.json {
-        print_json_or_exit(serde_json::json!({
+    let outcome = format!("filesystem '{}/{name}' ({deleted}) logically destroyed; Pool exported", target.pool);
+    let report = if args.json {
+        encode_json_or_exit(&serde_json::json!({
             "ok": true,
             "operation": "destroy",
             "pool": target.pool,
@@ -3089,10 +3090,11 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
                 "snapshots": admission.snapshot_count,
                 "live_mount": admission.live_mount,
             },
-        }));
+        }))
     } else {
-        println!("filesystem '{name}' destroyed");
-    }
+        format!("filesystem '{name}' destroyed")
+    };
+    write_dataset_stdout(command, &report, Some(&outcome));
 }
 
 pub(super) fn volume_reclaim_json(outcome: &VolumeReclaimOutcome) -> serde_json::Value {

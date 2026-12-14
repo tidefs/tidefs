@@ -82,6 +82,22 @@ Print Assumptions destroy_requires_authenticated_quiescent_leaf.
 Print Assumptions live_owner_still_requires_detached_authentication.
 Print Assumptions remove_selected_preserves_sibling.
 
+(* Receipt delivery begins only after the deletion and clean export. A
+   failed write or flush reports the deleted filesystem without success. *)
+Definition deliver_filesystem_destroy {Identity : Type} (deleted : Identity)
+    (exported written flushed : bool) :=
+  if exported then
+    if written && flushed then (true, None) else (false, Some deleted)
+  else (false, None).
+
+Theorem failed_filesystem_destroy_receipt_names_deleted_filesystem
+    {Identity : Type} (deleted : Identity) written flushed :
+  written = false \/ flushed = false ->
+  deliver_filesystem_destroy deleted true written flushed = (false, Some deleted).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_filesystem_destroy_receipt_names_deleted_filesystem.
+
 Section DetachedRetirement.
 
 (* Birth identifies an exact object incarnation, not just its hash key.
