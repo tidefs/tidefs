@@ -2,7 +2,7 @@
 use super::*;
 use std::{
     fs::{File, OpenOptions},
-    os::unix::fs::{FileExt, OpenOptionsExt},
+    os::unix::fs::FileExt,
     path::Path,
     sync::mpsc,
     time::{Duration, Instant},
@@ -247,11 +247,14 @@ fn shared_write_mount() {
     if fenced {
         let errno = |err: io::Error| assert_eq!(err.raw_os_error(), Some(libc::EIO));
         assert!(root.join(format!("worker-body-{byte:02x}")).exists());
-        // Force a real uncached read. A regular descriptor may still be
-        // satisfied by Linux cache pages that predate the fenced request.
-        let mut direct_peer = OpenOptions::new();
-        direct_peer.read(true).custom_flags(libc::O_DIRECT);
-        errno(direct_peer.open(mount.join("peer")).unwrap_err());
+        // OPEN must go through the quarantined receiver rather than
+        // observing data cached by the kernel on an existing handle.
+        errno(
+            OpenOptions::new()
+                .read(true)
+                .open(mount.join("peer"))
+                .unwrap_err(),
+        );
         errno(writer.sync_all().unwrap_err());
         errno(writer.write_at(&vec![0xa7; WRITE_BYTES], 0).unwrap_err());
         use std::os::fd::IntoRawFd;
@@ -261,7 +264,14 @@ fn shared_write_mount() {
         errno(io::Error::last_os_error());
         check_reopened(expected, RecoveryPolicy::ReadOnly);
         drop((writer, peer));
-        errno(session.join().unwrap_err());
+        let teardown = session.join().unwrap_err();
+        assert_eq!(
+            teardown.to_string(),
+            format!(
+                "FUSE filesystem teardown: {}",
+                io::Error::from_raw_os_error(libc::EIO)
+            )
+        );
         check_reopened(expected, RecoveryPolicy::ReadOnly);
         check_reopened(expected, RecoveryPolicy::RepairWriteback);
         eprintln!(
