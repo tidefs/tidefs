@@ -1244,10 +1244,8 @@ impl SecondaryFilesystemMounts {
         Ok(())
     }
 
-    fn unmount_one(&mut self, dataset: &str) -> Result<(), String> {
-        let id = self.primary.borrow().dataset_catalog().mount_lookup(dataset)
-            .map_err(|error| format!("filesystem '{dataset}': {error}"))?;
-        let index = self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes())
+    fn unmount_one(&mut self, dataset: &str, id: [u8; 16]) -> Result<(), String> {
+        let index = self.mounts.iter().position(|mount| mount.dataset_id == id)
             .ok_or_else(|| format!("filesystem '{dataset}' has no independently mounted carrier"))?;
         self.mounts[index].prepare_close(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))?;
         self.close_mount(index, dataset)
@@ -4815,7 +4813,16 @@ fn unmount_filesystem_request(
         if shutdown.load(Ordering::Acquire) {
             return LivePoolAdminResponse::error(1, "pool owner is shutting down");
         }
-        if let Err(error) = mounts.unmount_one(dataset) {
+        // Resolve current catalog identity without queuing behind member I/O.
+        // Drop the borrow before the carrier drains: its teardown takes the owner.
+        let id = match mounts.primary.try_borrow_mut() {
+            Some(owner) => match owner.dataset_catalog().mount_lookup(dataset) {
+                Ok(id) => *id.as_bytes(),
+                Err(error) => return LivePoolAdminResponse::error(1, format!("filesystem '{dataset}': {error}")),
+            },
+            None => return live_admin_typed_error(LivePoolAdminError::owner_busy("filesystem", "unmount")),
+        };
+        if let Err(error) = mounts.unmount_one(dataset, id) {
             return LivePoolAdminResponse::error(1, error);
         }
         let name = tidefs_dataset_lifecycle::qualified_dataset_name(&manifest.pool_name, dataset);

@@ -389,3 +389,16 @@ Proof. auto. Qed.
 
 Print Assumptions only_detached_and_finished_can_join.
 Print Assumptions wait_timeout_retains_until_finished.
+
+(* Administrative unmount looks up the current dataset before attempting
+   path detach. A busy borrow is a refusal, not an initiated drain. *)
+Definition unmount_admission (owner resolved : bool) (path : LocalPath) :=
+  if owner && resolved then (true, path) else (false, path).
+
+Theorem unmount_busy_preserves_carrier resolved path :
+  unmount_admission false resolved path = (false, path).
+Proof. reflexivity. Qed.
+
+Theorem unmount_admission_requires_current_lookup owner resolved path :
+  fst (unmount_admission owner resolved path) = true -> owner = true /\ resolved = true.
+Proof. destruct owner, resolved; cbn; intuition discriminate. Qed.
