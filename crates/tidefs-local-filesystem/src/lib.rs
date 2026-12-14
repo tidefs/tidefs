@@ -2853,9 +2853,11 @@ impl SharedPoolOwnerGuard<'_> {
     }
 
     fn poll_attached_idle_reclaim(&self) -> bool {
-        self.owner.idle_reclaim
-            && !self.owner.parked_filesystems.is_empty()
-            && self.owner.store.pool().has_single_raw_checkpoint_inventory()
+        if !self.owner.idle_reclaim || self.owner.parked_filesystems.is_empty() {
+            return false;
+        }
+        let pool = self.owner.store.pool();
+        pool.has_single_raw_checkpoint_inventory() || pool.has_complete_raw_protection_mirror()
     }
 
     fn next_idle_reclaim_dataset(&self, after: Option<[u8; 16]>) -> Option<[u8; 16]> {

@@ -33,6 +33,15 @@ Theorem ineligible_attachment_has_no_handoff selected eligible :
   eligible selected = false -> run_turn selected eligible = None.
 Proof. intro Refused. unfold run_turn. now rewrite Refused. Qed.
 
+(* Leg completeness is supplied by the existing raw Pool authority. This
+   admission model does not certify receipts or release physical records. *)
+Definition mirror_child_eligible writable left right := writable && left && right.
+
+Theorem mirror_turn_requires_both_legs selected writable left right :
+  run_turn selected (fun _ => mirror_child_eligible writable left right) = Some selected ->
+  writable = true /\ left = true /\ right = true.
+Proof. destruct writable, left, right; simpl; intro Run; try discriminate; auto. Qed.
+
 Theorem skipped_child_does_not_repeat_before_primary primary children id :
   id <> primary ->
   advance primary children (Some id) = primary \/ id < advance primary children (Some id).
