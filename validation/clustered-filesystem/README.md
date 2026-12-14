@@ -1439,6 +1439,17 @@ the successor and agreed on the term 3 commit at index 8. The successor
 reported that the outstanding reservations were unknown instead of
 naming the recalled grant, so the diagnostic assertion failed.
 
+Both survivor journals contained the same committed prefix. Replaying
+its reservation entries offline reconstructed the offer at index 3,
+the recall at index 6, and the successor's `Busy` attempt at index 8.
+The status lookup for that exact writer and attempt returned recalled
+grant 1 in the replayed state. This rules out a missing `Busy` record
+in the saved prefix, but it does not identify what the live lookup
+received. Reopening copies with the original credentials and either
+two or three voters reached the listeners without committing a newer
+term. Those runs did not reach a live status lookup. The replay log's
+SHA-256 is `cdbfb3e506af5e55166c3af94e81b24cdd6a9360fa7855650d23094010603446`.
+
 The other runs did not reach the return cut. Initial quorum, the
 fixture's cold-pair check before mounting, and grant acquisition each
 stopped at least one run. One slot-one trial instead elected voter 2.
