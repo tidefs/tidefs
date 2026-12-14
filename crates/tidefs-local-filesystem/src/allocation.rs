@@ -1654,6 +1654,82 @@ mod tests {
     }
 
     #[test]
+    fn reclaim_receipt_chunk_refuses_lengths_past_the_filesystem_ceiling() {
+        let mut pool = temp_pool("chunk-length-ceiling");
+        let mut payload = vec![b'x'; MAX_FILESYSTEM_CONTENT_CHUNK_SIZE as usize];
+        let (key, _, reference) = receipted_chunk(&mut pool, 100, 7, 0, &payload);
+        assert!(chunk_receipt_is_durable(&pool, &reference, key));
+
+        payload.push(b'y');
+        let (key, stored, reference) = receipted_chunk(&mut pool, 100, 8, 0, &payload);
+        assert!(replacement_key_receipt_is_durable(&pool, key));
+        assert!(!chunk_receipt_is_durable(&pool, &reference, key));
+        assert!(!pending_device_lifecycle_chunk_payload_matches_ref(
+            &pool,
+            &reference,
+            key,
+            &stored,
+            FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+        ));
+    }
+
+    #[test]
+    #[cfg(feature = "data-policy")]
+    fn reclaim_receipt_chunk_bounds_compressed_direct_and_canonical_payloads() {
+        let mut pool = temp_pool("chunk-compressed");
+        let payload = vec![b'x'; 128 * 1024 + 29];
+        let len = payload.len() as u32;
+        let record = test_record(100, 7, len.into());
+        let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
+        let canonical = content_dedup_object_key(&compute_content_fingerprint(&payload));
+        let redirect = crate::encoding::encode_dedup_redirect(canonical);
+        for (algorithm, level) in [
+            (ContentCompressionAlgorithm::Zstd, 3),
+            (ContentCompressionAlgorithm::Lz4, 0),
+        ] {
+            let policy = ContentCompressionPolicy { algorithm, level, min_savings_bytes: 32 };
+            let stored = crate::encoding::encode_content_chunk(&record, 0, &payload, &policy).unwrap();
+            assert_eq!(decode_content_chunk_frame(&stored).unwrap().algorithm, algorithm);
+            let (_, receipt) = pool.put_with_receipt(DeviceIoClass::Data, key, &stored).unwrap();
+            let mut reference = ContentChunkRef {
+                chunk_index: 0,
+                data_version: 7,
+                len,
+                checksum: checksum64(&stored),
+                placement_receipt_generation: receipt.generation,
+            };
+            let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+            for expected in [len, len - 1, len + 1] {
+                reference.len = expected;
+                assert_eq!(chunk_receipt_is_durable(&pool, &reference, key), expected == len);
+                assert_eq!(pending_device_lifecycle_chunk_payload_matches_ref(
+                    &pool, &reference, key, &stored, keyspace,
+                ), expected == len);
+            }
+
+            pool.put_with_receipt(DeviceIoClass::Data, canonical, &stored).unwrap();
+            let alias = content_chunk_object_key_for_version(InodeId::new(101), 8, 2);
+            let (_, receipt) = pool.put_with_receipt(DeviceIoClass::Data, alias, &redirect).unwrap();
+            reference = ContentChunkRef {
+                chunk_index: 2,
+                data_version: 8,
+                len,
+                checksum: checksum64(&redirect),
+                placement_receipt_generation: receipt.generation,
+            };
+            for expected in [len, len - 1, len + 1] {
+                reference.len = expected;
+                assert_eq!(chunk_receipt_is_durable(&pool, &reference, alias), expected == len);
+            }
+            let different = vec![b'y'; payload.len()];
+            let wrong = crate::encoding::encode_content_chunk(&record, 0, &different, &policy).unwrap();
+            pool.put_with_receipt(DeviceIoClass::Data, canonical, &wrong).unwrap();
+            reference.len = len;
+            assert!(!chunk_receipt_is_durable(&pool, &reference, alias));
+        }
+    }
+
+    #[test]
     fn reclaim_receipt_chunk_rejects_receiptless_corrupt_and_wrong_identity() {
         let mut pool = temp_pool("chunk-invalid");
         let record = test_record(101, 3, 5);
