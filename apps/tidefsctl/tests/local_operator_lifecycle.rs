@@ -12727,6 +12727,106 @@ fn live_dataset_creation_reserves_only_the_exact_pool_root() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, and mount permissions"]
+fn automatic_child_mount_refuses_a_recorded_close_failure_before_create() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "failed-close-auto-child");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let mounted = format!("{}/child", pool.name);
+    let carried = pool.mount.join("child");
+    let created = json(ctl().args(["filesystem", "create", &mounted]));
+    assert_eq!(created["mountpoint"], serde_json::json!(&carried));
+
+    let device = success(
+        Command::new("findmnt")
+            .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+            .arg(&carried)
+            .output()
+            .unwrap(),
+    );
+    let (device, kind) = std::str::from_utf8(&device)
+        .unwrap()
+        .trim()
+        .split_once(' ')
+        .unwrap();
+    assert!(kind == "fuse" || kind.starts_with("fuse."));
+    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+    fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let abort = std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string();
+    loop {
+        let log = fs::read_to_string(work.path().join("remount.log")).unwrap();
+        if log.lines().any(|line| {
+            line.contains("FUSE session run loop exiting")
+                && line.contains(carried.to_str().unwrap())
+                && line.contains(&abort)
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let close = ctl()
+        .args(["filesystem", "unmount", &mounted])
+        .output()
+        .unwrap();
+    assert_eq!(close.status.code(), Some(1), "{close:?}");
+    let owner = ready_pool_status(&pool.name);
+    let failure = owner["filesystem_close_error"]
+        .as_str()
+        .expect("recorded carrier close failure");
+    assert!(failure.contains(&abort), "{owner}");
+
+    let target = format!("{}/new-child", pool.name);
+    let path = pool.mount.join("new-child");
+    let inventory = |name: &str| json(ctl().args(["filesystem", "list", "--pool", name]));
+    let contains = |report: &Value| {
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == target)
+    };
+    let refused = ctl()
+        .args(["filesystem", "create", &target, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "created or mounted despite failed close: {refused:?}"
+    );
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(
+        report["error"].as_str().unwrap().contains(failure),
+        "{report}"
+    );
+    assert!(
+        !path.exists() && !contains(&inventory(&pool.name)),
+        "refused create changed the namespace"
+    );
+
+    json(ctl().args(["filesystem", "create", &target, "--no-mount"]));
+    assert!(
+        contains(&inventory(&pool.name)) && !path.exists(),
+        "unmounted create changed the mount path"
+    );
+    let export = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+    assert_eq!(export.status.code(), Some(1), "{export:?}");
+    assert!(
+        String::from_utf8_lossy(&export.stderr).contains("Pool label export withheld"),
+        "{export:?}"
+    );
+    assert!(!pool.child.take().unwrap().wait().unwrap().success());
+    pool.mount_again(&[]);
+    assert!(contains(&inventory(&pool.name)) && !path.exists());
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn automatic_child_mount_refuses_a_covered_parent_before_create() {
     let work = tempfile::tempdir().unwrap();
