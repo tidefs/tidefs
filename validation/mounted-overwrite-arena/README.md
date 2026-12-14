@@ -444,6 +444,10 @@ writes per client and includes both final closes in elapsed time. Each
 client waits for its own writes but does not wait for the other client
 between writes. The burst removes intervening sync calls; it does not
 force groups to form. Do not combine these modes in one throughput score.
+A workload and member size get matched medians only when all three arms
+pass in all three rounds. If an arm fails, keep the individual round
+records for diagnosis. The runner reports the missing rounds and exits
+nonzero.
 
 The private media command `census <member> <pool> <dev> <dataset>` reads
 its key from standard input. At a quiescent cut it verifies selector
