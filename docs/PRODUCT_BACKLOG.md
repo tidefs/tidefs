@@ -30714,6 +30714,10 @@ the Linux ublk reader served exact peer reads and released its node pages.
 The cluster allowance remained held until the grant returned. The runtime
 remains experimental; physical media and performance were not qualified.
 
+**Taken — surrender cluster disk credit from a live drained reader.**
+Try one-way surrender of the exact disk charge after the local extent closes.
+The original read grant, RAM charge, and normal teardown remain independent.
+
 **Verified experimentally — reserve node disk before ordering cluster credit.**
 In the [off-node Linux ublk trial](../validation/clustered-ublk-cut/README.md#reserve-node-disk-before-ordering-cluster-credit),
 a reader with zero node pages served exact peer reads without taking the
