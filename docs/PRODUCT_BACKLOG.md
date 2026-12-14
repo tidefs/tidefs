@@ -52213,6 +52213,10 @@ committed a new term. Four runs now passed with exactly one resize,
 minority refusal and cold readback. Longer elections and earlier path
 lookups can still fail.
 
+**Taken — session 6952, verify clustered FUSE publication lag with pre-vote.**
+Hold both followers inside publication. Check the last admitted write,
+the next write waiting for apply, and cold readback and grant return.
+
 **Clustered FUSE overwrite during follower apply.** A follower now
 journals the next edit without waiting for member publication. It delays
 the data reply when the matched, committed prefix is more than one batch
