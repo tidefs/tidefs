@@ -56480,10 +56480,15 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: pair a writable block device with a read-only filesystem.**
-Give the file adapter a read-only dataset or snapshot without reopening the
-Pool or enabling filesystem recovery writes. Verify that Linux can sync the
-volume while filesystem writes fail and the retained bytes stay unchanged.
+**Taken — FPGA gateware maintainer: replace paired exports after a clean handback without rebooting the card.**
+Drain both functions and export the shared Pool before reopening it. Verify
+both successor grants against their recorded sessions and root floor before
+re-enabling either guest function. An uncertain rebind must require recovery.
+
+A writable block device can now share one Pool with a read-only filesystem
+or filesystem snapshot. Linux synced block data, got `EROFS` from both
+filesystem views, and read the committed block data after a cold reopen.
+The immutable filesystem did not replay or publish changes.
 
 A block snapshot can now share a writable Pool with a live filesystem.
 Linux read the captured block data before and after the sibling committed.
