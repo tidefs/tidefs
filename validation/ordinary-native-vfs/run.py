@@ -180,7 +180,11 @@ def fixture_targets(image, shape):
             candidates.append((at, body))
         at = image.find(b'VLOSREC1', at + 8)
     roots = [(at, body) for at, body in candidates
-             if image[body:body + 8] == b'VFSROOT1' and u64(image, at + 24) == 192
+             if image[body:body + 12] == b'VFSROOT1\x06\0\0\0'
+             # Ordinary v6 has 192 bytes; the folded-intent variant
+             # appends its 32-byte coverage identity to that root.
+             and u64(image, at + 24) in (192, 224)
+             and image[body + 76:body + 84] == b'VFSRATH1'
              and u64(image, body + 44) == num_inodes]
     _, root = max(roots, key=lambda row: u64(image, row[0] + 16))
     def current_dep(magic, checksum, key=None):
