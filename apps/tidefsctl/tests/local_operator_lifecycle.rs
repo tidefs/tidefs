@@ -7721,6 +7721,32 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
     let snapshot = format!("{source}@retained");
     success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
     write(b"new live bytes");
+    if !explicit {
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(runtime.join("owner.json")).unwrap()).unwrap();
+        assert_eq!(manifest["backing_dir"], runtime.to_str().unwrap());
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        let before = fs::read(&claim).unwrap();
+        let destination = work.path().join("refused-live-snapshot-export");
+        let refused = ctl()
+            .args(["snapshot", "export", &snapshot])
+            .arg(&destination)
+            .arg("--store")
+            .arg(&runtime)
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            "tidefsctl snapshot export: --store cannot name imported-Pool runtime state; use exported Pool members\n"
+        );
+        assert!(!destination.exists());
+        assert_eq!(fs::read(claim).unwrap(), before);
+        assert_eq!(fs::read(&file).unwrap(), b"new live bytes");
+    }
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
