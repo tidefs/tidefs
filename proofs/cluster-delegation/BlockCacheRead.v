@@ -354,3 +354,14 @@ Proof.
   unfold complete_block. destruct (publishable h g selected staged); [reflexivity|].
   now rewrite andb_false_r; intros [].
 Qed.
+
+(* An ordinal only selects a candidate way. It is not a verified reference. *)
+Definition set_way_hit (tag_matches authenticated: bool) := tag_matches && authenticated.
+Theorem set_way_hit_requires_authentication tag check :
+  set_way_hit tag check = true -> check = true.
+Proof. unfold set_way_hit. now rewrite andb_true_iff; intros [_ H]. Qed.
+Definition way_slot (set : nat) (second : bool) := set + if second then 8 else 0.
+Theorem both_ways_stay_in_one_extent set : set < 8 ->
+  way_slot set false < 16 /\ way_slot set true < 16 /\
+  way_slot set false <> way_slot set true.
+Proof. unfold way_slot; lia. Qed.

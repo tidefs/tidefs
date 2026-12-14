@@ -6,6 +6,7 @@ use tidefs_canonical_frame::{encode_into, verify, FrameRef, FRAME_BYTES};
 use tidefs_local_member::{DisposableFrames, PackDirectory, PackQuotaCeilings, PackQuotaIdentity};
 
 const SLOTS: usize = 16;
+const SETS: usize = SLOTS / 2;
 const BYTES: u64 = (SLOTS * FRAME_BYTES) as u64;
 #[repr(align(4096))]
 struct Sector([u8; FRAME_BYTES]);
@@ -32,7 +33,8 @@ impl FrameDiskReservation {
 
 pub(super) struct DiskFrames {
     extent: DisposableFrames,
-    populated: u16,
+    ordinal: [Option<u64>; SLOTS],
+    next_way: u8,
     hits: u64,
     rejected: u64,
     fills: u64,
@@ -84,27 +86,38 @@ impl DiskFrames {
                 tidefs_local_member::Error::Io(e) => e,
                 other => io::Error::other(other),
             })?;
-        Ok(Self { extent, populated: 0, hits: 0, rejected: 0, fills: 0 })
+        Ok(Self { extent, ordinal: [None; SLOTS], next_way: 0, hits: 0, rejected: 0, fills: 0 })
     }
 
-    fn location(reference: FrameRef) -> (u16, u64) {
-        let slot = (reference.key.ordinal % SLOTS as u64) as usize;
-        (1 << slot, (slot * FRAME_BYTES) as u64)
+    fn set(ordinal: u64) -> usize {
+        (ordinal % SETS as u64) as usize
+    }
+
+    fn locate(&self, ordinal: u64) -> Option<usize> {
+        let set = Self::set(ordinal);
+        [set, set + SETS].into_iter().find(|&slot| self.ordinal[slot] == Some(ordinal))
+    }
+
+    fn touch(&mut self, slot: usize) {
+        // In a two-way set the other way is now least recently used.
+        let bit = 1 << (slot % SETS);
+        if slot < SETS { self.next_way |= bit; } else { self.next_way &= !bit; }
     }
 
     pub(super) fn read(&mut self, reference: FrameRef, dst: &mut [u8]) -> io::Result<bool> {
-        let (bit, offset) = Self::location(reference);
-        if self.populated & bit == 0 { return Ok(false); }
+        let Some(slot) = self.locate(reference.key.ordinal) else { return Ok(false); };
+        let offset = slot as u64 * FRAME_BYTES as u64;
         let mut sector = Sector([0; FRAME_BYTES]);
         let read = self.extent.file().read_at(&mut sector.0, offset);
         if matches!(read, Ok(FRAME_BYTES)) {
             if let Ok(bytes) = verify(&reference, &sector.0) {
                 dst.copy_from_slice(bytes);
+                self.touch(slot);
                 self.hits = self.hits.saturating_add(1);
                 return Ok(true);
             }
         }
-        self.populated &= !bit;
+        self.ordinal[slot] = None;
         self.rejected = self.rejected.saturating_add(1);
         match read {
             Err(e) if terminal(&e) => Err(e),
@@ -113,13 +126,19 @@ impl DiskFrames {
     }
 
     pub(super) fn fill(&mut self, reference: FrameRef, bytes: &[u8]) -> io::Result<()> {
-        let (bit, offset) = Self::location(reference);
         let mut sector = Sector([0; FRAME_BYTES]);
         if encode_into(reference.key, bytes, &mut sector.0) != Ok(reference) { return Ok(()); }
-        self.populated &= !bit;
+        let ordinal = reference.key.ordinal;
+        let set = Self::set(ordinal);
+        let slot = self.locate(ordinal)
+            .or_else(|| [set, set + SETS].into_iter().find(|&slot| self.ordinal[slot].is_none()))
+            .unwrap_or_else(|| set + SETS * usize::from((self.next_way >> set) & 1));
+        let offset = slot as u64 * FRAME_BYTES as u64;
+        self.ordinal[slot] = None;
         match self.extent.file().write_at(&sector.0, offset) {
             Ok(FRAME_BYTES) => {
-                self.populated |= bit;
+                self.ordinal[slot] = Some(ordinal);
+                self.touch(slot);
                 self.fills = self.fills.saturating_add(1);
             }
             Err(e) if terminal(&e) => return Err(e),
