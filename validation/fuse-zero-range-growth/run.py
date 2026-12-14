@@ -5,6 +5,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+import mmap
 import os
 from pathlib import Path
 import secrets
@@ -369,6 +370,51 @@ def run(cli, scratch, mode):
             stop()
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
+
+    def current_direct_flag():
+        failures = []
+        for writeback in (False, True):
+            phase = f'direct-{writeback}'
+            options = ('--options', 'noatime') + (('--writeback-cache',) if writeback else ())
+            start(phase, options=options)
+            readback = {}
+            for opened_direct in (False, True):
+                path = mount / f'{phase}-{opened_direct}'
+                expected = bytearray(b'A' * (2 * PAGE))
+                path.write_bytes(expected)
+                fd = os.open(path, os.O_RDWR | (os.O_DIRECT if opened_direct else 0))
+                try:
+                    with mmap.mmap(-1, PAGE) as aligned:
+                        for direct, off, byte in ((True, 1, b'B'), (False, 1, b'C'),
+                                                  (True, PAGE, b'D'), (True, 1, b'E')):
+                            flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+                            flags = flags | os.O_DIRECT if direct else flags & ~os.O_DIRECT
+                            fcntl.fcntl(fd, fcntl.F_SETFL, flags)
+                            assert bool(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_DIRECT) == direct
+                            aligned[:] = byte * PAGE
+                            want = -errno.EINVAL if direct and off == 1 else PAGE
+                            try:
+                                got = os.pwrite(fd, aligned, off)
+                            except OSError as error:
+                                got = -error.errno
+                            if got != want:
+                                failures.append((path.name, direct, off, got, want))
+                            if want == PAGE:
+                                expected[off:off + PAGE] = aligned[:]
+                            os.fsync(fd)
+                            if path.read_bytes() != expected:
+                                failures.append((path.name, direct, off, 'bytes'))
+                finally:
+                    os.close(fd)
+                readback[path] = bytes(expected)
+            stop()
+            start(f'reopen-{phase}', options=options)
+            for path, want in readback.items():
+                if path.read_bytes() != want:
+                    failures.append((path.name, 'reopen bytes'))
+            stop()
+        assert not failures, failures
+        print('writes honored current O_DIRECT and exact bytes survived reopen', flush=True)
 
     def equal_timestamp_updates():
         class Timespec(ctypes.Structure):
@@ -869,6 +915,7 @@ def run(cli, scratch, mode):
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
+             'current-direct-flag': current_direct_flag,
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'relatime-noatime-read': relatime_noatime_read,
@@ -975,6 +1022,8 @@ if __name__ == '__main__':
                       const='equal-timestamp-updates', help='check ctime after assigning existing atime or mtime')
     mode.add_argument('--current-append-flag', dest='mode', action='store_const',
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
+    mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
+                      const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',

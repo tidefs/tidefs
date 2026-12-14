@@ -11475,11 +11475,20 @@ mod tests {
     #[test]
     fn fuse_write_cache_origin_overrides_direct_open_flags() {
         let direct = libc::O_DIRECT as u32;
-        assert!(!write_request_uses_posix_direct_io(true, direct, 0));
-        assert!(!write_request_uses_posix_direct_io(true, 0, direct));
-        assert!(write_request_uses_posix_direct_io(false, direct, 0));
-        assert!(write_request_uses_posix_direct_io(false, 0, direct));
-        assert!(!write_request_uses_posix_direct_io(false, 0, 0));
+        assert!(!write_request_uses_posix_direct_io(true, direct, 0, false));
+        assert!(!write_request_uses_posix_direct_io(true, 0, direct, false));
+        assert!(write_request_uses_posix_direct_io(false, direct, 0, false));
+        assert!(write_request_uses_posix_direct_io(false, 0, direct, false));
+        assert!(!write_request_uses_posix_direct_io(false, 0, 0, false));
+    }
+
+    #[test]
+    fn fuse_write_uses_current_direct_flag_on_local_requests() {
+        let direct = libc::O_DIRECT as u32;
+        let writable = libc::O_RDWR as u32;
+        assert!(!write_request_uses_posix_direct_io(false, direct, writable, true));
+        assert!(write_request_uses_posix_direct_io(false, 0, writable | direct, true));
+        assert!(!write_request_uses_posix_direct_io(true, direct, writable | direct, true));
     }
 
     #[derive(Debug, Default)]
