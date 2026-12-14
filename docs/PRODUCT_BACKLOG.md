@@ -15994,6 +15994,10 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
+**Taken — snajpagent a013, local FUSE `chown(-1, -1)` timestamp.**
+Compare the ordinary Linux mount with ext4 and inspect the SETATTR request
+before changing any behavior. Preserve empty internal setattr and permissions.
+
 **Mounted `chown` advances ctime when an explicit UID or GID stays the same.**
 On Linux `6.8.0-147-generic`, the [FUSE regression](../validation/fuse-zero-range-growth/)
 matched ext4 for path and descriptor calls on files and directories. Setting
