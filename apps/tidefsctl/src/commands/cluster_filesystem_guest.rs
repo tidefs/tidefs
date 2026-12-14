@@ -211,7 +211,7 @@ impl<'h> FileNamespace for Namespace<'_, 'h> {
     }
 }
 
-fn serve_with_recall<T>(
+pub(super) fn serve_with_recall<T>(
     c: &Client,
     h: &Holder,
     slot: u64,

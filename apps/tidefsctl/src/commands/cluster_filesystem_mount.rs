@@ -93,6 +93,12 @@ fn invalid(text: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, text)
 }
 
+impl ClusterFilesystem {
+    pub(super) fn identity(&self) -> ([u8; 16], [u8; 16], [u8; 32]) {
+        (self.service.pool_id, self.service.dataset_id, *self.service.root.as_bytes())
+    }
+}
+
 pub(super) fn run(args: Args) -> io::Result<()> {
     let path = args.mountpoint.canonicalize()?;
     if std::fs::read_dir(&path)?.next().is_some()

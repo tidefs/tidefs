@@ -4490,6 +4490,7 @@ dependencies = [
  "tidefs-block-volume-adapter-ublk-control-runtime",
  "tidefs-cache-core",
  "tidefs-canonical-frame",
+ "tidefs-card-peer",
  "tidefs-cluster",
  "tidefs-dataset-catalog",
  "tidefs-dataset-feature-flags",

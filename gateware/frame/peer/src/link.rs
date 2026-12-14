@@ -24,6 +24,15 @@ impl Link<'_> {
         Ok(())
     }
 
+    /// Only for a frame socket. Do not block while the holder gate is held.
+    pub fn send_now(&self, bytes: &[u8]) -> io::Result<()> {
+        use rustix::net::{send, SendFlags};
+        if send(self.ethernet, bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)? != bytes.len() {
+            return Err(io::Error::other("short Ethernet write"));
+        }
+        Ok(())
+    }
+
     /// One owner may poll two independent links without transferring Pool
     /// custody. A stopped port is no longer allowed to dispatch packets.
     #[cfg(feature = "named-pool")]
@@ -87,7 +96,15 @@ impl Link<'_> {
 
     /// `Ok(())` requires a positive handback from the trusted manager. The
     /// owner must also check its lane state before exporting the Pool.
-    pub fn serve(&self, mut receive: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    pub fn serve(&self, receive: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        self.serve_until(None, receive)
+    }
+
+    pub fn serve_until(
+        &self,
+        stop: Option<BorrowedFd<'_>>,
+        mut receive: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
         // One extra byte detects truncated oversized datagrams even on a
         // descriptor that doesn't report the original packet length.
         let mut frame = [0; MAX_FRAME + 1];
@@ -95,13 +112,17 @@ impl Link<'_> {
             let mut fds = [
                 PollFd::new(&self.manager, PollFlags::IN),
                 PollFd::new(&self.ethernet, PollFlags::IN),
+                PollFd::from_borrowed_fd(stop.unwrap_or(self.manager), PollFlags::IN),
             ];
-            match poll(&mut fds, None) {
+            match poll(&mut fds[..2 + usize::from(stop.is_some())], None) {
                 Ok(_) => (),
                 Err(Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
             }
-            let [control, data] = fds.map(|p| p.revents());
+            let [control, data, recalled] = fds.map(|p| p.revents());
+            if !recalled.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "card writer recalled"));
+            }
             if !control.is_empty() {
                 return self.drain_request(control, data);
             }

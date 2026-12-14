@@ -31,13 +31,14 @@ def receive(sock, size):
 
 
 @contextmanager
-def start_manager(peer, path, selection, root, board, ethernet, stderr=None):
+def start_manager(peer, path, selection, root, board, ethernet, stderr=None, peer_args=()):
     message = json.dumps(selection).encode()
     if not 1 <= len(message) <= 65536:
         raise ValueError('invalid selection length')
     parent, local = socket.socketpair()
     with parent, local:
-        args = [sys.executable, '-EsB', Path(__file__).with_name('manager.py'), peer, path, str(local.fileno())]
+        args = [sys.executable, '-EsB', Path(__file__).with_name('manager.py'), peer, path,
+                str(local.fileno()), *peer_args]
         child = sp.Popen(args, stdin=ethernet, stdout=board, stderr=stderr,
                          pass_fds=(local.fileno(),), start_new_session=True)
         local.close()
@@ -62,6 +63,8 @@ def binding(selection):
     # imports. Never move a history to a different dataset or attachment.
     kind, = selection['export']
     fields = [selection[k] for k in ('card', 'owner', 'attachment', 'pool', 'dataset')]
+    if kind == 'QuorumFilesystem':
+        fields.append(selection['export'][kind]['authority'])
     return json.dumps(['TideFS card handoff 1', kind, *fields], separators=(',', ':')).encode()
 
 
@@ -111,10 +114,13 @@ def resume(fd, identity, retired):
     return last + 1, floor
 
 
-def serve(peer, path, board, setup, selection, root):
+def serve(peer, path, board, setup, selection, root, peer_args=()):
     # The trusted supervisor certifies the prior card and DMA are isolated.
     # Never accept a default session or a hint from a guest or the MAC.
     retired = selection.pop('retired_session', None)
+    quorum = 'QuorumFilesystem' in selection['export']
+    if quorum != bool(peer_args) or (quorum and retired is not None):
+        raise ValueError('quorum history requires a quorum owner and does not accept local recovery')
     identity = binding(selection)
     with path.open('r+b') as state:
         try:
@@ -130,7 +136,7 @@ def serve(peer, path, board, setup, selection, root):
             raise ValueError('oversized selection')
         key = os.urandom(32)
         control, local = socket.socketpair()
-        with control, local, sp.Popen([peer], stdout=local) as child:
+        with control, local, sp.Popen([peer, *peer_args], stdout=local) as child:
             local.close()
             control.settimeout(120)
             try:
@@ -172,7 +178,7 @@ def serve(peer, path, board, setup, selection, root):
                 control.sendall(b'D')
                 result = receive(control, 48)
                 closed, = struct.unpack_from('<Q', result)
-                if child.wait(timeout=120) or control.recv(1) or closed < opened:
+                if child.wait(timeout=120) or control.recv(1) or closed < opened or (quorum and closed == opened):
                     raise OSError('invalid owner return')
                 save(fd, identity, session, closed, False)
                 return struct.pack('<QQ', session, opened) + result, action == b'C'
@@ -184,7 +190,7 @@ def serve(peer, path, board, setup, selection, root):
 if __name__ == '__main__':
     # Inherit Ethernet on stdin, the private board stream on stdout and
     # one private provisioning stream for the selection, root and report.
-    if os.geteuid() == 0 or len(sys.argv) != 4:
+    if os.geteuid() == 0 or len(sys.argv) < 4:
         raise SystemExit('expected unprivileged manager with inherited ports')
     try:
         with socket.socket(fileno=1) as board, socket.socket(fileno=int(sys.argv[3])) as setup:
@@ -193,7 +199,7 @@ if __name__ == '__main__':
                 raise ValueError('invalid selection length')
             selection = json.loads(receive(setup, size))
             root = receive(setup, 32) if 'Filesystem' in selection['export'] else b''
-            report, confirm = serve(sys.argv[1], Path(sys.argv[2]), board, setup, selection, root)
+            report, confirm = serve(sys.argv[1], Path(sys.argv[2]), board, setup, selection, root, sys.argv[4:])
             if confirm:
                 # The durable write and lock release precede this receipt.
                 board.sendall(report)

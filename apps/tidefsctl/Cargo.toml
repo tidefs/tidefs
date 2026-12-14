@@ -26,7 +26,9 @@ block-volume = [
 virtiofs = ["dep:tidefs-guest-ring", "rustix/event"]
 cluster = [
     "dep:tidefs-guest-ring",
+    "dep:tidefs-card-peer",
     "rustix/event",
+    "rustix/net",
     "dep:tidefs-diagnostic-output",
     "dep:serde",
     "dep:bincode",
@@ -78,6 +80,7 @@ full = [
 [dependencies]
 tidefs-diagnostic-output = { path = "../../crates/tidefs-diagnostic-output", optional = true }
 tidefs-canonical-frame = { path = "../../crates/tidefs-canonical-frame" }
+tidefs-card-peer = { path = "../../gateware/frame/peer", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 tidefs-delegation-rpc = { path = "../../crates/tidefs-delegation-rpc", optional = true }
 tidefs-cache-core = { workspace = true }
