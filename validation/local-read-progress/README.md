@@ -855,6 +855,20 @@ the old cursor; the child worker must read again. `attached-replace` checks
 the separate read-only replacement boundary. All rows require durable
 retirement before export and exact live bytes after read-only reopen.
 
+## Refuse local filesystem unmount before detaching a busy carrier
+
+Run `unmount-busy.py TIDEFSCTL /var/tmp --expect-refusal` in the same
+private mount namespace. The probe holds a live root scrub on its real
+member manifest read. Child `filesystem unmount` must return the
+retryable `owner_busy` error before the read is released. The kernel's
+mount ID must stay unchanged, and the text response must tell the caller
+to retry. `--expect-wait` checks the old behavior: the original request
+stays pending and closes the child after release. Both arms check a clean
+export and exact root and child bytes on read-only reopen.
+
+This tests admission, not a time bound for a detach or close that has
+already started.
+
 ## Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:
