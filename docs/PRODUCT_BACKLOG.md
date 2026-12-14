@@ -15911,6 +15911,10 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
+**Taken — snajpagent a013, ctime on explicit same-mode mounted `chmod`.**
+Compare path and descriptor forms with ext4. Preserve empty setattr,
+explicit timestamp overrides, mode/ACL permissions, and file content.
+
 **Mounted truncate updates mtime and ctime when it changes EOF.**
 Linux FUSE previously advanced ctime but not mtime in seven growth and shrink
 cases, including nonempty `O_TRUNC` and resize after a buffered overwrite.
