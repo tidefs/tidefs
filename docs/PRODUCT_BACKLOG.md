@@ -56773,10 +56773,17 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: replace paired exports after a clean handback without rebooting the card.**
-Drain both functions and export the shared Pool before reopening it. Verify
-both successor grants against their recorded sessions and root floor before
-re-enabling either guest function. An uncertain rebind must require recovery.
+**Taken — FPGA gateware maintainer: verify sparse file copies through virtio-fs.**
+Exercise Linux `copy_file_range` through the card and the named filesystem
+owner. Check that copied holes stay sparse and committed data survives a
+cold reopen. Fix any gap on that path rather than relying on a host mount.
+
+The shared-Pool launcher can retire and rebind both functions without
+rebooting the card. Linux reprobed both and read the synchronized data.
+A lost second install acknowledgment left both links disabled. A lost
+serial admission reply kept both functions excluded and both histories
+unresolved. Linux recovered the data after explicit root approval in
+both cases. This was checked on the LiteX card model, not on a board.
 
 A writable block device can now share one Pool with a read-only filesystem
 or filesystem snapshot. Linux synced block data, got `EROFS` from both
@@ -56797,7 +56804,7 @@ both histories and Pool media unchanged.
 One writable Pool import serves both live writable datasets. Linux synced
 both and read the same bytes after both ports drained and the Pool reopened.
 A wrong UUID for either dataset was refused before activating the Pool or
-changing either history. Paired live replacement remains separate work.
+changing either history.
 
 The SUME launcher can now open both raw Ethernet interfaces without
 inherited frame sockets and drop startup capabilities before opening the
