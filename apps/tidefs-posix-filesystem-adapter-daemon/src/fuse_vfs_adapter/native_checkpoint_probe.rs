@@ -150,7 +150,7 @@ impl Probe {
                 return Err(Errno::EBUSY);
             }
             let handle = adapter.resolve_file_handle(ino, fh, 0)?;
-            if !open_flags_allow_write(handle.open_flags)? {
+            if !open_flags_allow_write(handle.open_flags).unwrap_or(false) {
                 return Err(Errno::EBADF);
             }
             if (handle.open_flags | flags.request_open) & (libc::O_APPEND | libc::O_DIRECT) as u32
@@ -314,6 +314,7 @@ impl Probe {
 
 #[test]
 #[ignore = "requires /dev/fuse in a private Linux namespace and a gated raw member"]
+#[allow(unsafe_code)]
 fn native_fsync_collects_with_a_disjoint_write_held_for_the_next_checkpoint() {
     use std::os::unix::thread::JoinHandleExt;
     const WAIT: Duration = Duration::from_secs(5);

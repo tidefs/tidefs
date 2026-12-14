@@ -5,9 +5,10 @@ use super::{
 };
 use crate::{
     admission::LocalAdmissionPermit, reclaim_persistence, AdmittedBufferedWrite,
-    BPlusTreeReclaimQueue, BufferedClaim, FileSystemError, InodeId, InodeRecord,
+    BPlusTreeReclaimQueue, FileSystemError, InodeId, InodeRecord,
     LocalFileSyncStart, MountedCommitAttempt, NodeKind, PoolDatasetOwner, Result, SpaceAccounting,
 };
+use crate::write_buffer_space::BufferedClaim;
 use tidefs_pool_runtime::{
     DatasetRootKind, DatasetRootUpdate, FilesystemReclaimQueueUpdate, ParkedFileWrite,
     ParkedFileWriteSlot, SubmittedFilesystemCheckpoint, ROOT_DATASET_ID,
