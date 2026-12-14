@@ -276,11 +276,10 @@ for example on a temporary filesystem in a private mount namespace. Use
 that namespace for the CLI and all workers. Don't share a runtime or Pool
 members with another deployment. Discard the runtime after the test.
 
-In addition to the Python
-environment above and the repository Rust toolchain, install pkg-config,
-libfuse3 development headers, Verilator, Make, GCC and G++, static libc,
-static BusyBox with `mke2fs`, `sync`, `stat` and `cmp`, cpio, zstd and
-QEMU with the PCI proxy. The test ran
+In addition to the Python environment above, install Verilator, Make, GCC
+and G++, static libc, static BusyBox with `mke2fs`, `sync`, `stat` and `cmp`,
+cpio, zstd and QEMU with the PCI proxy. The default checkout build also needs
+the repository Rust toolchain, pkg-config and libfuse3 development headers. The test ran
 with QEMU 8.2.2, Verilator 5.020 and Ubuntu's `6.8.0-155-generic` kernel.
 The proxy uses QEMU's internal message layout. The test refuses other
 QEMU minor versions.
@@ -293,6 +292,17 @@ kernel. The tested kernel uses `CONFIG_EXT4_USE_FOR_EXT2`. For example:
 release=6.8.0-155-generic
 gateware/frame/linux/check.sh "/boot/vmlinuz-$release" \
     "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
+```
+
+To test an [offline installation](../../validation/offline-transfer/README.md#install-a-transferred-pilot-bundle),
+use the source at the installed revision and pass its profile before the
+kernel path. The fixture takes both `tidefs-card-owner` and `tidefsctl`
+from that profile; it does not use Cargo or fall back to a checkout
+binary. The C and RTL simulation tools are still required.
+
+```sh
+gateware/frame/linux/check.sh --recovery --profile "$install_dir/profile" \
+    "/boot/vmlinuz-$release" "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
 ```
 
 By default each link carries one Ethernet frame per local `SOCK_SEQPACKET`
