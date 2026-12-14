@@ -214,6 +214,26 @@ static int idle_manifest_matches(const char *bytes, size_t size) {
     return 0;
 }
 
+/* Stop counting at the first strict anchor check, before retirement can
+ * select queue cleanup and legitimately start a different walk. */
+static int observe_idle_envelope(const char *log_path, off64_t offset, size_t start, int is_manifest) {
+    const char *path = getenv("TIDEFS_TEST_IDLE_ENVELOPE_OFFSETS");
+    const char *visit = getenv("TIDEFS_TEST_IDLE_ENVELOPE_VISIT");
+    FILE *file = fopen(path, "r");
+    unsigned long long envelope, anchor;
+    if (!file || fscanf(file, "%llu %llu", &envelope, &anchor) != 2 || fclose(file)) _exit(191);
+    if ((uint64_t)offset == anchor) {
+        int marker = open(visit, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        if (marker < 0 || close(marker)) _exit(191);
+    }
+    if (!is_manifest || (uint64_t)offset + start != envelope) return 0;
+    if (access(visit, F_OK)) {
+        int log = open(log_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+        if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(191);
+    }
+    return 1;
+}
+
 static void stall_exact_read(int fd, uint64_t first, uint64_t second) {
     const char *offset_file = getenv("TIDEFS_TEST_STALL_EXACT_READ_OFFSET");
     const char *arm_exact = getenv("TIDEFS_TEST_STALL_ARM");
@@ -257,10 +277,17 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         if (!strcmp(manifest, "idle-envelope")) {
             const char *bytes = buf;
             size_t start = result >= 104 && !memcmp(bytes + 96, "VLFSPLAN", 8) ? 96 : 0;
-            if (result >= (ssize_t)(start + 8) && !memcmp(bytes + start, "VLFSPLAN", 8)
-                && gettid() == getpid() && member && arm && !access(arm, F_OK) && exact_member(fd, member)
-                && idle_manifest_matches(bytes + start, (size_t)result - start)
-                && stall_member(fd, 0)) _exit(196);
+            const char *trace = getenv("TIDEFS_TEST_IDLE_ENVELOPE_READS");
+            int is_manifest = result >= (ssize_t)(start + 8) && !memcmp(bytes + start, "VLFSPLAN", 8);
+            if (gettid() == getpid() && member && arm && !access(arm, F_OK) && exact_member(fd, member)) {
+                int matched = trace ? observe_idle_envelope(trace, offset, start, is_manifest)
+                    : is_manifest && idle_manifest_matches(bytes + start, (size_t)result - start);
+                if (matched && stall_member(fd, 0)) _exit(196);
+            }
+            start = result >= 104 && !memcmp(bytes + 96, "VFSCMAN", 7) ? 96 : 0;
+            if (trace && !getenv("TIDEFS_TEST_IDLE_READY_WRITER") && gettid() != getpid()
+                && result >= (ssize_t)(start + 8)
+                && !memcmp(bytes + start, "VFSCMAN", 7) && stall_member(fd, 1)) _exit(196);
             return result;
         }
         if (!strcmp(manifest, "shrink-tail")) {
@@ -397,7 +424,8 @@ int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
     count_cold_member_sync(fd);
-    if (!getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
+    if (!getenv("TIDEFS_TEST_IDLE_ENVELOPE_READS")
+        && !getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
         && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
@@ -415,7 +443,8 @@ int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
     count_cold_member_sync(fd);
-    if (!getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
+    if (!getenv("TIDEFS_TEST_IDLE_ENVELOPE_READS")
+        && !getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
         && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;

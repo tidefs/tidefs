@@ -838,6 +838,23 @@ the exact retirement record. Both must retire the payload before export,
 reopen with exact live bytes, and pass scrub of the retained child snapshot.
 Use the same private mount namespace setup as above.
 
+## Keep a verified singleton envelope when the owner is busy
+
+Run `busy-envelope` in the same private mount namespace. Hold the idle
+worker on the exact post-unlink manifest of a freshly reattached child.
+Then hold a live Pool scrub on a root file's content-manifest read and
+release the idle read. The main thread must return to the scheduler while
+scrub still holds the owner. Count physical reads of that manifest only
+until the worker first checks the live anchor. The baseline
+(`--expect-wait`) rereads it; the candidate (`--require-overlap`) must
+proceed to the anchor check after one read.
+
+`busy-stale --require-overlap` instead holds a root writer at the member
+selector. Once the writer publishes, the saved observation cannot advance
+the old cursor; the child worker must read again. `attached-replace` checks
+the separate read-only replacement boundary. All rows require durable
+retirement before export and exact live bytes after read-only reopen.
+
 ## Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:
