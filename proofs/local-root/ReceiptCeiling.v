@@ -219,6 +219,35 @@ Qed.
 Print Assumptions funded_refill_leaves_checkpoint_and_protected.
 Print Assumptions mirror_refill_requires_both_exact_copies.
 
+(* The ready pair prices one checkpoint for both sides. A clean quote
+   refusal leaves both requests eligible for serial admission. Once the
+   marker attempt is uncertain there is no serial retry on that owner. *)
+Inductive ready_pair_after_refill := PairDeclines | PairReprice | PairFences.
+
+Definition pair_refill_outcome (funded : bool) old proposed synced copies :=
+  if funded then
+    match reservation_result old proposed synced copies with
+    | Ready _ => PairReprice
+    | Pending _ _ => PairFences
+    end
+  else PairDeclines.
+
+Theorem pair_failed_marker_fences_both old proposed copies :
+  pair_refill_outcome true old proposed false copies = PairFences.
+Proof. reflexivity. Qed.
+
+Theorem pair_refill_reprices_only_a_funded_verified_marker funded old proposed synced copies :
+  pair_refill_outcome funded old proposed synced copies = PairReprice ->
+  funded = true /\ synced = true /\ uniform copies proposed.
+Proof.
+  unfold pair_refill_outcome. destruct funded; [|discriminate].
+  destruct (reservation_result old proposed synced copies) eqn:R; [|discriminate].
+  intros _. split; [reflexivity|].
+  assert (ceiling = proposed) as ->.
+  { unfold reservation_result in R. destruct (_ && _); congruence. }
+  now apply complete_reservation_verifies_every_copy in R.
+Qed.
+
 (* The admitted nonwriting views share the same old receipt limit. An exact
    selected root is evidence for reads, not permission to repair or allocate. *)
 Definition readonly_split_root split exact_selected_root old generation :=

@@ -1815,23 +1815,10 @@ impl PoolRuntime {
             .ok_or(PoolRuntimeError::Bounds)?;
         if publication.standalone
             && inventory_owns_mirror_predecessor
-            && self.pool.checkpoint_needs_receipt_refill(dependencies.len())
             && (self.pool.has_single_raw_checkpoint_inventory()
                 || self.pool.has_complete_raw_protection_mirror())
         {
-            let mut uncertain = false;
-            match self.pool.refill_receipts_for_raw_checkpoint(
-                dependencies,
-                len,
-                protected,
-                &mut uncertain,
-            ) {
-                Err(error) if uncertain => {
-                    self.publication_requires_reopen = true;
-                    return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
-                }
-                other => other?,
-            }
+            self.refill_standalone_checkpoint_receipts(dependencies, len, protected)?;
         }
         if self.try_select_shared_checkpoint(
             &mut next,
@@ -1851,6 +1838,24 @@ impl PoolRuntime {
         }
         self.stage_immutable_dependencies(dependencies)?;
         self.publish_root(next)
+    }
+
+    // Quote the marker, the entire checkpoint and all protected bytes.
+    // An uncertain marker fences even if no root moved.
+    fn refill_standalone_checkpoint_receipts(
+        &mut self,
+        dependencies: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected: u64,
+    ) -> Result<()> {
+        let mut uncertain = false;
+        match self.pool.refill_receipts_for_raw_checkpoint(dependencies, len, protected, &mut uncertain) {
+            Err(error) if uncertain => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            result => result.map_err(Into::into),
+        }
     }
 
     fn try_select_shared_checkpoint(
@@ -6913,14 +6918,19 @@ impl PoolVolume {
                 },
             )
         })();
-        if !cost.is_ok_and(|bytes| bytes <= budget)
-            || !matches!(
-                runtime
-                    .pool
-                    .can_append_combined_raw_checkpoint(&dependencies, len, protected,),
-                Ok(true)
-            )
-        {
+        if !cost.is_ok_and(|bytes| bytes <= budget) {
+            return Ok(false);
+        }
+        // The standalone owner already services named inventory retirement.
+        let mirror = runtime.pool.has_complete_raw_protection_mirror();
+        if mirror && runtime.pool.checkpoint_needs_receipt_refill(dependencies.len()) {
+            match runtime.refill_standalone_checkpoint_receipts(&dependencies, len, protected) {
+                Err(error @ PoolRuntimeError::PublicationOutcomeUncertain(_)) => return Err(error),
+                Err(_) => return Ok(false),
+                Ok(()) => {},
+            }
+        }
+        if !matches!(runtime.pool.can_append_combined_raw_checkpoint(&dependencies, len, protected), Ok(true)) {
             return Ok(false);
         }
         match runtime.try_select_shared_checkpoint(
@@ -6928,13 +6938,12 @@ impl PoolVolume {
             len,
             &dependencies,
             protected,
-            // The standalone owner already services named inventory retirement.
-            runtime.pool.has_complete_raw_protection_mirror(),
+            mirror,
             &mut || {},
         ) {
             Ok(true) => runtime.finish_root_publication(next, len, true)?,
             Err(error @ PoolRuntimeError::PublicationOutcomeUncertain(_)) => return Err(error),
-            Ok(false) | Err(_) => return Ok(false), // No member write started.
+            Ok(false) | Err(_) => return Ok(false), // No checkpoint write started.
         }
         for (volume, pack) in [(self, left_pack), (other, right_pack)] {
             let Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(encoded), .. }) = pack.take() else {
