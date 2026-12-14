@@ -3592,10 +3592,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve ordinary offline snapshot creation on stdout failure.**
-After the snapshot commits and the Pool exports, report the confirmed
-creation on stderr if writing or flushing stdout fails. Leave the live
-and canonical paths unchanged.
+**Ordinary offline snapshot create reports the confirmed outcome when stdout fails.**
+If stdout fails after the snapshot commits and the Pool exports, the CLI
+exits with an error and reports the completed creation on stderr. Linux QA
+verified root and named filesystem snapshots and a mirrored volume snapshot,
+with exact data after reopen and no retained import claim.
 
 **Ordinary offline snapshot rollback reports the confirmed restore when stdout fails.**
 After a successful rollback and export, the CLI checks that it delivered
