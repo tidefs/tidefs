@@ -1279,6 +1279,10 @@ evidence that it used combined file preparation.
      legal pair, a quota failure, loss of a required member and unchanged
      disk geometry. Flush accepted data and verify it after cold import.
      Compare scan and index cost including updates and foreground p95.
+     **Taken — session six:** cap the Pool's two-copy raw append credit
+     on uneven members. Check mounted space reports and refusal of the
+     impossible 160 MiB grant. Session two retains the runtime ledger
+     and conversion work for grants that pass this upper bound.
      **Open on `0c2830283`:** [the installed quota test](../validation/local-fuse-quota/README.md#two-copies-on-uneven-members)
      found 328,413,184 bytes available where at most 134,217,728 fit.
      Cap two-copy credit at the sum outside the largest eligible member
