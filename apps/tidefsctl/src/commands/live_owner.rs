@@ -2292,6 +2292,48 @@ mod tests {
     }
 
     #[test]
+    fn background_readiness_closes_a_partial_reply_at_the_startup_deadline() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("owner.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        write_owner_manifest(root.path(), &path);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: LivePoolAdminRequest = serde_json::from_str(&line).unwrap();
+            assert_eq!(request.command, LivePoolAdminCommand::PoolStatus);
+
+            let response = LivePoolAdminResponse::ok_machine_json(
+                serde_json::json!({
+                    "pool_name": "tank", "pool_uuid": "42424242424242424242424242424242",
+                    "pid": 4800, "owner_kind": "fuse", "mountpoint": null,
+                })
+                .to_string(),
+            );
+            let reply = format!("{}\n", serde_json::to_string(&response).unwrap());
+            let bytes = reply.as_bytes();
+            stream.write_all(&bytes[..1]).unwrap();
+            // Both gaps are below the original timeout, but their sum is above it.
+            thread::sleep(Duration::from_millis(400));
+            stream.write_all(&bytes[1..2]).unwrap();
+            thread::sleep(Duration::from_millis(400));
+            stream.write_all(&bytes[2..])
+        });
+        let ready = launched_owner_ready_at(
+            root.path(),
+            "tank",
+            [0x42; 16],
+            4800,
+            None,
+            Instant::now() + Duration::from_millis(600),
+        );
+        let late_write = server.join().unwrap();
+        assert!(!ready, "a late reply was accepted as ready");
+        assert_eq!(late_write.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
     fn owner_interface_requires_decodable_manifest_and_reachable_socket() {
         let dir = tempfile::tempdir().unwrap();
         let uuid = [0x42; 16];
