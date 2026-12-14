@@ -20,6 +20,23 @@ pub(super) fn serve_test_lane(directory: &Path, locks: &Path, stalled: [u8; 16],
     })
 }
 
+// Only the unit-test binary can serve the disposable compact stamp. The
+// listener, peer/import check, credits and transfer path are the normal ones.
+#[cfg(test)]
+pub(super) fn serve_compact_test_lane(directory: &Path, locks: &Path, gate: &Path) -> io::Result<()> {
+    service::serve_with(directory, locks, Lane::Write, 2, 1, |lane, work, member, body, bytes| {
+        let member = io_grain::reopen_request(lane, member)?;
+        let (_, geometry) = super::compact_qa::inspect_stamp(&member, work.first.identity)?;
+        File::create(gate.join("started"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !gate.join("release").exists() {
+            if std::time::Instant::now() >= deadline { return Err(io::Error::other("compact transfer barrier timed out")); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        io_grain::transfer(lane, work, &member, geometry, body, bytes)
+    })
+}
+
 pub use service::serve;
 pub(super) use io_grain::{buffer, pair_buffer, read_only, read_result};
 

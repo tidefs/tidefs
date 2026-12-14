@@ -143,3 +143,24 @@ Proof. apply N.leb_le. reflexivity. Qed.
 Print Assumptions complete_cycle_writes_eleven_pages.
 Print Assumptions replay_storage_and_scan_have_distinct_bounds.
 Print Assumptions packed_checkpoint_fits.
+
+(* The stale-record replacement and the final handoff guard both take the
+   exact record exclusively. Abandoning a reply does not clear providers. *)
+Definition takeover_target eligible exact (holders : nat) bank (_cancelled : bool) :=
+  if eligible && exact && (holders =? 0) then Some (target bank 0 true) else None.
+
+Theorem outstanding_provider_forbids_checkpoint_handoff eligible exact bank cancelled n :
+  takeover_target eligible exact (S n) bank cancelled = None.
+Proof. unfold takeover_target. simpl. now rewrite andb_false_r. Qed.
+
+Theorem checkpoint_handoff_uses_other_bank eligible exact n bank cancelled next :
+  takeover_target eligible exact n bank cancelled = Some next ->
+  eligible = true /\ exact = true /\ n = 0 /\ fst next = negb bank /\ snd next = 0.
+Proof.
+  unfold takeover_target. destruct eligible, exact; simpl; try discriminate.
+  destruct (n =? 0) eqn:E; try discriminate. apply Nat.eqb_eq in E.
+  intros H. inversion H. auto.
+Qed.
+
+Print Assumptions outstanding_provider_forbids_checkpoint_handoff.
+Print Assumptions checkpoint_handoff_uses_other_bank.

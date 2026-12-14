@@ -21,6 +21,8 @@ use tidefs_types_pool_label_core::{
 
 #[cfg(target_os = "linux")]
 pub mod host;
+#[cfg(all(test, target_os = "linux"))]
+mod compact_qa;
 pub mod seed;
 pub mod writer;
 
