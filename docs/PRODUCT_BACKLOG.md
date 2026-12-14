@@ -29579,9 +29579,11 @@ cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
 trial does not qualify RAM-hit latency parity or performance against
 kernel RBD. No runtime change landed.
 
-**Taken — Pool cache delivery: account for replayable member frame images.**
-Bring exact verification templates under the host RAM policy without making
-retention a prerequisite for writes or changing fresh media checks.
+**Verified experimentally — charge replayable member frame images to host RAM.**
+The [Linux ublk trial](../validation/pack-power/README.md#share-ram-with-replayable-frame-images)
+confirmed that the writer can bypass a full host budget without refusing
+writes. With room, it holds a shared cell until detach. The runtime remains
+experimental; performance and per-dataset accounting were not qualified.
 
 **Verified experimentally — fall back after live clustered NVMe cache removal.**
 The [Linux ublk trial](../validation/clustered-ublk-cut/README.md#remove-a-live-clustered-nvme-cache)

@@ -1276,3 +1276,39 @@ This run exercised `brd`, not `zram`, physical power loss or throughput.
 | Fixed CLI | `60a83864dea7262df65f9b3754006c6fe28fac3208f1f993d39b6f75a54eb681` |
 | Fixed write console | `18b2df153daf14b113769ece62555963eb6442e96dffffec9481cf02e64a3c04` |
 | Fixed cold console | `5d9e761b6f890c679e2567c87d7ea39f67b0167779483b9edcbd30dcb08f16f9` |
+
+## Share RAM with replayable frame images
+
+Compare `tidefs/tidefs@277a3f685` with `tidefs/tidefs@055fe8bec` on
+`experiment/replayable-image-ram`. Build the full CLI and `canonical_block`
+test suite from the experiment. Build one initrd per CLI with `mkinitrd.sh`,
+placing the CLI at the absolute path recorded in the test binary. Boot each
+initrd on Linux `7.0.0-44-generic` in a fresh guest with two disposable
+64 MiB ext4 images and `point=replayable-image-ram` on the kernel command line.
+No device from the host is passed through.
+
+When the Linux RAM policy is configured, the candidate reserves one 128 KiB
+cell for a Pool's retained verification images. It allows up to 16 sectors,
+charging one extra sector per entry for its placement and index. No-space
+admission disables retention, not writes or fresh verification. Without a
+configured policy, the legacy 2,048-image limit remains. This is a Pool-wide
+reservation, not per-dataset accounting or a bound on process RSS.
+
+With the only host slot occupied, the candidate kept writing and reading
+exact data over ublk without holding a cell. On reattach with room available,
+the candidate held a cell, excluded a duplicate Pool claim, and blocked a
+whole-slot consumer and a policy change. Clean detach released the cell.
+Reopening the member verified the written blocks and a hole. The unmodified
+CLI passed the full-node I/O portion but failed the live reservation check.
+A focused frame test refused changed bytes with and without an image, and
+the Rocq image admission and authentication lemmas passed.
+
+This test does not qualify performance. The runtime stays experimental.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `1e816ec9e119255b44d548dc21dfde0e0fb048904a9db4230111093601a96a00` |
+| Candidate CLI | `200fcad52afb3e5bf911d37820e5f4246e61ba6f2bab0b38be701eafadd0900a` |
+| Shared test suite | `feac3450f49909aed01f6ccbddbab07a49f8ed4fdd093edc1f55e0a99eca1242` |
+| Control console | `24822f3a7282c4fcce4803c5e448bbb61163b76dda98cfd3da2e5374d0b3ba53` |
+| Candidate console | `187e82529072a3d92fd4f3ade8943850e9dc7a2c65b5117aec062c983390700a` |
