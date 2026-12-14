@@ -1054,7 +1054,7 @@ pub fn stale_carrier_owner(
     pool_uuid: &[u8; 16],
 ) -> Result<Option<CarrierImportPredecessor>, ImportError> {
     let path = lock_dir.join(hex_uuid(pool_uuid));
-    Ok(read_import_record(&path)?.and_then(|record| {
+    Ok(read_import_record(&path)?.and_then(|(record, _)| {
         (record.stale && record.carrier).then_some(CarrierImportPredecessor {
             pool_uuid: *pool_uuid,
             process: record.process,
@@ -1068,13 +1068,48 @@ struct ImportRecord {
     stale: bool,
 }
 
-fn read_import_record(lock_path: &Path) -> Result<Option<ImportRecord>, ImportError> {
-    let content = match fs::read_to_string(lock_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+// The record holds a PID, start time, boot UUID, and two namespace IDs,
+// plus the optional carrier prefix. Allow ample room but bound reads under
+// the directory lock even if the file is growing.
+const MAX_IMPORT_RECORD_BYTES: usize = 256;
+
+fn read_import_record(lock_path: &Path) -> Result<Option<(ImportRecord, File)>, ImportError> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    let mut file = match open(
+        lock_path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
         Err(error) => return Err(import_lock_error(lock_path, "read import lock owner", error)),
     };
-    let content = content.trim();
+    let metadata = file
+        .metadata()
+        .map_err(|error| import_lock_error(lock_path, "stat import lock owner", error))?;
+    if !metadata.is_file() {
+        return Err(import_lock_error(
+            lock_path,
+            "read import lock owner",
+            "import record must be a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_IMPORT_RECORD_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| import_lock_error(lock_path, "read import lock owner", error))?;
+    if bytes.len() > MAX_IMPORT_RECORD_BYTES {
+        return Err(import_lock_error(
+            lock_path,
+            "read import lock owner",
+            format!("import record exceeds {MAX_IMPORT_RECORD_BYTES} bytes"),
+        ));
+    }
+    let content = std::str::from_utf8(&bytes)
+        .map_err(|error| import_lock_error(lock_path, "read import lock owner", error))?
+        .trim();
     let carrier_record = content.strip_prefix("carrier ");
     let process = ImportProcess::decode(carrier_record.unwrap_or(content))
         .map_err(|error| import_lock_error(lock_path, "parse import lock owner", error))?;
@@ -1082,11 +1117,14 @@ fn read_import_record(lock_path: &Path) -> Result<Option<ImportRecord>, ImportEr
         .map_err(|error| import_lock_error(lock_path, "verify import owner observation scope", error))?;
     let stale = process.is_stale(&scope)
         .map_err(|error| import_lock_error(lock_path, "check import lock owner", error))?;
-    Ok(Some(ImportRecord {
-        process,
-        carrier: carrier_record.is_some(),
-        stale,
-    }))
+    Ok(Some((
+        ImportRecord {
+            process,
+            carrier: carrier_record.is_some(),
+            stale,
+        },
+        file,
+    )))
 }
 // ---------------------------------------------------------------------------
 // pool_export — public entry point
@@ -1130,7 +1168,7 @@ fn acquire_import_lock(
     let directory = lock_path.parent().expect("import lock path has a parent");
     let _admission = lock_import_directory(directory)?;
     let previous = read_import_record(lock_path)?;
-    match (&claim, previous.as_ref()) {
+    match (&claim, previous.as_ref().map(|(record, _)| record)) {
         (ImportClaim::Ordinary | ImportClaim::Diagnostic | ImportClaim::NewCarrier, None)
         | (
             ImportClaim::Ordinary | ImportClaim::NewCarrier,
@@ -1173,14 +1211,9 @@ fn acquire_import_lock(
     // Death ends process authority, but an independent provider may still
     // own an open description for this exact predecessor. Keep the conflict
     // check locked through replacement under the import-directory lock.
-    let _predecessor = if previous.is_some() {
-        let file = File::open(lock_path)
-            .map_err(|error| import_lock_error(lock_path, "open preceding import record", error))?;
-        lock_import_record(&file, lock_path, pool_uuid, FlockOperation::NonBlockingLockExclusive)?;
-        Some(file)
-    } else {
-        None
-    };
+    if let Some((_, file)) = &previous {
+        lock_import_record(file, lock_path, pool_uuid, FlockOperation::NonBlockingLockExclusive)?;
+    }
     // Never unlink the predecessor first. If recovery dies before rename,
     // other importers still see the old record barring non-carrier takeover.
     let mut record = tempfile::NamedTempFile::new_in(directory)
