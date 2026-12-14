@@ -7957,6 +7957,66 @@ fn offline_volume_properties_need_no_filesystem_root() {
 }
 
 #[test]
+fn qualified_userspace_commands_accept_the_full_pool_label_name() {
+    use tidefs_types_pool_label_core::POOL_NAME_MAX;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "qualified-name");
+    pool.name = format!(
+        "{}{}",
+        pool.name,
+        "p".repeat(POOL_NAME_MAX - pool.name.len())
+    );
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["pool_name"], pool.name, "{created}");
+    let volume = format!("{}/data", pool.name);
+    let snapshot = format!("{volume}@saved");
+    let explicit = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    let output = explicit(&["volume", "create", &volume, "--size", "1MiB", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "a name stored exactly in the Pool label must select it: {output:?}"
+    );
+    success(
+        explicit(&["snapshot", "create", &snapshot])
+            .output()
+            .unwrap(),
+    );
+    let report = json(&mut explicit(&[
+        "snapshot",
+        "get",
+        &snapshot,
+        "space.capacity",
+    ]));
+    assert_eq!(report["value"], 1 << 20, "{report}");
+    let status = json(&mut explicit(&["pool", "status", &pool.name]));
+    assert_eq!(status["pool_uuid"], created["pool_guid"], "{status}");
+    assert_eq!(status["state"], "EXPORTED", "{status}");
+
+    let overlong = format!("{}p/data", pool.name);
+    let before = pool.member.metadata().unwrap().modified().unwrap();
+    let refused = explicit(&["volume", "create", &overlong, "--size", "1MiB", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("pool name exceeds 255 bytes"),
+        "{report}"
+    );
+    assert_eq!(pool.member.metadata().unwrap().modified().unwrap(), before);
+}
+
+#[test]
 fn offline_volume_clone_resolves_both_operands_before_activation() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "clone-create-admission");
