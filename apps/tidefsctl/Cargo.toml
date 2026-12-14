@@ -51,7 +51,7 @@ data-policy = [
     "tidefs-local-filesystem/data-policy",
     "tidefs-posix-filesystem-adapter-daemon/data-policy",
 ]
-receive-merge = []
+receive-merge = ["tidefs-local-filesystem/replication-io"]
 replication-io = [
     "tidefs-local-filesystem/replication-io",
     "tidefs-posix-filesystem-adapter-daemon/replication-io",

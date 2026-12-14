@@ -14,7 +14,7 @@
 //! 4. The receive path validates the resolved inventory before proceeding.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process;
 
@@ -168,7 +168,7 @@ fn handle_resolve(
             resolved.unresolved_count()
         );
     } else {
-        println!("{output_json}");
+        write_inventory_stdout("resolve", |out| writeln!(out, "{output_json}"));
     }
 }
 
@@ -211,12 +211,12 @@ fn handle_show(inventory_path: PathBuf) {
     let json = read_file_or_stdin(&inventory_path);
 
     if let Ok(resolved) = ResolvedConflictInventory::from_json(&json) {
-        print_resolved_inventory(&resolved);
+        write_inventory_stdout("show", |out| write_resolved_inventory(out, &resolved));
         return;
     }
 
     match tidefs_local_filesystem::encoding::ConflictInventory::from_json(&json) {
-        Ok(inv) => print_conflict_inventory(&inv),
+        Ok(inv) => write_inventory_stdout("show", |out| write_conflict_inventory(out, &inv)),
         Err(e) => {
             eprintln!("error: failed to parse inventory as conflict or resolved: {e}");
             process::exit(1);
@@ -224,53 +224,73 @@ fn handle_show(inventory_path: PathBuf) {
     }
 }
 
-fn print_conflict_inventory(inv: &tidefs_local_filesystem::encoding::ConflictInventory) {
-    println!("Conflict inventory:");
-    println!(
+fn write_inventory_stdout(
+    operation: &str,
+    write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
+) {
+    let result = {
+        let mut stdout = io::stdout().lock();
+        write(&mut stdout).and_then(|()| stdout.flush())
+    };
+    if let Err(error) = result {
+        let _ = writeln!(io::stderr().lock(),
+            "tidefsctl merge {operation}: failed to write inventory to stdout: {error}");
+        process::exit(1);
+    }
+}
+
+fn write_conflict_inventory(
+    out: &mut impl Write,
+    inv: &tidefs_local_filesystem::encoding::ConflictInventory,
+) -> io::Result<()> {
+    writeln!(out, "Conflict inventory:")?;
+    writeln!(out,
         "  common ancestor: txg={} gen={}",
         inv.common_ancestor_transaction_id, inv.common_ancestor_generation
-    );
-    println!("  entries: {}", inv.len());
+    )?;
+    writeln!(out, "  entries: {}", inv.len())?;
     for (i, entry) in inv.entries.iter().enumerate() {
-        println!(
+        writeln!(out,
             "  [{i}] class={class:?} stream={stream} target={target} divergence={div:?}",
             class = entry.class,
             stream = entry.stream_identity,
             target = entry.target_identity,
             div = entry.divergence,
-        );
+        )?;
     }
+    Ok(())
 }
 
-fn print_resolved_inventory(resolved: &ResolvedConflictInventory) {
-    println!("Resolved conflict inventory:");
-    println!(
+fn write_resolved_inventory(out: &mut impl Write, resolved: &ResolvedConflictInventory) -> io::Result<()> {
+    writeln!(out, "Resolved conflict inventory:")?;
+    writeln!(out,
         "  common ancestor: txg={} gen={}",
         resolved.inventory.common_ancestor_transaction_id,
         resolved.inventory.common_ancestor_generation
-    );
-    println!(
+    )?;
+    writeln!(out,
         "  entries: {} (resolved: {}, unresolved: {})",
         resolved.entry_count(),
         resolved.resolved_count(),
         resolved.unresolved_count()
-    );
+    )?;
     if let Some(ref anchored) = resolved.anchored_at_target_identity {
-        println!(
+        writeln!(out,
             "  anchored at target: txg={} gen={} checksum={}",
             anchored.transaction_id, anchored.generation, anchored.superblock_checksum
-        );
+        )?;
     }
     for (i, entry) in resolved.inventory.entries.iter().enumerate() {
         let decision = resolved.resolutions.get(i).and_then(|r| *r);
-        println!(
+        writeln!(out,
             "  [{i}] class={class:?} stream={stream} target={target} resolution={res:?}",
             class = entry.class,
             stream = entry.stream_identity,
             target = entry.target_identity,
             res = decision,
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn read_file_or_stdin(path: &PathBuf) -> String {
