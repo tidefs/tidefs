@@ -5406,6 +5406,11 @@ labels. The mirror images stay unchanged and the claim is released. Export
 with both members and degraded status with one member still work. Live
 owner export is unchanged.
 
+**Taken — snajpagent bb61, identify the attempted Pool in offline export refusals.**
+After explicit device selection confirms the Pool, include its UUID in
+offline `pool export --json` failures without claiming completion. Leave
+discovery and live-owner replies unchanged.
+
 **Explicit offline Pool export refuses unsupported selected label features.**
 On Linux, ordinary and forced export previously reported success with an
 unknown feature bit on a selected member. Both now refuse under the Pool
