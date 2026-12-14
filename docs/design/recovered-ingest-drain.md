@@ -516,6 +516,10 @@ read-only callback on the retained member, drops the member, then releases
 only the exact import record. This excludes competing local imports, not
 native writers. The caller must exclude writes outside local import.
 
+Before Store replay, closed inspection also checks that the raw member
+identity matches the labels and that the destroy witness is clear on the
+same handle. Intact labels alone cannot rule out an interrupted destroy.
+
 For the first singleton, install the guard while the Pool is exported,
 under a dedicated offline operation. Hold the exact member and exclude
 existing writers through the last readback. The userspace import record

@@ -21620,9 +21620,10 @@ receipt witness without writing any bytes. A fresh owner under the settled
 inventory selected the same prepared birth without a new append. No new
 publisher or hold installer.
 
-**Taken — snajpagent: refuse closed ingest inspection with a raw destroy witness.**
-Check the retained singleton before Store replay and verify refusal under
-the exported import record. This does not change destroy or native custody.
+**Closed ingest inspection refuses an unfinished raw destroy.**
+It checks the destroy witness on the retained singleton before Store replay.
+Linux file and loop tests refused both nonzero witness images, left the
+member unchanged, and released the import record. Native custody is unchanged.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

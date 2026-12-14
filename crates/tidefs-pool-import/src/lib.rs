@@ -6953,6 +6953,34 @@ mod tests {
         }).unwrap();
         assert!(!record.exists());
         assert_eq!(digest(), before);
+
+        // The labels and selected root are still intact, but the fixed
+        // witness means a destroy owns the next transition on this member.
+        let mut disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let write_witness = |disk: &mut File, bytes: &[u8; 32]| {
+            tidefs_local_object_store::LocalObjectStore::write_open_destroy_witness(disk, &path, bytes).unwrap();
+            disk.sync_all().unwrap();
+        };
+        for witness in [[0xe5; 32], {
+            let mut torn = [0; 32];
+            torn[0] = 0xe5;
+            torn
+        }] {
+            write_witness(&mut disk, &witness);
+            let marked = digest();
+            let error = with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options,
+                |_| panic!("member with a destroy witness was admitted")).unwrap_err();
+            assert!(error.to_string().contains("clear destroy witness"), "{error}");
+            assert!(!record.exists());
+            assert_eq!(digest(), marked);
+        }
+        write_witness(&mut disk, &[0; 32]);
+        drop(disk);
+        with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
+            assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
+        }).unwrap();
+        assert!(!record.exists());
+        assert_eq!(digest(), before);
     }
 
     #[test]
