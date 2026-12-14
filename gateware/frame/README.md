@@ -607,6 +607,14 @@ over the serial path. Linux verifies the writes made immediately before
 the cut and earlier untouched data. These tests do not emulate drive
 power loss or qualify a physical board.
 
+`linux/check.sh --mirrors --wide-ddr` serves both devices from separate
+two-member `replicated=2` Pools. After a clean handback, it opens each
+owner with one member missing. Neither writable owner issues a grant,
+and neither the Pool media nor the handback history changes. Linux
+then verifies the synced data after both original members return to
+each Pool. This checks offline roster loss and return, not live drive
+failure, intentional degraded serving, or replacement with a new member.
+
 ### Execute a block request
 
 [BlockService](rtl/block.py) handles one operation at a time for an

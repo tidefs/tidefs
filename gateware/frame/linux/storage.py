@@ -22,31 +22,35 @@ def require(ok, message):
 
 
 def command(cli, member, root, *args):
-    env = dict(os.environ, TMPDIR=str(member.parent))
+    devices = (member,) if isinstance(member, Path) else member
+    env = dict(os.environ, TMPDIR=str(devices[0].parent))
     if root:
         env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = root.hex()
-    argv = [cli, *args, '--json', '--devices', member]
+    argv = [cli, *args, '--json', '--devices', *devices]
     return json.loads(sp.check_output(argv, env=env, stdin=sp.DEVNULL, timeout=120))
 
 
-def provision(cli, directory, files):
+def provision(cli, directory, files, *, mirror=False):
     member = directory / 'member'
-    with member.open('xb') as disk:
-        disk.truncate(128 << 20)
+    devices = (member, directory / 'replica') if mirror else (member,)
+    for path in devices:
+        with path.open('xb') as disk:
+            disk.truncate(128 << 20)
     root = os.urandom(32) if files else b''
     pool, name, kind, base = (('cardfs', 'parent/home', 'filesystem', 3) if files else
                               ('cardblk', 'disk', 'volume', 1))
 
-    label = command(cli, member, root, 'pool', 'create', pool, '--file-devices', '--no-mount')
+    policy = ('--redundancy', 'replicated=2') if mirror else ()
+    label = command(cli, devices, root, 'pool', 'create', pool, '--file-devices', '--no-mount', *policy)
     require(label['state'] == 'EXPORTED' and label['pool_name'] == pool, 'bad Pool export')
     if files:
-        command(cli, member, root, 'filesystem', 'create', pool + '/parent', '--no-mount')
+        command(cli, devices, root, 'filesystem', 'create', pool + '/parent', '--no-mount')
     options = ['--no-mount'] if files else ['--size', '128KiB']
-    dataset = command(cli, member, root, kind, 'create', pool + '/' + name, *options)
+    dataset = command(cli, devices, root, kind, 'create', pool + '/' + name, *options)
     require(dataset['ok'] and dataset['name'] == name and dataset['pool'] == pool
             and dataset['type'] == kind, 'bad dataset selection')
     export = {'Filesystem': dict(uid=0, gid=0, read_only=False)} if files else {'Volume': dict(read_only=False)}
-    selection = dict(devices=[str(member)], pool=list(UUID(label['pool_guid']).bytes), pool_name=pool,
+    selection = dict(devices=list(map(str, devices)), pool=list(UUID(label['pool_guid']).bytes), pool_name=pool,
                      name=name, dataset=list(UUID(dataset['id']).bytes), minimum_generation=1,
                      card=[2, 0, 0, 0, 0, base], owner=[2, 0, 0, 0, 0, base + 1],
                      attachment=0x42 + files, export=export)

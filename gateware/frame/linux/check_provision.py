@@ -17,7 +17,7 @@ from pathlib import Path
 
 from manager import REPORT, ROOT, binding, enroll, receive, resume
 from recovery import approve, launch_config, run_guest
-from storage import manager, member_state, provision, require
+from storage import manager, member_state, provision, refused, require
 
 
 def mapping(attachments):
@@ -130,19 +130,48 @@ def refuse_launch(peer, board_map, approvals, members):
         require(state() == before, 'refused launcher changed a history or Pool member')
 
 
+def refuse_degraded(peer, attachments):
+    for selection, root, history, _ in attachments:
+        primary, replica = map(Path, selection['devices'])
+        saved = replica.with_suffix('.offline')
+        before = history.read_bytes(), member_state(primary), member_state(replica)
+        replica.rename(saved)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as wire:
+                # The remaining member has the same Pool and dataset. Do not
+                # let an ENOENT on a stale path stand in for roster admission.
+                reduced = dict(selection, devices=[str(primary)])
+                reason = (b'durable member roster' if 'Filesystem' in selection['export'] else
+                          b'standalone volume probe requires the complete labelled topology')
+                refused(peer, history, reduced, root, reason, wire)
+            require(before == (history.read_bytes(), member_state(primary), member_state(saved)),
+                    'degraded admission changed a member or attachment history')
+        finally:
+            saved.rename(replica)
+
+
 def run(kernel, initrd, card, peer, cli, mode=None):
     with tempfile.TemporaryDirectory() as work:
         live, members = [], []
         for kind in ('block', 'file'):
             directory = Path(work) / kind
             directory.mkdir(mode=0o700)
-            selection, root, member = provision(cli, directory, kind == 'file')
+            selection, root, member = provision(cli, directory, kind == 'file', mirror=mode == '--mirrors')
             history = directory / 'history'
             enroll(history, selection, 0)
             live.append((selection, root, history, None))
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--mirrors':
+            run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
+                      b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True)
+            refuse_degraded(peer, live)
+            print('PASSED both mirrored owners refused the reduced roster without a grant', flush=True)
+            run_guest(kernel, initrd, card, peer, live, 'mirror-read', 2,
+                      b'PASSED Linux read both restored mirror Pools', board_map=raw, configured=True)
+            print('PASSED Linux verified both mirrored Pools after restoring the full roster')
+            return
         if mode == '--replace':
             # Use a real volume with the same MAC/attachment and session, but
             # a different Pool and dataset. Do not retain it after refusal.
