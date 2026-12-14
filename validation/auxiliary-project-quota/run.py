@@ -3579,11 +3579,13 @@ def shared_map_ram(left, right):
     with slot.open('rb') as blocker:
         fcntl.flock(blocker, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with left.attached('ram-full', follow=True) as (disk, log):
+            if 'auxiliary pack map RAM: bypassed' not in log.read_text():
+                installed(left, disk, 0x21)
+                write(disk, 0x55)
+                exact(disk, 0x55)
+                raise RuntimeError('full host slot did not prevent placement map retention')
             write(disk, 0x55)
             exact(disk, 0x55)
-            if 'auxiliary pack map RAM: bypassed' not in log.read_text():
-                installed(left, disk, 0x55)
-                raise RuntimeError('full host slot did not prevent placement map retention')
             assert not left.packs() and quota(left.project) == BLOCK and not ranges()
     print('MAP-RAM full node: exact writes and no auxiliary map', flush=True)
 
