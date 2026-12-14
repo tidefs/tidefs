@@ -315,3 +315,61 @@ Proof. reflexivity. Qed.
 Print Assumptions projection_keeps_exactly_the_non_dead_rows.
 Print Assumptions recovery_requires_projection_and_the_unmasked_completion.
 End ClosedIngestProjection.
+
+Module ClosedIngestStartup.
+
+(* A settled pair means both copies have been read back. A surviving copy
+   has an admissible mate to repair. Conflict includes any other valid
+   choice and any observation for which repair authority is unavailable. *)
+Inductive copies := Conflict | Survivor | Settled.
+Inductive image := Ordinary | Held | Reclaim.
+Inductive action := Refuse | RepairReceiptMate | RepairSpanMate | OpenTrialWindow.
+
+Definition guarded img owns_exact_member exact_projection exact_completion receipts spans :=
+  match img with
+  | Reclaim =>
+      if owns_exact_member && exact_projection && exact_completion then
+        match receipts, spans with
+        | Conflict, _ | _, Conflict => Refuse
+        | Survivor, _ => RepairReceiptMate
+        | Settled, Survivor => RepairSpanMate
+        | Settled, Settled => OpenTrialWindow
+        end
+      else Refuse
+  | _ => Refuse
+  end.
+
+Definition ordinary_open img := match img with Ordinary => true | _ => false end.
+
+Theorem reclaim_cannot_fall_back_to_ordinary_open : ordinary_open Reclaim = false.
+Proof. reflexivity. Qed.
+
+Theorem open_trial_requires_exact_settled_authority img owns projection completion receipts spans :
+  guarded img owns projection completion receipts spans = OpenTrialWindow ->
+  img = Reclaim /\ owns = true /\ projection = true /\ completion = true /\
+  receipts = Settled /\ spans = Settled.
+Proof. destruct img, owns, projection, completion, receipts, spans; simpl; intuition discriminate. Qed.
+
+Theorem span_repair_requires_settled_receipt img owns projection completion receipts spans :
+  guarded img owns projection completion receipts spans = RepairSpanMate ->
+  img = Reclaim /\ owns = true /\ projection = true /\ completion = true /\
+  receipts = Settled /\ spans = Survivor.
+Proof. destruct img, owns, projection, completion, receipts, spans; simpl; intuition discriminate. Qed.
+
+Theorem receipt_repair_requires_a_verified_reclaim_survivor img owns projection completion receipts spans :
+  guarded img owns projection completion receipts spans = RepairReceiptMate ->
+  img = Reclaim /\ owns = true /\ projection = true /\ completion = true /\
+  receipts = Survivor /\ spans <> Conflict.
+Proof. destruct img, owns, projection, completion, receipts, spans; simpl; intuition discriminate. Qed.
+
+Theorem a_conflicting_copy_prevents_either_repair owns projection completion receipts spans :
+  receipts = Conflict \/ spans = Conflict ->
+  guarded Reclaim owns projection completion receipts spans = Refuse.
+Proof. destruct owns, projection, completion, receipts, spans; simpl; intuition discriminate. Qed.
+
+Print Assumptions reclaim_cannot_fall_back_to_ordinary_open.
+Print Assumptions open_trial_requires_exact_settled_authority.
+Print Assumptions span_repair_requires_settled_receipt.
+Print Assumptions receipt_repair_requires_a_verified_reclaim_survivor.
+Print Assumptions a_conflicting_copy_prevents_either_repair.
+End ClosedIngestStartup.

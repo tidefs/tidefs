@@ -1557,19 +1557,51 @@ window and scratch against the descriptor. Verify both selector pairs
 before exposing the return. Existing raw decode checks image integrity
 and row geometry, but does not check this Pool-specific projection.
 
-The current raw transition preserves its hold; ordinary writable Pool
-open refuses any selected hold. Reclaim needs a dedicated held transition
-and startup path. Give `I2` a distinct descriptor-authenticated marker
-that routes even a mixed `I1`/`I2` span pair through guarded startup.
-Readers that do not implement this marker must refuse it rather than
-opening it as an ordinary checkpoint.
-Do not treat the absence of the old hold as permission to append. Keep
-the fence until that startup verifies the selected `I2/R1` and both
-selector pairs. Keep the first carrier on `R1` through the returned-range
-trial. A later receipt choice or ordinary checkpoint must not erase the
-recovery evidence before a durable handoff to ordinary admission; that
-handoff is not part of this design slice. Do not infer it from an in-memory
-successful check. No marker or fence is implemented here.
+#### Fence ordinary startup at the reclaim descriptor
+
+Use distinct descriptor magic for `I2`, covered by the existing
+member-bound descriptor seal. Do not use the absence of the old hold or
+an inventory flag that an ordinary parser might ignore. The current
+`raw_span_wire::Chain` rejects unknown descriptor magic before following
+it. Both userspace `raw_span::Active` and kernel `ordinary::checkpoint`
+use that decoder. Keep ordinary decoding fail-closed when adding the
+guarded decode mode. Neither an ordinary opener nor an older reader may
+fall back to `I1` just because it cannot interpret the newer choice.
+An `I1`-only observation stays on the held path; a valid `I2` pointer
+with an unreadable descriptor is not an `I1`-only observation. This
+changes no ordinary descriptor or append path.
+
+Route guarded reclaim through the retained import and member write
+custody, not an ordinary Pool open followed by a mode change. Keep the
+destroy and export checks before any mutation, and leave both startup
+cleanup queues untouched. On the same member, first authenticate the
+selected `I2` and verify its projection, the exact `R1` completion and
+both selector pairs. For a surviving `I2` with an older span mate, require
+the immediately preceding generation and the exact predecessor pointer in
+the descriptor. For a surviving `R1`, only a conclusively invalid mate
+can be repaired: `I2` was not staged until both receipt copies named `R1`,
+so a valid `R0` mate contradicts the publication order. An I/O error is
+not an invalid copy. Refuse a different valid choice or changed
+observation; do not reconstruct a selector from remembered state.
+
+If needed, repair only the missing `R1` mate first, rechecking its exact
+survivor and mate immediately under custody. Sync and reread both copies.
+Only then repair a missing or exact predecessor span mate, with the same
+survivor and mate recheck and readback. Do not call generic selector repair
+or rewrite the selected image or completion. A failed repair ends this
+attempt; on reopen start from observed bytes again. Grant the trial
+append window only after rereading both settled pairs against the exact
+verified choice. Keep the first carrier on `R1`: no new receipt choice,
+ordinary checkpoint or startup cleanup in the trial. A later durable
+handoff to ordinary admission remains open; a successful in-memory check
+is not that handoff. No marker or fence is implemented here.
+
+Do the check once per acquired member, not per file open or I/O request.
+A settled startup adds no writes. A recoverable split needs at most one
+write and barrier per selector pair, then readback; it must not copy live
+payloads to recover. On a slow member those barriers can still dominate
+restart latency. Keep the singleton recovery turn local to its member;
+do not make other members wait on it unless they share the same authority.
 
 In the first trial, return one exact aligned range through the settled
 ordinary append window. Do not also count it as protected workspace.
@@ -1592,6 +1624,12 @@ matching projection alone cannot authorize recovery. The model assumes an
 authenticated dead set and an exact projection identity; it does not prove
 the wire encoding, digest, or Store replay implementation.
 
+[RawReclaimInventory.ClosedIngestStartup](../../proofs/local-root/RawReclaimInventory.v)
+checks that the reclaim choice never falls back to ordinary open, that
+span mate repair needs settled receipt authority, and that only two
+settled pairs can expose the trial window. It assumes verified
+observations and custody, not atomic writes or a working carrier.
+
 Try this on the disposable raw singleton with a typed completion root,
 both cleanup queues pending, and an exact-fit scratch reservation. Refuse
 one allocation unit short or the same free byte count split into unusable
@@ -1606,7 +1644,12 @@ For cold `I2/R1`, add controls that change an unrelated row or the frontier
 under a valid Store image seal, or alter a completion row excluded from the
 projection. Refuse each without exposing the return. The positive control
 must reopen after reusing the range and verify the projection without
-reading the old log.
+reading the old log. Exercise ordinary userspace and native refusal on
+both orders of a mixed span pair and on a settled `I2`. Guarded negatives
+include `I2` with a valid `R0` mate and a changed survivor before repair;
+assert no writes. With an invalid `R1` mate, verify only that mate is
+repaired before the span mate; cut after each repair and verify that no
+append becomes available before both pairs settle.
 
 A private raw Store test on 64 MiB Linux file and loop block members
 checked the geometry for one encoded reclaim image: the aligned scratch

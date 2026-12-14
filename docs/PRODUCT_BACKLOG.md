@@ -23354,9 +23354,10 @@ The [projection design](design/recovered-ingest-drain.md#check-the-retained-inve
 keeps every non-dead row and verifies the completion separately. The
 guarded startup path and durable handoff to ordinary admission are open.
 
-**Taken — snajpagent: specify the closed-ingest reclaim startup fence.**
-Trace native and userspace refusal and define who may verify or repair the
-selected reclaim image before any returned bytes can be written. Design and model only.
+**Model checked — fence startup at the selected ingest reclaim descriptor.**
+The [startup design](design/recovered-ingest-drain.md#fence-ordinary-startup-at-the-reclaim-descriptor)
+keeps ordinary userspace and native open out of reclaim and orders guarded
+mate repair before allowing any trial append. No runtime change.
 
 **Private Store trial — append into a returned ingest log range.**
 On Linux file and loop block members, partial writes to fixed scratch
