@@ -6034,6 +6034,13 @@ impl Pool {
                 open_devices_read_only_existing(&config, options, &identities, admitted_files)?
             }
         };
+        // Raw Store replay does not write. Refuse on those same recovered
+        // handles before receipt repair, deletion recovery or arming mutation.
+        if mode.opens_writable_devices() && devices.iter().any(|device| device.store().has_ingest_workspace_hold()) {
+            return Err(StoreError::InvalidOptions {
+                reason: "selected ingest workspace hold requires closed Pool inspection",
+            });
+        }
         if mode == PoolOpenMode::OfflineRebake {
             devices[0].store_mut().require_clean_rebake_frontier()?;
         }

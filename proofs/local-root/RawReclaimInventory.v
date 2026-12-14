@@ -176,6 +176,17 @@ Qed.
 
 Print Assumptions inspection_requires_the_exact_settled_hold.
 
+(* Startup reads the selected inventory before creating a writable owner.
+   A hold cannot be consumed by incidental receipt or deletion recovery. *)
+Definition admits_ordinary_writer (installed : option span) :=
+  match installed with Some _ => false | None => true end.
+
+Theorem ordinary_writer_requires_no_selected_hold installed :
+  admits_ordinary_writer installed = true -> installed = None.
+Proof. destruct installed; simpl; congruence. Qed.
+
+Print Assumptions ordinary_writer_requires_no_selected_hold.
+
 Theorem staging_cannot_write_into_the_return bytes unheld scratch returning protected at_byte :
   funds_reclaim bytes unheld scratch returning protected = true ->
   start scratch <= at_byte < start scratch + width scratch ->

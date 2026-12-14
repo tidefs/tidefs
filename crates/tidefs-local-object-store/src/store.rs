@@ -13035,6 +13035,10 @@ impl LocalObjectStore {
         self.verify_raw_receipt_selector()
     }
 
+    pub(crate) fn has_ingest_workspace_hold(&self) -> bool {
+        self.raw_span.is_some_and(|span| span.held_workspace().is_some())
+    }
+
     /// Fixture setup for the closed Runtime consumer, not a hold installer.
     #[cfg(feature = "ingest-test-fixture")]
     #[doc(hidden)]
