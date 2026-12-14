@@ -3359,7 +3359,11 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
                 action REPLACEMENT-SAVE-ROUTE
                 save_route() { tidefsctl cluster volume-learner --deployment "$saved_deployment" save-route --private-key /cert/operator.key; }
                 saved_route=$saved_deployment.successor
-                if save_route >/dev/full 2>/save-receipt.log; then fail 'saved route receipt unexpectedly delivered'; fi
+                rc=0
+                save_route >/dev/full 2>/save-receipt.log || rc=$?
+                [ "$rc" != 0 ] || fail 'saved route receipt unexpectedly delivered'
+                cat /save-receipt.log
+                echo "CUT-SAVED-ROUTE-STDOUT-EXIT $rc"
                 [ -s "$saved_route" ] || { cat /save-receipt.log; fail 'lost receipt preceded route publication'; }
                 cp "$saved_route" /saved-copy || fail 'copy saved route for comparison'
                 inode=$(stat -c %i "$saved_route") || fail 'stat saved route'

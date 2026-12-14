@@ -705,6 +705,11 @@ writable by group or others. It is not signed for offline verification;
 do not accept it from an untrusted source or build it from proposed operands.
 Do not edit the sealed deployment to add slot 4.
 
+If stdout rejects the receipt, the command exits `1` and names the saved
+file on stderr. Keep the file. Restore stdout and rerun `save-route` while
+an original holder-service endpoint is reachable. The retry verifies the
+exact route without replacing it. The receipt is not a live quorum check.
+
 Stop the retired daemon. Use `volume-maintenance status` to verify the
 hold through the successor quorum, then `resume --hold "$hold"`. Without
 the saved file, clients can still discover the route from an original
@@ -727,8 +732,9 @@ then block the original holder-service ports to the operator and fresh
 writer. The promoted leader must confirm the held status and exact resume
 using the saved route and serve exact Linux ublk reads, writes and grant
 return. After cutting Raft connectivity, fresh status must be unconfirmed.
-The same test sends the first save receipt to `/dev/full`. An exact retry
-must succeed without replacing the file. It must refuse different bytes and
+The same test sends the first save receipt to `/dev/full`. The command must
+exit `1` and name the saved route without claiming live quorum. An exact
+retry must succeed without replacing the file. It must refuse different bytes and
 a symlink to the exact file, leaving each unchanged.
 
 Use `--live-block-promotion` instead to cut the original leader after final

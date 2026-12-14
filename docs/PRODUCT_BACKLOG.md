@@ -645,9 +645,29 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
-**Taken — session nine, report failure to deliver the saved successor route receipt.**
-After the verified route file is saved, the CLI panics if stdout rejects the
-receipt. Report the saved path and keep live-quorum checks separate.
+**Fixed — saving the block successor route reports a failed receipt write.**
+In the [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter),
+`/dev/full` made the old CLI panic after it saved the route. The candidate
+exited `1`, named the saved file, and said live quorum was still required.
+The exact retry preserved the file and inode. Different bytes and a symlink
+were refused. With original holder services withheld, the promoted quorum
+resumed the exact hold, served verified ublk I/O, and confirmed grant
+return. The same saved route could not confirm status from a minority.
+The Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Old CLI Linux failure | `7c5830db6283a90e1b59337ca22a5339844ec646ef5ffc9afbebf001bfa922b0` |
+| Rebuilt candidate CLI | `a2962fde02728421f96dd5159a71c0e1ebcc3346bc42e823940eb91b4c3cf543` |
+| Rebuilt candidate Linux consoles and switch trace | `30540b48494dd9c44dde4d1e7b46e9d5a70abcc7694e4a91cbf22e85e18cf3bc` |
+
+**Open — one plain block replacement run did not elect a successor.**
+After all voters restarted, the stale pair correctly refused fresh status
+and resume, but the surviving pair timed out waiting for an election.
+This run did not invoke `save-route`. Both builds passed the subsequent
+plain-replacement comparison, so the timeout remains unexplained. The
+first comparison archive, including the timeout trace, has SHA-256
+`686409639dc172dd83eecc7fbc39647110d32827d5dbe2b973ae4e60f50a2581`.
 
 **Fixed — retry a saved block successor route after a lost receipt.**
 The [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)

@@ -1874,6 +1874,11 @@ def block_learner(lab, votes, elected, expiry_window):
                 print('PASS: renewed promoted service through the same published route and original journal', flush=True)
             else:
                 require(len(lab.boot_ids) in (19, 20), 'missing independent replacement kernel restart')
+            require(lab.has(4, 'CUT-SAVED-ROUTE-EXACT-RETRY') and
+                    'CUT-SAVED-ROUTE-STDOUT-EXIT 1' in lab.lines[4] and any(
+                        'saved successor route /state/private/deployment/deployment.toml.successor; live quorum still required' in line and
+                        'could not deliver saved route receipt to stdout:' in line for line in lab.lines[4]),
+                    'saved successor route did not report its receipt-delivery failure')
             print('PASS: saved slot 4 route enabled fresh quorum status, exact resume, ublk writes and return; no quorum still refused', flush=True)
             return
         # Heal the surviving pair in both directions. Whichever leads
