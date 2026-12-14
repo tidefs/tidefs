@@ -89,3 +89,22 @@ Theorem create_receipt_requires_valid_size_and_verified_genesis size_valid genes
 Proof. destruct size_valid, genesis_verified; cbn; intuition discriminate. Qed.
 
 Print Assumptions create_receipt_requires_valid_size_and_verified_genesis.
+
+(* Once the member has verified genesis, receipt delivery is a separate
+   outcome. Failed output keeps the exact identity and stamp available. *)
+Definition deliver_genesis_receipt {Identity Stamp : Type}
+    (verified : option (Identity * Stamp)) (written flushed : bool) :=
+  match verified with
+  | None => (false, None)
+  | Some receipt =>
+      if written && flushed then (true, None) else (false, Some receipt)
+  end.
+
+Theorem failed_genesis_receipt_preserves_verified_creation
+    {Identity Stamp : Type} (id : Identity) (stamp : Stamp) written flushed :
+  written = false \/ flushed = false ->
+  deliver_genesis_receipt (Some (id, stamp)) written flushed =
+    (false, Some (id, stamp)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_genesis_receipt_preserves_verified_creation.
