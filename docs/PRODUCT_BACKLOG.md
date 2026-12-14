@@ -3826,9 +3826,13 @@ verified JSON diagnostics for the bad extent and a corrupt layout checksum,
 unchanged member bytes, and no mountpoint or claim. An intact member still
 mounted. The child's checks on opened members are unchanged.
 
-**Taken — snajpagent deeb, lifecycle agreement before fresh background Pool import.**
-Refuse conflicting selected lifecycle records before starting an owner. Keep
-selection of complete label families and the child's reopened checks unchanged.
+**Fresh background Pool import reports conflicting lifecycle records before launch.**
+On Linux, two mirror members with conflicting lifecycle sequences and no
+complete label family previously started a child and returned a generic
+owner-exit error. The caller now sees both conflicting member paths in a JSON
+refusal in either input order. Neither image changes, and no mountpoint or
+claim is created. Scanner tests still select the complete predecessor when a
+newer sequence is incomplete. The child's checks on opened members are unchanged.
 
 **Fresh background Pool import reports conflicting member states before launch.**
 On Linux, two mirror labels marked `ACTIVE` and `EXPORTED` previously
