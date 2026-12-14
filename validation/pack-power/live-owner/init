@@ -119,7 +119,7 @@ write)
         ctl volume create "$pool/peer" --size 33554432 --devices /dev/vda1
     fi
     case "$pack_case" in
-    placement|self-backing|sibling-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|self-backing|sibling-backing|nbd-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -138,8 +138,10 @@ write)
     esac
     attach
     exec 3<>/dev/ublkb0
+    guard_offset=1048576
+    if [ "$pack_case" = nbd-backing ]; then guard_offset=33554432; fi
     head -c 65536 /dev/urandom >/tmp/first
-    fd-check write 1048576 /tmp/first
+    fd-check write "$guard_offset" /tmp/first
     volume_image_digest >/backing/snapshot.sha
     exec 3>&-
     detach
@@ -367,6 +369,38 @@ write)
         umount /peer-alias
         umount /peer
     fi
+    if [ "$pack_case" = nbd-backing ]; then
+        insmod /nbd.ko nbds_max=1
+        move_chunk=20
+        # Put the 16 MiB ext4 image below the existing guard and new writes.
+        dd if=/self.raw of=/dev/ublkb0 bs=1048576 conv=fsync
+        qemu-nbd --socket=/run/tidefs-nbd.sock --cache=writethrough --format=raw --connect=/dev/nbd0 /dev/ublkb0
+        # qemu-nbd can exit before the kernel installs the negotiated size.
+        for i in $(seq 1 200); do
+            if [ "$(cat /sys/block/nbd0/size)" = 131072 ]; then break; fi
+            sleep 0.05
+        done
+        [ "$(cat /sys/block/nbd0/size)" = 131072 ]
+        [ -d /sys/block/nbd0/slaves ] && [ -z "$(ls -A /sys/block/nbd0/slaves)" ]
+        mkdir /nbd /nbd-alias
+        mount -t ext4 /dev/nbd0 /nbd || { dmesg | tail -40; exit 70; }
+        mount -o bind /nbd/packs /nbd-alias
+        echo "PACK-NBD-BACKING-TRY diskseq=$seq1"
+        for candidate in /nbd/packs /nbd-alias; do
+            if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
+                cat /tmp/refused
+                exit 69
+            fi
+            cat /tmp/refused
+            grep -q 'pack directory depends on an unverified NBD attachment' /tmp/refused
+        done
+        [ -z "$(ls -A /nbd/packs)" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        echo "PACK-NBD-BACKING-REFUSED diskseq=$seq1"
+        umount /nbd-alias
+        umount /nbd
+        qemu-nbd --disconnect /dev/nbd0
+    fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
@@ -378,8 +412,8 @@ write)
     grep -q '"moved":[[:space:]]*false' /tmp/noop
     [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     fd-check read "$((move_chunk*1048576))" /tmp/second
-    if [ "$move_chunk" = 2 ]; then
-        fd-check read 1048576 /tmp/first
+    if [ "$move_chunk" = 2 ] || [ "$pack_case" = nbd-backing ]; then
+        fd-check read "$guard_offset" /tmp/first
     fi
     head -c 4096 /dev/urandom >/tmp/third
     fd-check write "$(((move_chunk+1)*1048576))" /tmp/third
@@ -435,7 +469,10 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
+    if [ "$pack_case" = nbd-backing ]; then
+        [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+        echo PACK-NBD-COLD-OK
+    elif [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
             [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
             [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then

@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|sibling-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|sibling-backing|nbd-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|self-backing|sibling-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
+    placement|self-backing|sibling-backing|nbd-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -73,6 +73,14 @@ if [[ $pack_case == xfs-*-log ]]; then
         mkfs.ext4 -q -b4096 -m 0 -O verity -E lazy_itable_init=0,lazy_journal_init=0 root/xfs-loop.raw
     fi
 fi
+if [[ $pack_case == nbd-backing ]]; then
+    qemu_nbd=$(realpath -e -- "${QEMU_NBD:-$(command -v qemu-nbd)}")
+    install "$qemu_nbd" root/bin/qemu-nbd
+    sha256sum "$qemu_nbd"
+    ldd root/bin/qemu-nbd >> ldlibs
+    mod=$(modinfo -n nbd)
+    case "$mod" in *.zst) zstd -dq -c "$mod" > root/nbd.ko;; *.ko) install -m 644 "$mod" root/nbd.ko;; *) exit 1;; esac
+fi
 if [[ $pack_case == stacked-backing ]]; then
     install /usr/sbin/dmsetup root/bin/dmsetup
     ldd /usr/sbin/dmsetup >> ldlibs
@@ -107,7 +115,7 @@ while read -r lib; do install -D "$lib" "root$lib"; done < <(awk '$3 ~ /^\// {pr
 mod=$(modinfo -n ublk_drv)
 case "$mod" in *.zst) zstd -dq -c "$mod" > root/ublk.ko;; *.ko) install -m 644 "$mod" root/ublk.ko;; *) exit 1;; esac
 od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' >root/test-key
-if [[ $pack_case == self-backing || $pack_case == stacked-backing || $pack_case == sibling-backing ]]; then
+if [[ $pack_case == self-backing || $pack_case == stacked-backing || $pack_case == sibling-backing || $pack_case == nbd-backing ]]; then
     mkdir -p inner/packs
     chmod 700 inner/packs
     truncate -s16M root/self.raw

@@ -80,6 +80,8 @@ try:
                 assert 'PACK-SELF-BACKING-REFUSED' in log
             if pack_case == 'sibling-backing':
                 assert re.search(r'PACK-SIBLING-BACKING-REFUSED diskseq=\d+', log)
+            if pack_case == 'nbd-backing':
+                assert re.search(r'PACK-NBD-BACKING-REFUSED diskseq=\d+', log)
             if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
                 assert 'PACK-EXT4-JOURNAL-OVERRIDE' in log and 'PACK-EXT4-JOURNAL-REFUSED' in log
             if pack_case == 'ext4-loop-journal':
@@ -154,7 +156,9 @@ try:
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'sibling-backing':
         assert log.count('PACK-SIBLING-COLD-OK') == 1
-    if pack_case in ('coalesce', 'coalesce-late'):
+    if pack_case == 'nbd-backing':
+        assert log.count('PACK-NBD-COLD-OK') == 1
+    elif pack_case in ('coalesce', 'coalesce-late'):
         assert 'PACK-COALESCE-COLD-OK' in log
     elif pack_case in ('coalesce-before', 'coalesce-after', 'shared-before', 'shared-after', 'shared-wide-before', 'shared-wide-after', 'subset-before', 'subset-after', 'output-subset-before', 'output-subset-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
