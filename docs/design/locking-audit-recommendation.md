@@ -325,9 +325,10 @@ receipts to agree and match the allocation binding. Keep only the first
 target's pin and verify the entire allocation before copying the slice.
 On refusal, drop all pins and retry through the ordinary guarded reader,
 which may select the peer. Standalone reads of up to 64 KiB can also
-include adjacent holes within the same leaf when exactly one plain span
-intersects the range. Add the zero padding only after verifying the whole
-allocation. Keep cross-allocation and packed reads guarded.
+include adjacent holes within one leaf or across two checked leaves when
+exactly one plain span intersects the range. Add the zero padding only
+after verifying the whole allocation. Keep cross-allocation and packed
+reads guarded.
 
 For a clean, positioned FUSE overwrite on a complete raw mirror, verify
 both copies of a bounded predecessor manifest outside the owner. Check
