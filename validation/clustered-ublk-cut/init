@@ -908,7 +908,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -938,6 +938,29 @@ write|write-host-refusal|write-return-crash|write-after-recovery|write-leader-cu
         printf '%s ' "${1:-CUT-CACHE-GRANTS}"
         cat /cache-grants.log
     }
+    if [ "$mode" = write-late-host-refusal ]; then
+        [ -c /dev/ublk-control ] || fail 'valid control device required before preflight'
+        (writer) >/holder.log 2>&1 &
+        pid=$!
+        IFS= read -r action </dev/ttyS0 && [ "$action" = MASK-CONTROL ] || fail 'missing control mask command'
+        [ -S "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'writer already exposed a device'
+        : > /invalid-control
+        busybox mount --bind /invalid-control /dev/ublk-control || fail 'mask this guest control path'
+        [ -f /dev/ublk-control ] && [ ! -c /dev/ublk-control ] || fail 'failed to mask ublk control'
+        grant_view CUT-WRITER-LATE-BEFORE
+        echo 'CUT-WRITER-CONTROL-MASKED'
+        status=0
+        wait "$pid" || status=$?
+        cat /holder.log
+        busybox umount /dev/ublk-control || fail 'restore ublk control'
+        grant_view CUT-WRITER-LATE-AFTER
+        [ "$status" = 1 ] && grep -Fq 'I/O loop failed with class host_not_admitted' /holder.log ||
+            fail 'missing late host refusal'
+        ! grep -Eq 'managed block endpoint serving|ublk carrier: serving' /holder.log || fail 'refused writer served'
+        [ ! -e "$socket" ] && [ -z "$(ls /sys/class/ublk-char)" ] || fail 'late refusal left a socket or device'
+        echo 'CUT-WRITER-LATE-HOST-REFUSED'
+        poweroff -f
+    fi
     if [ "$mode" = write-host-refusal ]; then
         grant_view CUT-WRITER-HOST-BEFORE
         : > /invalid-control

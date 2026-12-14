@@ -567,6 +567,10 @@ class Lab:
         self.reader_acquire_flows = {slot: [] for slot in (1, 2, 3)}
         self.reader_acquire_requests = set()
         self.dropped_reader_acquire = Counter()
+        self.writer_acquire_voter = None
+        self.writer_acquire_flows = []
+        self.writer_acquire_fin = False
+        self.writer_acquire_reply = None
         self.issue_cut = None
         self.issue_flows = set()
         self.dropped_issues = Counter()
@@ -634,6 +638,7 @@ class Lab:
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
+                'write-late-host-refusal',
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
                 'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority',
                 'cancel-writer-ticket', 'check-abandoned-ticket')
@@ -685,6 +690,24 @@ class Lab:
             return False
         if payload or flags & 5:
             self.dropped_reader_acquire[slot] += 1
+            return True
+        return False
+
+    def hold_writer_acquire_reply(self, slot, dest, tcp, frame):
+        src, dst, flags, payload = tcp
+        voter = self.writer_acquire_voter
+        if (slot, dest, dst) == (5, voter, 19202):
+            if offers_alpn(payload, b'tidefs-acquire/1') and src not in self.writer_acquire_flows:
+                self.writer_acquire_flows.append(src)
+            if self.writer_acquire_flows[1:2] == [src] and flags & 1:
+                # The first stream discovers the route. Let the next complete
+                # request through before withholding the granting voter's reply.
+                self.writer_acquire_fin = True
+        if ((slot, dest, src) == (voter, 5, 19202) and
+                self.writer_acquire_flows[1:2] == [dst] and
+                self.writer_acquire_fin and (payload or flags & 5)):
+            if self.writer_acquire_reply is None and payload:
+                self.writer_acquire_reply = (frame, time.monotonic())
             return True
         return False
 
@@ -756,7 +779,7 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 6 if self.opts.cancel_writer_ticket or self.opts.writer_host_refusal else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
+        successor = 6 if self.opts.cancel_writer_ticket or self.opts.writer_host_refusal or self.opts.late_writer_host_refusal else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                           self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
@@ -944,6 +967,8 @@ class Lab:
                             continue
                         if tcp and self.opts.reader_acquire_cut and self.cut_reader_acquire_reply(slot, dest, tcp):
                             continue
+                        if tcp and self.writer_acquire_voter and self.hold_writer_acquire_reply(slot, dest, tcp, frame):
+                            continue
                         if tcp and ((self.opts.issue_cut and self.cut_issue_reply(slot, dest, tcp)) or
                                     ((self.opts.return_cut or self.cut_all_returns or self.cut_return_requests) and
                                      self.cut_return_reply(slot, dest, tcp))):
@@ -989,7 +1014,7 @@ class Lab:
                                     self.lone_acquire_fin = True
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
-                            if (self.opts.writer_host_refusal or self.opts.cancel_writer_ticket or
+                            if (self.opts.writer_host_refusal or self.opts.late_writer_host_refusal or self.opts.cancel_writer_ticket or
                                 self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
@@ -1139,23 +1164,53 @@ def check_successor(lab, slot, mode, blocks):
     raise RuntimeError(f'successor {slot} missing ordered milestone {next_marker!r}')
 
 
-def writer_host_refusal(lab):
+def writer_host_refusal(lab, leader):
     lab.spawn(4, 'write')
     lab.wait('original writer synced and returned', lambda: 4 not in lab.vm, 120, holders=(4,))
     require(lab.has(4, 'CUT-EXACT read 2 ') and lab.has(4, 'CUT-HOLDER-DONE write'), 'no original data')
-    lab.spawn(5, 'write-host-refusal')
-    lab.wait('writer preflight refusal with quorum up', lambda: 5 not in lab.vm, 90, holders=(5,))
-    require(lab.has(5, 'CUT-WRITER-HOST-REFUSED'), 'missing writer preflight refusal')
-    for phase in ('BEFORE', 'immediate', 'handoff'):
-        prefix = f'CUT-WRITER-HOST-{phase} '
+    def report_for(marker):
+        prefix = marker + ' '
         report, = [json.loads(line[len(prefix):]) for line in lab.lines[5] if line.startswith(prefix)]
-        require(report['status'] == 'confirmed' and report['grants'] == [] and
-                report['own_pending_writer_ticket'] is None, f'{phase} left reservations: {report}')
+        require(report['status'] == 'confirmed' and report['source'] == 'quorum' and
+                report['own_pending_writer_ticket'] is None, f'{marker}: {report}')
+        return report
+
+    if lab.opts.late_writer_host_refusal:
+        lab.writer_acquire_voter = leader()
+        lab.spawn(5, 'write-late-host-refusal')
+        lab.wait('withheld writer acquisition reply', lambda: lab.writer_acquire_reply is not None, 60, holders=(5,))
+        commands = lab.vm[5].stdin
+        commands.write(b'MASK-CONTROL\n')
+        commands.flush()
+        lab.wait('masked control after confirmed acquisition', lambda: lab.has(5, 'CUT-WRITER-CONTROL-MASKED'),
+                 2, holders=(5,))
+        before = report_for('CUT-WRITER-LATE-BEFORE')
+        grant, = before['grants']
+        require(grant['holder'] == WRITERS[1] and grant['mode'] == 'write' and
+                grant['serial'] > 0 and not grant['recall_requested'], f'wrong held grant: {grant}')
+        frame, held_at = lab.writer_acquire_reply
+        require(time.monotonic() - held_at < 2, 'mask did not complete inside the acquisition deadline')
+        lab.writer_acquire_voter = None
+        lab.wire[5].send(frame)
+        lab.wait('late host refusal and exact grant return', lambda: 5 not in lab.vm, 60, holders=(5,))
+        require(lab.has(5, 'CUT-WRITER-LATE-HOST-REFUSED'), 'missing late host refusal')
+        after = report_for('CUT-WRITER-LATE-AFTER')
+        require(not after['grants'] and after['applied_index'] > before['applied_index'] and
+                lab.has(5, 'writer grant returned at committed index'), f'unused grant was not returned: {after}')
+    else:
+        lab.spawn(5, 'write-host-refusal')
+        lab.wait('writer preflight refusal with quorum up', lambda: 5 not in lab.vm, 90, holders=(5,))
+        require(lab.has(5, 'CUT-WRITER-HOST-REFUSED'), 'missing writer preflight refusal')
+        for phase in ('BEFORE', 'immediate', 'handoff'):
+            report = report_for(f'CUT-WRITER-HOST-{phase}')
+            require(not report['grants'], f'{phase} left a grant: {report}')
     lab.spawn(6, 'write-after-recovery')
     lab.wait('distinct writer reads, syncs and returns', lambda: 6 not in lab.vm, 120, holders=(6,))
     check_successor(lab, 6, 'write-after-recovery', lab.opts.blocks)
     require(len(lab.boot_ids) == 6, 'missing a separate kernel for each voter and writer')
-    print('PASS: incompatible writer spent no activation, grant or ticket; distinct writer verified exact blocks', flush=True)
+    outcome = ('writer returned its unused committed grant after late refusal' if lab.opts.late_writer_host_refusal
+               else 'incompatible writer spent no activation, grant or ticket')
+    print(f'PASS: {outcome}; distinct writer verified exact blocks', flush=True)
 
 
 def linux_zeroout(lab, votes, leader):
@@ -2733,8 +2788,8 @@ def run(opts, tmp, expiry_window):
         if opts.linux_zeroout:
             linux_zeroout(lab, votes, leader)
             return
-        if opts.writer_host_refusal:
-            writer_host_refusal(lab)
+        if opts.writer_host_refusal or opts.late_writer_host_refusal:
+            writer_host_refusal(lab, leader)
             return
         if opts.writer_machine_cut:
             writer_machine_cut(lab, votes, leader)
@@ -3839,6 +3894,8 @@ def main():
     parser.add_argument('--handoff', action='store_true', help='queue a writer after exact RXE readback')
     parser.add_argument('--writer-host-refusal', action='store_true',
                         help='refuse an incompatible writer without spending its activation, grant or ticket')
+    parser.add_argument('--late-writer-host-refusal', action='store_true',
+                        help='return an unused writer grant when ublk control fails after acquisition')
     parser.add_argument('--writer-machine-cut', action='store_true',
                         help='cut the writer VM with its grant held; refuse another writer before and after voter reopen')
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
@@ -4089,11 +4146,12 @@ def main():
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'consensus_reissue', 'linux_zeroout')
                           if getattr(opts, name)), None)
-    if opts.writer_host_refusal:
+    if opts.writer_host_refusal or opts.late_writer_host_refusal:
+        mode = 'late_writer_host_refusal' if opts.late_writer_host_refusal else 'writer_host_refusal'
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != 'writer_host_refusal'}
+                       if type(value) is bool and value and name != mode}
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root,
-                '--writer-host-refusal requires the isolated two-block writer fixture')
+                f'--{mode.replace("_", "-")} requires the isolated two-block writer fixture')
     if opts.cancel_after_expiry:
         conflicting = {name for name, value in vars(opts).items() if type(value) is bool and value
                        and name not in {'cancel_writer_ticket', 'cancel_after_expiry'}}
@@ -4131,7 +4189,7 @@ def main():
             require(opts.blocks == 2 and opts.rxe_root and not conflicting and
                     opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                     f'--{recovery.replace("_", "-")} requires the isolated two-block RXE fixture')
-    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.writer_host_refusal or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.writer_host_refusal or opts.late_writer_host_refusal or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.service_reissue or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
