@@ -950,6 +950,38 @@ exact fallback for missing entries, preserves the member result and first
 error. It assumes correct range selection and decoding. It does not show
 that a provider supports reordering or that this schedule is faster.
 
+### Verify singleton receipts in the existing read waves
+
+Writable raw singleton FUSE import admits a read-only access probe and then
+a writer on the held member. Each observation checks the current receipt
+ceiling. The bounded Store workers read and verify stored frames, but the
+Pool decodes the receipt, checks the replay seal, and binds it to its key in
+one serial turn. Neither the saved maximum nor a receipt from the access
+probe substitutes for the writer's observation.
+
+Test moving stateless receipt verification into that same bounded wave.
+Return only the checked generation or exact row error to the singleton
+reducer. Keep the reducer's duplicate detection and final durable ceiling
+check in the owner. Preserve frame-before-decode within a row and earlier
+rows before later ones, even if a later worker finishes first. Use the same
+inline checks for a small inventory, when workers are busy, and for frames
+that the small reader cannot consume. Do not retain decoded receipts across
+waves, increase the worker budget, or change the mirror merge or the
+on-media format. Under stable held reads, the [batch model](../../proofs/local-root/RawReceiptScanBatches.v)
+compares ordered reduction with the serial result. It does not prove I/O
+stability, decoding, or a scheduling gain.
+
+Compare alternating stock and candidate reopens of the same durable Linux
+archive prefix on a single member. Measure cold mount readiness and time
+through the first fully verified read with the same cache and CPU budget;
+check a second pass and include a clean exit. Refuse an unreadable frame,
+a bad receipt with valid framing, and a repeated generation in the original
+order in the threaded and inline paths. Keep the serial path if readiness
+does not improve across pairs, if end-to-end cold verification slows down,
+or if startup cost moves into memory pressure on the bounded guest. This
+can shorten reopen, not remove the ordinary close barrier that dominates
+archive extraction.
+
 ### Check a mirror ceiling without two maps of receipts
 
 **Memory alternative for the same task.** The earlier buffer-only trial

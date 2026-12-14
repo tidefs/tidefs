@@ -24669,6 +24669,14 @@ parity result. Bracket log SHA-256:
 Profile log SHA-256:
 `de4a60144d3dd17e55685059cc90091911dc7e92622a46513cdc4dec4430fd86`.
 
+**Taken — session eight, verify singleton receipts in the existing read waves.**
+Use the same strict Pool receipt decoder on the bounded Store workers.
+Consume outcomes in key order and keep the first frame, decode, or duplicate
+generation error, the exact high-water authority, and both mount observations.
+This covers readiness of the stock local singleton FUSE mount, not the mirror
+reducer, raw framing, receipt layout, selection, or implicit close waits.
+See [the comparison gate](design/adaptive-storage.md#verify-singleton-receipts-in-the-existing-read-waves).
+
 **Matched 4,096-file Linux source prefix after checking planner replay once.**
 A single matched pair on `tidefs/tidefs@dc6b91a2` took 368.41 s on TideFS
 and 25.03 s on OpenZFS through the last acknowledged directory `fsync`.
