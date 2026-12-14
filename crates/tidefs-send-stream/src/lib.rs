@@ -3689,18 +3689,33 @@ mod tests {
     #[test]
     fn builder_emits_resume_markers_at_record_interval() {
         let mut header = header();
-        header.checkpoint_interval_records = 3;
+        header.checkpoint_interval_records = 1;
         header.max_record_payload = 4;
-        let mut snapshot = SnapshotDelta::new(id(3), "snap-a", 7);
-        snapshot.objects.push(object(10, b"0123456789"));
-        let builder = SendBuilder::full(header, vec![snapshot]).unwrap();
-        let marker_count = builder
-            .records()
-            .iter()
-            .filter(|record| matches!(record.payload, SendRecordPayload::ResumeMarker(_)))
-            .count();
-        assert!(marker_count >= 1);
-        assert_eq!(builder.stats().resume_points, marker_count as u64);
+        let mut first = SnapshotDelta::promote(id(4), "snap-a", 7, id(5));
+        first.removed_objects.insert(object_id(9));
+        first.objects.push(object(10, b"0123456789"));
+        let mut second = SnapshotDelta::new(id(3), "snap-b", 8);
+        second.objects.push(object(11, b"abcd"));
+
+        let builder = SendBuilder::full(header, vec![second, first]).unwrap();
+        let encoded = builder.encode().unwrap();
+        let (_, mut wire) = SendStreamHeader::decode(&encoded).unwrap();
+        let start = wire.len();
+        let mut cursors = Vec::new();
+        for (index, record) in builder.records().iter().enumerate() {
+            if let SendRecordPayload::ResumeMarker(marker) = &record.payload {
+                assert_eq!(marker.cursor.record_index, index as u64);
+                assert_eq!(marker.cursor.stream_offset, (start - wire.len()) as u64);
+                assert_eq!(marker.cursor.stream_digest, digest_records_until(builder.records(), index).unwrap());
+                assert_eq!(builder.resume_records(&marker.cursor).unwrap(), &builder.records()[index..]);
+                cursors.push((marker.cursor.snapshot_index, marker.cursor.object_index, marker.cursor.payload_offset));
+            }
+            let (decoded, consumed, _) = decode_record(wire, index as u64).unwrap();
+            assert_eq!(&decoded, record);
+            wire = &wire[consumed..];
+        }
+        assert_eq!(cursors, [(0, 0, 0), (0, 0, 0), (0, 1, 10), (1, 2, 4)]);
+        assert_eq!(builder.stats().resume_points, 4);
     }
 
     #[test]
