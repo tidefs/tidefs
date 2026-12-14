@@ -1298,6 +1298,25 @@ fn print_live_owner_response(
             )));
         }
     }
+    let device_remove_json = route.json && (route.command, route.operation) == ("device", "remove");
+    if device_remove_json {
+        if exit_code == 0 {
+            let LivePoolAdminResponseBody::MachineJson(body) = &response.body else {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "expected a machine JSON device removal receipt",
+                )));
+            };
+            let value = parse_live_owner_machine_json(body)?;
+            validate_live_device_removal_report(&value, route, true)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live device removal must carry an error, not a receipt",
+            )));
+        }
+    }
     if exit_code == 0 {
         match (route.command, route.operation) {
             ("snapshot", "get") if route.json => {
@@ -1450,14 +1469,21 @@ fn print_live_owner_response(
         LivePoolAdminResponseBody::Error {
             message,
             machine_json,
-        } => Err(LiveOwnerRequestError::Owner {
-            exit_code: response.exit_code,
-            message,
-            detail: machine_json
+        } => {
+            let detail = machine_json
                 .as_deref()
                 .map(parse_live_owner_machine_json)
-                .transpose()?,
-        }),
+                .transpose()?;
+            if device_remove_json {
+                if let Some(value) = detail.as_ref().filter(|value| {
+                    matches!(value["status"].as_str(), Some("evacuation_incomplete" | "removed"))
+                        || value.get("topology_committed").is_some()
+                }) {
+                    validate_live_device_removal_report(value, route, false)?;
+                }
+            }
+            Err(LiveOwnerRequestError::Owner { exit_code, message, detail })
+        }
     }
 }
 
@@ -1935,6 +1961,39 @@ fn parse_live_device_state_receipt(
         return Err(malformed("live device state receipt did not confirm the requested transition"));
     }
     Ok(value)
+}
+
+fn validate_live_device_removal_report(
+    value: &serde_json::Value,
+    route: &LivePoolRoute<'_>,
+    success: bool,
+) -> Result<(), LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    if !reply_confirms_pool(value, route) {
+        return Err(malformed("live device removal report did not confirm the requested Pool name and UUID"));
+    }
+    let Some(LivePoolAdminArg::String(path)) = route.args.0.get("device_path") else {
+        return Err(malformed("missing requested device removal path"));
+    };
+    if value["device_path"].as_str() != Some(path.as_str()) || value["operation"].as_str() != Some("remove") {
+        return Err(malformed("live device removal report did not confirm the requested member path and operation"));
+    }
+    let truthful = if success {
+        value["status"].as_str() == Some("removed")
+            && value["topology_committed"].as_bool() == Some(true)
+            && value["objects_failed"].as_u64() == Some(0)
+            && value["remanence_guarantee"].as_bool() == Some(false)
+    } else {
+        value["status"].as_str() == Some("evacuation_incomplete")
+            && value["topology_committed"].as_bool() == Some(false)
+            && value["target_attached"].as_bool() == Some(true)
+            && value["target_allocation_fenced"].as_bool() == Some(true)
+            && value["marker_retained"].as_bool() == Some(true)
+    };
+    if !truthful {
+        return Err(malformed("live device removal report did not confirm an outcome matching the exit code"));
+    }
+    Ok(())
 }
 
 fn print_live_import_receipt(

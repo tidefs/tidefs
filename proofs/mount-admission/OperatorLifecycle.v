@@ -1100,6 +1100,25 @@ Qed.
 
 Print Assumptions live_device_state_receipt_requires_exact_pool_member_and_transition.
 
+(* The requested path identifies the operation's subject. A failed
+   evacuation can report progress but not a committed detach. *)
+Definition live_device_removal_report success expected reply path reported_path committed shape :=
+  lists_pool true expected reply && Nat.eqb path reported_path && Bool.eqb success committed && shape.
+
+Theorem live_device_removal_report_requires_exact_pool_path_and_commit
+    success expected reply path reported_path committed shape :
+  live_device_removal_report success expected reply path reported_path committed shape = true ->
+  reply = Some expected /\ path = reported_path /\ committed = success /\ shape = true.
+Proof.
+  unfold live_device_removal_report. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[[Pool Path] Commit] Shape].
+  apply pool_list_requires_matching_live_identity in Pool as [_ Identity].
+  split; [exact Identity |]. split; [exact Path |]. split; [|exact Shape].
+  symmetry. apply Bool.eqb_true_iff. exact Commit.
+Qed.
+
+Print Assumptions live_device_removal_report_requires_exact_pool_path_and_commit.
+
 (* Row counts can both be zero; identity and both row arrays are still required. *)
 Definition live_snapshot_inventory expected reply (filesystem_rows volume_rows : bool) :=
   lists_pool true expected reply && filesystem_rows && volume_rows.

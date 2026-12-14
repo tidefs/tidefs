@@ -4880,6 +4880,9 @@ impl SharedPoolDatasetOwner {
             let remaining_devices = fs.store.pool().stats().device_count;
             let machine = json!({
                 "status": "evacuation_incomplete",
+                "pool_name": fs.store.pool().config().name,
+                "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
+                "operation": "remove",
                 "device_path": device_path.display().to_string(),
                 "topology_committed": false,
                 "marker_retained": true,
@@ -4920,6 +4923,9 @@ impl SharedPoolDatasetOwner {
             LivePoolAdminResponse::ok_machine_json(
                 json!({
                     "status": "removed",
+                    "pool_name": fs.store.pool().config().name,
+                    "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
+                    "operation": "remove",
                     "device_path": device_path.display().to_string(),
                     "topology_committed": true,
                     "topology_generation": topology_generation,
