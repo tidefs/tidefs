@@ -1157,11 +1157,7 @@ write|write-distinct-b|read-distinct-disk|write-host-refusal|write-late-host-ref
                     after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
                     echo "CUT-DISTINCT-READ $action $((after-before))";;
                 SCAN-B)
-                    TIDEFS_FIXTURE_PATTERN_B=1 consumer direct-sweep /dev/ublkb1 "$count" >/scan.log 2>&1 &
-                    scan=$!;;
-                JOIN-B)
-                    wait "$scan" || { cat /scan.log /reader-b.log; fail 'exact B scan'; }
-                    cat /scan.log
+                    TIDEFS_FIXTURE_PATTERN_B=1 consumer direct-sweep /dev/ublkb1 "$count" || fail 'exact B scan'
                     check_disk_cells 1 "$two";;
                 STOP-B)
                     stop_disk "$pid_b" /reader-b.log ublkb1 /state/reader-b/block.sock

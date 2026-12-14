@@ -222,7 +222,7 @@ def stage(opts, report, tmp, second_report=None):
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram or opts.off_node_disk_credit else 4 if second_report else 2
     learner = opts.block_learner or opts.block_replace
-    operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner or second_report is not None
+    operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
                      'w2' if opts.cancel_after_expiry else 'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
@@ -356,7 +356,7 @@ def stage(opts, report, tmp, second_report=None):
     if second_report:
         second = volume_deployment(opts.cli, tmp / 'deployment-b', second_report, certs,
             [f'192.0.2.{i}:19211' for i in range(1, 4)], [f'192.0.2.{i}:19212' for i in range(1, 4)],
-            WRITERS, READERS[2:4], operator=True, disk_slots=1, ram_slots=0, first_reader=3)
+            WRITERS, READERS[2:4], disk_slots=1, ram_slots=0, first_reader=3)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -447,7 +447,7 @@ def stage(opts, report, tmp, second_report=None):
         if opts.source_return_reissue and slot == SOURCE_SLOT:
             for name in ('return-current', 'return-other-key', 'return-other-role', 'return-other-name'):
                 shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
-        if operator and (slot == 4 or ((opts.operator_expiry or opts.cancel_writer_ticket or second_report) and slot == 6)):
+        if operator and (slot == 4 or ((opts.operator_expiry or opts.cancel_writer_ticket) and slot == 6)):
             stage_key('o1', role / 'cert/operator.key')
             if opts.operator_expiry and slot == 6:
                 for name in ('operator-current', 'operator-other-key', 'operator-other-role'):
@@ -2262,9 +2262,9 @@ def distinct_dataset_disk(lab):
         print(f'{label}: tier sectors={sectors}, RXE={forward}/{reverse}', flush=True)
 
     read('A', 2, False)
+    read('B', 3, False)
     command(reader, 'SCAN-B')
-    command(reader, 'JOIN-B')
-    lab.wait('exact B scan and unchanged charges', lambda: lab.has(reader, 'CUT-DISTINCT-EXACT JOIN-B'), 90)
+    lab.wait('exact B scan and unchanged charges', lambda: lab.has(reader, 'CUT-DISTINCT-EXACT SCAN-B'), 90)
     require(lab.has(reader, 'CUT-EXACT direct-sweep 3'), 'B did not verify all blocks')
     read('B', 3, two)
     read('A', 2, True)
