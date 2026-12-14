@@ -29169,6 +29169,11 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
+**Taken — Pool cache delivery: memoize the exact clustered filesystem logical root.**
+Try one digest receipt per voter member. Re-read and authenticate the full
+retained graph and payloads; a receipt may skip only logical rehashing.
+Measure the populated Linux FUSE path and keep the result experimental.
+
 **Rejected experimentally — pair adjacent clustered filesystem payloads.**
 In the [matched FUSE read trial](../validation/clustered-filesystem/README.md#adjacent-payload-reads),
 none of the 13 neighboring inode pairs touched on any voter. Pairing
