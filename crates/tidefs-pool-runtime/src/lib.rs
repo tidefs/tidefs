@@ -11674,7 +11674,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn volume_rollback_refuses_an_unreadable_captured_map_root() {
+    fn volume_rollback_and_clone_refuse_an_unreadable_captured_map_root() {
         use std::os::unix::fs::FileExt;
 
         let dir = tempfile::tempdir().unwrap();
@@ -11694,6 +11694,9 @@ mod tests {
         assert_ne!(volume.root.map_root, Some(saved_map));
         let current = volume.committed_reference;
         drop(volume);
+        let clone = owner
+            .check_volume_clone_creation("copy", "vol@saved")
+            .unwrap();
         let generation = owner.generation();
         let frontier = owner.pool.raw_member_next_records();
         let offset = owner
@@ -11719,8 +11722,24 @@ mod tests {
             .to_string();
         let inspected = owner.check_volume_snapshot_rollback("vol@saved");
         let attempted = owner.restore_volume_snapshot("vol@saved");
+        let clone_inspected = owner
+            .check_volume_clone_creation("copy", "vol@saved")
+            .map(drop);
+        let clone_attempted = owner.create_admitted_volume_clone("copy", "vol@saved", clone);
         raw.write_all_at(&original, offset).unwrap();
         raw.sync_all().unwrap();
+        assert_eq!(
+            clone_inspected
+                .expect_err("offline clone preflight admitted the unreadable map")
+                .to_string(),
+            map_error,
+        );
+        assert_eq!(
+            clone_attempted
+                .expect_err("clone selected the unreadable map")
+                .to_string(),
+            map_error,
+        );
         assert_eq!(
             inspected
                 .expect_err("offline preflight admitted the unreadable map")
@@ -11736,15 +11755,24 @@ mod tests {
         assert_eq!(owner.generation(), generation);
         assert_eq!(owner.dataset_root(id), Some(&current));
         assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert!(!owner.dataset_catalog().contains("copy"));
         let volume = owner.open_volume("vol").unwrap();
         assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x22; 4096]);
         drop(volume);
 
         owner.check_volume_snapshot_rollback("vol@saved").unwrap();
         owner.restore_offline_volume_snapshot("vol@saved").unwrap();
+        let clone = owner
+            .check_volume_clone_creation("copy", "vol@saved")
+            .unwrap();
+        owner
+            .create_admitted_volume_clone("copy", "vol@saved", clone)
+            .unwrap();
         let owner = reopen(owner);
-        let volume = owner.open_volume("vol").unwrap();
-        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x11; 4096]);
+        for path in ["vol", "copy"] {
+            let volume = owner.open_volume(path).unwrap();
+            assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x11; 4096]);
+        }
     }
 
     #[test]
