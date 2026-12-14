@@ -46,7 +46,9 @@ use core::fmt;
 use blake3;
 mod catalog_wire;
 use tidefs_btree::BPlusTree;
-use tidefs_dataset_properties::PropertySet;
+use tidefs_dataset_properties::{
+    validate_set, PropertyDefinitionV1, PropertySet, PropertyValue, ValidationError,
+};
 
 /// Maximum entries per B+tree leaf.
 const MAX_LEAF: usize = 64;
@@ -465,6 +467,10 @@ pub enum CatalogError {
     LineageNotSupported,
     /// A published clone or snapshot still depends on this dataset.
     LineageInUse,
+    /// An ordinary edit cannot interpret or replace this property row.
+    UnsupportedProperties(&'static str),
+    /// The proposed assignment violates the property definition.
+    InvalidProperty(ValidationError),
 }
 
 impl fmt::Display for CatalogError {
@@ -506,6 +512,10 @@ impl fmt::Display for CatalogError {
             CatalogError::LineageInUse => {
                 f.write_str("dataset is retained by published clone or snapshot lineage")
             }
+            CatalogError::UnsupportedProperties(reason) => {
+                write!(f, "unsupported dataset properties: {reason}")
+            }
+            CatalogError::InvalidProperty(error) => write!(f, "validation failed: {error}"),
         }
     }
 }
@@ -738,20 +748,83 @@ impl DatasetCatalog {
         Ok(PropertySet::from_key_value_blob(&entry.properties))
     }
 
-    /// Set the typed property set for a dataset, serializing it into the
-    /// catalog blob. Only `PropertySource::Local` entries are persisted;
-    /// inherited and default entries are discarded during serialization.
-    pub fn set_properties(&mut self, path: &str, props: &PropertySet) -> Result<(), CatalogError> {
-        let blob = props.to_key_value_blob();
-        let path_owned = path.to_string();
-        let updated = self.tree.update(&path_owned, |entry| {
-            entry.properties = blob.clone();
-        });
-        if updated {
-            Ok(())
-        } else {
-            Err(CatalogError::NotFound)
+    fn editable_properties(&self, path: &str) -> Result<&[u8], CatalogError> {
+        validate_path(path)?;
+        let row = self
+            .tree
+            .get(&path.to_string())
+            .ok_or(CatalogError::NotFound)?;
+        PropertySet::check_unbound_placement(&row.properties)
+            .map_err(CatalogError::UnsupportedProperties)?;
+        Ok(&row.properties)
+    }
+
+    /// Prepare a registered assignment against this selection. Even a clear
+    /// of an absent key must check the original row before map decoding.
+    /// None means no change to the local override, not to the inherited value.
+    pub fn prepare_property_edit(
+        &self,
+        path: &str,
+        def: &PropertyDefinitionV1,
+        value: &PropertyValue,
+    ) -> Result<Option<PropertySet>, CatalogError> {
+        let key = &def.name;
+        PropertySet::check_unbound_placement(key.as_str().as_bytes())
+            .map_err(CatalogError::UnsupportedProperties)?;
+        let mut props = PropertySet::from_key_value_blob(self.editable_properties(path)?);
+        validate_set(key, value, def, &props).map_err(CatalogError::InvalidProperty)?;
+        if props.get_local(key) == value.is_some().then_some(value) {
+            return Ok(None);
         }
+        if value.is_none() {
+            props.remove_local_override(key);
+        } else {
+            props.set_local(key.clone(), value.clone());
+        }
+        // Check the bytes the writer would install even at read-only preflight.
+        PropertySet::check_unbound_placement(&props.to_key_value_blob())
+            .map_err(CatalogError::UnsupportedProperties)?;
+        Ok(Some(props))
+    }
+
+    /// Build a private successor. Recheck both sides even for a caller
+    /// supplying a whole replacement rather than a registered assignment.
+    pub fn with_properties(&self, path: &str, props: &PropertySet) -> Result<Self, CatalogError> {
+        self.editable_properties(path)?;
+        let blob = props.to_key_value_blob();
+        PropertySet::check_unbound_placement(&blob).map_err(CatalogError::UnsupportedProperties)?;
+        let mut next = self.clone();
+        if !next
+            .tree
+            .update(&path.to_string(), |entry| entry.properties = blob)
+        {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(next)
+    }
+
+    /// A staged lifecycle transaction can replace the whole catalog. Match
+    /// by stable ID across renames and do not reject unchanged siblings.
+    pub fn check_property_changes_from(&self, selected: &Self) -> Result<(), CatalogError> {
+        let mut previous: Vec<_> = selected
+            .tree
+            .range_scan(..)
+            .map(|(_, row)| (row.dataset_id, row.properties.as_slice()))
+            .collect();
+        previous.sort_unstable_by_key(|row| row.0);
+        for (_, row) in self.tree.range_scan(..) {
+            if let Ok(index) = previous.binary_search_by_key(&row.dataset_id, |r| r.0) {
+                let old = previous[index].1;
+                if old == row.properties {
+                    continue;
+                }
+                PropertySet::check_unbound_placement(old)
+                    .map_err(CatalogError::UnsupportedProperties)?;
+            }
+            PropertySet::check_unbound_placement(&row.properties)
+                .map_err(CatalogError::UnsupportedProperties)?;
+        }
+        Ok(())
     }
 
     /// Resolve a dataset's properties with full parent-chain inheritance.
@@ -3325,6 +3398,67 @@ mod tests {
             cat.rename("pool/a", "pool/a"),
             Err(CatalogError::AlreadyExists)
         );
+    }
+
+    #[test]
+    fn property_edit_checks_original_and_replacement_before_publication() {
+        use tidefs_dataset_properties::{build_registry, PropertyKey};
+
+        let mut selected = DatasetCatalog::new();
+        for (index, (name, bytes)) in [
+            ("clean", ""),
+            ("bare", "layout.placement\n"),
+            ("old", "layout.placement=single\n"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            selected
+                .create(
+                    name,
+                    did(index as u8 + 1),
+                    DatasetType::Volume,
+                    1,
+                    bytes.as_bytes().to_vec(),
+                    DatasetFlags::NONE,
+                    SyncGuarantee::Local,
+                )
+                .unwrap();
+        }
+        let mut def = build_registry()
+            .into_iter()
+            .find(|d| d.name.as_str() == "compression.algorithm")
+            .unwrap();
+        let clear = PropertyValue::None;
+        for name in ["bare", "old"] {
+            assert!(matches!(
+                selected.prepare_property_edit(name, &def, &clear),
+                Err(CatalogError::UnsupportedProperties(_))
+            ));
+            assert!(matches!(
+                selected.with_properties(name, &PropertySet::new()),
+                Err(CatalogError::UnsupportedProperties(_))
+            ));
+        }
+        let injected = PropertyValue::String("off\nlayout.placement=single".into());
+        assert!(matches!(
+            selected.prepare_property_edit("clean", &def, &injected),
+            Err(CatalogError::UnsupportedProperties(_))
+        ));
+        assert!(selected.prepare_property_edit("clean", &def, &clear).unwrap().is_none());
+        def.name = PropertyKey::new("layout.placement");
+        assert!(matches!(
+            selected.prepare_property_edit("clean", &def, &clear),
+            Err(CatalogError::UnsupportedProperties(_))
+        ));
+        let mut next = selected.clone();
+        next.rename("bare", "moved").unwrap();
+        next.check_property_changes_from(&selected).unwrap();
+        assert!(next.tree.update(&"moved".into(), |row| row.properties.clear()));
+        assert!(matches!(
+            next.check_property_changes_from(&selected),
+            Err(CatalogError::UnsupportedProperties(_))
+        ));
     }
 
     #[test]

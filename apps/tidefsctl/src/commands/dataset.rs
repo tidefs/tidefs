@@ -1309,9 +1309,9 @@ fn require_catalog_object_type(
     let dataset_id = catalog
         .lookup(name)
         .map_err(|_| format!("{} '{name}' does not exist", expected.label()))?;
-    let (_, _, actual, _, _, _) = catalog
-        .get_by_id(&dataset_id)
-        .ok_or_else(|| format!("{} '{name}' lost its catalog identity", expected.label()))?;
+    let actual = catalog
+        .dataset_type(name)
+        .map_err(|_| format!("{} '{name}' lost its catalog identity", expected.label()))?;
     if actual != expected.to_dataset_type() {
         return Err(format!(
             "'{name}' is a {actual}, not a {}",
@@ -2598,42 +2598,25 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     ]);
     let registry = tidefs_dataset_properties::build_registry();
     let key = PropertyKey::new(&assignment.key);
-    let prepare = |catalog: &DatasetCatalog| {
-        let id = require_catalog_object_type(catalog, &target.dataset, object_type)?;
+    let prepare = |runtime: &PoolRuntime| {
+        let id = require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, object_type)?;
         let def = tidefs_dataset_properties::lookup_property(&registry, &key)
             .ok_or_else(|| format!("unsupported object property key: {key}"))?;
-        let mut props = catalog.get_properties(&target.dataset).unwrap_or_default();
-        tidefs_dataset_properties::validate_set(&key, &assignment.value, def, &props)
-            .map_err(|error| format!("validation failed: {error}"))?;
-        // A value equal to the inherited/default value still changes an
-        // absent local entry. Compare only what the catalog persists.
-        let proposed = (!assignment.clear).then_some(&assignment.value);
-        let changed = props.get_local(&key) != proposed;
-        if assignment.clear {
-            props.remove_local_override(&key);
-        } else {
-            props.set_local(key.clone(), assignment.value.clone());
-        }
-        Ok::<_, String>((id, props, changed))
+        let props = runtime
+            .prepare_dataset_property_edit(&target.dataset, def, &assignment.value)
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((id, props))
     };
     let apply = |fs: &mut LocalFileSystem, expected: DatasetId| {
-        let (id, props, changed) = prepare(fs.dataset_catalog())?;
+        let (id, props) = prepare(fs.pool_runtime())?;
         if id != expected {
             return Err("filesystem identity changed during writable recovery".into());
         }
-        if !changed {
-            return Ok(());
+        if let Some(props) = props {
+            fs.replace_dataset_properties(&target.dataset, &props)
+                .map_err(|error| format!("publish filesystem properties: {error}"))?;
         }
-        let catalog = fs
-            .dataset_catalog_mut()
-            .map_err(|error| format!("filesystem mutation requires reopen: {error}"))?;
-        catalog
-            .set_properties(&target.dataset, &props)
-            .map_err(|error| {
-                format!("cannot write properties for '{}': {error}", target.dataset)
-            })?;
-        fs.persist_dataset_catalog()
-            .map_err(|error| format!("property set but catalog persist failed: {error}"))
+        Ok(())
     };
     let result = if object_type == DatasetTypeArg::Filesystem {
         with_offline_filesystem_mutation(
@@ -2643,8 +2626,8 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             args.json,
             live_args,
             |fs| {
-                let (id, _, changed) = prepare(fs.dataset_catalog())?;
-                Ok(if changed { ControlFlow::Continue(id) } else { ControlFlow::Break(()) })
+                let (id, props) = prepare(fs.pool_runtime())?;
+                Ok(if props.is_some() { ControlFlow::Continue(id) } else { ControlFlow::Break(()) })
             },
             apply,
         )
@@ -2682,7 +2665,7 @@ fn update_offline_volume_properties(
     devices: Option<&[PathBuf]>,
     json: bool,
     live_args: LivePoolAdminArgs,
-    prepare: impl Fn(&DatasetCatalog) -> Result<(DatasetId, PropertySet, bool), String>,
+    prepare: impl Fn(&PoolRuntime) -> Result<(DatasetId, Option<PropertySet>), String>,
 ) -> Result<(), String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -2722,7 +2705,7 @@ fn update_offline_volume_properties(
         }
         let runtime = PoolRuntime::open(read_only)
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
-        prepare(runtime.dataset_catalog()).map(|(id, _, changed)| (id, changed))
+        prepare(&runtime).map(|(id, props)| (id, props.is_some()))
     })();
     let id = match inspected {
         Ok((id, true)) => id,
@@ -2748,21 +2731,16 @@ fn update_offline_volume_properties(
         let mut runtime = PoolRuntime::open(writable)
             .map_err(|error| format!("writable catalog open failed: {error}"))?;
         let updated = (|| {
-            let (selected, props, changed) = prepare(runtime.dataset_catalog())?;
+            let (selected, props) = prepare(&runtime)?;
             if selected != id {
                 return Err("volume identity changed during writable recovery".into());
             }
-            if !changed {
-                return Ok(());
+            if let Some(props) = props {
+                runtime
+                    .replace_dataset_properties(&target.dataset, &props)
+                    .map_err(|error| format!("publish volume properties: {error}"))?;
             }
-            runtime
-                .dataset_catalog_mut()
-                .map_err(|error| error.to_string())?
-                .set_properties(&target.dataset, &props)
-                .map_err(|error| error.to_string())?;
-            runtime
-                .publish_metadata()
-                .map_err(|error| format!("publish volume properties: {error}"))
+            Ok(())
         })();
         needs_reopen = runtime.publication_requires_reopen();
         updated

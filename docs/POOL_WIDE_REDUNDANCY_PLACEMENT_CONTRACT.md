@@ -340,23 +340,30 @@ must use the [policy transition](#change-policy-without-rewriting-history).
 removed a placement line in 16 of 40 CLI edits on rows with that key.
 The [offline setter](../apps/tidefsctl/src/commands/dataset.rs) and
 [live setter](../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs)
-both rebuild a row from `get_properties`. The [decoder](../crates/tidefs-dataset-properties/src/lib.rs)
+both rebuilt a row from `get_properties`. The [decoder](../crates/tidefs-dataset-properties/src/lib.rs)
 skips a bare key and keeps only the last value. Checking the decoded map
 or comparing the old and new maps cannot detect the loss.
 
-Put the reserved-field check in the catalog's edit preparation. Scan the
-selected row with the [same rule as create](#reject-a-placement-string-without-a-binding)
-before decoding it for mutation. Bound work by the row length, not the
-number of siblings. Run it at offline read-only preflight, then recheck
-against the selected ID and row after writable recovery. Live callers and
-direct replacements need the same check. Reject before staging, including
-when a caller omits the old key from the replacement. Do not block edits
-to a clean sibling just because another row contains unsupported text.
+`DatasetCatalog::prepare_property_edit` now checks the key and selected
+row with the [same scan as create](#reject-a-placement-string-without-a-binding)
+before decoding. It checks the serialized result too: a string value can
+introduce a new line. Offline preflight repeats after writable recovery,
+including the ID check. `PoolRuntime::replace_dataset_properties` checks
+both rows even for direct replacements. Refusal needs only path lookups
+and work on the target properties. Success still copies the catalog once.
 
-Keep the last check at the [Pool publication boundary](../crates/tidefs-pool-runtime/src/lib.rs).
-Check the actual changed rows against the pinned parent, not a caller's
-list or a freshly resolved property map. Use the complete comparison until
-the [changed ranges are proved complete](design/bounded-metadata-publication.md#check-the-catalog-without-joining-it-all-again).
+**Whole-catalog staging is a different boundary.** A lifecycle transaction
+can replace any row. Before consuming it, the [Pool owner](../crates/tidefs-pool-runtime/src/lib.rs)
+compares the actual rows by stable ID across renames. A new row must be
+clean. A surviving row must have identical property bytes or pass the
+scan on both sides. Unchanged siblings need no interpretation. For `n`
+rows this costs `O(n log n)` plus bytes compared or scanned, with `O(n)`
+temporary IDs and borrowed slices. No such join runs on a flush without
+a staged catalog. Retain the full check until the
+[changed ranges are proved complete](design/bounded-metadata-publication.md#check-the-catalog-without-joining-it-all-again).
+[Edit.admit_exact and Edit.unchanged_or_clean](../proofs/local-root/DatasetPropertyRoot.v)
+check these two decisions given a correct scan, equality and ID match.
+They do not prove the Rust implementation or durability.
 Keep candidate reads private to the transaction. An operator query must
 see the selected row. On clean refusal remove only this edit's staged
 state. An unrelated sync must not publish the rejected edit or lose its
@@ -393,10 +400,9 @@ the identities on which admission depended. Do not copy the catalog to
 reject a request. The scan costs one pass over the bounded input bytes,
 apart from catalog lookups. Do not put it on each file or volume write.
 
-Have the owner build the successor privately, as for a create. Replace
-the live and offline setters' separate mutable borrow and publish calls
-with one owner operation. If another transaction already owns a candidate,
-decline without touching it. Do not clear the shared slot on every error
+The live and offline setters now publish a private successor through one
+owner operation. If another transaction already owns a candidate, the
+edit declines without touching it. Do not clear the shared slot on every error
 or let volume flush silently publish pending edits. A caller using the
 low-level staging API still owns its transaction until it publishes or
 discards it. No such responsibility may escape a completed admin call.

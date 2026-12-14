@@ -2262,8 +2262,7 @@ fn catalog_only_property_publication_preserves_the_selected_filesystem_root() {
             PropertyKey::new(tidefs_dataset_properties::SPACE_QUOTA_PROPERTY_NAME),
             PropertyValue::Size(u64::from(content_chunk_size()) * 4),
         );
-        fs.dataset_catalog_mut().unwrap().set_properties("root", &props).expect("stage quota");
-        fs.persist_dataset_catalog().expect("persist catalog property");
+        fs.replace_dataset_properties("root", &props).expect("persist catalog property");
         assert_eq!(
             fs.selected_committed_root_summary().unwrap(),
             before,
@@ -2314,11 +2313,10 @@ fn uncertain_catalog_property_save_fences_owner_without_selecting_dirty_filesyst
     let mut props = fs.dataset_catalog().get_properties("root").unwrap();
     let key = PropertyKey::new(tidefs_dataset_properties::SPACE_QUOTA_PROPERTY_NAME);
     props.set_local(key, PropertyValue::Size(u64::from(content_chunk_size()) * 4));
-    fs.dataset_catalog_mut().unwrap().set_properties("root", &props).unwrap();
     fs.store.fail_next_root_sync_for_test(std::io::Error::from_raw_os_error(5));
-    assert!(matches!(fs.persist_dataset_catalog(), Err(FileSystemError::PublishOutcomeUncertain { .. })));
+    assert!(matches!(fs.replace_dataset_properties("root", &props), Err(FileSystemError::PublishOutcomeUncertain { .. })));
     assert_eq!(fs.selected_committed_root_summary().unwrap(), old);
-    assert!(matches!(fs.persist_dataset_catalog(), Err(FileSystemError::MutationRequiresReopen { .. })));
+    assert!(matches!(fs.replace_dataset_properties("root", &props), Err(FileSystemError::MutationRequiresReopen { .. })));
     fs.recovery_policy = RecoveryPolicy::ReadOnly;
     drop(fs);
 
@@ -6606,10 +6604,8 @@ fn snapshot_rollback_rechecks_selected_read_only_policy() {
     let stage_access = |fs: &mut LocalFileSystem, read_only| {
         let mut props = fs.dataset_catalog().get_properties("root").unwrap();
         props.set_local(policy.clone(), PropertyValue::Bool(read_only));
-        fs.dataset_catalog_mut()
-            .unwrap()
-            .set_properties("root", &props)
-            .unwrap();
+        let next = fs.dataset_catalog().with_properties("root", &props).unwrap();
+        *fs.dataset_catalog_mut().unwrap() = next;
     };
     stage_access(&mut fs, true);
     fs.persist_dataset_catalog().unwrap();

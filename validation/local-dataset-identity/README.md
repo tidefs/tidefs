@@ -72,12 +72,12 @@ each published name, ID, typed root and root receipt. It also checks
 requires exit status zero, `unexpected creates=0` and `unexpected edits=0`
 for both widths.
 
-**Create passes; edits still fail.** At `d3e781a39` each width accepted
-ten unsupported creates. With the shared create check on Linux, all 20
-returned `Unsupported` with unchanged hashes, generation and capacity.
-All four controls succeeded. The first flush after each refusal succeeded
-and the writes survived reopen. The command still exited 1: four edits
-per width published unbound text. Do not treat this as a passing gate.
+**Create and edit pass on Linux.** At `d3e781a39` each width accepted ten
+unsupported creates. At `b54acf643` the creates refused but four edits per
+width still published. With the shared property publisher, the command
+exited zero. All 20 creates and eight edits refused with unchanged hashes,
+generation and capacity. All four omission controls succeeded. The first
+flush after each refusal succeeded and the writes survived reopen.
 
 When placement ships, replace the blanket refusal for supported inputs
 with the bound policy and payload checks above.
@@ -87,12 +87,12 @@ with the bound policy and payload checks above.
 The same command creates two more filesystems and two 1 MiB volumes on
 each Pool with local sync and no placement. For each kind it tries to set
 `layout.placement` to `single` on one dataset and `replicated=2` on the
-other. It uses `DatasetCatalog::set_properties` and, if staging succeeds,
-`LocalFileSystem::persist_dataset_catalog`. Neither call uses `tidefsctl`.
+other. It calls `LocalFileSystem::replace_dataset_properties` directly,
+without `tidefsctl` or any caller cleanup.
 
-Require an unsupported placement error. Staging must not change the
-committed catalog. After refusal both the owner's catalog and the committed
-snapshot must match the original bytes. Member hashes, Pool generation and
+Require an unsupported placement error. After refusal both the owner's
+catalog and the committed snapshot must match the original bytes.
+Member hashes, Pool generation and
 reported capacity must also match. [Flush `held` immediately](#flush-before-any-other-publication).
 Then stage another page. After the last edit the check publishes
 `access.readonly=on` on `fs-omitted` and flushes the last page.
@@ -100,7 +100,7 @@ On reopen require that property and every pending write, no refused placement,
 and the original IDs, typed roots and full metadata receipts for all eight
 edited datasets.
 
-**Open failure:** with `db9c9c185` product code the combined check exited 1.
+**Before the fix:** with `db9c9c185` product code the combined check exited 1.
 Both widths reported ten unexpected creates and four unexpected edits.
 All eight edits survived reopen. The unrelated property and write also
 survived. In a separate test of the diagnostic, simulated clean refusals
@@ -188,7 +188,7 @@ fail on the immediate flush. See the [owner rule](../../docs/POOL_WIDE_REDUNDANC
 
 ## Change read-only status on a row with placement text
 
-**Open failure on `17cea3238`.** Setting `access.readonly=on` changed
+**Before the fix on `17cea3238`.** Setting `access.readonly=on` changed
 placement text that the command never mentioned. Both the offline and live
 CLI dropped a bare `layout.placement` line and reduced conflicting values
 to the last one. This happened on filesystems and volumes, on both Pool
@@ -240,6 +240,22 @@ Across all six Pools the 72 edited datasets kept their IDs, typed roots
 and root receipts. This tests catalog publication, not a change to actual
 payload protection. Require [refusal on the original row](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement)
 for all 60 edits involving unbound placement. Keep the 12 clean controls.
+
+**Retest with the shared publisher.** Use the old library only to seed
+and inspect the rows. The current create path refuses these inputs. Use
+the new CLI for all edits. On Linux, across both widths, the live FUSE
+owner and offline CLI refused all 40 edits to rows containing placement.
+Both member hashes stayed unchanged at each refusal. All eight clean
+controls published. Repeating each control changed neither member. Each
+Pool advanced from generation 14 to 16. After export and reopen all IDs,
+typed roots, receipts and refused rows matched their original values.
+
+Also pass the single argument `compression.algorithm=off` followed by a
+literal newline and `layout.placement=single` **in the same argument**
+on each clean control. All eight calls refused with unchanged members.
+The catalog test `property_edit_checks_original_and_replacement_before_publication`
+covers clears and whole-row replacement. The 24 direct calls against the
+older media above are historical, not part of this CLI retest.
 
 ## Where mounted writes landed after owner creation
 

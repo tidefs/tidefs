@@ -964,14 +964,12 @@ mod mounted_access_readonly_catalog_tests {
         let key = access_readonly_property_key();
         let mut root_properties = PropertySet::new();
         root_properties.set_local(key.clone(), PropertyValue::Bool(true));
-        catalog.set_properties("root", &root_properties).unwrap();
+        let catalog = catalog.with_properties("root", &root_properties).unwrap();
         assert!(mounted_access_readonly_from_catalog(&catalog, "root/child").unwrap());
 
         let mut child_properties = PropertySet::new();
         child_properties.set_local(key, PropertyValue::Bool(false));
-        catalog
-            .set_properties("root/child", &child_properties)
-            .unwrap();
+        let catalog = catalog.with_properties("root/child", &child_properties).unwrap();
         assert!(!mounted_access_readonly_from_catalog(&catalog, "root/child").unwrap());
     }
 }
@@ -5309,6 +5307,12 @@ impl PoolDatasetOwner {
     pub fn dataset_catalog_mut(&mut self) -> Result<&mut DatasetCatalog> {
         self.ensure_mutation_allowed("mutate dataset catalog")?;
         Ok(self.store.dataset_catalog_mut()?)
+    }
+
+    /// Select only the edited catalog, never dirty filesystem state.
+    pub fn replace_dataset_properties(&mut self, path: &str, props: &PropertySet) -> Result<()> {
+        self.ensure_mutation_allowed("set dataset properties")?;
+        Ok(self.store.replace_dataset_properties(path, props)?)
     }
 
     /// Publish staged catalog changes through the canonical Pool root.

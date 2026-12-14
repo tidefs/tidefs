@@ -24,7 +24,9 @@ use std::time::{Duration, Instant};
 use tidefs_dataset_catalog::{
     CatalogError, DatasetCatalog, DatasetFlags, DatasetId, DatasetType, SyncGuarantee,
 };
-use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
+use tidefs_dataset_properties::{
+    resolve_access_readonly_for_mount_authority, PropertyDefinitionV1, PropertySet, PropertyValue,
+};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
     IngestStartupRootIdentity,
@@ -213,7 +215,10 @@ impl From<StoreError> for PoolRuntimeError {
 
 impl From<CatalogError> for PoolRuntimeError {
     fn from(value: CatalogError) -> Self {
-        Self::Catalog(value)
+        match value {
+            CatalogError::UnsupportedProperties(reason) => Self::UnsupportedDatasetProperties(reason),
+            other => Self::Catalog(other),
+        }
     }
 }
 
@@ -1096,6 +1101,36 @@ impl PoolRuntime {
         self.publish_administrative_root(next)?;
         self.apply_parity_worker_policy();
         Ok(())
+    }
+
+    fn property_edit_catalog(&self) -> Result<&DatasetCatalog> {
+        if self.pending_metadata.is_some() {
+            return Err(PoolRuntimeError::UnsupportedDatasetProperties(
+                "publish or discard pending metadata before editing dataset properties",
+            ));
+        }
+        Ok(&self.root.catalog)
+    }
+
+    /// Prepare against this selection only. Repeat after writable recovery.
+    pub fn prepare_dataset_property_edit(
+        &self,
+        path: &str,
+        def: &PropertyDefinitionV1,
+        value: &PropertyValue,
+    ) -> Result<Option<PropertySet>> {
+        Ok(self.property_edit_catalog()?.prepare_property_edit(path, def, value)?)
+    }
+
+    /// Publish an edit against the selected catalog without ever installing
+    /// it as a pending transaction for a file checkpoint or a volume flush.
+    pub fn replace_dataset_properties(&mut self, path: &str, props: &PropertySet) -> Result<()> {
+        self.ensure_publishable()?;
+        let catalog = self.property_edit_catalog()?.with_properties(path, props)?;
+        let mut next = self.root.clone();
+        next.catalog = Arc::new(catalog);
+        next.generation = next_generation(next.generation)?;
+        self.publish_administrative_root(next)
     }
 
     /// Abandon the caller's staged catalog transaction without
@@ -2114,6 +2149,7 @@ impl PoolRuntime {
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         if let Some(candidate) = &self.pending_metadata {
+            candidate.catalog.check_property_changes_from(&self.root.catalog)?;
             next.catalog = Arc::new(candidate.catalog.clone());
         }
         let catalog = CatalogRootJoin::new(&next.catalog)?;
@@ -10679,6 +10715,43 @@ mod tests {
                 .unwrap(),
             b"root-filesystem",
         );
+    }
+
+    #[test]
+    fn property_edit_preserves_pending_transaction_and_checks_actual_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 1);
+        let selected = owner.committed_dataset_catalog();
+        let before = selected.snapshot().unwrap();
+        owner.dataset_catalog_mut().unwrap().rename("vol", "moved").unwrap();
+        let props = PropertySet::from_key_value_blob(b"access.readonly=on\n");
+        assert!(matches!(
+            owner.replace_dataset_properties("vol", &props),
+            Err(PoolRuntimeError::UnsupportedDatasetProperties(_))
+        ));
+        assert!(Arc::ptr_eq(&before, &selected.snapshot().unwrap()));
+        assert_eq!(owner.dataset_catalog().lookup("moved"), Ok(id));
+        owner.publish_metadata().unwrap();
+        let generation = owner.generation();
+        let mut forged = DatasetCatalog::new();
+        forged.create(
+            "different", id, DatasetType::Volume, generation, b"layout.placement\n".to_vec(),
+            DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        *owner.dataset_catalog_mut().unwrap() = forged;
+        assert!(matches!(
+            owner.publish_metadata(),
+            Err(PoolRuntimeError::UnsupportedDatasetProperties(_))
+        ));
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(selected.snapshot().unwrap().lookup("moved"), Ok(id));
+        assert_eq!(owner.dataset_catalog().lookup("different"), Ok(id));
+        owner.discard_metadata_candidate();
+        owner.replace_dataset_properties("moved", &props).unwrap();
+        let owner = reopen(owner);
+        let reopened = owner.dataset_catalog().get_properties("moved").unwrap();
+        assert_eq!(reopened.to_key_value_blob(), props.to_key_value_blob());
     }
 
     #[test]

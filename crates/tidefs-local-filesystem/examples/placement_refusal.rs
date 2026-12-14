@@ -85,24 +85,16 @@ fn check_edit(
     let generation = fs.pool_runtime().generation();
     let capacity = fs.pool_runtime().physical_capacity()?;
     let before = member_hashes(members)?;
-    let staged = fs.dataset_catalog_mut()?.set_properties(name, &props);
-    assert_eq!(committed.snapshot().unwrap().encode(), catalog, "{name}");
-    assert_eq!(fs.pool_runtime().generation(), generation, "{name}");
-    assert_eq!(member_hashes(members)?, before, "{name}");
-
-    let refusal = match staged {
-        Err(error) => error.to_string(),
-        Ok(()) => match fs.persist_dataset_catalog() {
-            Ok(()) => {
-                assert!(fs.pool_runtime().generation() > generation, "{name}");
-                let selected = committed.snapshot().unwrap();
-                let props = selected.get_properties(name).unwrap();
-                assert_eq!(props.get_local(&key), Some(&value), "{name}");
-                return Ok(Some(value));
-            }
-            Err(error @ FileSystemError::Unsupported { .. }) => error.to_string(),
-            Err(error) => return Err(error.into()),
-        },
+    let refusal = match fs.replace_dataset_properties(name, &props) {
+        Ok(()) => {
+            assert!(fs.pool_runtime().generation() > generation, "{name}");
+            let selected = committed.snapshot().unwrap();
+            let props = selected.get_properties(name).unwrap();
+            assert_eq!(props.get_local(&key), Some(&value), "{name}");
+            return Ok(Some(value));
+        }
+        Err(error @ FileSystemError::Unsupported { .. }) => error.to_string(),
+        Err(error) => return Err(error.into()),
     };
     if !refusal.starts_with("unsupported ") || !refusal.contains("layout.placement") {
         return Err(format!("{name}: unexpected refusal: {refusal}").into());
@@ -251,10 +243,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
     let mut props = fs.dataset_catalog().get_properties("fs-omitted").unwrap();
     assert!(props.get(&readonly).is_none());
     props.set_local(readonly.clone(), PropertyValue::Bool(true));
-    fs.dataset_catalog_mut()?
-        .set_properties("fs-omitted", &props)
-        .unwrap();
-    fs.persist_dataset_catalog()?;
+    fs.replace_dataset_properties("fs-omitted", &props)?;
     let committed = fs.pool_runtime().committed_dataset_catalog();
     let control = committed
         .snapshot()

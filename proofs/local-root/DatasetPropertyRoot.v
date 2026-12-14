@@ -85,3 +85,54 @@ Qed.
 End Probe.
 Print Assumptions probe_exact.
 End Pending.
+
+Module Edit.
+(* A public edit checks the selected row even for a clear or a no-op.
+   A caller with a staged transaction retains it; the edit never borrows
+   that slot. Clean denotes omission in the original property bytes. *)
+Section Admission.
+Context {Row : Type} (clean : Row -> bool).
+
+Definition admit (pending : option Row) (ordinary : bool) (old new : Row) :=
+  match pending with
+  | Some _ => false
+  | None => clean old && ordinary && clean new
+  end.
+
+Theorem admit_exact pending ordinary old new :
+  admit pending ordinary old new = true <->
+  pending = None /\ clean old = true /\ ordinary = true /\ clean new = true.
+Proof.
+  destruct pending; simpl; [split; [discriminate|intros [H _]; discriminate]|].
+  rewrite !andb_true_iff. tauto.
+Qed.
+
+(* For a low-level transaction, join each surviving or new row to the
+   selected catalog by stable ID. A clean sibling may change beside an
+   unchanged row that predates the create check, even across a rename. *)
+Variable same : Row -> Row -> bool.
+Hypothesis same_exact : forall x y, same x y = true <-> x = y.
+
+Definition safe (previous : option Row) (next : Row) :=
+  match previous with
+  | None => clean next
+  | Some old => same old next || (clean old && clean next)
+  end.
+
+Theorem unchanged_or_clean previous next :
+  safe previous next = true <->
+  previous = Some next \/
+  (clean next = true /\ forall old, previous = Some old -> clean old = true).
+Proof.
+  destruct previous as [old|]; simpl.
+  - rewrite orb_true_iff, andb_true_iff, same_exact. split.
+    + intros [->|[H K]]; [now left|right; split; [exact K|]].
+      intros x E. now injection E as <-.
+    + intros [E|[K H]]; [left; now injection E|right; split; [now apply H|exact K]].
+  - split; [intro H; right; split; [exact H|intros; discriminate]|].
+    intros [E|[H _]]; [discriminate|exact H].
+Qed.
+End Admission.
+Print Assumptions admit_exact.
+Print Assumptions unchanged_or_clean.
+End Edit.

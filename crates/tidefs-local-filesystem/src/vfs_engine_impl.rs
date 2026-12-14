@@ -2698,41 +2698,17 @@ impl VfsLocalFileSystem {
                 return live_admin_error(1, format!("{object_label} set: {err}"));
             }
         }
-        let existing_props = fs
-            .dataset_catalog()
-            .get_properties(path)
-            .unwrap_or_default();
-        if let Err(err) =
-            tidefs_dataset_properties::validate_set(&key, &value, def, &existing_props)
-        {
-            return live_admin_error(1, format!("{object_label} set: validation failed: {err}"));
+        if let Err(err) = fs.ensure_mutation_allowed("set dataset properties") {
+            return live_admin_error(1, format!("{object_label} set: {err}"));
         }
-        let mut props = existing_props;
-        if is_clear {
-            props.remove_local_override(&key);
-        } else {
-            props.set_local(key.clone(), value.clone());
-        }
-        let catalog = match fs.dataset_catalog_mut() {
-            Ok(catalog) => catalog,
-            Err(err) => {
-                return live_admin_error(
-                    1,
-                    format!("{object_label} set: mutation requires reopen: {err}"),
-                )
+        match fs.pool_runtime().prepare_dataset_property_edit(path, def, &value) {
+            Ok(Some(props)) => {
+                if let Err(err) = fs.replace_dataset_properties(path, &props) {
+                    return live_admin_error(1, format!("{object_label} set: {err}"));
+                }
             }
-        };
-        if let Err(err) = catalog.set_properties(path, &props) {
-            return live_admin_error(
-                1,
-                format!("{object_label} set: cannot write properties for '{name}': {err}"),
-            );
-        }
-        if let Err(err) = fs.persist_dataset_catalog() {
-            return live_admin_error(
-                1,
-                format!("{object_label} set: property set but catalog persist failed: {err}"),
-            );
+            Ok(None) => {}
+            Err(err) => return live_admin_error(1, format!("{object_label} set: {err}")),
         }
         if prop_name == tidefs_dataset_properties::SPACE_QUOTA_PROPERTY_NAME {
             if let Err(err) = fs.refresh_mounted_space_quota_from_catalog() {

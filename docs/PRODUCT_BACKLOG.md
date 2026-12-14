@@ -1206,40 +1206,25 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
-     **First, reserve the placement key at the owner.** Use [one read-only
-     catalog check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refuse-before-borrowing-a-mutable-catalog)
-     for create, edit and clone. Replace the two-step live and offline
-     property setters with one Pool owner operation. Refuse before taking
-     a mutable candidate. Never discard an existing transaction to do so.
+     **Next, check the destination parent** for create and clone. Apply the
+     [read-only catalog rule](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refuse-before-borrowing-a-mutable-catalog)
+     to the original parent row, including `root` for a bare child when
+     present. Recheck after recovery, before writing dependencies.
      **Create checks the [original fields](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)**
      before either engine prepares metadata. Direct runtime creates use
      the same check. This does not yet check the destination parent.
      The [owner check](../validation/local-dataset-identity/README.md#check-placement-at-the-owner)
      now refuses all 20 unsupported creates, accepts all four omissions
      and preserves the held writes through immediate flush and reopen.
-     It still reports eight unexpected edits. Do not report stored text
-     as protection.
      The [read-only build](../validation/local-dataset-identity/README.md#build-without-changing-the-lockfile)
      now runs the same dependency check without rewriting `Cargo.lock`.
-     [Reject generic placement edits](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement).
-     **Taken — session six:** move live, offline and direct property edits
-     to one Pool owner operation. Reject unbound placement on the selected
-     or proposed row without blocking an unrelated volume flush.
-     On `7d833d48e` all eight direct edits survived reopen without
-     changing a typed root or its receipt. Test set, clear and replacement
-     after an ordinary create. Require a specific refusal with unchanged
-     generation, member hashes and capacity. [Flush the held write first](../validation/local-dataset-identity/README.md#flush-before-any-other-publication).
-     On `ab1d0ca9d` even an unchanged staged copy blocked that flush.
-     Publish a valid unrelated edit next. Verify both on reopen
-     without carrying the refused change into the selected catalog.
+     **Generic edits now [refuse unbound placement](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement).**
      The [owner diagnostic](../validation/local-dataset-identity/README.md#edit-placement-after-an-ordinary-create)
-     still reproduced all eight edits on `17cea3238`. On existing rows,
-     [setting read-only status](../validation/local-dataset-identity/README.md#change-read-only-status-on-a-row-with-placement-text)
-     lost a placement line in 16 CLI calls. Direct clears and replacements
-     also published. Check original bytes before constructing a property
-     map. Repeat live, offline and direct edits against the selected rows.
-     Require refusal without changing either member or the selected row.
-     Keep the pending write and allow edits on clean siblings.
+     refused all eight direct edits. The held writes flushed immediately
+     and survived reopen. On [older rows](../validation/local-dataset-identity/README.md#change-read-only-status-on-a-row-with-placement-text)
+     all 40 live and offline CLI edits refused without changing either
+     member. All eight clean controls published. Keep this refusal when
+     typed policy changes ship. Do not report stored text as protection.
      [Bind clone admission to the destination parent's placement decision](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-a-clone-to-the-destination-parents-placement-decision).
      On `905054798`, retained and fresh admissions both accepted the same
      parent ID after placement text appeared. Live and offline creation
