@@ -2406,6 +2406,174 @@ fn failed_secondary_fuse_startup_retains_the_carrier_close_result() {
 }
 
 #[test]
+#[ignore = "requires cc, /dev/fuse, fusectl, findmnt, and mount permissions"]
+fn live_mount_inventory_hides_stopped_child_before_teardown_finishes() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "inventory-stopped-child");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let child = pool.mount.join("child");
+    let target = format!("{}/child", pool.name);
+    let snapshot = format!("{target}@saved");
+    let marker = work.path().join("teardown.waiting");
+    let release = work.path().join("teardown.release");
+    let resumed = work.path().join("teardown.resumed");
+    let hook = work.path().join("hold-fuse-teardown.so");
+    success(
+        Command::new("cc")
+            .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+            .arg(&hook)
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/hold_fuse_teardown.c"
+            ))
+            .arg("-ldl")
+            .output()
+            .unwrap(),
+    );
+    let log_path = work.path().join("owner.log");
+    let log = File::create(&log_path).unwrap();
+    pool.child = Some(
+        ctl()
+            .args([
+                "pool",
+                "import",
+                &pool.name,
+                "--foreground",
+                "--exit-on-unmount",
+                "--mountpoint",
+            ])
+            .arg(&pool.mount)
+            .arg("--devices")
+            .arg(&pool.member)
+            .env("LD_PRELOAD", &hook)
+            .env("TIDEFS_TEST_STOPPED_CHILD", &child)
+            .env("TIDEFS_TEST_TEARDOWN_WAITING", &marker)
+            .env("TIDEFS_TEST_TEARDOWN_RELEASE", &release)
+            .env("TIDEFS_TEST_TEARDOWN_RESUMED", &resumed)
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let output = ctl()
+            .args(["pool", "status", &pool.name, "--json"])
+            .output()
+            .unwrap();
+        if output.status.success() {
+            break;
+        }
+        assert!(pool.child.as_mut().unwrap().try_wait().unwrap().is_none());
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            fs::read_to_string(&log_path).unwrap()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    json(ctl().args(["filesystem", "create", &target]));
+    let payload = child.join("data");
+    fs::write(&payload, b"child contents").unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    success(
+        ctl()
+            .args(["snapshot", "create", &snapshot])
+            .output()
+            .unwrap(),
+    );
+    let filesystems = || json(ctl().args(["filesystem", "list", "--pool", &pool.name]));
+    let mountpoint = |report: &Value, name: &str| {
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .expect("catalog row")["mountpoint"]
+            .clone()
+    };
+    let snapshots = || json(ctl().args(["snapshot", "list", &pool.name]));
+    let child_snapshot = |report: &Value| {
+        report["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == "child@saved")
+    };
+    assert_eq!(
+        mountpoint(&filesystems(), &target),
+        serde_json::json!(&child)
+    );
+    assert!(child_snapshot(&snapshots()));
+
+    let fuse_identity = || {
+        success(
+            Command::new("findmnt")
+                .args(["-nr", "-o", "ID,MAJ:MIN,FSTYPE", "--mountpoint"])
+                .arg(&child)
+                .output()
+                .unwrap(),
+        )
+    };
+    let identity = fuse_identity();
+    let fields = std::str::from_utf8(&identity)
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let [_, device, kind] = fields.as_slice() else {
+        panic!("expected one child mount: {fields:?}");
+    };
+    assert!(*kind == "fuse" || kind.starts_with("fuse."));
+    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+    fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !marker.is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            fs::read_to_string(&log_path).unwrap()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let log = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        log.contains(&std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string()),
+        "{log}"
+    );
+    let inventory = filesystems();
+    let snapshot_inventory = snapshots();
+    assert_eq!(
+        fuse_identity(),
+        identity,
+        "the kernel mount must still exist"
+    );
+    let waited = !resumed.exists();
+    File::create(&release).unwrap();
+    let export = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+    let exit = pool.child.take().unwrap().wait().unwrap();
+    assert!(waited, "teardown resumed before inventory was sampled");
+    assert!(!export.status.success() && !exit.success(), "{export:?}");
+    assert!(
+        String::from_utf8_lossy(&export.stderr).contains("Pool label export withheld"),
+        "{export:?}"
+    );
+    assert_eq!(
+        mountpoint(&inventory, &pool.name),
+        serde_json::json!(&pool.mount)
+    );
+    assert!(
+        mountpoint(&inventory, &target).is_null(),
+        "inventory reported a stopped child mount: {inventory}"
+    );
+    assert!(!child_snapshot(&snapshot_inventory), "{snapshot_inventory}");
+
+    pool.mount_again(&[]);
+    assert_eq!(fs::read(payload).unwrap(), b"child contents");
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     struct Cover<'a>(&'a Path);
