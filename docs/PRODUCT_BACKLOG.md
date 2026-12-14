@@ -18739,11 +18739,12 @@ a directory still works, as do same-mount output and offline send and extract.
 This check does not reserve the path; staged publication still checks for
 replacement.
 
-**Taken — snajpagent a013, sync Linux snapshot output names before success.**
-After no-clobber publication of a staged send or extract file, sync the
-actual destination directory. Distinguish an error before naming from an
-unconfirmed name after a failed directory sync. Verify on host and FUSE
-output; leave stdout and remote transport behavior unchanged.
+**Linux snapshot send and extract sync the destination directory.**
+The file is synced and published without replacing an existing name, then
+the directory used for publication is synced before success. Injecting a
+directory sync failure in offline send and extract returned an error with
+the complete file still visible. Same-mount FUSE output passed. This does
+not qualify physical power loss or a destination moved by another process.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
