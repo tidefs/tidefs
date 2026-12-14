@@ -5686,7 +5686,7 @@ fn last_snapshot_or_clone_deletion_drops_only_the_retained_allocation_union() {
         let current = fs.stat("/payload").unwrap();
         let roots = [snapshot.source_root];
         let cache = |fs: &LocalFileSystem| fs.filesystem.authenticated_content_allocation_cache
-            .retained_entries(&roots).cloned();
+            .retained_entries(&roots).map(<[_]>::to_vec);
         let old_union = cache(&fs).expect("warm exact retained allocation");
         assert_eq!(old_union.len(), 1);
 
@@ -5713,6 +5713,60 @@ fn last_snapshot_or_clone_deletion_drops_only_the_retained_allocation_union() {
         drop(reopened);
         cleanup(&root);
     }
+}
+
+#[test]
+fn retained_allocation_uses_the_pool_and_dataset_budget() {
+    use tidefs_cache_core::{BudgetCategory::InodeState, Governor};
+
+    let root = temp_root("retained-allocation-budget");
+    let grain = u64::from(content_chunk_size());
+    let policy = LocalStorageAllocatorPolicy::new(2 * grain, DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY);
+    let mut fs = LocalFileSystem::open_with_allocator_policy(&root, options(), policy).unwrap();
+    fs.stop_background_scheduler();
+    fs.create_file("/payload", 0o600).unwrap();
+    fs.replace_file("/payload", &[0x31; 32]).unwrap();
+    let snapshot = fs.create_snapshot("keep").unwrap();
+    let roots = [snapshot.source_root];
+
+    let governor = Governor::mounted_read_cache();
+    let dataset = fs.cache_budget_partition();
+    let sibling = [0x81; 16].into();
+    fs.filesystem.authenticated_content_allocation_cache.set_budget(governor.clone(), dataset);
+    let check = |fs: &mut LocalFileSystem| {
+        let current = BTreeMap::from([(ObjectKey::from_name(b"capacity probe"), 2 * grain)]);
+        assert!(matches!(fs.ensure_content_capacity_for_current_entries(current),
+            Err(FileSystemError::NoSpace { requested, capacity, .. })
+                if requested == 3 * grain && capacity == 2 * grain));
+    };
+    let limit = governor.partition_limit(dataset, InodeState);
+    governor.admit_for_partition(dataset, InodeState, limit).unwrap();
+    check(&mut fs);
+    assert!(fs.filesystem.authenticated_content_allocation_cache.retained_entries(&roots).is_none());
+    governor.release_for_partition(dataset, InodeState, limit);
+
+    // Pressure in other partitions can also exhaust the shared category.
+    let third = [0x82; 16].into();
+    let a = governor.partition_limit(sibling, InodeState);
+    governor.admit_for_partition(sibling, InodeState, a).unwrap();
+    let b = governor.category_cap(InodeState) - a;
+    governor.admit_for_partition(third, InodeState, b).unwrap();
+    check(&mut fs);
+    assert!(fs.filesystem.authenticated_content_allocation_cache.retained_entries(&roots).is_none());
+    governor.release_for_partition(third, InodeState, b);
+
+    check(&mut fs);
+    let charge = (size_of::<CommittedRootSummary>() + size_of::<(ObjectKey, u64)>()) as u64;
+    assert_eq!(fs.filesystem.authenticated_content_allocation_cache.retained_entries(&roots).unwrap().len(), 1);
+    assert_eq!(governor.partition_used(dataset, InodeState), charge);
+    assert_eq!(governor.category_used(InodeState), a + charge);
+    check(&mut fs);
+    assert_eq!(governor.category_used(InodeState), a + charge);
+    fs.rollback_to_snapshot("keep").unwrap();
+    assert_eq!(governor.partition_used(dataset, InodeState), 0);
+    assert_eq!(governor.category_used(InodeState), a);
+    drop(fs);
+    cleanup(&root);
 }
 
 #[test]

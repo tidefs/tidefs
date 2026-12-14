@@ -288,10 +288,12 @@ fn buffered_sync_capacity_refusal_preserves_visible_and_reopened_bytes() {
 #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
 fn mounted_snapshot_allocation_follows_the_last_retaining_name() {
     use std::os::unix::fs::symlink;
+    use tidefs_cache_core::BudgetCategory::InodeState;
     use tidefs_local_filesystem::{
-        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        CommittedRootSummary, LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
         RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
     };
+    use tidefs_local_object_store::ObjectKey;
 
     let _guard = serial_test_guard();
     let grain = u64::from(content_chunk_size());
@@ -320,15 +322,45 @@ fn mounted_snapshot_allocation_follows_the_last_retaining_name() {
         engine
     });
     let owner = shared.unwrap();
+    let (governor, dataset) = owner.read_cache_budget();
+    let sibling = [0x81; 16].into();
+    governor.admit_for_partition(sibling, InodeState, 31).unwrap();
     let link = mount.path("new-link");
-    assert_eq!(symlink("payload", &link).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    let refuse = || {
+        assert_eq!(symlink("payload", &link).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(link.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    };
+    let used = || governor.partition_used(dataset, InodeState);
+    let limit = governor.partition_limit(dataset, InodeState);
+    let charge = (size_of::<CommittedRootSummary>() + size_of::<(ObjectKey, u64)>()) as u64;
+    let held = limit - used();
+    assert!(held > charge);
+    governor.admit_for_partition(dataset, InodeState, held).unwrap();
+    refuse();
+    assert_eq!(used(), limit);
+    governor.release_for_partition(dataset, InodeState, held);
+
+    // Warm the inode lookups without running a capacity check. Leave only
+    // the retained root and row's exact charge, not room for a live map index.
+    owner.borrow().stat("/").unwrap();
+    owner.borrow().stat("/payload").unwrap();
+    let held = limit - used() - charge;
+    governor.admit_for_partition(dataset, InodeState, held).unwrap();
+    assert_eq!(used(), limit - charge);
+    refuse();
+    assert_eq!(used(), limit, "snapshot summary did not charge its exact root and row");
     owner.borrow_mut().delete_snapshot("keep").unwrap();
-    assert_eq!(symlink("payload", &link).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    refuse();
+    assert_eq!(used(), limit);
     owner.borrow_mut().delete_clone("same").unwrap();
+    assert_eq!(used(), limit - charge, "last retaining name did not release its credit");
+    governor.release_for_partition(dataset, InodeState, held);
     symlink("payload", &link).unwrap();
     assert_eq!(read_file(&link), [0x42; 32]);
     drop(owner);
     mount.remount();
+    assert_eq!(used(), 0);
+    assert_eq!(governor.partition_used(sibling, InodeState), 31);
     assert_eq!(fs::read_link(&link).unwrap(), std::path::Path::new("payload"));
     assert_eq!(read_file(&link), [0x42; 32]);
 }
