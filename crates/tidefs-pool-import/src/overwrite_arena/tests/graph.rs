@@ -336,33 +336,80 @@ fn persisted_subset_requires_prepare_before_normal_selection() {
     let root = read(root_at);
     let logical_at = Geometry::page_offset(writer.state().root.logical.reference.slot).unwrap();
     let logical = read(logical_at);
+    let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
+    let body_at = geometry.data_offset(placed.grain).unwrap();
+    let body = vec![61; GRAIN_BYTES as usize];
+    let missing_body = vec![0; body.len()];
+    let mut observed_body = vec![0; body.len()];
     writer.export().unwrap();
 
-    // Materialize the exact bytes that survived, not a process interruption
-    // whose dirty pages might still reach the backing file after restart.
-    for survives in 0u8..32 {
-        let survives_bit = |bit| survives & (1u8 << bit) != 0;
-        let zero = [0; FRAME_BYTES];
-        for (index, offset) in SELECTOR_OFFSETS.into_iter().enumerate() {
-            file.write_all_at(if survives_bit(index) { &successor } else { &predecessor }, offset).unwrap();
+    // Materialize the exact bytes that survived. A torn selector has a
+    // successor prefix and predecessor tag; it supplies no valid choice.
+    let mut torn = predecessor;
+    torn[..FRAME_BYTES / 2].copy_from_slice(&successor[..FRAME_BYTES / 2]);
+    assert!(Choice::decode(&KEY, ID, &torn).unwrap().is_none());
+    let variants = [&predecessor, &successor, &torn];
+    let zero = [0; FRAME_BYTES];
+    let mut outcomes = [0; 5];
+    for first in 0..3 {
+        for second in 0..3 {
+            for witness in 0..3 {
+                let expected = match (first, second, witness) {
+                    (1, _, _) | (_, 1, _) | (2, 2, 1) => Some(placed),
+                    (2, 2, 2) => None,
+                    _ => Some(old),
+                };
+                for survives in 0u8..8 {
+                    let [root_ok, logical_ok, body_ok] = [1, 2, 4].map(|bit| survives & bit != 0);
+                    let cut = (first, second, witness, survives);
+                    for (offset, variant) in SELECTOR_OFFSETS.into_iter().zip([first, second, witness]) {
+                        file.write_all_at(variants[variant], offset).unwrap();
+                    }
+                    file.write_all_at(if root_ok { &root } else { &zero }, root_at).unwrap();
+                    file.write_all_at(if logical_ok { &logical } else { &zero }, logical_at).unwrap();
+                    file.write_all_at(if body_ok { &body } else { &missing_body }, body_at).unwrap();
+                    file.sync_data().unwrap();
+                    let reopened = admit(&path, &locks, ID, true).unwrap();
+                    let observed = reopened.inspect_metadata(&KEY);
+                    match expected {
+                        None => {
+                            let error = observed.err().expect("no authentic selector must refuse");
+                            assert!(error.to_string().contains("NoAuthenticatedChoice"), "{cut:?}: {error}");
+                            outcomes[0] += 1;
+                        }
+                        Some(winner) if winner == placed && !(root_ok && logical_ok) => {
+                            let error = observed.err().expect("partial selected metadata must refuse");
+                            assert!(error.to_string().contains(if root_ok { "arena metadata" } else { "arena root" }),
+                                    "{cut:?}: {error}");
+                            outcomes[1] += 1;
+                        }
+                        Some(winner) => {
+                            let state = observed.unwrap().state;
+                            assert_eq!(state.live.mappings[&key], winner, "{cut:?}");
+                            let retained = state.retained.unwrap().files.mappings[&key];
+                            assert_eq!(retained.grain, 0, "{cut:?}");
+                            file.read_exact_at(&mut observed_body, geometry.data_offset(retained.grain).unwrap()).unwrap();
+                            assert_eq!(blake3::hash(&observed_body).as_bytes(), &retained.digest, "{cut:?}");
+                            file.read_exact_at(&mut observed_body, geometry.data_offset(winner.grain).unwrap()).unwrap();
+                            // Cold import verifies metadata; the data read verifies this digest.
+                            let exact = blake3::hash(&observed_body).as_bytes() == &winner.digest;
+                            assert_eq!(exact, winner == old || body_ok, "{cut:?}");
+                            if winner == old {
+                                outcomes[2] += 1;
+                            } else if exact {
+                                assert_eq!(observed_body, body, "{cut:?}");
+                                outcomes[3] += 1;
+                            } else {
+                                outcomes[4] += 1;
+                            }
+                        }
+                    }
+                    reopened.export().unwrap();
+                }
+            }
         }
-        file.write_all_at(if survives_bit(3) { &root } else { &zero }, root_at).unwrap();
-        file.write_all_at(if survives_bit(4) { &logical } else { &zero }, logical_at).unwrap();
-        file.sync_data().unwrap();
-        let reopened = admit(&path, &locks, ID, true).unwrap();
-        let observed = reopened.inspect_metadata(&KEY);
-        let newer = survives_bit(0) || survives_bit(1);
-        if !newer || survives_bit(3) && survives_bit(4) {
-            let state = observed.unwrap().state;
-            assert_eq!(state.live.mappings[&key], if newer { placed } else { old }, "cut {survives:05b}");
-            assert_eq!(state.retained.unwrap().files.mappings[&key].grain, 0);
-        } else {
-            let error = observed.err().expect("partial selected successor must refuse");
-            assert!(error.to_string().contains(if survives_bit(3) { "arena metadata" } else { "arena root" }),
-                    "cut {survives:05b}: {error}");
-        }
-        reopened.export().unwrap();
     }
+    assert_eq!(outcomes, [8, 96, 80, 16, 16]);
 }
 
 #[test]
