@@ -2463,6 +2463,11 @@ the 5% variation allowance at both sizes. Keep the runtime and fixtures
 on `experiment/named-pack-page-ranges`. This does not qualify per-page
 layout as the default or establish a physical-media performance result.
 
+**Taken — snajpagent cache goal: gather bounded adjacent sealed-pack allocations for named ublk reads.**
+Keep each selected range digest check, with no change to publication,
+placement admission, recovery, or directory custody. Compare the
+experimental page layout with and without the request-local gather.
+
 **Live local pack moves copy only the retained raw slices.**
 A mostly discarded 64 KiB allocation now fits in an 8 KiB pack on the
 same ublk attachment where a full copy returned `ENOSPC`. The
