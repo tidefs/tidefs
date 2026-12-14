@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Closed inspection envelope for the singleton trial. No runtime publisher.
-use super::{decode_pool_root, take_array, take_u16, take_u64, CanonicalPoolRoot, DatasetId, DatasetRootKind,
+use super::{decode_pool_root, encode_pool_root, next_generation, semantic_root_key, take_array, take_u16, take_u64,
+    CanonicalPoolRoot, DatasetId, DatasetRootKind, DatasetRootRef,
     IngestStartupRootIdentity, ObjectKey, Pool, PoolRuntimeError, ReplacementReadCredit, Result};
-use tidefs_local_object_store::pool::IngestDependencyIdentity;
+use tidefs_local_object_store::pool::{IngestDependencyIdentity, IngestInstalledPrepare};
 
 const INSPECTION_MAGIC: &[u8; 8] = b"TFSINSP3";
 const TERMINAL_MAGIC: &[u8; 8] = b"TFSIFRZ1";
+// The pair is inspection evidence, not an ordinary selectable composition.
+const PREPARED_MAGIC: &[u8; 8] = b"TFSICMP1";
 const MAX_DEPENDENCIES: usize = 64;
 const MAPPING_ROW_BYTES: usize = 88;
 const DEPENDENCY_READ_CREDIT: ReplacementReadCredit = ReplacementReadCredit {
@@ -40,6 +43,28 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
         receipt_birth: take_u64(bytes, &mut at)?,
         receipt_digest: take_array(bytes, &mut at)?,
     };
+    let plan_len = usize::from(take_u16(bytes, &mut at)?);
+    let completion = if plan_len == 0 { None } else {
+        if plan_len > 4096 { return Err(invalid()); }
+        let metadata = take_u64(bytes, &mut at)?..take_u64(bytes, &mut at)?;
+        let window = take_u64(bytes, &mut at)?..take_u64(bytes, &mut at)?;
+        let birth = take_u64(bytes, &mut at)?;
+        let semantic_generation = take_u64(bytes, &mut at)?;
+        let digest = take_array(bytes, &mut at)?;
+        let kind = DatasetRootKind::Filesystem;
+        let key = semantic_root_key(dataset, kind, semantic_generation, digest);
+        let reference = DatasetRootRef { dataset_id: dataset, kind, object_key: key, digest, semantic_generation };
+        let dependency = IngestDependencyIdentity {
+            pool: pool_id, member, topology, key,
+            payload_len: take_u64(bytes, &mut at)?,
+            payload_birth: take_u64(bytes, &mut at)?,
+            receipt_birth: take_u64(bytes, &mut at)?,
+            receipt_digest: take_array(bytes, &mut at)?,
+        };
+        let plan = bytes.get(at..at + plan_len).ok_or_else(invalid)?;
+        at += plan_len;
+        Some((metadata, window, birth, reference, dependency, plan))
+    };
     if pool_id != pool.pool_guid() || !identity.matches_position(member, topology, root_birth, receipt_birth)
         || stream == 0 || head.payload_birth >= head.receipt_birth || head.receipt_birth >= root_birth
     {
@@ -53,9 +78,25 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     }
     let base = root.dataset_roots.get(&dataset).filter(|base| base.kind == DatasetRootKind::Filesystem)
         .ok_or_else(invalid)?;
-    pool.verify_ingest_startup_landing(inventory, start..end, landing_start..landing_end)?;
-    // Both phases share the fixed budget. No map rows come from the envelope.
+    // The dependency reads all share the fixed budget. No map rows come from the envelope.
     let mut budget = DEPENDENCY_READ_CREDIT;
+    if let Some((metadata, window, birth, reference, dependency, plan)) = completion {
+        if reference.semantic_generation <= base.semantic_generation || dependency.payload_len == 0
+            || dependency.payload_birth >= dependency.receipt_birth || dependency.receipt_birth >= root_birth
+            || birth <= receipt_birth
+        {
+            return Err(invalid());
+        }
+        let expected = encode_completion(&root, member, birth, reference, identity.receipt_digest())?;
+        pool.verify_ingest_startup_assignment(identity, &IngestInstalledPrepare {
+            parent_inventory: inventory, hold: start..end, landing: landing_start..landing_end, metadata, window,
+            root_birth: birth, receipt_birth: birth.checked_add(1).ok_or_else(invalid)?, root: &expected, receipt_plan: plan,
+        })?;
+        let body = pool.read_ingest_startup_head(&dependency, &mut budget)?;
+        if blake3::hash(&body).as_bytes() != &reference.digest { return Err(invalid()); }
+    } else {
+        pool.verify_ingest_startup_landing(inventory, start..end, landing_start..landing_end)?;
+    }
     let bytes = pool.read_ingest_startup_head(&head, &mut budget)?;
     let invalid = || PoolRuntimeError::CorruptRoot("invalid closed ingest terminal record");
     if !bytes.starts_with(TERMINAL_MAGIC) {
@@ -104,6 +145,19 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     dependencies.dedup();
     pool.verify_ingest_startup_dependencies(&dependencies, &mut budget)?;
     Ok(root)
+}
+
+fn encode_completion(
+    root: &CanonicalPoolRoot, member: [u8; 16], birth: u64, reference: DatasetRootRef, parent: [u8; 32],
+) -> Result<Vec<u8>> {
+    let mut next = root.clone();
+    next.generation = next_generation(root.generation)?;
+    next.dataset_roots.insert(reference.dataset_id, reference);
+    next.member_next_records.insert(member, birth);
+    let mut bytes = PREPARED_MAGIC.to_vec();
+    bytes.extend_from_slice(&parent);
+    bytes.extend_from_slice(&encode_pool_root(&next));
+    Ok(bytes)
 }
 
 fn terminal_key(dataset: DatasetId, stream: u64) -> ObjectKey {
@@ -263,6 +317,7 @@ mod tests {
                 encoded.extend_from_slice(&value.to_le_bytes());
             }
             encoded.extend_from_slice(&head.4);
+            encoded.extend_from_slice(&0_u16.to_le_bytes());
             encoded.extend_from_slice(&inner);
             let root = pool.put(DeviceIoClass::Data, canonical, &encoded).unwrap();
             assert_eq!(root.sequence, next);

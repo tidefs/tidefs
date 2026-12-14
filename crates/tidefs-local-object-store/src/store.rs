@@ -13165,6 +13165,10 @@ impl LocalObjectStore {
         Self::checked_record_total_len_u64(payload.len() as u64) <= raw_span::ALIGN
     }
 
+    pub(crate) fn ingest_checkpoint_names(&self, inventory: [u8; 32]) -> bool {
+        self.raw_span.and_then(raw_span::Active::checkpoint_identity) == Some(inventory)
+    }
+
     pub(crate) fn verify_ingest_installed_frames(
         &self, parent_birth: u64, expected: &crate::pool::IngestInstalledPrepare<'_>, receipt: &[u8],
     ) -> Result<()> {

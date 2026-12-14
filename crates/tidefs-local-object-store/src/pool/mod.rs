@@ -775,6 +775,9 @@ pub struct IngestStartupRootIdentity {
 }
 
 impl IngestStartupRootIdentity {
+    /// Digest of the verified selected receipt, not the selected root body.
+    pub fn receipt_digest(&self) -> [u8; 32] { self.selection_digest }
+
     /// Compare the stable part of the observed enclosing root. Its receipt
     /// digest is observed, not encoded inside the root that it authenticates.
     pub fn matches_position(&self, member: [u8; 16], topology: u64, root_birth: u64, receipt_birth: u64) -> bool {
@@ -13790,11 +13793,35 @@ impl Pool {
         self.ingest_startup_workspace_store()?.verify_ingest_landing(inventory, hold, landing)
     }
 
+    /// Validate the assignment in either permitted view without selecting it.
+    pub fn verify_ingest_startup_assignment(
+        &self, predecessor: IngestStartupRootIdentity, expected: &IngestInstalledPrepare<'_>,
+    ) -> Result<()> {
+        let store = self.ingest_startup_predecessor_store(predecessor)?;
+        if store.ingest_checkpoint_names(expected.parent_inventory) {
+            if store.raw_member_next_record() != Some(expected.root_birth)
+                || expected.root_birth.checked_add(1) != Some(expected.receipt_birth)
+            {
+                return Err(StoreError::InvalidOptions { reason: "ingest assignment does not match the predecessor frontier" });
+            }
+            self.derive_ingest_receipt(predecessor.receipt_generation, expected.root, expected.receipt_plan)?;
+            store.verify_ingest_landing(expected.parent_inventory, expected.hold.clone(), expected.landing.clone())
+        } else {
+            self.verify_ingest_installed_prepare(predecessor, expected)
+        }
+    }
+
     /// Observe an installed pair without selecting it or returning write
     /// authority. The caller still owns canonical and filesystem validation.
     pub fn verify_ingest_installed_prepare(
         &self, predecessor: IngestStartupRootIdentity, expected: &IngestInstalledPrepare<'_>,
     ) -> Result<()> {
+        let store = self.ingest_startup_predecessor_store(predecessor)?;
+        let encoded = self.derive_ingest_receipt(predecessor.receipt_generation, expected.root, expected.receipt_plan)?;
+        store.verify_ingest_installed_frames(predecessor.records.receipt.sequence, expected, &encoded)
+    }
+
+    fn ingest_startup_predecessor_store(&self, predecessor: IngestStartupRootIdentity) -> Result<&LocalObjectStore> {
         let store = self.ingest_startup_workspace_store()?;
         let invalid = || StoreError::InvalidOptions { reason: "ingest prepare requires the exact selected predecessor" };
         let (payload, receipt) = store.ingest_startup_locations(Self::canonical_root_key())?;
@@ -13805,8 +13832,7 @@ impl Pool {
         {
             return Err(invalid());
         }
-        let encoded = self.derive_ingest_receipt(predecessor.receipt_generation, expected.root, expected.receipt_plan)?;
-        store.verify_ingest_installed_frames(receipt.sequence, expected, &encoded)
+        Ok(store)
     }
 
     fn derive_ingest_receipt(&self, parent_generation: u64, root: &[u8], plan: &[u8]) -> Result<Vec<u8>> {
