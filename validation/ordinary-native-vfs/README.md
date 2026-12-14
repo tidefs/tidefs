@@ -253,3 +253,11 @@ selector arm requires a write error, unchanged file offset, and an
 owner fence before writable recovery. A separate two-inode arm checks
 that refusal adds no intent and that the other inode's acknowledged
 writes remain usable and recoverable.
+
+Run `--sync-growth-only` to require `O_SYNC` at exact EOF to survive a VM
+cut without a separate file sync. It checks the first write to an empty
+file and an accepted 128 KiB prefix of a longer `writev` spanning two
+extents. Native VFS and FUSE must agree on length, bytes and nanosecond
+mtime/ctime. With a normal selector write failed, the writer must return
+`EIO` without advancing its offset, fence the mount, and leave the old
+read-only view available until writable repair selects the exact successor.

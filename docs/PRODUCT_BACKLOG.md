@@ -11554,13 +11554,27 @@ manifest SHA-256 `51648b81f22184d67e0160802f0f0c0db91b032fd6fd29f1421e57c1bfaf03
 This does not extend the earlier result to physical power loss or the
 native performance gate.
 
-**Taken — session b851, M3 native `O_SYNC` at exact EOF.**
-Check the installed ordinary native VFS on the existing bounded EOF
-extension path, including a positive short vectored write and a selector
-failure. Verify the selected length, bytes and timestamps on cold native
-and FUSE mounts without a separate file sync. Reuse the existing
-publication protocol; do not extend positioned-gap, append-flag, detached
-inode, or clustered admission, or change the native growth cost model.
+**M3 native `O_SYNC` at exact EOF uses the existing durable growth path.**
+The installed `48fb3132b` package refused the first full-sync write to an
+empty file with `EOPNOTSUPP`. The installed `6a1688f5e0b1cf42cb69ba2011256d0d4644b2a6`
+package now returns only the amount selected by the ordinary growth
+transaction. A first write and a 128 KiB short write from a longer vector
+survived a VM cut with exact length, stream prefix and nanosecond mtime
+and ctime through both native VFS and FUSE, without a separate file sync.
+Failing the next normal selector returned `EIO` without advancing the
+position, fenced the live view, preserved cold read-only predecessor
+visibility, and admitted the exact successor only after writable repair.
+The offline receiver and full-sync overwrite and read-only handoff rows
+also passed. No change to positioned-gap, `O_APPEND`, `RWF_APPEND`,
+detached or clustered admission, or to the cost of each growth publication.
+
+| QA evidence on `tidefs-dev-b851` | SHA-256 |
+| --- | --- |
+| `m3-native-full-sync-growth-baseline.vqgBKy` refusal checkset | `7fdf1e04c2914abc95fa5e95d9ab1ae9be9509747e786e57e8e0c434c9497c2b` |
+| `m3-native-full-sync-growth-candidate.0uHCql` signed archive | `ed005e59bf4c15906ecb5d907dcd0e2a56409b7e775a0cdc646ea5599ff4596a` |
+| Offline install and receiver checkset | `12fd002ad59380225e18b004972007f20e1929713f656e7ffd6766d67ccd2279` |
+| Focused carrier checkset | `ac2de06dc354d09b63c555422bbd0a77fff53869a566131aafd1905e4b40addd` |
+| `m3-native-full-sync-growth-proof.25JpJq` abstract Coq check | `f96594c7e4dcf99ca9154e09933c5220bfb8649664a1b29b1becb52020738c14` |
 
 **M3 native `O_SYNC` overwrites now complete on a selected metadata root.**
 For bounded single-extent files on the ordinary native writer, full sync
@@ -11568,8 +11582,8 @@ uses the existing exact metadata checkpoint under the write lock. The file
 offset advances only after re-admission. An error after a selected data
 append fences the owner; it does not claim that the bytes were undone.
 The ordinary `O_DSYNC` data floor is unchanged. An unrelated pending
-inode or unsupported extent refuses before the append. This does not
-admit `O_SYNC` EOF growth or extend full sync to general file layouts.
+inode or unsupported extent refuses before the append. The overwrite route does not extend full sync to general file
+layouts; exact-EOF completion uses the separate growth path above.
 
 The same installed package mounted the named filesystem with native
 `--range-writes` and accepted `O_DSYNC` on the inode, but ordinary
