@@ -321,6 +321,26 @@ an empty list or a fence receipt; a stale attempt never names a holder.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
 
+<a id="unresolved-resize-with-two-cold-followers"></a>
+**Unresolved resize with two cold followers.** With OpenRaft `0.10.2`,
+all three voters applied the resize at index 7, but the holder did not
+receive the reply. After unmount, the mount command exited with status 1
+and reported that the resize outcome was unresolved and the grant was
+not returned.
+
+Only voters 2 and 3 restarted. They committed a new term without voter 1
+and refused the successor's mount. The refusal named the original holder,
+incarnation 1, and write grant 1, with no recall requested. The cold pair
+preserved the command history and added only the refused acquire at
+index 9. There was no release, and all three members matched their
+post-resize bytes. This check covers fencing, not how to resolve the
+retained grant.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Cold two-voter run | `193d71ce9357c89c56ec91b4e5c7338cd9bab62cf03f769ca42a0518a4dda305` |
+| Original holder log | `4ebbfc5e376df78eedc7be3ac2c657cb88987e6f51ec17595e784dfbd52ab809` |
+
 <a id="partial-observation-replies"></a>
 **Partial observation replies.** Add `--observe-stream` to count TLS
 connections across 64 verified reads on one descriptor. The holder must
