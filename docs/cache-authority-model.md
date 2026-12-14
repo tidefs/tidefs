@@ -892,6 +892,16 @@ The filesystem still compares it with the manifest, then checks the
 chunk's exact length and identity. The independent record digests,
 placement digest, and receipt observations remain in place.
 
+### Copy plain member frames directly into the reply
+
+Keep the verified raw frame until the range reader has copied its
+requested bytes. Borrow the plain payload from that frame instead of
+allocating a decoded chunk. Compare the manifest checksum, inode,
+version, chunk index and exact length before copying. Use the same
+range assembler for sparse zeros and partial chunks. Redirects and
+compressed frames still use the ordinary path, and mutable replies
+still recheck their open view.
+
 ### Report pinned manifest metadata by Pool
 
 Share the existing capped manifest slot with writable child workers.

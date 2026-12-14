@@ -1797,6 +1797,15 @@ Theorem verified_frame_checksum_preserves_manifest_gate
 Proof. now intros <-. Qed.
 Print Assumptions verified_frame_checksum_preserves_manifest_gate.
 
+(* Once the frame is checked, the range copy reads its payload suffix.
+   The owned intermediate did not contribute bytes or authority. *)
+Theorem plain_frame_range_reads_only_payload {A : Type}
+    (prefix payload : list A) (offset count : nat) :
+  firstn count (skipn (length prefix + offset) (prefix ++ payload)) =
+  firstn count (skipn offset payload).
+Proof. rewrite skipn_app, skipn_all2 by lia. now replace (_ - _) with offset by lia. Qed.
+Print Assumptions plain_frame_range_reads_only_payload.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

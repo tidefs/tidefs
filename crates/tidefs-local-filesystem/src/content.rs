@@ -26,7 +26,8 @@ use crate::ack_receipt::{classify_read_receipt, ReadReceiptEvidence};
 use crate::constants::*;
 use crate::dedup::DedupIndex;
 use crate::encoding::{
-    decode_content, decode_content_chunk, decode_content_manifest, decode_dedup_redirect,
+    decode_content, decode_content_chunk, decode_content_chunk_frame, decode_content_manifest,
+    decode_dedup_redirect,
     decode_manifest_header, decode_manifest_row, encode_content, encode_content_chunk,
     encode_content_manifest, encode_content_manifest_sparse, is_dedup_redirect, split_inline_checksum,
 };
@@ -2147,15 +2148,17 @@ impl MemberReadPlan {
             return Ok(None);
         }
         let mut output = output.into_iter();
-        read_content_range_with(&ContentLayout::Chunked(manifest), offset, len, |inode_id, chunk_ref| {
+        read_manifest_bytes_range(&manifest, offset, len, |inode_id, chunk_ref| {
             let (raw, checksum) = output.next().ok_or(FileSystemError::CorruptState {
                 reason: "leased read is missing an exact chunk result",
             })??;
-            decode_member_chunk(inode_id, chunk_ref, &raw, checksum)?
-                .map(|(chunk, _)| chunk)
+            let payload = decode_plain_member_chunk(inode_id, chunk_ref, &raw, checksum)
                 .ok_or(FileSystemError::CorruptState {
                     reason: "Pool-authorized content chunk checksum or decode mismatch",
-                })
+                })?;
+            // The decoder consumes the entire frame; the payload is its suffix.
+            let start = raw.len() - payload.len();
+            Ok(MemberChunkBytes { raw, start })
         }).map(Some)
     }
 }
@@ -2519,15 +2522,32 @@ pub(crate) fn try_validate_chunk_bytes_with_get(
     try_decode_checked_chunk(inode_id, chunk_ref, raw_bytes, read_canonical)
 }
 
-// `checksum` belongs to the exact, untransformed raw frame from the member
-// batch. Compare independent manifest evidence before decoding those bytes.
-fn decode_member_chunk(
-    inode_id: InodeId, chunk_ref: &ContentChunkRef, raw: &[u8], checksum: IntegrityDigest64,
-) -> Result<Option<(ContentChunkObject, bool)>> {
-    if checksum != chunk_ref.checksum {
-        return Ok(None);
+// Own the verified frame until its requested range has been copied.
+struct MemberChunkBytes {
+    raw: Vec<u8>,
+    start: usize,
+}
+
+impl AsRef<[u8]> for MemberChunkBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.raw[self.start..]
     }
-    try_decode_checked_chunk(inode_id, chunk_ref, raw, |_| Ok(None))
+}
+
+// `checksum` belongs to these exact bytes from the member batch.
+fn decode_plain_member_chunk<'a>(
+    inode_id: InodeId, chunk: &ContentChunkRef, raw: &'a [u8], checksum: IntegrityDigest64,
+) -> Option<&'a [u8]> {
+    if checksum != chunk.checksum {
+        return None;
+    }
+    let frame = decode_content_chunk_frame(raw).ok()?;
+    (frame.algorithm == ContentCompressionAlgorithm::None
+        && frame.inode_id == inode_id
+        && frame.data_version == chunk.data_version
+        && frame.chunk_index == chunk.chunk_index
+        && frame.payload.len() == chunk.len as usize)
+        .then_some(frame.payload)
 }
 
 fn try_decode_checked_chunk(
@@ -5564,6 +5584,15 @@ fn read_manifest_range(
     len: usize,
     mut read_chunk: impl FnMut(InodeId, &ContentChunkRef) -> Result<ContentChunkObject>,
 ) -> Result<Vec<u8>> {
+    read_manifest_bytes_range(manifest, offset, len, |ino, row| read_chunk(ino, row).map(|chunk| chunk.bytes))
+}
+
+fn read_manifest_bytes_range<B: AsRef<[u8]>>(
+    manifest: &ContentManifestObject,
+    offset: u64,
+    len: usize,
+    mut read_chunk: impl FnMut(InodeId, &ContentChunkRef) -> Result<B>,
+) -> Result<Vec<u8>> {
     let end = offset
         .checked_add(len as u64)
         .filter(|end| *end <= manifest.file_size)
@@ -5588,14 +5617,15 @@ fn read_manifest_range(
             continue;
         }
         let chunk = read_chunk(manifest.inode_id, row)?;
-        if chunk.bytes.len() != row.len as usize {
+        let chunk = chunk.as_ref();
+        if chunk.len() != row.len as usize {
             return Err(FileSystemError::CorruptState {
                 reason: "content frame length differs from manifest",
             });
         }
         let from = offset.saturating_sub(start) as usize;
         let to = (end - start).min(u64::from(row.len)) as usize;
-        let bytes = chunk.bytes.get(from..to).ok_or(FileSystemError::CorruptState {
+        let bytes = chunk.get(from..to).ok_or(FileSystemError::CorruptState {
             reason: "content range lies outside the referenced frame",
         })?;
         out.resize(start.saturating_sub(offset) as usize, 0);
@@ -6771,11 +6801,33 @@ mod tests {
             checksum: verified,
             placement_receipt_generation: 1,
         };
-        let read = |row: &ContentChunkRef| decode_member_chunk(record.inode_id, row, &encoded, verified).unwrap();
-        assert_eq!(read(&row).unwrap().0.bytes, payload);
+        let read = |row: &ContentChunkRef| decode_plain_member_chunk(record.inode_id, row, &encoded, verified);
+        let plain = read(&row).unwrap();
+        assert_eq!(plain, payload);
+        assert_eq!(plain.as_ptr(), encoded[encoded.len() - payload.len()..].as_ptr());
+        let bad = |raw: &[u8]| decode_plain_member_chunk(record.inode_id, &row, raw, checksum64(raw)).is_none();
+        assert!(bad(&encoded[..encoded.len() - 1]));
+        assert!(read(&ContentChunkRef { chunk_index: 1, ..row }).is_none());
+        assert!(decode_plain_member_chunk(InodeId::new(10), &row, &encoded, verified).is_none());
         assert!(read(&ContentChunkRef { checksum: checksum64(b"other frame"), ..row }).is_none());
         assert!(read(&ContentChunkRef { data_version: row.data_version + 1, ..row }).is_none());
         assert!(read(&ContentChunkRef { len: row.len - 1, ..row }).is_none());
+
+        let len = row.len;
+        let manifest = ContentManifestObject {
+            inode_id: record.inode_id,
+            data_version: record.data_version,
+            file_size: u64::from(len) * 2,
+            chunk_size: len,
+            chunks: vec![row, ContentChunkRef::hole(1, len)],
+        };
+        let assembled = read_manifest_bytes_range(&manifest, u64::from(len) - 2, 4, |inode, row| {
+            let raw = encoded.clone();
+            let plain = decode_plain_member_chunk(inode, row, &raw, verified).unwrap();
+            let start = raw.len() - plain.len();
+            Ok(MemberChunkBytes { raw, start })
+        }).unwrap();
+        assert_eq!(assembled, [3, 3, 0, 0]);
     }
 
     #[test]

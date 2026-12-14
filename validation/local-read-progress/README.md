@@ -186,6 +186,22 @@ Closing the descriptor must release the entry and bytes without clearing
 activity. The second Pool's sample stays empty. Export and reimport the
 first Pool to check that its counters reset.
 
+### Check plain member reply assembly
+
+`member_chunk_checks_manifest_against_verified_frame_checksum` checks
+that the payload borrows from the verified frame, rejects mismatches,
+and copies the requested bytes across a hole. On Linux 6.8.0-147, the
+mounted short-frame, root overwrite and truncate, and writable-child
+overwrite checks returned exact bytes.
+
+The TideFS-only run alternated `tidefs/tidefs@f4029618` and the candidate
+on one file-backed Pool. Each build ran twelve 512-pair batches, deferred
+all 6,144 direct reads, and had no buffered fills during measurement.
+Median batch throughput was 503 and 514.5 pairs/s. Median batch direct
+read p95 was 1.77 and 1.71 ms. The batch ranges overlap. The change
+removes an allocation and copy per plain chunk; this run does not
+establish higher throughput or lower latency.
+
 ### Check compact checksum reuse
 
 `member_chunk_checks_manifest_against_verified_frame_checksum` checks

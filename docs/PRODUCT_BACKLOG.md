@@ -30321,9 +30321,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, assemble pinned replies from verified plain frames.**
-Skip the intermediate decoded chunk allocation. Keep the same manifest
-checks, sparse zeros, fallback, and reply revalidation.
+**Mounted member reads assemble replies from verified plain frames.**
+The range assembler copies from the verified frame without allocating a
+decoded chunk. It still checks the manifest and leaves holes zeroed.
+The [mounted comparison](../validation/local-read-progress/README.md#check-plain-member-reply-assembly)
+did not establish a throughput gain.
 
 **Mounted member reads reuse the verified compact checksum.**
 The raw reader carries the checksum with the exact bytes it verified.
