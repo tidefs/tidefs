@@ -82,9 +82,6 @@ pub struct CanonicalAttachOptions {
     /// A busy directory disables optional copying only without S3, hard ceiling checks, or a required owner marker.
     #[arg(long, requires = "pack_copy_dir")]
     pack_follow: bool,
-    /// Limit logical bytes of auxiliary packs held by this attachment, including staged and retiring packs.
-    #[arg(long, requires = "pack_follow")]
-    pack_custody_bytes: Option<tidefs_vfs_engine::ByteSize>,
     /// Mirror sealed packs to a path-style S3 bucket/prefix without changing the commit path.
     #[arg(long, requires_all = ["pack_copy_dir", "s3_region", "s3_netrc"])]
     s3_mirror: Option<String>,
@@ -558,10 +555,6 @@ fn attach_canonical(
             let directory = tidefs_local_member::PackDirectory::open(path);
             match directory {
                 Ok(dir) => {
-                    let dir = match canonical.pack_custody_bytes {
-                        Some(limit) => dir.with_custody_limit(crate::output::size_or_exit("--pack-custody-bytes", limit)),
-                        None => dir,
-                    };
                     #[cfg(target_os = "linux")]
                     let dir = if canonical.pack_follow { dir.with_host_custody()? } else { dir };
                     Ok(Some((Arc::new(dir), target)))
@@ -693,9 +686,6 @@ fn attach_canonical(
             }
             if report.readonly_bypasses != 0 {
                 eprintln!("auxiliary pack read-only create refusals: {}", report.readonly_bypasses);
-            }
-            if canonical.pack_custody_bytes.is_some() {
-                eprintln!("auxiliary pack custody peak_bytes={} bypasses={}", report.peak_custody_bytes, report.custody_bypasses);
             }
             if report.node_custody {
                 eprintln!("auxiliary pack node custody bypasses={}", report.node_custody_bypasses);

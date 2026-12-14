@@ -51,8 +51,6 @@ MIRROR_STOP = MIRROR_STOP_PUT or MIRROR_STALE or sys.argv[4:] == ['mirror-stop-g
 MIRROR_OVERFLOW = sys.argv[4:] == ['mirror-overflow-s3']
 MIRROR_PAYLOAD = sys.argv[4:] == ['verified-payload-s3']
 RETIRE_SYNC = sys.argv[4:] == ['retire-sync']
-CUSTODY_CONTROL = sys.argv[4:] == ['custody-control']
-CUSTODY = sys.argv[4:] == ['custody-limit'] or CUSTODY_CONTROL
 NODE_LOSS = sys.argv[4:] == ['node-custody-loss']
 NODE_CUSTODY = sys.argv[4:] == ['node-custody'] or NODE_LOSS
 NODE_POLICY = sys.argv[4:] == ['node-custody-policy']
@@ -101,7 +99,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, CUSTODY, NODE_CUSTODY, NODE_POLICY, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, NODE_CUSTODY, NODE_POLICY, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, RETIRE_QUOTA_CHARGE, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, WRONG_INODE_READ, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP, FIRST_PREFIX))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -165,7 +163,7 @@ class Volume:
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
                  pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None,
-                 two_linked_packs=False, custody_bytes=None):
+                 two_linked_packs=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -180,8 +178,6 @@ class Volume:
             args += ['--pack-quota-max-kib', quota_max_kib]
         if quota_max_inodes is not None:
             args += ['--pack-quota-max-inodes', quota_max_inodes]
-        if custody_bytes is not None:
-            args += ['--pack-custody-bytes', str(custody_bytes)]
         if require_quota_owner:
             args += ['--require-pack-quota-owner']
         if readonly:
@@ -2764,87 +2760,6 @@ def retry_retirement_sync(left, right):
     print('PASS: cold live data and snapshot exact; sibling served continuously', flush=True)
 
 
-def custody_limit(left, right):
-    snapshot = left.target + '@' + '1a' * 16
-    sp.run([CLI, 'snapshot', 'create', snapshot, *left.common], check=True, timeout=30)
-    gate = ROOT / 'custody-retire'
-    gate.mkdir()
-    cap = 3 * BLOCK
-    tail = 2 * BLOCK
-    def discard(disk, offset):
-        fcntl.ioctl(disk, BLKDISCARD, struct.pack('=QQ', offset, BLOCK))
-        os.fsync(disk)
-        exact(disk, 0, offset)
-
-    with right.attached('custody-sibling', follow=True) as (b, _):
-        sibling = installed(right, b, 0x32)
-        with left.attached('custody', follow=True, retire_gate=gate,
-                           custody_bytes=None if CUSTODY_CONTROL else cap) as (a, log):
-            old = installed(left, a, 0x21)
-            seq = (left.diskseq, right.diskseq)
-            assert quota(21) == 4 * BLOCK
-            write(a, 0x67, tail)
-            before = {old}
-            if CUSTODY_CONTROL:
-                extra = until(lambda: next(iter(left.packs() - {old}), None), log.read_text)
-                assert_pack_reads(extra, a, 0x67, tail)
-                before.add(extra)
-                assert left.packs() == before and quota(21) == 7 * BLOCK
-                print('PASS: unchanged attachment fits two packs within ext4 quota', flush=True)
-            else:
-                # Direct reads must keep hitting the old pack while the
-                # unadmitted growth still reads from the canonical member.
-                for _ in range(10):
-                    exact(a, 0x67, tail)
-                    assert_pack_reads(old, a, 0x21)
-                    assert left.packs() == {old} and quota(21) == 4 * BLOCK
-                    time.sleep(.15)
-            discard(a, tail)
-            (gate / 'old').symlink_to(old)
-            write(a, 0x45)
-            if not CUSTODY_CONTROL:
-                attempts = gate / 'attempts'
-                try:
-                    until(lambda: attempts.exists() and attempts.read_bytes().count(b'EIO\n') >= 3, log.read_text)
-                    assert not old.exists() and not left.packs()
-                    assert quota(21) == 4 * BLOCK
-                    exact(a, 0x45)
-                    assert_pack_reads(sibling, b, 0x32)
-                    print('PASS: unconfirmed unlink held the pack and blocked replacement', flush=True)
-                finally:
-                    (gate / 'release').touch()
-            else:
-                (gate / 'release').touch()
-            def settled_replacement():
-                current = left.packs()
-                return next(iter(current)) if len(current) == 1 and not current & before \
-                    and quota(21) == 4 * BLOCK else None
-
-            replacement = until(settled_replacement, log.read_text)
-            assert_pack_reads(replacement, a, 0x45)
-            assert (left.diskseq, right.diskseq) == seq
-            assert_pack_reads(sibling, b, 0x32)
-            exact(a, 0, tail)
-        report = log.read_text()
-        if not CUSTODY_CONTROL:
-            row = re.search(r'auxiliary pack custody peak_bytes=(\d+) bypasses=(\d+)', report)
-            assert row and int(row[1]) == cap and int(row[2]) >= 2, report
-            assert 'space_bypasses=0 quota_bypasses=0' in report
-            print(row[0], flush=True)
-        else:
-            assert 'auxiliary pack custody peak_bytes=' not in report
-        with left.attached('custody-cold', readonly=True) as (a, _):
-            exact(a, 0x45)
-            exact(a, 0, tail)
-        sp.run([CLI, 'snapshot', 'rollback', snapshot, *left.common], check=True, timeout=30)
-        with left.attached('custody-snapshot', readonly=True) as (a, _):
-            exact(a, 0x21)
-            exact(a, 0, tail)
-        assert right.diskseq == seq[1]
-        assert_pack_reads(sibling, b, 0x32)
-    print('PASS: exact live and cold bytes, snapshot, same-device refill and continuous sibling', flush=True)
-
-
 def node_custody(left, right):
     policy = Path('/run/tidefs/cache-pack-pages')
     stat = policy.stat()
@@ -3881,10 +3796,6 @@ if NODE_POLICY:
 
 if NODE_CUSTODY:
     node_custody(left, right)
-    sys.exit(0)
-
-if CUSTODY:
-    custody_limit(left, right)
     sys.exit(0)
 
 if RETIRE_SYNC:

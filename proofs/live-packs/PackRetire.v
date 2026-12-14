@@ -17,31 +17,6 @@ Proof. intro H;inversion H;reflexivity. Qed.
 Theorem after_unlink_no_reunlink s : step Unlinked s -> s=Synced \/ s=Unlinked.
 Proof. intro H;inversion H;auto. Qed.
 
-(* Moving a lease does not release it. Admission accounts for the complete
-   new pack. Closing an exact lease returns its charge; this does not model
-   external descriptors or space charged by the backing filesystem. *)
-Definition custody_admit used bytes limit :=
-  if Nat.leb (used + bytes) limit then Some (used + bytes) else None.
-
-Theorem custody_admitted_total used bytes limit next :
-  custody_admit used bytes limit = Some next ->
-  next = used + bytes /\ next <= limit.
-Proof.
-  unfold custody_admit. destruct (Nat.leb (used + bytes) limit) eqn:fits;
-    intro admitted; inversion admitted.
-  split; [reflexivity | now apply Nat.leb_le in fits].
-Qed.
-
-Theorem custody_release_exact other bytes : other + bytes - bytes = other.
-Proof. lia. Qed.
-
-Local Open Scope string_scope.
-Redirect "pack_custody_admit" Eval vm_compute in
-  "used.checked_add(bytes).filter(|next| *next <= limit)".
-Local Close Scope string_scope.
-Print Assumptions custody_admitted_total.
-Print Assumptions custody_release_exact.
-
 Definition node_custody_fits start pages limit :=
   Nat.leb pages (limit - start).
 

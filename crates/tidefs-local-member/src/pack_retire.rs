@@ -16,7 +16,8 @@ pub(super) struct Candidate {
     unlinked: bool,
     // Drop after `file`. Moving this candidate to retirement does not
     // return custody credit, including when a directory sync is uncertain.
-    _charge: custody::Lease,
+    #[cfg(target_os = "linux")]
+    _charge: Option<node_custody::Lease>,
 }
 #[derive(Debug, Default)]
 pub(super) struct Pending(Mutex<VecDeque<Candidate>>);
@@ -67,7 +68,7 @@ pub enum Retirement {
 impl PackDirectory {
     pub(super) fn pin(
         &self, id: PackId, file: File, bytes: u64, identity: (u64, u64),
-        charge: custody::Lease,
+        #[cfg(target_os = "linux")] charge: Option<node_custody::Lease>,
     ) -> Arc<PackPin> {
         Arc::new(PackPin {
             candidate: Some(Candidate {
@@ -75,6 +76,7 @@ impl PackDirectory {
                 file,
                 bytes,
                 unlinked: false,
+                #[cfg(target_os = "linux")]
                 _charge: charge,
             }),
             identity,
