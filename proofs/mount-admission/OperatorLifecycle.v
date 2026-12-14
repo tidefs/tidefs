@@ -419,16 +419,26 @@ Section LifecycleAgreement.
   Definition may_reuse_lifecycle owner first others :=
     owner && forallb (same_record first) others.
 
+  Theorem disagreeing_selected_lifecycle_denies_launch first others other :
+    In other others -> same_record first other = false ->
+    forallb (same_record first) others = false.
+  Proof.
+    intros Present Different.
+    destruct (forallb (same_record first) others) eqn:Agrees; [|reflexivity].
+    apply forallb_forall with (x := other) in Agrees; congruence.
+  Qed.
+
   Theorem disagreeing_selected_lifecycle_denies_reuse owner first others other :
     In other others -> same_record first other = false ->
     may_reuse_lifecycle owner first others = false.
   Proof.
     intros Present Different. unfold may_reuse_lifecycle.
-    destruct owner; cbn; [|reflexivity].
-    destruct (forallb (same_record first) others) eqn:Agrees; [|reflexivity].
-    apply forallb_forall with (x := other) in Agrees; congruence.
+    rewrite (disagreeing_selected_lifecycle_denies_launch _ _ _ Present Different).
+    apply andb_false_r.
   Qed.
 End LifecycleAgreement.
+
+Print Assumptions disagreeing_selected_lifecycle_denies_launch.
 
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
