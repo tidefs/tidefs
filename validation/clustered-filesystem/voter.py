@@ -474,6 +474,10 @@ def main():
     sp.run(['ip', 'link', 'set', 'lo', 'up'], check=True, timeout=5)
     os.umask(0o077)
     args.work.mkdir()
+    if args.litex_card:
+        runtime = Path('/run/tidefs').stat()
+        require(runtime.st_uid == 0 and runtime.st_mode & 0o022 == 0,
+                'the card fixture needs a trusted root-owned /run/tidefs with writable import and pools below it')
     ram_slot = Path('/run/tidefs/cache-ram/slot-0')
     if args.directory_ram_pressure:
         require(os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -1659,8 +1663,8 @@ def main():
         if args.litex_card:
             uid, gid = (int(os.environ[name]) for name in ('SUDO_UID', 'SUDO_GID'))
             carrier = Path(__file__).resolve().parents[2] / 'gateware/frame/linux/check.sh'
-            with tempfile.TemporaryDirectory(prefix='tidefs-card-holder.') as directory:
-                private = Path(directory)
+            with tempfile.TemporaryDirectory(prefix='tidefs-card-holder.') as holder_dir:
+                private = Path(holder_dir)
                 flags = holder_options(1)
                 state = private / 'state'
                 state.mkdir(mode=0o700)
