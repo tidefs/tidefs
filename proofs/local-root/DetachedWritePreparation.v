@@ -1440,6 +1440,29 @@ Proof.
   now apply Nat.mul_le_mono_r.
 Qed.
 
+(* The owner chooses the retained row from the exact live manifest and
+   uses its detached bytes only after both physical births still match. *)
+Definition mirror_shrink_tail_byte clean warm parent row current (saved live : nat -> nat) keep i :=
+  if i <? keep then
+    (if clean && warm && parent && row && current then saved i else live i)
+  else 0.
+
+Theorem mirror_shrink_tail_matches_guarded clean warm parent row current saved live keep i :
+  (parent = true -> row = true -> current = true -> saved i = live i) ->
+  mirror_shrink_tail_byte clean warm parent row current saved live keep i =
+  (if i <? keep then live i else 0).
+Proof.
+  intro Exact. unfold mirror_shrink_tail_byte.
+  destruct (i <? keep); [|reflexivity].
+  destruct (clean && warm && parent && row && current) eqn:Ready; [|reflexivity].
+  repeat rewrite andb_true_iff in Ready. destruct Ready as [[[[_ Warm] Parent] Row] Current].
+  now apply Exact.
+Qed.
+
+Theorem mirror_shrink_tail_regrowth_is_zero clean warm parent row current saved live keep i :
+  keep <= i -> mirror_shrink_tail_byte clean warm parent row current saved live keep i = 0.
+Proof. intro Cut. unfold mirror_shrink_tail_byte. apply Nat.ltb_ge in Cut. now rewrite Cut. Qed.
+
 (* A sparse query borrows only the row set. It uses live EOF and applies
    the same projection as a guarded query. A failed verification, stale
    manifest, dirty inode, or fenced owner selects the guarded row set. *)

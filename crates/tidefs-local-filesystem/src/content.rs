@@ -777,7 +777,7 @@ impl MirrorRangeBoundariesRead {
         let mut data = [None, None];
         for (verified, plan) in data.iter_mut().zip(self.data) {
             if let Some(plan) = plan {
-                *verified = Some(plan.read_mirror_range_boundary(inode)?);
+                *verified = Some(plan.read_mirror_boundary(inode)?);
             }
         }
         Some(BoundaryRows { data, hole: self.hole })
@@ -845,7 +845,16 @@ impl RetainedPatchManifest {
     }
 
     pub(crate) fn read_warm_resize_tail(&mut self, plan: ConfirmedManifestRowsRead, size: u64) -> Option<()> {
-        let [Some(mut tail), None] = plan.read(self.predecessor.inode_id)?.data else { return None; };
+        let [Some(tail), None] = plan.read(self.predecessor.inode_id)?.data else { return None; };
+        self.retain_resize_tail(tail, size)
+    }
+
+    pub(crate) fn read_mirror_resize_tail(&mut self, plan: CapturedChunkPredecessor, size: u64) -> Option<()> {
+        let tail = plan.read_mirror_boundary(self.predecessor.inode_id)?;
+        self.retain_resize_tail(tail, size)
+    }
+
+    fn retain_resize_tail(&mut self, mut tail: VerifiedBoundaryRow, size: u64) -> Option<()> {
         let len = content_chunk_len(self.predecessor.layout.write_chunk_size(), size, tail.row.chunk_index).ok()?;
         tail.bytes.resize(len as usize, 0);
         self.resize_tail = Some(tail);
@@ -1282,6 +1291,20 @@ impl<'a> MountedContentReadAuthority<'a> {
         // receipts. No inherited chunk changes length in this shrink.
         retained.resize_confirmed = true;
         Some(())
+    }
+
+    pub(crate) fn capture_mirror_shrink_tail(
+        &self, record: &InodeRecord, size: u64, retained: &RetainedPatchManifest,
+    ) -> Option<CapturedChunkPredecessor> {
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
+            return None;
+        };
+        let grain = u64::from(layout.chunk_size);
+        if size == 0 || size >= record.size || grain != u64::from(content_chunk_size()) || size % grain == 0 {
+            return None;
+        }
+        let row = find_chunk_in_manifest(layout, size / grain).filter(|row| !row.is_hole())?;
+        self.capture_mirror_file_chunk(record.inode_id, row).ok().flatten()
     }
 
     pub(crate) fn current_whole_chunk_punch_layout<'manifest>(
@@ -3671,7 +3694,7 @@ pub(crate) enum PredecessorChunkPayload {
 }
 
 impl CapturedChunkPredecessor {
-    fn read_mirror_range_boundary(self, inode: InodeId) -> Option<VerifiedBoundaryRow> {
+    fn read_mirror_boundary(self, inode: InodeId) -> Option<VerifiedBoundaryRow> {
         let Self::Materialized { reference, birth, payload } = self else { return None; };
         let bytes = payload.decode(inode, &reference).ok().flatten()?;
         Some(VerifiedBoundaryRow { row: reference, birth, bytes })
