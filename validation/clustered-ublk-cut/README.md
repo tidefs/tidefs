@@ -2200,6 +2200,34 @@ source-route investigation and do not retry away the first failure.
 | `block-warm-2.tsv` | `9b2c441ca23d265d7e11b3de17dc1126901c53fc992b603e2a8e6e509185a9d7` |
 | `block-full-restart.log` | `2ec52939fbd116adc36e4695b4e82751fe83ce629ba63a042ac2f88eff632c51` |
 
+#### Signed full restart stopped at block 2125
+
+On December 14, 2026, the signed `tidefs/tidefs@e4aee9d04b64670854ed91da71b07526f344a9a8`
+package ran the three checks below on its Linux 7.3.8 kernel with software
+RXE. Each check used fresh media. The uncut restart used the default
+1,024-block workload. The other two used `--blocks 2 --member-mib 192`.
+
+| Check | Result |
+| --- | --- |
+| Full restart, no link cut | The writer synced and read back 1,024 exact blocks. A lone voter refused attachment. After all three voters restarted, the successor returned `EIO` at block 2,125 (sector 17,000). The managed endpoint reported a broken pipe and the delegated reader a connection reset. |
+| `--source-witness-leader-cut` | The cut stopped voter 1 during the source's witness lookup for block 2,049, before RXE SEND. The source reported an unconfirmed witness with TLS EOF, and the successor returned `EIO` on that read. |
+| `--minority-read --warm-witness-route-cut` | The same descriptor refused warm and cold reads in minority, then recovered both exact blocks, drained, and handed back the grant. The next writer synced a third block and read all three exactly. |
+
+The uncut restart did not verify the full readback or confirm either grant return. Its
+reset does not identify a failed authority check; the deliberate witness
+cut is a separate case. Neither failure proves the stored bytes changed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `ead03ac345c3d65234b336de661ef49872a8f9cd63b3d9c89958c605e5bce363` |
+| Installed CLI | `2100ee877a57cb9faddc415cad6da262f6e73a598f3ab0b7b5a096f02470f231` |
+| Uncut restart | `23fc66bd93a62cda26611f1008d2796b08d6a42c3787fe175d2a9568e9d2ac96` |
+| Uncut successor console | `9fc4812905c1d8bbf9029f4216773ceeae6eb4ffe22f3d0cb6e339810bc47611` |
+| Uncut switch trace | `9aa863f7161d833d5c3d836234a4ce2a36f72b4c66a3e24b524d320efed23d95` |
+| Source-witness cut | `2e0ff918d4d0a1715ab56d79ba5110ded065315b746ee1551001667bf93469f1` |
+| Source-witness switch trace | `95122894bb678391725bca07bea68eedbde2a4729c349ae61cd5f6e7fcec79ed` |
+| Same-descriptor minority and handoff | `31ae0fbb38fca527d3448d0dbfcfa97e9c46c89ea4b7002627d4190e52632ccf` |
+
 #### Installed Linux comparison after a complete voter restart
 
 The runner from `tidefs/tidefs@65cd10345` used the installed Nix CLI from

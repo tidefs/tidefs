@@ -8043,6 +8043,12 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
+The [independent signed repeat](../validation/clustered-ublk-cut/README.md#signed-full-restart-stopped-at-block-2125)
+failed at block 2,125 after all three voters restarted with no link cut.
+The deliberate source-witness cut failed separately; the same-descriptor
+minority control recovered and handed back its grant. Keep both restart
+failures open. The uncut reset did not locate the check that failed.
+
 **Fixed — the block frame source reports pair refusals before TLS.**
 A checked absence and a failed lookup now produce different diagnostics. In
 the [installed Linux comparison](../validation/clustered-ublk-cut/README.md#frame-source-pair-check-before-tls),
