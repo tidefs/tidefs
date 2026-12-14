@@ -1058,6 +1058,90 @@ fn offline_snapshot_prune_reports_commit_when_claim_removal_fails() {
 }
 
 #[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_snapshot_edits_keep_exact_receipts_when_claim_removal_fails() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-snapshot-receipt", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").args(&members);
+        command
+    };
+    let created = json(&mut command(&["pool", "create", &pool, "--file-devices", "--no-mount"]));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let fault = work.path().join("fail-import-claim.so");
+    success(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&fault)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+        .output().unwrap());
+    let fail_release = |op, target| {
+        assert!(!claim.exists());
+        let output = command(&["snapshot", op, target]).env("LD_PRELOAD", &fault)
+            .env("TIDEFS_TEST_IMPORT_CLAIM", &claim).output().unwrap();
+        assert!(std::fs::symlink_metadata(&claim).unwrap().is_file(), "{output:?}");
+        // The child has exited; remove only its retained test claim.
+        std::fs::remove_file(&claim).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let scan = json(&mut command(&["pool", "scan"]));
+        assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let committed = |op, target, expected: &[&str]| {
+        let error = fail_release(op, target);
+        assert!(error.contains("snapshot change committed:") && error.contains("Pool labels verified as Exported"), "{error}");
+        assert!(error.contains("release import claim") && error.contains("inspect the local import claim"), "{error}");
+        assert!(!error.contains("reopen to establish the durable outcome"), "{error}");
+        for field in expected {
+            assert!(error.contains(field), "missing {field:?}: {error}");
+        }
+    };
+
+    let open = |policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path(), &members, &pool, PoolRedundancyPolicy::default(), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), policy,
+    ).unwrap();
+    let write = |bytes: &[u8], create| {
+        let mut fs = open(RecoveryPolicy::default());
+        if create {
+            fs.create_file("/payload", 0o600).unwrap();
+        }
+        fs.replace_file("/payload", bytes).unwrap();
+        fs.close_mounted().unwrap();
+    };
+    let root_snapshot = format!("{pool}@saved");
+    write(b"original", true);
+    committed("create", &root_snapshot, &["snapshot 'saved' (source tx=", "source gen=", "created gen="]);
+    let duplicate = fail_release("create", &root_snapshot);
+    assert!(duplicate.contains("already exists") && duplicate.contains("release refused import claim"), "{duplicate}");
+    assert!(!duplicate.contains("snapshot change committed"), "{duplicate}");
+    write(b"changed", false);
+    committed("rollback", &root_snapshot, &["rolled back to snapshot 'saved'", "restored source gen"]);
+    assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/payload").unwrap(), b"original");
+    committed("destroy", &root_snapshot, &["filesystem snapshot 'root@saved' destroyed"]);
+    assert!(open(RecoveryPolicy::ReadOnly).list_snapshots_checked().unwrap().is_empty());
+
+    let volume = format!("{pool}/data");
+    let volume_snapshot = format!("{volume}@saved");
+    json(&mut command(&["volume", "create", &volume, "--size", "4MiB"]));
+    committed("create", &volume_snapshot, &["volume snapshot 'data@saved' source='data' kind=volume", "snapshot_generation="]);
+    json(&mut command(&["volume", "resize", &volume, "--size", "8MiB"]));
+    committed("rollback", &volume_snapshot, &["volume snapshot 'data@saved' restored to 'data'", "resize_generation=", "snapshot_generation="]);
+    assert_eq!(json(&mut command(&["volume", "get", &volume, "space.capacity"]))["value"], 4 << 20);
+    committed("destroy", &volume_snapshot, &["volume snapshot 'data@saved'", "logically destroyed", "reclaim authority=pool-delete"]);
+    let output = command(&["snapshot", "list", &pool, "--json"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&success(output)).contains("data@saved"));
+    assert!(!claim.exists());
+}
+
+#[test]
 #[ignore = "requires /dev/full and writable TideFS runtime directories"]
 fn offline_snapshot_prune_full_stdout_preserves_commit_and_noop() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
