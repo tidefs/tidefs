@@ -838,16 +838,13 @@ holds the packing permit. The clean FLUSH must wait during the late
 request's packing on the candidate and pass it on the baseline.
 
 With `flush-pack-follower` instrumentation, run `--flush-pair success
---pair-mirror --pair-in-flight serial`. The fixture pauses the first
-pair's follower packing, then holds a new member sync while two later
-FLUSHes arrive. Both must finish before the first pair resumes. Use
-`--pair-in-flight paired` on the baseline, which publishes the two later
-requests together. Both runs must reopen all five volumes exactly.
-
-Add `--early-follower overlap` to the `--pair-in-flight serial` run to
-require follower packing before the first member sync is released. Use
-`--early-follower wait` on the baseline. Both later FLUSHes must still
-finish while the follower remains paused.
+--pair-mirror --pair-in-flight leader-first --early-follower overlap`.
+The leader must publish and reply after the first member sync is released
+but before the follower resumes packing. Two later FLUSHes still publish
+serially while the follower holds the slot. Use `--pair-in-flight serial`
+on the immediate baseline: the first pair waits for packing and publishes
+once. Both runs must reopen all five volumes exactly. The older `paired`
+control allows the two later FLUSHes to publish together instead.
 
 With `packed-pair-owner` instrumentation, run `--flush-pair success
 --pair-mirror --hold-pair-map --packed-pair-owner relock --require-overlap`

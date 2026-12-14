@@ -46132,11 +46132,13 @@ Two later FLUSHes still completed while the follower was paused. The
 original pair shared one publication, and all five volumes reopened
 byte-for-byte. The live owner still authenticates maps and selects roots.
 
-**Taken — let a standalone FLUSH publish without a still-packing follower (snajpagent).**
-After owner admission, join only an offered follower. Keep the outstanding
-private pack charged even if the leader finishes first. Use the held
-follower in the Linux standalone mirror probe to compare publication,
-reply order and exact reopen. Preserve ready pair selection and fencing.
+**A standalone FLUSH can publish without a still-packing follower.**
+On Linux the leader selected and replied while the follower remained
+paused; the baseline waited. Two later FLUSHes still published serially
+while the follower held the slot. Ready pairs still share one publication,
+and a selector fault still fences both callers. All five volumes reopened
+byte-for-byte in the held-follower comparison. The split uses one extra
+publication; it is not a throughput claim.
 
 **One standalone ready pair stays in flight through selection.** On Linux,
 two later mirror FLUSHes completed while the first pair's packing stayed
