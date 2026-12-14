@@ -84,6 +84,11 @@ destination keeps its original size, bytes, and reservations. A successful
 retry must extend the file, release only the copied allocation, and survive
 clean reopen. This check does not interrupt root publication.
 
+Use `--partial-copy-append` to toggle destination `O_APPEND` on an open
+descriptor. It checks refusal without mutation when append is set, exact
+positioned bytes when it is cleared, and both cases after unlink and pathname
+reuse. It runs with writeback on and off and checks named files after reopen.
+
 Use `--partial-copy-atime` on strict-atime Linux FUSE to verify source atime
 for partial data and hole copies with and without `O_NOATIME` at open.
 The fixture also checks that EOF copies leave atime unchanged and verifies

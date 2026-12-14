@@ -22,6 +22,48 @@ ZERO_RANGE = 0x10
 TAIL_WITNESS = b'tidefs:allocate:short-tail-rewrite-witness'
 
 
+def check_partial_copy_append(root, phase):
+    failures = []
+    expected = {}
+    source = root / f'{phase}-source'
+    source.write_bytes(b'A' * PAGE + b'B' * PAGE + b'C' * PAGE)
+    initial = b'D' * (3 * PAGE)
+    replacement = b'replacement'
+    with source.open('rb') as src:
+        for opened_append in (False, True):
+            for detached in (False, True):
+                path = root / f'{phase}-{opened_append}-{detached}'
+                path.write_bytes(initial)
+                fd = os.open(path, os.O_RDWR | (os.O_APPEND if opened_append else 0))
+                try:
+                    if detached:
+                        path.unlink()
+                        path.write_bytes(replacement)
+                    original_flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+                    contents = initial
+                    for append in (opened_append, not opened_append, opened_append):
+                        flags = original_flags | os.O_APPEND if append else original_flags & ~os.O_APPEND
+                        fcntl.fcntl(fd, fcntl.F_SETFL, flags)
+                        assert bool(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND) == append
+                        try:
+                            result = os.copy_file_range(src.fileno(), fd, PAGE, 0 if append else PAGE, PAGE)
+                        except OSError as exc:
+                            result = -exc.errno
+                        if not append:
+                            contents = initial[:PAGE] + b'B' * PAGE + initial[2 * PAGE:]
+                        if result != (-errno.EBADF if append else PAGE):
+                            failures.append((path.name, append, 'result', result))
+                        if os.pread(fd, len(initial) + PAGE, 0) != contents:
+                            failures.append((path.name, append, 'bytes or EOF'))
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                expected[path] = replacement if detached else contents
+                if detached and path.read_bytes() != replacement:
+                    failures.append((path.name, 'replacement bytes'))
+    return failures, expected
+
+
 def run(cli, scratch, mode):
     row = Path(tempfile.mkdtemp(prefix='fuse-zero-range-growth-', dir=scratch))
     print(f'fixture: {row}', flush=True)
@@ -698,6 +740,26 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print('observed relatime reads used current O_NOATIME flags with writeback on and off', flush=True)
 
+    def partial_copy_append():
+        failures = []
+        expected = {}
+        for writeback in (False, True):
+            phase = f'copy-append-{writeback}'
+            options = ('--options', 'noatime') + (('--writeback-cache',) if writeback else ())
+            start(phase, options=options)
+            live_failures, live_expected = check_partial_copy_append(mount, phase)
+            failures.extend(live_failures)
+            expected.update(live_expected)
+            sync_dir()
+            stop()
+        start('reopen-after-copy-append', options=('--options', 'noatime'))
+        for path, want in expected.items():
+            if path.read_bytes() != want:
+                failures.append((path.name, 'reopen bytes or EOF'))
+        stop()
+        assert not failures, failures
+        print('partial copies used current O_APPEND without appending or touching a replacement', flush=True)
+
     def partial_copy_atime():
         failures = []
         observations = {}
@@ -961,6 +1023,7 @@ def run(cli, scratch, mode):
              'current-direct-flag': current_direct_flag,
              'current-direct-read-flag': current_direct_read_flag,
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
+             'partial-copy-append': partial_copy_append,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'relatime-noatime-read': relatime_noatime_read,
              'unlinked-hole-copy': unlinked_hole_copy,
@@ -1078,6 +1141,8 @@ if __name__ == '__main__':
                       help='check a partial hole copy after unlink and destination pathname reuse')
     mode.add_argument('--partial-copy-atime', dest='mode', action='store_const', const='partial-copy-atime',
                       help='check source timestamps on partial copies and EOF')
+    mode.add_argument('--partial-copy-append', dest='mode', action='store_const', const='partial-copy-append',
+                      help='check F_SETFL O_APPEND on positioned copies to named and unlinked destinations')
     mode.add_argument('--relatime-noatime-lifecycle', dest='mode', action='store_const',
                       const='relatime-noatime-lifecycle', help='check unread O_NOATIME open and close')
     mode.add_argument('--relatime-noatime-read', dest='mode', action='store_const',
