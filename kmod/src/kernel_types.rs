@@ -3497,8 +3497,12 @@ pub mod blake3 {
     /// Infallible streaming state. No allocation can silently omit a suffix
     /// of an authenticated message. Keep the final block pending until we
     /// know whether it needs CHUNK_END/ROOT, even at an exact chunk boundary.
+    pub(crate) const STREAM_FRONTIER_DEPTH: usize = 54;
+    type Frontier = [[u32; 8]; STREAM_FRONTIER_DEPTH];
+    pub type Hasher = Streaming<Frontier>;
+
     #[derive(Clone)]
-    pub struct Hasher {
+    pub struct Streaming<F> {
         key_words: [u32; 8],
         flags: u32,
         cv: [u32; 8],
@@ -3507,11 +3511,11 @@ pub mod blake3 {
         block: [u8; BLOCK_LEN],
         used: usize,
         // Binary frontier of completed chunks; 2^64 bytes permit 54 levels.
-        frontier: [[u32; 8]; 54],
+        frontier: F,
         depth: usize,
     }
-    impl Hasher {
-        const fn keyed(key_words: [u32; 8], flags: u32) -> Self {
+    impl<F> Streaming<F> {
+        const fn keyed(key_words: [u32; 8], flags: u32, frontier: F) -> Self {
             Self {
                 key_words,
                 flags,
@@ -3520,21 +3524,38 @@ pub mod blake3 {
                 blocks: 0,
                 block: [0; BLOCK_LEN],
                 used: 0,
-                frontier: [[0; 8]; 54],
+                frontier,
                 depth: 0,
             }
         }
+    }
+
+    impl Hasher {
         #[must_use]
         pub const fn new() -> Self {
-            Self::keyed(IV, 0)
+            Self::keyed(IV, 0, [[0; 8]; STREAM_FRONTIER_DEPTH])
         }
         #[must_use]
         pub fn new_derive_key(context: &str) -> Self {
             Self::keyed(
                 derive_key_context_key(context.as_bytes()),
                 DERIVE_KEY_MATERIAL,
+                [[0; 8]; STREAM_FRONTIER_DEPTH],
             )
         }
+    }
+
+    /// Start a new transcript without copying or clearing the supplied CVs.
+    /// A zero depth makes them unreachable until this pass writes them.
+    #[allow(dead_code)]
+    pub(crate) fn new_derive_key_with_scratch<'a>(
+        context: &str,
+        frontier: &'a mut Frontier,
+    ) -> Streaming<&'a mut Frontier> {
+        Streaming::keyed(derive_key_context_key(context.as_bytes()), DERIVE_KEY_MATERIAL, frontier)
+    }
+
+    impl<F: AsRef<[[u32; 8]]> + AsMut<[[u32; 8]]>> Streaming<F> {
         fn output(&self, end: u32) -> Output {
             Output {
                 input_cv: self.cv,
@@ -3553,14 +3574,14 @@ pub mod blake3 {
                         for _ in 0..self.chunk.trailing_zeros() {
                             self.depth -= 1;
                             cv = parent_output(
-                                self.frontier[self.depth],
+                                self.frontier.as_ref()[self.depth],
                                 cv,
                                 self.key_words,
                                 self.flags,
                             )
                             .chaining_value();
                         }
-                        self.frontier[self.depth] = cv;
+                        self.frontier.as_mut()[self.depth] = cv;
                         self.depth += 1;
                         self.cv = self.key_words;
                         self.blocks = 0;
@@ -3579,7 +3600,7 @@ pub mod blake3 {
         #[must_use]
         pub fn finalize(&self) -> Hash {
             let mut out = self.output(CHUNK_END);
-            for left in self.frontier[..self.depth].iter().rev() {
+            for left in self.frontier.as_ref()[..self.depth].iter().rev() {
                 out = parent_output(*left, out.chaining_value(), self.key_words, self.flags);
             }
             Hash(out.root_hash())
@@ -3990,6 +4011,31 @@ pub mod blake3 {
     }
     #[cfg(test)]
     mod zero_challenge {
+        #[test]
+        fn borrowed_frontier_matches_both_exact_transcripts_after_reuse() {
+            use super::{derive_key, new_derive_key_with_scratch, Hasher, STREAM_FRONTIER_DEPTH};
+
+            let mut frontier = [[0xdead_beef; 8]; STREAM_FRONTIER_DEPTH];
+            let bytes: Vec<u8> = (0..196613u32)
+                .map(|i| (i ^ (i >> 7) ^ (i >> 16)) as u8)
+                .collect();
+            for context in ["tidefs.put_record.v1", "tidefs.delete_record.v1"] {
+                for len in [196613, 0, 1, 63, 64, 65, 1023, 1024, 1025, 2047, 2048,
+                    2049, 8191, 8192, 8193, 65536, 65537, 16384, 0] {
+                    for batch in [1, 63, 64, 65, 1024, 4097, 32768] {
+                        let mut borrowed = new_derive_key_with_scratch(context, &mut frontier);
+                        let mut inline = Hasher::new_derive_key(context);
+                        for chunk in bytes[..len].chunks(batch) {
+                            borrowed.update(chunk);
+                            inline.update(chunk);
+                        }
+                        assert_eq!(borrowed.finalize(), inline.finalize(), "{len}/{batch}");
+                        assert_eq!(*borrowed.finalize().as_bytes(), derive_key(context, &bytes[..len]));
+                    }
+                }
+            }
+        }
+
         #[test]
         fn exact_zero_positions_and_partial_tails() {
             use super::{hash_sector, hash_sector_with_zero_chunks as fast};

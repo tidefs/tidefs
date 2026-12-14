@@ -25,37 +25,30 @@ pub(crate) fn corrupt(at: u64, reason: &str) -> Error {
     dirty()
 }
 
-// Keep one BLAKE3 state at a time on the kernel stack. Unlike userspace Store,
-// ordinary admission cannot afford a nested prefix clone in its deepest scan
-// frame. These sequential passes produce the same wire digest.
+// Two passes over the exact wire transcript share one heap frontier.
+// Reserving it must succeed before producing or accepting either digest.
 #[inline(never)]
-pub(crate) fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 32] {
-    let context = match record.kind {
-        RecordKind::Put => record_wire::DOMAIN_CONTEXT_PUT_RECORD,
-        RecordKind::Delete | RecordKind::Retire => record_wire::DOMAIN_CONTEXT_DELETE_RECORD,
-    };
-    let mut hasher = blake3::Hasher::new_derive_key(context);
-    record_wire::integrity_prefix(&mut hasher, record);
-    hasher.update(payload);
-    *hasher.finalize().as_bytes()
-}
-
-#[inline(never)]
-pub(crate) fn production_record_digest(
+pub(crate) fn production_digests(
     record: Header,
-    payload_digest: [u8; 32],
     header: &[u8; RECORD_HEADER_LEN],
     payload: &[u8],
     footer: &[u8; RECORD_FOOTER_LEN],
-) -> [u8; 32] {
+) -> Result<([u8; 32], [u8; 32])> {
     let context = match record.kind {
         RecordKind::Put => record_wire::DOMAIN_CONTEXT_PUT_RECORD,
         RecordKind::Delete | RecordKind::Retire => record_wire::DOMAIN_CONTEXT_DELETE_RECORD,
     };
-    let mut hasher = blake3::Hasher::new_derive_key(context);
-    record_wire::integrity_prefix(&mut hasher, record);
-    record_wire::integrity_record_suffix(&mut hasher, &payload_digest, header, payload, footer);
-    *hasher.finalize().as_bytes()
+    let mut scratch = KBox::<[[u32; 8]; blake3::STREAM_FRONTIER_DEPTH]>::zeroed(GFP_KERNEL)?;
+    let body = {
+        let mut hasher = blake3::new_derive_key_with_scratch(context, &mut scratch);
+        record_wire::integrity_prefix(|bytes| hasher.update(bytes), record);
+        hasher.update(payload);
+        *hasher.finalize().as_bytes()
+    };
+    let mut hasher = blake3::new_derive_key_with_scratch(context, &mut scratch);
+    record_wire::integrity_prefix(|bytes| hasher.update(bytes), record);
+    record_wire::integrity_record_suffix(|bytes| hasher.update(bytes), &body, header, payload, footer);
+    Ok((body, *hasher.finalize().as_bytes()))
 }
 
 // The caller reads these bytes from the checked offsets on the held member.
@@ -101,11 +94,10 @@ fn checked_trailer(
         );
         return Err(unsupported());
     }
-    let body = production_payload_digest(record, payload);
+    let (body, full) = production_digests(record, header, payload, footer)?;
     if body != trailer.payload_digest {
         return Err(corrupt(at + 16, "payload digest mismatch"));
     }
-    let full = production_record_digest(record, body, header, payload, footer);
     if full != trailer.record_digest {
         return Err(corrupt(at + 48, "record digest mismatch"));
     }

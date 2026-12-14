@@ -392,29 +392,29 @@ fn write_u64(out: &mut [u8], value: u64) {
 }
 
 /// Seed the exact shared production-integrity prefix.
-pub(crate) fn integrity_prefix(record_hasher: &mut blake3::Hasher, record: Header) {
-    record_hasher.update(&record.format_version.to_le_bytes());
-    record_hasher.update(&record.kind.as_u16().to_le_bytes());
-    record_hasher.update(&record.sequence.to_le_bytes());
-    record_hasher.update(&record.payload_len.to_le_bytes());
-    record_hasher.update(&record.payload_checksum.to_le_bytes());
-    record_hasher.update(&record.key);
+pub(crate) fn integrity_prefix(mut update: impl FnMut(&[u8]), record: Header) {
+    update(&record.format_version.to_le_bytes());
+    update(&record.kind.as_u16().to_le_bytes());
+    update(&record.sequence.to_le_bytes());
+    update(&record.payload_len.to_le_bytes());
+    update(&record.payload_checksum.to_le_bytes());
+    update(&record.key);
 }
 
 /// Bind the verified payload digest and the original wire framing.
 pub(crate) fn integrity_record_suffix(
-    record_hasher: &mut blake3::Hasher,
+    mut update: impl FnMut(&[u8]),
     payload_digest: &[u8; 32],
     header: &[u8; RECORD_HEADER_LEN],
     payload: &[u8],
     footer: &[u8; RECORD_FOOTER_LEN],
 ) {
-    record_hasher.update(payload_digest);
-    record_hasher.update(&(RECORD_HEADER_LEN as u64).to_le_bytes());
-    record_hasher.update(header);
-    record_hasher.update(payload);
-    record_hasher.update(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
-    record_hasher.update(footer);
+    update(payload_digest);
+    update(&(RECORD_HEADER_LEN as u64).to_le_bytes());
+    update(header);
+    update(payload);
+    update(&(RECORD_FOOTER_LEN as u64).to_le_bytes());
+    update(footer);
 }
 
 /// Compute both full digests. `record_hasher` starts at the per-kind domain;
@@ -427,9 +427,9 @@ pub(crate) fn integrity_digests(
     payload: &[u8],
     footer: &[u8; RECORD_FOOTER_LEN],
 ) -> ([u8; 32], [u8; 32]) {
-    integrity_prefix(record_hasher, record);
+    integrity_prefix(|bytes| { record_hasher.update(bytes); }, record);
     let payload_digest = hash_seeded(record_hasher, payload);
-    integrity_record_suffix(record_hasher, &payload_digest, header, payload, footer);
+    integrity_record_suffix(|bytes| { record_hasher.update(bytes); }, &payload_digest, header, payload, footer);
     (payload_digest, *record_hasher.finalize().as_bytes())
 }
 

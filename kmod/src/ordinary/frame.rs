@@ -2,7 +2,7 @@
 //! Encode and verify one ordinary Store append frame, for both kernel carriers.
 use super::{
     dirty,
-    receipt::{production_payload_digest, production_record_digest, read_plain},
+    receipt::{production_digests, read_plain},
     record_wire::{self as wire, CheckedRecordRange, Header, RecordKind, Trailer},
     Member,
 };
@@ -79,8 +79,7 @@ impl<'a> Frame<'a> {
         let mut header = [0; wire::RECORD_HEADER_LEN];
         wire::encode_header(&mut header, self.header);
         let footer = wire::encode_footer(self.header);
-        let body = production_payload_digest(self.header, self.payload);
-        let full = production_record_digest(self.header, body, &header, self.payload, &footer);
+        let (body, full) = production_digests(self.header, &header, self.payload, &footer)?;
         let trailer = wire::encode_trailer(&Trailer {
             format_version: self.header.format_version,
             digest_suite: wire::INTEGRITY_TRAILER_V2_DIGEST_SUITE_ID,
