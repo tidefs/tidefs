@@ -3943,6 +3943,11 @@ Linux CLI checks cover missing devices, blank members, and members of another
 Pool. The command exits nonzero without reporting a ready owner or changing
 the media. Text diagnostics, headless import, and owner-loss recovery still work.
 
+**Taken — snajpagent bb61, retain confirmed identity in explicit Pool import refusals.**
+Include the selected Pool UUID in userspace background `pool import --json`
+when local admission fails after confirming the Pool name. Leave discovery
+refusals without a confirmed identity, and leave daemon receipts unchanged.
+
 **Pool import checks the exact mountpoint before reusing a live owner.**
 On Linux, a path containing invalid UTF-8 bytes used to match a different
 directory whose name contained the Unicode replacement character. Import
