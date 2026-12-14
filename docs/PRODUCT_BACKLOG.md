@@ -3655,6 +3655,10 @@ when the declared table exceeds the label's extent or that extent exceeds
 the opened member. An exact-fit table still reports its valid root. A
 malformed table does not suppress valid evidence from another member.
 
+**Taken — snajpagent ba0690, publish diagnostic bundles without overwriting prior reports.**
+Preserve complete JSON files from repeated `diag` invocations in the same
+second and output directory. Leave `diag --json` on standard output unchanged.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
