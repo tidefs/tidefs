@@ -76,3 +76,37 @@ Definition live_noop_prune_report {Entry : Type}
 Theorem inconsistent_noop_prune_does_not_report {Entry : Type} (retained : list Entry) :
   live_noop_prune_report false retained = None.
 Proof. reflexivity. Qed.
+
+(* The qualified request takes the selected mount, not the primary engine.
+   Recheck its identity and writability before entering the bookmark edit. *)
+Definition live_bookmark_edit {State : Type}
+    (requested : nat) (mounted : option nat) (writable : bool)
+    (edit : State -> State) (before : nat -> State) (dataset : nat) : State :=
+  match mounted with
+  | Some owner =>
+      if Nat.eqb requested owner && writable && Nat.eqb requested dataset
+      then edit (before dataset) else before dataset
+  | None => before dataset
+  end.
+
+Theorem qualified_bookmark_never_changes_a_sibling {State : Type}
+    requested mounted writable edit (before : nat -> State) sibling :
+  Nat.eqb requested sibling = false ->
+  live_bookmark_edit requested mounted writable edit before sibling = before sibling.
+Proof.
+  intro different. destruct mounted; cbn; [now rewrite different, andb_false_r|reflexivity].
+Qed.
+
+Theorem qualified_bookmark_requires_exact_writable_mount {State : Type}
+    requested mounted writable edit (before : nat -> State) dataset :
+  live_bookmark_edit requested mounted writable edit before dataset <> before dataset ->
+  exists owner, mounted = Some owner /\ Nat.eqb requested owner = true /\ writable = true.
+Proof.
+  destruct mounted as [owner|]; cbn; [|congruence].
+  destruct (Nat.eqb requested owner) eqn:identity; cbn; [|congruence].
+  destruct writable; cbn; [|congruence].
+  intros _. exists owner. repeat split; assumption || reflexivity.
+Qed.
+
+Print Assumptions qualified_bookmark_never_changes_a_sibling.
+Print Assumptions qualified_bookmark_requires_exact_writable_mount.

@@ -359,7 +359,7 @@ pub enum SnapshotBookmarkCommand {
 /// `snapshot bookmark create <pool> <bookmark> <source> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotBookmarkCreateArgs {
-    /// Pool, bookmark name, and source snapshot/clone name
+    /// POOL BOOKMARK SOURCE, or POOL/FILESYSTEM@BOOKMARK SOURCE on a live mount
     #[arg(
         value_name = "POOL_BOOKMARK_SOURCE",
         num_args = 2..=3,
@@ -389,7 +389,7 @@ pub struct SnapshotBookmarkCreateArgs {
 /// `snapshot bookmark delete <pool> <bookmark> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotBookmarkDeleteArgs {
-    /// Pool and bookmark name
+    /// POOL BOOKMARK, or POOL/FILESYSTEM@BOOKMARK on a live mount
     #[arg(value_name = "POOL_AND_BOOKMARK", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -2456,9 +2456,45 @@ fn delete_admitted_bookmark(
     fs.delete_bookmark(bookmark).map_err(|error| error.to_string())
 }
 
+fn route_qualified_live_bookmark(raw: &str, source: Option<&str>, devices: Option<&[PathBuf]>) -> ! {
+    let operation = if source.is_some() { "bookmark create" } else { "bookmark delete" };
+    let target = parse_named_snapshot_target(raw)
+        .and_then(|target| {
+            if target.source == "root" {
+                return Err("expected POOL/FILESYSTEM@BOOKMARK; use the separate POOL and BOOKMARK operands for the root".into());
+            }
+            Ok(target)
+        })
+        .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    // Omit the legacy `bookmark` argument. An old owner must reject the
+    // request, not treat the child bookmark as an edit to the Pool root.
+    let mut args = super::live_owner::live_admin_args([("target", LivePoolAdminArg::String(target.target))]);
+    if let Some(source) = source {
+        args.0.insert("source".into(), LivePoolAdminArg::String(source.to_owned()));
+    }
+    if let Some(devices) = devices {
+        let config = scan_device_pool_config(&target.pool, devices, operation);
+        super::live_owner::route_or_refuse_active_for_uuid_with_args(
+            "snapshot", operation, &target.pool, config.pool_uuid,
+            config.state == tidefs_types_pool_label_core::PoolState::Active, args,
+        );
+        volume_snapshot_exit(operation, "qualified bookmark edits require a live mounted filesystem".into(), false);
+    }
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
+        "snapshot", operation, &target.pool, false, args,
+    );
+}
+
 fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
     let _guard = super::authz::require_local_only("snapshot bookmark create");
 
+    if args.backing_dir.is_none() {
+        if let [target, source] = args.operands.as_slice() {
+            if target.contains('@') {
+                route_qualified_live_bookmark(target, Some(source), args.devices.as_deref());
+            }
+        }
+    }
     let (pool, bookmark_name, source_name) =
         parse_pair_snapshot_operands("bookmark create", args.backing_dir.as_ref(), &args.operands);
     let live_args = super::live_owner::live_admin_args([
@@ -2523,6 +2559,13 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
 fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
     let _guard = super::authz::require_local_only("snapshot bookmark delete");
 
+    if args.backing_dir.is_none() {
+        if let [target] = args.operands.as_slice() {
+            if target.contains('@') {
+                route_qualified_live_bookmark(target, None, args.devices.as_deref());
+            }
+        }
+    }
     let (pool, bookmark_name) =
         parse_named_snapshot_operands("bookmark delete", args.backing_dir.as_ref(), &args.operands);
     let live_args = super::live_owner::live_admin_args([(

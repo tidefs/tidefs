@@ -2959,15 +2959,30 @@ impl VfsLocalFileSystem {
             );
         }
         let mut fs = self.fs.borrow_mut();
-        if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
-            return live_admin_error(
-                1,
-                format!("snapshot {operation}: the Pool root filesystem must be mounted"),
-            );
-        }
-        let name = match live_admin_arg(args, "bookmark") {
-            Ok(name) => name,
-            Err(error) => return live_admin_error(2, error),
+        let (name, qualified) = if args.get("target").is_some() {
+            if args.get("bookmark").is_some() {
+                return live_admin_error(2, "use either a qualified target or a root bookmark, not both");
+            }
+            let target = match live_admin_arg(args, "target") {
+                Ok(target) => target,
+                Err(error) => return live_admin_error(2, error),
+            };
+            match resolve_live_snapshot_source(&fs, target) {
+                Ok(LiveSnapshotSource::MountedFilesystem { snapshot }) => (snapshot, Some(target)),
+                Ok(LiveSnapshotSource::Volume) => return live_admin_error(1, "bookmark edits require a mounted filesystem"),
+                Err(error) => return live_admin_error(1, format!("snapshot {operation}: {error}")),
+            }
+        } else {
+            if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
+                return live_admin_error(
+                    1,
+                    format!("snapshot {operation}: the Pool root filesystem must be mounted"),
+                );
+            }
+            match live_admin_arg(args, "bookmark") {
+                Ok(name) => (name, None),
+                Err(error) => return live_admin_error(2, error),
+            }
         };
         if create {
             let source = match live_admin_arg(args, "source") {
@@ -2977,7 +2992,7 @@ impl VfsLocalFileSystem {
             match fs.create_bookmark(name, source) {
                 Ok(summary) => live_admin_ok_text(format!(
                     "bookmark '{}' created from '{}' (source tx={}, source gen={}, created gen={})",
-                    summary.name,
+                    qualified.unwrap_or(&summary.name),
                     summary.source_snapshot,
                     summary.source_transaction_id,
                     summary.source_generation,
@@ -2992,7 +3007,7 @@ impl VfsLocalFileSystem {
             match fs.delete_bookmark(name) {
                 Ok(summary) => live_admin_ok_text(format!(
                     "bookmark '{}' deleted (source tx={}, source gen={}, created gen={})",
-                    summary.name,
+                    qualified.unwrap_or(&summary.name),
                     summary.source_transaction_id,
                     summary.source_generation,
                     summary.created_at_generation,
