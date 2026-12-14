@@ -61,30 +61,31 @@ impl Drop for MountedFileTurn {
 }
 
 impl PoolRuntime {
+    fn can_repeat(&self, plan: &Repeat) -> bool {
+        self.root.replicated_volume.is_none() && self.external_mutation_deadline.is_none()
+            && self.pending_metadata.is_none() && !self.publication_requires_reopen()
+            && self.dataset_root(plan.root.dataset_id) == Some(&plan.root)
+            && !self.mounted_mirror_near_scan_limit()
+            && plan.allocation.is_current(&self.pool)
+            && plan.path.2.is_current(|node| node.is_current(&self.pool))
+    }
+
     /// A file-only action cannot change the exported volume. Check the
     /// exact physical slots before allowing concurrent positioned reads.
     pub fn offer_mounted_volume_read(&self) -> Option<MountedFileTurn> {
         let mut slot = self.active_volume_exports.repeat.try_lock().ok()?;
         if !matches!(*slot, Slot::Parked(_)) { return None; }
         let Slot::Parked(plan) = std::mem::take(&mut *slot) else { unreachable!() };
-        if self.root.replicated_volume.is_some() || self.external_mutation_deadline.is_some()
-            || self.pending_metadata.is_some() || self.publication_requires_reopen()
-            || self.dataset_root(plan.root.dataset_id) != Some(&plan.root)
-            || self.mounted_mirror_near_scan_limit()
-            || !plan.allocation.is_current(&self.pool)
-            || !plan.path.2.is_current(|node| node.is_current(&self.pool))
-        {
-            return None;
-        }
+        if !self.can_repeat(&plan) { return None; }
         *slot = Slot::Offered(plan);
         Some(MountedFileTurn(Arc::clone(&self.active_volume_exports)))
     }
 }
 
-/// A failed speculative verification goes straight to the guarded reader,
-/// not through a second speculative map walk.
-pub enum MountedVolumeRead {
-    Miss,
+/// A miss returns the owner for a cold walk. A failed verification must
+/// go straight to the guarded reader, not a second speculative walk.
+pub enum MountedVolumeRead<G> {
+    Miss(G),
     Guarded,
     Complete(Vec<u8>),
 }
@@ -106,25 +107,55 @@ impl PoolVolume {
         Ok(Some(bytes))
     }
 
-    /// Use the same exclusive export, with no dirty overlay on this leaf.
-    /// A miss or refusal releases both pins before normal admission.
-    pub fn read_during_file_turn(&self, start_block: u64, block_count: u64) -> MountedVolumeRead {
+    /// Take an open file offer without the owner. Between file operations,
+    /// the reader can instead validate and pin for just this request.
+    pub fn read_mounted_repeat<G: AsRef<PoolRuntime>>(
+        &self, start_block: u64, block_count: u64, acquire: impl Fn() -> G,
+    ) -> MountedVolumeRead<G> {
         use MountedVolumeRead::*;
-        let Some(export) = self.export_pin.as_ref() else { return Miss; };
-        let Ok(mut slot) = export.owner.repeat.try_lock() else { return Miss; };
-        let Slot::Offered(plan) = &*slot else { return Miss; };
-        let Ok((offset, len)) = self.read_bounds(start_block, block_count) else { return Miss; };
-        let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
-        if self.read_pin.id != plan.handle || self.committed_reference != plan.root
-            || chunk != plan.path.0 || offset % VOLUME_CHUNK_SIZE != plan.path.1
-            || len != plan.slice.len() || self.dirty_ranges.contains_key(&chunk)
-        {
-            return Miss;
+        let Some(export) = self.export_pin.as_ref() else { return Miss(acquire()); };
+        let repeat = &export.owner.repeat;
+        // Never acquire the owner while holding this lock. It also protects
+        // the end of a file turn, so only an offered plan can skip admission.
+        let offered = repeat.try_lock().ok().filter(|slot| matches!(**slot, Slot::Offered(_)));
+        let (mut slot, guard) = match offered {
+            Some(slot) => (slot, None),
+            None => {
+                let guard = acquire();
+                let Ok(slot) = repeat.try_lock() else { return Miss(guard); };
+                (slot, Some(guard))
+            }
+        };
+        let matches = |plan: &Repeat| {
+            let Ok((offset, len)) = self.read_bounds(start_block, block_count) else { return false; };
+            let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+            self.read_pin.id == plan.handle && self.committed_reference == plan.root
+                && chunk == plan.path.0 && offset % VOLUME_CHUNK_SIZE == plan.path.1
+                && len == plan.slice.len() && !self.dirty_ranges.contains_key(&chunk)
+        };
+        let open = guard.is_none();
+        let mut plan = match std::mem::take(&mut *slot) {
+            Slot::Offered(plan) if open && matches(&plan) => plan,
+            Slot::Parked(plan) if !open && matches(&plan) => plan,
+            other => {
+                *slot = other;
+                drop(slot);
+                return Miss(guard.unwrap_or_else(acquire));
+            }
+        };
+        if let Some(owner) = guard.as_ref() {
+            let runtime = owner.as_ref();
+            if !Arc::ptr_eq(&runtime.active_volume_exports, &export.owner) || !runtime.can_repeat(&plan) {
+                return Miss(guard.unwrap());
+            }
         }
-        let Slot::Offered(mut plan) = std::mem::take(&mut *slot) else { unreachable!() };
-        let Some(pinned) = plan.allocation.resume() else { return Miss; };
-        *slot = Slot::Reading { open: true };
+        let Some(pinned) = plan.allocation.resume() else {
+            drop(slot);
+            return Miss(guard.unwrap_or_else(acquire));
+        };
+        *slot = Slot::Reading { open };
         drop(slot);
+        drop(guard);
         let result = plan.path.2.is_current(|node| pinned.verifies_map_node(node))
             .then(move || pinned.read_and_park()).flatten();
         // Both leases are parked or dropped before taking the lock again.
@@ -147,12 +178,22 @@ mod tests {
     use volume_ranges::BLOCK;
     use MountedVolumeRead::*;
 
+    struct Owner<'a>(&'a PoolRuntime);
+
+    impl AsRef<PoolRuntime> for Owner<'_> {
+        fn as_ref(&self) -> &PoolRuntime { self.0 }
+    }
+
+    fn offered_only() -> Owner<'static> {
+        panic!("a verified offer must not wait for the owner");
+    }
+
     fn prime(pool: &PoolRuntime, volume: &PoolVolume) {
         let read = volume.prepare_volume_map_read(pool, 1, 1, false).unwrap().unwrap()
             .read().unwrap().finish(pool, false).unwrap().unwrap();
         let LocalExportBlockRead::Detached(plan) = read else { panic!("expected a pinned read"); };
         assert_eq!(plan.read().unwrap().unwrap(), [4; BLOCK]);
-        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+        assert!(matches!(*pool.active_volume_exports.repeat.lock().unwrap(), Slot::Parked(_)));
     }
 
     #[test]
@@ -175,20 +216,20 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         prime(&pool, &volume);
         let turn = pool.offer_mounted_volume_read().unwrap();
-        assert!(matches!(volume.read_during_file_turn(0, 1), Miss));
-        assert!(matches!(volume.read_during_file_turn(1, 2), Miss));
+        assert!(matches!(volume.read_mounted_repeat(0, 1, || Owner(&pool)), Miss(_)));
+        assert!(matches!(volume.read_mounted_repeat(1, 2, || Owner(&pool)), Miss(_)));
         for _ in 0..2 {
-            assert!(matches!(volume.read_during_file_turn(1, 1), Complete(data) if data == [4; BLOCK]));
+            assert!(matches!(volume.read_mounted_repeat(1, 1, offered_only), Complete(data) if data == [4; BLOCK]));
         }
         drop(turn);
-        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+        assert!(matches!(*pool.active_volume_exports.repeat.lock().unwrap(), Slot::Parked(_)));
         // Both raw member slots must be free between requests.
         let map = volume.root.map_root.unwrap();
         let pin = || pool.pool().prepare_mirror_map_pair([Some((map.object_key, map.digest)), None]).unwrap();
         let a = pin().unwrap();
         let b = pin().unwrap();
         let turn = pool.offer_mounted_volume_read().unwrap();
-        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
         drop((turn, a, b));
         let offset = pool.pool().raw_primary_store().location_of(map.object_key).unwrap().payload_offset;
         let root = load_immutable_ref(pool.pool(), map).unwrap();
@@ -202,7 +243,7 @@ mod tests {
             assert_eq!(bytes, root);
             image.seek(SeekFrom::Start(offset)).unwrap();
             image.write_all(&[root[0] ^ 1]).unwrap();
-            assert!(matches!(volume.read_during_file_turn(1, 1), Guarded));
+            assert!(matches!(volume.read_mounted_repeat(1, 1, offered_only), Guarded));
             image.seek(SeekFrom::Start(offset)).unwrap();
             image.write_all(&root[..1]).unwrap();
             drop(turn);
@@ -214,7 +255,7 @@ mod tests {
         prime(&pool, &volume);
         volume.write_blocks(&pool, 1, &[6; BLOCK]).unwrap();
         let turn = pool.offer_mounted_volume_read().unwrap();
-        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+        assert!(matches!(volume.read_mounted_repeat(1, 1, || Owner(&pool)), Miss(_)));
         drop(turn);
         volume.flush(&mut pool).unwrap();
         assert!(pool.offer_mounted_volume_read().is_none());

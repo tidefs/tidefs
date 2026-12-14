@@ -2829,6 +2829,12 @@ pub struct SharedPoolOwnerGuard<'a> {
     open_reads: &'a Mutex<OpenReadViews>,
 }
 
+impl AsRef<PoolRuntime> for SharedPoolOwnerGuard<'_> {
+    fn as_ref(&self) -> &PoolRuntime {
+        self.pool_runtime()
+    }
+}
+
 impl Deref for SharedPoolOwnerGuard<'_> {
     type Target = PoolDatasetOwner;
 
