@@ -6,7 +6,10 @@ fn main() -> Result<(), String> {
         path::Path,
     };
     use tidefs_canonical_frame::{overwrite_arena::Identity, DatasetId};
-    use tidefs_pool_import::overwrite_arena::compact_qa::{create_fixture, parse_id, serve_reads};
+    use tidefs_pool_import::overwrite_arena::{
+        compact_qa::{create_fixture, parse_id, serve_lane},
+        host::Lane,
+    };
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd, path, pool, dev, ds, mode] if cmd == "seed" && matches!(mode.as_str(), "base" | "delta") => {
@@ -16,17 +19,17 @@ fn main() -> Result<(), String> {
             create_fixture(Path::new(path), Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
                 DatasetId(parse_id(ds)?), &key, 64, mode == "delta").map_err(|e| e.to_string())?;
         }
-        [cmd, sockets, locks, cap, gate @ ..] if cmd == "read" => {
+        [cmd, sockets, locks, cap, gate @ ..] if matches!(cmd.as_str(), "read" | "write") => {
             let gate = match gate {
                 [] => None,
                 [pool, dev, grain, dir] => Some((Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
                     grain.parse::<u64>().map_err(|e| e.to_string())?, Path::new(dir))),
                 _ => return Err("compact gate requires <pool> <dev> <grain> <dir>".into()),
             };
-            serve_reads(Path::new(sockets), Path::new(locks), 3, cap.parse::<usize>().map_err(|e| e.to_string())?, gate)
+            serve_lane(Path::new(sockets), Path::new(locks), if cmd == "read" { Lane::Read } else { Lane::Write }, 3, cap.parse::<usize>().map_err(|e| e.to_string())?, gate)
                 .map_err(|e| e.to_string())?;
         }
-        _ => return Err("compact media requires seed <path> <ids> <base|delta> or read <sockets> <locks> <cap> [<gate>]".into()),
+        _ => return Err("compact media requires seed <path> <ids> <base|delta> or <read|write> <sockets> <locks> <cap> [<gate>]".into()),
     }
     Ok(())
 }

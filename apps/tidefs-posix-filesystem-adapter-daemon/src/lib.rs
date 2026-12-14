@@ -107,8 +107,7 @@ mod canonical_mount;
 #[cfg(target_os = "linux")]
 pub mod overwrite_mount;
 #[cfg(all(target_os = "linux", feature = "compact-arena-qa"))]
-#[path = "overwrite_mount/compact.rs"]
-pub mod compact_qa_mount;
+pub use overwrite_mount::compact as compact_qa_mount;
 #[cfg(all(target_os = "linux", feature = "cluster"))]
 mod canonical_cluster_mount;
 #[cfg(all(target_os = "linux", feature = "cluster"))]

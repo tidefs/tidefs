@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Narrow arena backend on the native FUSE session. No Store or local data executor.
 mod publisher;
-use publisher::Control;
+use publisher::TreeControl;
+#[cfg(feature = "compact-arena-qa")]
+#[path = "overwrite_mount/compact.rs"]
+pub mod compact;
 use fuser::{FileAttr, FileType, Filesystem, KernelConfig, MountOption, ReplyAttr, ReplyData,
     ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, Session};
 use rustix::event::{poll, PollFd, PollFlags};
@@ -77,7 +80,7 @@ struct Arena {
     mixed_admission: bool,
     whole_host_post: bool,
     pair: Option<PairWrite>,
-    control: Control,
+    control: TreeControl,
     selecting: Option<Selecting>,
     waiting: VecDeque<BlockedWrite>,
     syncs: [Option<Sync>; 2],
@@ -602,7 +605,7 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
     if !config.pool_name.starts_with("arena-qa-") || !config.mountpoint.is_absolute() || !config.mountpoint.is_dir()
         || !std::fs::symlink_metadata(&config.member).is_ok_and(|m| m.is_file())
     { return Err("arena mount requires a disposable regular member and existing absolute mountpoint".into()); }
-    let control = Control::start().map_err(|e| e.to_string())?;
+    let control = TreeControl::start(tidefs_pool_import::overwrite_arena::writer::Publication::run).map_err(|e| e.to_string())?;
     let mut admitted = Some(admit(&config.member, &config.locks, config.identity, false).map_err(|e| e.to_string())?);
     let claim = admitted.as_ref().expect("admitted claim");
     let verified = claim.inspect_metadata(&config.key).map_err(|e| e.to_string());

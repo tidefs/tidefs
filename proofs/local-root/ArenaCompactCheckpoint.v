@@ -180,3 +180,24 @@ Proof. unfold mounted_read. destruct a, h, t, v; simpl; intuition discriminate. 
 
 Print Assumptions mounted_read_requires_exact_verified_completion.
 Print Assumptions no_reply_data_after_unchecked_or_missing_terminal.
+
+(* One flight owns the writable reservation. A terminal receipt permits
+   preparation, not a FUSE reply. Only selected and collected work replies. *)
+Inductive WritePhase := Posted | BodyDone | Selected | Collected | Uncertain.
+Definition may_reply_write p := match p with Collected => true | _ => false end.
+Definition may_place free_before reclaim_now := free_before && negb reclaim_now.
+
+Theorem no_reply_for_body_or_uncertain :
+  may_reply_write BodyDone = false /\ may_reply_write Uncertain = false.
+Proof. split; reflexivity. Qed.
+
+Theorem selection_without_collection_is_not_reply : may_reply_write Selected = false.
+Proof. reflexivity. Qed.
+
+Theorem a_new_placement_cannot_spend_the_same_edits_retirement free_before :
+  may_place free_before true = false.
+Proof. now destruct free_before. Qed.
+
+Print Assumptions no_reply_for_body_or_uncertain.
+Print Assumptions selection_without_collection_is_not_reply.
+Print Assumptions a_new_placement_cannot_spend_the_same_edits_retirement.

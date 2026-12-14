@@ -14,20 +14,22 @@ pub fn parse_id(value: &str) -> std::result::Result<[u8; 16], String> {
     Ok(bytes)
 }
 
-pub fn serve_reads(
+pub fn serve_lane(
     directory: &Path,
     locks: &Path,
+    lane: Lane,
     workers: usize,
     cap: usize,
     gate: Option<(Identity, u64, &Path)>,
 ) -> io::Result<()> {
-    host::serve_compact_reads(directory, locks, workers, cap, gate)
+    host::serve_compact_lane(directory, locks, lane, workers, cap, gate)
 }
 
 pub struct Reader {
-    member: Member,
-    live: State,
-    serial: u64,
+    pub(super) member: Member,
+    pub(super) live: State,
+    pub(super) serial: u64,
+    pub(super) writer: Option<super::mount_write::Writer>,
 }
 
 impl Reader {
@@ -44,6 +46,7 @@ impl Reader {
                 member,
                 live,
                 serial: 0,
+                writer: None,
             }),
             failure => {
                 member.finish()?;
@@ -71,6 +74,7 @@ impl Reader {
             .guard(FlockOperation::NonBlockingLockShared)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let body = host::buffer(None)?;
+        let member = host::read_only(&self.member.file)?;
         let ticket = Ticket {
             identity: self.member.identity,
             serial: self.serial,
@@ -78,14 +82,7 @@ impl Reader {
             grain: loc.grain,
             digest: loc.digest,
         };
-        let pending = host::submit(
-            sockets,
-            Lane::Read,
-            ticket,
-            &self.member.file,
-            &custody,
-            &body,
-        )?;
+        let pending = host::submit(sockets, Lane::Read, ticket, &member, &custody, &body)?;
         Ok(MountedRead {
             pending,
             body,

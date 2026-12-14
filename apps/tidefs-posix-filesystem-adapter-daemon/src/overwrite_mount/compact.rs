@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Disposable read-only compact fixture on the native FUSE session.
+//! Disposable compact fixture on the native FUSE session.
 
+use super::publisher::Control;
 use fuser::{
     FileAttr, FileType, Filesystem, KernelConfig, MountOption, ReplyAttr, ReplyData,
-    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, Request, Session,
+    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, Request, Session,
 };
 use rustix::event::{poll, PollFd, PollFlags};
 use std::{
@@ -18,7 +19,9 @@ use tidefs_canonical_frame::{
     overwrite_arena::{Identity, GRAIN_BYTES},
     DatasetId,
 };
-use tidefs_pool_import::overwrite_arena::compact_qa::{MountedRead, ReadResult, Reader};
+use tidefs_pool_import::overwrite_arena::compact_qa::{
+    Completed, MountedRead, MountedWrite, Publication, ReadResult, Reader, WriteResult,
+};
 
 const ROOT: u64 = 1;
 const FILES: [(u64, &str, u64); 2] = [(2, "alpha", 2 * GRAIN_BYTES), (3, "beta", GRAIN_BYTES)];
@@ -32,23 +35,32 @@ struct Job {
     reply: ReplyData,
 }
 
+struct WriteJob {
+    ino: u64,
+    reply: ReplyWrite,
+    body: Option<MountedWrite>,
+    sync: Option<ReplyEmpty>,
+}
+
 struct Mount {
     reader: Option<Reader>,
     sockets: PathBuf,
-    handles: BTreeMap<u64, u64>,
+    handles: BTreeMap<u64, (u64, i32)>,
     next: u64,
     reads: [Option<Job>; 2],
     fenced: bool,
+    write: Option<WriteJob>,
+    control: Option<Control<Publication, io::Result<Completed>>>,
 }
 
-fn attr(ino: u64) -> Option<FileAttr> {
+fn attr(ino: u64, writable: bool) -> Option<FileAttr> {
     let (kind, len, perm, nlink) = if ino == ROOT {
         (FileType::Directory, 0, 0o555, 2)
     } else {
         (
             FileType::RegularFile,
             FILES.iter().find(|f| f.0 == ino)?.2,
-            0o444,
+            if writable { 0o644 } else { 0o444 },
             1,
         )
     };
@@ -72,11 +84,116 @@ fn attr(ino: u64) -> Option<FileAttr> {
 }
 
 impl Mount {
+    fn handle(&self, ino: u64, fh: u64) -> Option<i32> {
+        self.handles
+            .get(&fh)
+            .and_then(|&(inode, flags)| (ino == inode).then_some(flags))
+    }
+
+    fn sync(&mut self, ino: u64, fh: u64, reply: ReplyEmpty) {
+        if self.fenced {
+            reply.error(libc::EIO);
+            return;
+        }
+        if self.handle(ino, fh).is_none() {
+            reply.error(libc::EBADF);
+            return;
+        }
+        if let Some(write) = self.write.as_mut().filter(|job| job.ino == ino) {
+            if write.sync.is_none() {
+                write.sync = Some(reply);
+            } else {
+                reply.error(libc::EAGAIN);
+            }
+        } else {
+            reply.ok();
+        }
+    }
+
+    fn reply_write(&mut self, error: Option<i32>) {
+        let job = self.write.take().expect("active compact write");
+        if let Some(errno) = error {
+            job.reply.error(errno);
+            if let Some(sync) = job.sync {
+                sync.error(errno);
+            }
+        } else {
+            job.reply.written(GRAIN_BYTES as u32);
+            if let Some(sync) = job.sync {
+                sync.ok();
+            }
+        }
+    }
+
+    fn poll_write(&mut self, publication_ready: bool) {
+        if publication_ready {
+            let control = self.control.as_mut().expect("active compact publisher");
+            let result = control
+                .collect()
+                .and_then(|result| result)
+                .and_then(|done| {
+                    self.reader
+                        .as_mut()
+                        .expect("active compact owner")
+                        .collect_publication(done)
+                });
+            if let Err(error) = result {
+                eprintln!("compact WRITE selection: {error}");
+                self.fenced = true;
+            }
+            self.reply_write(self.fenced.then_some(libc::EIO));
+            return;
+        }
+        let Some(body) = self.write.as_ref().and_then(|job| job.body.as_ref()) else {
+            return;
+        };
+        let result = body.poll();
+        if matches!(result, Ok(None)) {
+            return;
+        }
+        let owner = self.reader.as_mut().expect("active compact owner");
+        match result {
+            Ok(Some(WriteResult::Busy)) if !self.fenced => {
+                owner.cancel_busy();
+                self.reply_write(Some(libc::EAGAIN));
+                return;
+            }
+            Ok(Some(WriteResult::Ready(placed))) if !self.fenced => {
+                match owner.begin_publication(placed).and_then(|work| {
+                    self.control
+                        .as_ref()
+                        .expect("active compact publisher")
+                        .submit(work)
+                }) {
+                    Ok(()) => {
+                        self.write
+                            .as_mut()
+                            .expect("active compact write")
+                            .body
+                            .take();
+                        return;
+                    }
+                    Err(error) => eprintln!("compact WRITE preparation: {error}"),
+                }
+            }
+            Err(error) => eprintln!("compact WRITE terminal uncertain: {error}"),
+            _ => {}
+        }
+        self.fenced = true;
+        self.reply_write(Some(libc::EIO));
+    }
+
     fn wait(&mut self, kernel: BorrowedFd<'_>) -> io::Result<()> {
         loop {
-            let kernel_ready = {
-                let mut events = Vec::with_capacity(1 + self.reads.len());
+            let (kernel_ready, publication_ready) = {
+                let mut events = Vec::with_capacity(3 + self.reads.len());
                 events.push(PollFd::new(&kernel, PollFlags::IN));
+                if let Some(control) = &self.control {
+                    events.push(PollFd::new(&control.ready, PollFlags::IN));
+                }
+                if let Some(body) = self.write.as_ref().and_then(|job| job.body.as_ref()) {
+                    events.push(PollFd::from_borrowed_fd(body.readiness(), PollFlags::IN));
+                }
                 events.extend(
                     self.reads
                         .iter()
@@ -84,11 +201,15 @@ impl Mount {
                         .map(|job| PollFd::from_borrowed_fd(job.read.readiness(), PollFlags::IN)),
                 );
                 match poll(&mut events, None) {
-                    Ok(_) => !events[0].revents().is_empty(),
+                    Ok(_) => (
+                        !events[0].revents().is_empty(),
+                        self.control.is_some() && !events[1].revents().is_empty(),
+                    ),
                     Err(rustix::io::Errno::INTR) => continue,
                     Err(error) => return Err(error.into()),
                 }
             };
+            self.poll_write(publication_ready);
             for slot in &mut self.reads {
                 let Some(job) = slot.as_ref() else {
                     continue;
@@ -104,7 +225,11 @@ impl Mount {
                 let job = slot.take().expect("matched compact completion");
                 if self.fenced {
                     job.reply.error(libc::EIO);
-                } else if self.handles.get(&job.fh) != Some(&job.ino) {
+                } else if !self
+                    .handles
+                    .get(&job.fh)
+                    .is_some_and(|handle| handle.0 == job.ino)
+                {
                     job.reply.error(libc::EBADF);
                 } else {
                     match result {
@@ -123,6 +248,9 @@ impl Mount {
 
 impl Filesystem for Mount {
     fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<(), i32> {
+        config
+            .set_max_write(GRAIN_BYTES as u32)
+            .map_err(|_| libc::EINVAL)?;
         let _ = config.add_capabilities(crate::fusewire::init_flags::FUSE_ASYNC_DIO);
         Ok(())
     }
@@ -131,7 +259,11 @@ impl Filesystem for Mount {
         let Some(reader) = self.reader.take() else {
             return Ok(());
         };
-        let in_flight = self.reads.iter().any(Option::is_some);
+        let in_flight = self.write.is_some() || self.reads.iter().any(Option::is_some);
+        if let Some(control) = self.control.as_mut() {
+            control.stop().map_err(|_| libc::EIO)?;
+        }
+        self.write.take();
         self.reads.fill_with(|| None);
         if in_flight || self.fenced {
             return Err(libc::EIO);
@@ -146,7 +278,7 @@ impl Filesystem for Mount {
         let found = FILES
             .iter()
             .find(|f| parent == ROOT && name == f.1)
-            .and_then(|f| attr(f.0));
+            .and_then(|f| attr(f.0, self.control.is_some()));
         match found {
             Some(found) => reply.entry(&Duration::ZERO, &found, 1),
             None => reply.error(libc::ENOENT),
@@ -154,7 +286,7 @@ impl Filesystem for Mount {
     }
 
     fn getattr(&mut self, _: &Request<'_>, ino: u64, reply: ReplyAttr) {
-        match attr(ino) {
+        match attr(ino, self.control.is_some()) {
             Some(found) => reply.attr(&Duration::ZERO, &found),
             None => reply.error(libc::ENOENT),
         }
@@ -195,8 +327,12 @@ impl Filesystem for Mount {
     }
 
     fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
-        if flags & (libc::O_ACCMODE | libc::O_TRUNC | libc::O_APPEND) != libc::O_RDONLY {
+        if self.control.is_none() && flags & libc::O_ACCMODE != libc::O_RDONLY {
             reply.error(libc::EROFS);
+            return;
+        }
+        if flags & (libc::O_TRUNC | libc::O_APPEND) != 0 {
+            reply.error(libc::EOPNOTSUPP);
             return;
         }
         if !FILES.iter().any(|f| f.0 == ino) {
@@ -212,7 +348,7 @@ impl Filesystem for Mount {
             return;
         };
         self.next = next;
-        self.handles.insert(next, ino);
+        self.handles.insert(next, (ino, flags));
         reply.opened(next, fuser::open::FOPEN_DIRECT_IO);
     }
 
@@ -226,7 +362,7 @@ impl Filesystem for Mount {
         _: bool,
         reply: ReplyEmpty,
     ) {
-        if self.handles.get(&fh) != Some(&ino) {
+        if self.handle(ino, fh).is_none() {
             reply.error(libc::EBADF);
             return;
         }
@@ -249,8 +385,19 @@ impl Filesystem for Mount {
             reply.error(libc::EIO);
             return;
         }
-        if self.handles.get(&fh) != Some(&ino) {
+        if self.handle(ino, fh).is_none() {
             reply.error(libc::EBADF);
+            return;
+        }
+        if self
+            .handle(ino, fh)
+            .is_some_and(|flags| flags & libc::O_ACCMODE == libc::O_WRONLY)
+        {
+            reply.error(libc::EBADF);
+            return;
+        }
+        if self.write.as_ref().is_some_and(|job| job.ino == ino) {
+            reply.error(libc::EAGAIN);
             return;
         }
         let Ok(offset) = u64::try_from(offset) else {
@@ -291,6 +438,81 @@ impl Filesystem for Mount {
             Err(_) => reply.error(libc::EIO),
         }
     }
+
+    fn write(
+        &mut self,
+        _: &Request<'_>,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        data: &[u8],
+        write_flags: u32,
+        _: i32,
+        _: Option<u64>,
+        reply: ReplyWrite,
+    ) {
+        if self.fenced {
+            reply.error(libc::EIO);
+            return;
+        }
+        if self.control.is_none() {
+            reply.error(libc::EROFS);
+            return;
+        }
+        if self
+            .handle(ino, fh)
+            .is_none_or(|flags| flags & libc::O_ACCMODE == libc::O_RDONLY)
+        {
+            reply.error(libc::EBADF);
+            return;
+        }
+        let Ok(offset) = u64::try_from(offset) else {
+            reply.error(libc::EINVAL);
+            return;
+        };
+        let len = FILES[(ino - 2) as usize].2;
+        if data.len() as u64 != GRAIN_BYTES
+            || offset % GRAIN_BYTES != 0
+            || offset >= len
+            || write_flags & 1 != 0
+        {
+            reply.error(libc::EOPNOTSUPP);
+            return;
+        }
+        if self.write.is_some() || self.reads.iter().flatten().any(|job| job.ino == ino) {
+            reply.error(libc::EAGAIN);
+            return;
+        }
+        let mapping = if ino == 2 {
+            (offset / GRAIN_BYTES) as usize
+        } else {
+            2
+        };
+        match self
+            .reader
+            .as_mut()
+            .expect("active compact mount")
+            .submit_write(&self.sockets, mapping, data)
+        {
+            Ok(Some(body)) => {
+                self.write = Some(WriteJob {
+                    ino,
+                    reply,
+                    body: Some(body),
+                    sync: None,
+                })
+            }
+            Ok(None) => reply.error(libc::EAGAIN),
+            Err(error) => reply.error(error.raw_os_error().unwrap_or(libc::EIO)),
+        }
+    }
+
+    fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
+        self.sync(ino, fh, reply);
+    }
+    fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, reply: ReplyEmpty) {
+        self.sync(ino, fh, reply);
+    }
 }
 
 impl Drop for Mount {
@@ -308,6 +530,7 @@ pub fn run(
     id: Identity,
     dataset: DatasetId,
     key: &[u8; 32],
+    writable: bool,
 ) -> Result<(), String> {
     if !name.starts_with("compact-qa-")
         || !target.is_absolute()
@@ -319,8 +542,16 @@ pub fn run(
                 .into(),
         );
     }
-    let reader =
-        Reader::open(member, locks, id, dataset, key).map_err(|error| error.to_string())?;
+    let control = writable
+        .then(|| Control::start(Publication::run))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let reader = if writable {
+        Reader::open_writable(member, locks, id, dataset, key)
+    } else {
+        Reader::open(member, locks, id, dataset, key)
+    }
+    .map_err(|error| error.to_string())?;
     let mount = Mount {
         reader: Some(reader),
         sockets: sockets.into(),
@@ -328,9 +559,15 @@ pub fn run(
         next: 0,
         reads: [None, None],
         fenced: false,
+        write: None,
+        control,
     };
     let options = [
-        MountOption::RO,
+        if writable {
+            MountOption::RW
+        } else {
+            MountOption::RO
+        },
         MountOption::FSName(name.into()),
         MountOption::DefaultPermissions,
         MountOption::NoDev,

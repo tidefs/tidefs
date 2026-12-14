@@ -22,8 +22,8 @@ use tidefs_canonical_frame::{
 };
 use tidefs_local_member::overwrite_selector::{Error as SelectorError, Selector};
 
-#[cfg(test)]
 use tidefs_canonical_frame::overwrite_arena::{compact::BANK_PAGES, ArenaRef};
+use tidefs_local_member::overwrite_selector::Publisher;
 
 const MAGIC: &[u8; 8] = b"TIDQACP1";
 const STAMP_BYTES: u64 = FRAME_BYTES as u64;
@@ -74,7 +74,6 @@ struct Member {
     dataset: DatasetId,
     geometry: Geometry,
     format: Format,
-    #[cfg(test)]
     attempted: bool,
 }
 
@@ -109,7 +108,6 @@ fn open_claim(path: &Path, locks: &Path, identity: Identity, writable: bool) -> 
         dataset,
         geometry,
         format,
-        #[cfg(test)]
         attempted: false,
     })
 }
@@ -139,19 +137,25 @@ impl Member {
         Ok(current)
     }
 
-    fn verify(&self, choice: Choice) -> std::result::Result<(State, Retained), SelectorError> {
-        let (state, view) = self
-            .format
+    fn verify_metadata(
+        file: &File,
+        format: Format,
+        choice: Choice,
+    ) -> std::result::Result<(State, Retained), SelectorError> {
+        format
             .replay(choice, |slot| {
                 let mut frame = [0; FRAME_BYTES];
                 let offset = Geometry::page_offset(slot)
                     .ok_or(CodecError(SelectorError::UnverifiedClosure))?;
-                self.file
-                    .read_exact_at(&mut frame, offset)
+                file.read_exact_at(&mut frame, offset)
                     .map_err(|e| CodecError(e.into()))?;
                 Ok::<_, CodecError>(frame)
             })
-            .map_err(|e| e.0)?;
+            .map_err(|e| e.0)
+    }
+
+    fn verify(&self, choice: Choice) -> std::result::Result<(State, Retained), SelectorError> {
+        let (state, view) = Self::verify_metadata(&self.file, self.format, choice)?;
         let mut bytes = vec![0; GRAIN_BYTES as usize];
         for (i, loc) in state.mappings.into_iter().chain(view.mappings).enumerate() {
             if i >= 3 && state.mappings.contains(&loc) {
@@ -184,6 +188,13 @@ impl Member {
 
     #[cfg(test)]
     fn begin_epoch(&mut self, user_key: &[u8; 32]) -> Result<Choice> {
+        self.acquire_epoch(user_key).map(|(choice, _, _, _)| choice)
+    }
+
+    fn acquire_epoch(
+        &mut self,
+        user_key: &[u8; 32],
+    ) -> Result<(Choice, Publisher, State, Retained)> {
         if self.attempted {
             return Err(refusal("compact epoch handoff already attempted"));
         }
@@ -242,13 +253,14 @@ impl Member {
         }
         publisher
             .publish(next, |choice| {
-                if self.verify(choice)? != (state, view) {
+                let (verified, retained) = self.verify(choice)?;
+                if verified != state || retained != view {
                     return Err(SelectorError::UnverifiedClosure);
                 }
                 Ok(())
             })
             .map_err(context)?;
-        Ok(next)
+        Ok((next, publisher, state, view))
     }
 
     fn finish(self) -> Result<()> {
@@ -266,4 +278,8 @@ mod mount_read;
 #[cfg(feature = "compact-arena-qa")]
 pub use fixture::create as create_fixture;
 #[cfg(feature = "compact-arena-qa")]
-pub use mount_read::{parse_id, serve_reads, MountedRead, ReadResult, Reader};
+pub use mount_read::{parse_id, serve_lane, MountedRead, ReadResult, Reader};
+#[cfg(feature = "compact-arena-qa")]
+mod mount_write;
+#[cfg(feature = "compact-arena-qa")]
+pub use mount_write::{Completed, MountedWrite, Publication, WriteResult};

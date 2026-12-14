@@ -8,8 +8,13 @@ fn main() -> Result<(), String> {
     use tidefs_canonical_frame::{overwrite_arena::Identity, DatasetId};
     use tidefs_pool_import::overwrite_arena::compact_qa::parse_id;
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [member, target, locks, sockets, name, pool, dev, dataset] = args.as_slice() else {
-        return Err("tidefs-compact-qa-mount <member> <target> <locks> <sockets> <compact-qa-name> <pool> <dev> <dataset> < <key>".into());
+    let (writable, args) = if args.last().is_some_and(|flag| flag == "--write") {
+        (true, &args[..args.len() - 1])
+    } else {
+        (false, args.as_slice())
+    };
+    let [member, target, locks, sockets, name, pool, dev, dataset] = args else {
+        return Err("tidefs-compact-qa-mount <member> <target> <locks> <sockets> <compact-qa-name> <pool> <dev> <dataset> [--write] < <key>".into());
     };
     let mut key = Vec::with_capacity(33);
     io::stdin()
@@ -32,6 +37,7 @@ fn main() -> Result<(), String> {
         },
         DatasetId(parse_id(dataset)?),
         &key,
+        writable,
     )
 }
 
