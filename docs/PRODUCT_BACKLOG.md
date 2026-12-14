@@ -26146,6 +26146,11 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
+**Taken — snajpagent 1c37, truthful routing for FUSE snapshot export.**
+Describe the implemented offline read-only mount in the operator registry.
+Refuse live legacy `--store` requests without trying an unsupported owner
+command. Preserve the exported member checks, mount, and import claim.
+
 **Local FUSE snapshot exports keep the Pool claim until unmount.** The old
 `snapshot export --store` let a second process take the Pool claim while the
 snapshot was still mounted. Linux verified that the fixed mount rejects a
