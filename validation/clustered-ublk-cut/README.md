@@ -2722,3 +2722,47 @@ exceed the policy. This is a node limit on logical pages held by
 participating owners sharing one `/run`, not an aggregate accounting of
 all physical disk blocks or a cluster-wide limit. Physical NVMe and
 competitive performance remain unqualified.
+
+## Measure device hits after RAM misses
+
+Use `experiment/peer-disk-timing` at `tidefs/tidefs@19d66347e`. With the
+same CLI, kernel and two-block setup as the shared node trial, alternate
+`--peer-disk control` and `--peer-disk disk` in fresh output directories
+in the order control/disk, disk/control, control/disk. Use
+`--peer-disk-timing repeat-first` for pairs one and three and
+`--peer-disk-timing alternate-first` for pair two.
+
+Each run verifies 192 timed 4 KiB `O_DIRECT` reads at queue depth one:
+three batches of 32 repeated reads and three batches of 32 alternating
+reads. Both schedules start after an exact read of the second block and
+end on that same block. Each p95 is the 31st of 32 syscall latencies.
+The table takes medians across batches within a run, then across runs.
+Batch throughput includes the byte checks but not the report itself.
+
+| Read schedule | Control p95 | Device tier p95 | Control reads/s | Device tier reads/s |
+| --- | ---: | ---: | ---: | ---: |
+| Repeated: RAM hit in both arms | 10.010 ms | 8.192 ms | 131.340 | 151.021 |
+| Alternating: RAM miss in both arms | 93.404 ms | 10.636 ms | 11.718 | 121.848 |
+
+Every repeated batch used no cache-device sectors and sent no peer
+demands. Every alternating control batch sent 64 demands; every device
+batch read 512 sectors and sent none. Fresh voter replies remained visible
+in all batches. All six readers later refused without publishing bytes
+when only one voter remained.
+
+Run-to-run spread, measured as the range divided by the median, exceeded
+5% for all four pairs of latency and rate metrics. Guest steal ranged
+from 0 to 3.704%. The alternating improvement appeared in every pair,
+but the trial does not qualify repeated-read latency parity. It measures
+a small primed working set on virtio-blk, not physical NVMe, cold-fill
+payback, or performance against kernel RBD. The fixture changed; the
+runtime did not.
+
+| Run | Summary log SHA-256 |
+| --- | --- |
+| 1: control | `fe258374e9d88310fe3840316729a7709076b3384063d59e90c9de4c478e42d4` |
+| 2: device | `1ba12183497f891b4f28284d434e9f4c7ea0427dc617455678e93c6ad14c0a4d` |
+| 3: device | `36d1b84c82099772a044041c55f879e7eb0c42d8bc0321253ea43c639cf85878` |
+| 4: control | `b6079be052ddf5bbb1d865754eb7a27d72da607fb07bfe84e853886ed362b1e9` |
+| 5: control | `48b07d47715a6d2e7fdba037235ddd85d420ba9db43fd70df5f3e3494f9b9c0e` |
+| 6: device | `949fe1703773a302172032ecd4cca08edc332cbc4122eb5f3636bf96a76c716c` |

@@ -28847,10 +28847,13 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
-**Taken — Pool cache delivery: time the verified device tier on a RAM miss.**
-Compare the same reader with disk enabled and disabled, using alternating
-blocks to miss RAM and repeated reads to check the RAM hit path. Keep this
-separate from RBD qualification and from cluster-wide disk credits.
+**Measured — the verified device tier cuts alternating reads in a two-block trial.**
+In the [paired Linux ublk runs](../validation/clustered-ublk-cut/README.md#measure-device-hits-after-ram-misses),
+alternating reads that missed RAM had a median batch p95 of 93.404 ms over
+RXE and 10.636 ms from the verified device tier. Repeated reads did no
+cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
+trial does not qualify RAM-hit latency parity or performance against
+kernel RBD. No runtime change landed.
 
 **Experimental — share node disk pages between local packs and peer readers.**
 In the [Linux ublk trial](../validation/clustered-ublk-cut/README.md#share-node-disk-pages-with-a-local-pack),
