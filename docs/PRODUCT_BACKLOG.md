@@ -6058,10 +6058,11 @@ properties. When a later named filesystem failed authentication, neither
 command returned a partial report. Reads and refusals preserved member
 bytes and modification time. Rooted and block-only checks still pass.
 
-**Taken — snajpagent bb61, report offline property stdout failures.**
-Handle stdout write and flush errors in the shared offline property report
-and preserve the reason when a `pool get` inspection refusal cannot be written
-as JSON. Live routing and property inspection are unchanged.
+**Offline property reports fail normally when stdout cannot be written.**
+On Linux, Pool, filesystem, volume, and snapshot property reads directed to
+`/dev/full` report the output error instead of panicking. Pool and snapshot
+JSON refusals also retain the original reason on stderr. The member stays
+unchanged and no import claim remains. Live routing is unchanged.
 
 **Offline Pool property updates preserve a named-only catalog.**
 On Linux, `pool set --devices` published the property and exported the
