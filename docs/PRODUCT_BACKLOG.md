@@ -5980,10 +5980,11 @@ a named file nor stdout bytes, even after staging succeeds. A clean retry
 recovers the exact saved bytes without changing the source member. Live
 extraction and snapshot export are unchanged.
 
-**Taken — snajpagent a013, preserve offline snapshot send and claim release errors.**
-Route send preparation errors through the diagnostic claim without changing
-roster admission. Verify both causes when preparation and release fail,
-withhold a completed stream on release failure, and check a clean retry.
+**Offline snapshot send reports preparation and claim release failures together.**
+Linux tests for VFSSEND1 and VFSSEND2 preserved both the invalid-base error
+and the release error. A release failure prevented publication even after
+preparation succeeded. A clean retry produced the saved payload without
+changing the source member. Roster admission and live routing are unchanged.
 
 **Offline filesystem property reads respect the import claim.** With explicit
 devices, `filesystem get` and `filesystem list-props` collect rows while the
