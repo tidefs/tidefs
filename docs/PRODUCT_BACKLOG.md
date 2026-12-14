@@ -3781,6 +3781,11 @@ source. Complete and degraded offline reports now identify the member labels
 in text and JSON and say that Store integrity was not checked. Shortened
 members still refuse without reporting health. Live owner status is unchanged.
 
+**Taken — snajpagent 065d, preserve import records during offline Pool status.**
+Use the vacant-only observation claim for offline label status. A dead
+ordinary owner must not be replaced or removed by a status request. Keep
+live routing, explicit recovery, and idle or degraded label status unchanged.
+
 **Offline Pool status checks the opened member ranges.** The previous
 `pool status --devices` reported `ONLINE` for two valid labels on overlapping
 Linux loop ranges. The [loop fixture](../validation/loop-import-overlap/README.md)
