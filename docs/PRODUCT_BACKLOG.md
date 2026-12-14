@@ -51179,10 +51179,12 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
-**Taken — session 6952, clustered FUSE grant return with pre-vote.**
-Recheck handback after leader loss, an interrupted recall or release
-reply, and holder death. Compare the exact journal history and successor
-readback on the surviving pair. Leave the signed `syncfs` work separate.
+**Clustered FUSE grant return with pre-vote.** The
+[mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)
+passed after leader loss. After holder death with the recall reply
+withheld, the cold pair preserved the recall and refused a successor,
+but the refusal did not identify the grant. The remaining return cuts
+did not reach handback and are still unverified on this build.
 
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route

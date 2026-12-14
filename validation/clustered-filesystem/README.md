@@ -1423,6 +1423,37 @@ edits and all three member files stayed unchanged. Killing a process
 is not a power cut. The test does not evict receipts or recover a grant
 that the original holder never released.
 
+#### Handback with pre-vote
+
+With OpenRaft `0.10.2` and the clustered FUSE source build from
+`tidefs/tidefs@c5a796096`, `--return-cut leader --lose-slot-one`
+passed. The holder confirmed its return 2.102 seconds after voter 1
+stopped. The successor read the synced bytes and returned its own grant
+with voter 1 still down. The two edit records and the member bytes did
+not change.
+
+In `--return-cut recall --stop-holder --lose-slot-one`, the test held
+208 encrypted reply bytes and stopped the holder. Both cold survivors
+retained the committed recall at index 6 with no release. They refused
+the successor and agreed on the term 3 commit at index 8. The successor
+reported that the outstanding reservations were unknown instead of
+naming the recalled grant, so the diagnostic assertion failed.
+
+The other runs did not reach the return cut. Initial quorum, the
+fixture's cold-pair check before mounting, and grant acquisition each
+stopped at least one run. One slot-one trial instead elected voter 2.
+Waiting for both enrollment listeners before bootstrap, in a disposable
+fixture copy, did not make the other reply-cut cases reach the cut.
+These runs do not establish why startup stalled. No product or fixture
+defaults changed, and lost release and minority return remain unverified
+on this build.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Tested CLI | `b8fc4aa8a4f5bc9e26432fa59f08c4cf1339e9ce4e59df6613716c65f311a825` |
+| Confirmed handback log | `dda0c1b1328f4d4a13d270580e1f639a9c6ac50b07f7bba8394f3513283e194b` |
+| Recall-only custody and diagnostic failure log | `1792d1f4a292516cb174438644354af6b69d9c5c7fab5bb124a28d167fb2fb0d` |
+
 ### Sync during a leader election
 
 ```sh
