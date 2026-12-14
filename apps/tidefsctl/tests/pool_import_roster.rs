@@ -528,6 +528,43 @@ fn discovery_refuses_disagreeing_fallback_rosters() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_keeps_the_pool_name_on_one_text_line() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member");
+    File::create(&member).unwrap().set_len(CAPACITY).unwrap();
+    let name = "tank\n  health:      DEGRADED\t";
+    let config = PoolCreateConfig {
+        pool_name: name.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None,
+        clustered: false,
+    };
+    let created = PoolCreator::create_pool(std::slice::from_ref(&member), &config).unwrap();
+    let claim = Path::new("/run/tidefs/import").join(uuid_hex(&created.pool_guid));
+    let before = digest(&member);
+    let status = |json| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "status", name]);
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd.arg("--devices").arg(&member).output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+        output.stdout
+    };
+    let text = String::from_utf8(status(false)).unwrap();
+    assert_eq!(text.lines().next(), Some(r#"pool: "tank\n  health:      DEGRADED\t""#), "{text:?}");
+    assert_eq!(text.lines().filter(|line| line.starts_with("  health:")).collect::<Vec<_>>(), ["  health:      ONLINE"]);
+    let report: serde_json::Value = serde_json::from_slice(&status(true)).unwrap();
+    assert_eq!(report["pool_name"], name);
+    assert_eq!(report["health"], "ONLINE");
+    assert!(!claim.exists(), "{}", claim.display());
+    assert_eq!(digest(&member), before);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_conflicting_selected_pool_names() {
     let work = tempfile::tempdir().unwrap();
     let (members, roster, pool) = fixture(work.path(), false);
