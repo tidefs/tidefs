@@ -54,6 +54,27 @@ Proof. destruct t as [a m c]. cbn; intro Ne. unfold delta; cbn. rewrite !Z.eqb_r
 Theorem noatime_read w nodir isdir now t : read_time w nodir isdir Never now t = t.
 Proof. unfold read_time. now rewrite andb_false_r. Qed.
 
+(* COPY_FILE_RANGE carries a handle but no current source open flags.
+   A nonempty partial copy uses the no-atime flag saved at open. *)
+Definition partial_copy_source_time (read_bytes open_noatime writable : bool) p now t :=
+  if read_bytes && negb open_noatime then read_time writable false false p now t else t.
+
+Theorem partial_copy_open_noatime_preserves_source read_bytes writable p now t :
+  partial_copy_source_time read_bytes true writable p now t = t.
+Proof. now destruct read_bytes. Qed.
+
+Theorem empty_partial_copy_preserves_source open_noatime writable p now t :
+  partial_copy_source_time false open_noatime writable p now t = t.
+Proof. reflexivity. Qed.
+
+Theorem ordinary_partial_copy_uses_read_policy writable p now t :
+  partial_copy_source_time true false writable p now t = read_time writable false false p now t.
+Proof. reflexivity. Qed.
+
+Print Assumptions partial_copy_open_noatime_preserves_source.
+Print Assumptions empty_partial_copy_preserves_source.
+Print Assumptions ordinary_partial_copy_uses_read_policy.
+
 (* Readlink observes the link inode, not the referent. Errors do not record
    access. The regular read policy governs a successfully read link. *)
 Definition readlink_times (succeeded writable : bool) p now (link referent : @stamp Z) :=

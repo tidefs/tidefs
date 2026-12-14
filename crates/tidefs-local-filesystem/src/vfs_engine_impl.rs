@@ -8376,6 +8376,13 @@ impl VfsEngine for VfsLocalFileSystem {
             return Ok(0);
         }
 
+        // FUSE COPY_FILE_RANGE doesn't carry the source's current file flags.
+        // Honor O_NOATIME recorded on the validated handle at open.
+        #[cfg(target_os = "linux")]
+        let update_source_atime = src.open_flags & rustix::fs::OFlags::NOATIME.bits() == 0;
+        #[cfg(not(target_os = "linux"))]
+        let update_source_atime = true;
+
         self.fs
             .borrow_mut()
             .record_copy_file_range_intent(CopyFileRangeIntent {
@@ -8401,13 +8408,13 @@ impl VfsEngine for VfsLocalFileSystem {
                 if copied > 0 {
                     fs.copy_file_hole(dest_fh.inode_id, offset_out, copied)
                         .map_err(|e| map_errno(&e))?;
-                }
-                let _ = fs.apply_deferred_timestamp_update(
-                    source_fh.inode_id,
-                    TimestampUpdate::Read,
-                    self.timestamp_policy,
-                );
-                if copied > 0 {
+                    if update_source_atime {
+                        let _ = fs.apply_deferred_timestamp_update(
+                            source_fh.inode_id,
+                            TimestampUpdate::Read,
+                            self.timestamp_policy,
+                        );
+                    }
                     let _ = fs.apply_deferred_timestamp_update(
                         dest_fh.inode_id,
                         TimestampUpdate::Write,
@@ -8490,11 +8497,13 @@ impl VfsEngine for VfsLocalFileSystem {
         }
         if source_was_read {
             let mut fs = self.fs.borrow_mut();
-            let _ = fs.apply_deferred_timestamp_update(
-                source_fh.inode_id,
-                TimestampUpdate::Read,
-                self.timestamp_policy,
-            );
+            if update_source_atime {
+                let _ = fs.apply_deferred_timestamp_update(
+                    source_fh.inode_id,
+                    TimestampUpdate::Read,
+                    self.timestamp_policy,
+                );
+            }
             if dest_path.is_some() && accepted != 0 {
                 let _ = fs.apply_deferred_timestamp_update(
                     dest_fh.inode_id,
