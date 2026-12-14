@@ -21749,7 +21749,11 @@ Idle controls varied, so retain one-flight admission by default and
 keep the runtime experimental. The two barriers consumed 39% of
 summed request time in the mixed trace, but only one pair was ready
 together at the existing issue decision across six traced runs. Do
-not add a wait to gather a pair without new evidence.
+not add a wait to gather a pair without new evidence. The mounted
+selector fenced on either sync error and refused a damaged winner.
+Use the [bounded inline intent gate](design/foreground-storage-redesign.md#gate-an-inline-intent-window-on-exact-cold-authority)
+for a separate recovery experiment. Two operations do not save waits
+through drain. Do not change the default selector or barrier count.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

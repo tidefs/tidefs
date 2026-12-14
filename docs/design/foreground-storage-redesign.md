@@ -2905,6 +2905,77 @@ the [raw append replay control](../../validation/performance/hosted-singleton/RA
 showed that a refill can move discovery into staged bytes. These runs
 do not qualify power-loss behavior or a product runtime.
 
+#### Gate an inline intent window on exact cold authority
+
+Keep the two-barrier compact path as the control. The mounted fault
+oracle injects `EIO` at each `fdatasync`. At the witness wait, both
+normal copies still name the predecessor. At the normal wait, both
+copies name the successor in the kernel's view. In both cases the live
+owner fences and the write reports `EIO`. The normal-error case does
+not promise that the successor reached stable media. When one normal
+copy names a damaged successor, read-only and writable import both
+refuse instead of opening the intact predecessor. A saved authenticated
+witness two generations behind the winner also causes refusal; a
+witness for the exact immediate predecessor leaves the winner intact.
+
+The next candidate is an experiment under the existing
+[dataset intent contract](transaction-writeback.md#reserve-a-persistent-intent-log-per-dataset),
+not a shorter checkpoint. Start with one dataset and one allocated
+128 KiB overwrite at a time on a disposable singleton. Give a private,
+incompatible format two banks outside the body allocator. Each bank
+holds two positions with two complete images per position. Limit each
+image to one 4 KiB header and one 128 KiB body; this reserves 1,056 KiB
+across both banks. Admit no namespace, topology, or policy edits while
+the window owns outstanding work.
+
+1. Under exact import custody, a selected checkpoint binds the open
+   bank to the Pool, member, Dataset incarnation, predecessor root,
+   epoch and initial operation sequence. It points to fixed positions.
+   Initialize both copies of each position with authenticated empty
+   records for that binding before selecting the checkpoint. Do not
+   infer a position from the bytes found at a replay frontier.
+2. The same Pool owner issues each operation in sequence through the
+   shared WRITE service. Each image includes the payload, range, exact
+   operand and inode versions, predecessor record digest and operation
+   birth. The prepared copies are not references to pending body writes.
+   Acknowledge only after the wait succeeds and exact readback verifies
+   both complete images. Fence on any uncertain terminal result.
+3. Import checks only the positions authorized by the selected
+   checkpoint, in order. Only two exact empty records can end an
+   optional tail. One complete image can supply the candidate after
+   a localized erasure; invalid bytes alone cannot authorize an older
+   view. Refuse conflicts, wrong incarnations, gaps and unresolved read
+   errors. Verify the complete chain and live and retained dependencies
+   before exposing a view. Read-only import makes no repairs.
+4. Stop admission before the window fills past two operations. The
+   existing publisher folds the whole verified prefix, records exact
+   coverage, and selects the next bank with both current barriers.
+   Fund fold and recovery space before admitting the first intent.
+   Reuse old positions only after selection converges and the owner
+   collects it, all repair work has resolved, and providers have drained.
+   Test a second interruption during fold before testing slot reuse.
+
+The branch model distinguishes corrupt bytes from a valid old empty
+record. Under exact-or-erased copies, two corrupt copies must refuse
+instead of ending replay. If an admitted fault can restore both exact
+empty records for the current binding, recovery sees the same state
+as an unused position. Such a failure policy needs independent durable
+evidence that the position was required. Two offsets on one member do
+not provide it. Do not weaken the production failure policy to fit the
+experiment.
+
+A full two-operation window spends two intent waits and two fold
+waits. It saves no waits over the two-barrier control through drain,
+even if initialization adds none. It also writes duplicate payloads and
+later writes canonical data. Use this geometry to qualify recovery,
+not to claim a sustained speedup. Test each acknowledged prefix after
+body tears, stale authentic images, failure of either fold wait,
+process loss before delivery, and two successive cuts during fold.
+Require exact live and retained bytes or refusal, and prove that the
+predecessor cannot reappear after an acknowledgement. Only after that
+compare a larger bounded window against equal-contract OpenZFS. Count
+arming, duplicate body traffic, all fold waits, close and reopen.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -2951,6 +3022,8 @@ do not qualify power-loss behavior or a product runtime.
 | Paired traced and untraced runs, build and regression manifest | `eeae93cf8b68f47c337c8bf2803e8f7c03c5b816dce979bc1305221b6d135bf9` |
 | Compact mounted READ saturation harness | `af8d5b7942fc9c8987d2ffeedbabb27661bb900a` |
 | Mounted Linux capacity control, regressions, and Rocq evidence manifest | `b58a6d8f8e5d4e252efc8c6917ef12ebe9fbe5ead5defac281f611e8bcc6efc8` |
+| Inline intent model and mounted selector fault oracle | `cc37d380aeb9a3181a461581cfd3d783c4ebc364` |
+| Mounted Linux fault and Rocq evidence manifest | `3c04b3050c566342c24ce6391109f2adbe0b98a7db4f3fae831a87e34f5e9dd7` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
