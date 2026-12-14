@@ -5789,6 +5789,11 @@ A Linux test failed the second mirror member's final label write after
 labels `ACTIVE` for recovery, and released the ordinary claim. A fresh
 read-only open found the committed property and both unchanged named roots.
 
+**Taken — snajpagent ba0690, distinguish offline Pool property export from claim release.**
+When `pool set --devices` has written and verified exported labels but
+cannot remove its import claim, report the verified labels and the remaining
+claim failure separately. Keep the existing label-failure behavior.
+
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
 claim. Both `pool get` and `pool list-props` now use the retained read-only
