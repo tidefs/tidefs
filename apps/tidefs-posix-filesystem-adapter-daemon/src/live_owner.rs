@@ -2866,7 +2866,7 @@ fn snapshot_mutation(
             // Hold the registry lock across the mutation; checked carriers cannot
             // be detached and replaced by another filesystem engine underneath it.
             if let Some(mount) = mounts.mounts.iter().find(|m| m.dataset_id == *source_id.as_bytes()) {
-                if mount.session.guard.is_finished() || !mount.unmount.is_visible_for_report() {
+                if mount.session.request_loop_stopped() || !mount.unmount.is_visible_for_report() {
                     return filesystem_snapshot_unmounted(source);
                 }
                 return if request.command == LivePoolAdminCommand::SnapshotRollback {

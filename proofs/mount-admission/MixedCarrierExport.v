@@ -332,6 +332,22 @@ Proof. reflexivity. Qed.
 Print Assumptions reported_mount_needs_live_identity.
 Print Assumptions visible_kernel_mount_is_not_reported_after_request_loop_stops.
 
+(* A mounted snapshot edit may dispatch only to the exact serving carrier.
+   This is an admission observation, not a guarantee against later failure. *)
+Definition dispatch_mounted_snapshot registered visible stopped shutting_down :=
+  negb shutting_down && observed_mount registered visible stopped.
+
+Theorem stopped_carrier_refuses_mounted_snapshot_before_dispatch id shutting_down :
+  dispatch_mounted_snapshot (Some id) (Some id) true shutting_down = false.
+Proof. now destruct shutting_down. Qed.
+
+Theorem serving_carrier_allows_mounted_snapshot_dispatch id :
+  dispatch_mounted_snapshot (Some id) (Some id) false false = true.
+Proof. simpl. apply Nat.eqb_refl. Qed.
+
+Print Assumptions stopped_carrier_refuses_mounted_snapshot_before_dispatch.
+Print Assumptions serving_carrier_allows_mounted_snapshot_dispatch.
+
 (* The owner retains the import profile while the root is detached.
    A child carrier does not inherit that profile. *)
 Definition replacement_profile {P : Type} (root : bool) (imported : option P) :=
