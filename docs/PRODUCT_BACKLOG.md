@@ -8180,6 +8180,12 @@ count this failure as the earlier pre-TLS reset or the planned pair
 cut. Release signing, separate physical failure domains, and sustained
 performance remain unqualified.
 
+**Taken — session nine, attribute the signed cold RXE route failure.**
+Add a passive Linux fixture trace of the route resolver and queue
+transitions on the reader and source. Test it against a known route
+failure before repeating the uncut signed case. Do not change retry or
+posting rules without the provider evidence.
+
 Use the [signed `tidefs/tidefs@a00ba7722` run](../validation/clustered-filesystem/README.md#signed-repeat-with-the-combined-cli)
 as a common recovery reference, not a release pass. Where a row names a
 different build, repeat that check on the qualifying revision.
