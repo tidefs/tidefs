@@ -8,6 +8,7 @@ use tidefs_local_filesystem::{
 use tidefs_local_object_store::pool::{
     checkpoint_service_probe::PendingReservation,
     foreground_write_service_probe::{
+        profile::{measure, Stage},
         WriteInFlight, WriteProbe, WriteSession, WriteSessionJob, WRITE_BYTES,
     },
 };
@@ -318,36 +319,43 @@ impl Probe {
         write: &Write,
         prepared: Vec<u8>,
     ) -> Result<u32, Errno> {
-        let verified = contract.verify(&write.data, prepared).map_err(|error| {
-            eprintln!("write verification: {error}");
-            Errno::EIO
-        })?;
-        Self::recheck(adapter, &write)?;
-        match predecessor {
-            Some(head) => owner.recheck_shared_write_successor(head, &verified),
-            None => owner.recheck_shared_write(&verified),
-        }
-        .map_err(|error| {
-            eprintln!("write contract recheck: {error}");
-            Errno::EIO
+        let verified =
+            measure(Stage::Verify, || contract.verify(&write.data, prepared)).map_err(|error| {
+                eprintln!("write verification: {error}");
+                Errno::EIO
+            })?;
+        measure(Stage::Recheck, || {
+            Self::recheck(adapter, write)?;
+            match predecessor {
+                Some(head) => owner.recheck_shared_write_successor(head, &verified),
+                None => owner.recheck_shared_write(&verified),
+            }
+            .map_err(|error| {
+                eprintln!("write contract recheck: {error}");
+                Errno::EIO
+            })
         })?;
         // The native WRITE still uses ordinary VFS admission,
         // quota, dirty tracking and the original payload.
-        let written = match adapter.dispatch_write_with_request_flags(
-            &write.ctx,
-            write.handle.inode_id.get(),
-            write.fh,
-            0,
-            &write.data,
-            write.flags,
-        ) {
+        let written = match measure(Stage::Admit, || {
+            adapter.dispatch_write_with_request_flags(
+                &write.ctx,
+                write.handle.inode_id.get(),
+                write.fh,
+                0,
+                &write.data,
+                write.flags,
+            )
+        }) {
             Ok(n) if n as usize == WRITE_BYTES => n,
             result => {
                 *quarantined = owner.fence_shared_write_dispatch_error();
                 return Err(result.err().unwrap_or(Errno::EIO));
             }
         };
-        if let Err(error) = owner.materialize_shared_write(verified, &write.data, cut) {
+        if let Err(error) = measure(Stage::Materialize, || {
+            owner.materialize_shared_write(verified, &write.data, cut)
+        }) {
             *quarantined = true;
             eprintln!("write materialization: {error}");
             return Err(Errno::EIO);

@@ -9,6 +9,10 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
+#[path = "foreground_write_service_probe/profile.rs"]
+pub mod profile;
+use profile::{measure, Stage};
+
 pub const WRITE_BYTES: usize = 128 << 10;
 const REQUEST: usize = 31;
 const SEALED: SealFlags = SealFlags::WRITE
@@ -101,8 +105,8 @@ fn write_packet(
     request[17..19].copy_from_slice(&codec.algorithm.to_le_bytes());
     request[19..23].copy_from_slice(&codec.level.to_le_bytes());
     request[23..31].copy_from_slice(&codec.min_savings.to_le_bytes());
-    let image = sealed(bytes)?;
-    send(peer, &request, &[image.as_fd()])?;
+    let image = measure(Stage::SealInput, || sealed(bytes))?;
+    measure(Stage::SendInput, || send(peer, &request, &[image.as_fd()]))?;
     Ok(request)
 }
 
@@ -113,7 +117,7 @@ fn prepare_image(
     hold: &impl Fn(&[u8]) -> io::Result<()>,
     prepare: &impl Fn(Codec, &[u8]) -> io::Result<Vec<u8>>,
 ) -> io::Result<Option<File>> {
-    let bytes = read_sealed(input, WRITE_BYTES)?;
+    let bytes = measure(Stage::WorkerRead, || read_sealed(input, WRITE_BYTES))?;
     if bytes.len() != WRITE_BYTES || request[0] > WriteProbe::HoldAfterReplyLoss as u8 {
         return Err(invalid("invalid write request"));
     }
@@ -131,14 +135,14 @@ fn prepare_image(
         level: i32::from_le_bytes(request[19..23].try_into().unwrap()),
         min_savings: u64::from_le_bytes(request[23..31].try_into().unwrap()),
     };
-    let mut encoded = prepare(codec, &bytes)?;
+    let mut encoded = measure(Stage::Codec, || prepare(codec, &bytes))?;
     if !(3..=WRITE_BYTES + 2).contains(&encoded.len()) {
         return Err(invalid("oversize encoded write"));
     }
     if request[0] == WriteProbe::Damage as u8 {
         encoded[2] ^= 1;
     }
-    sealed(&encoded).map(Some)
+    measure(Stage::SealOutput, || sealed(&encoded)).map(Some)
 }
 
 pub fn serve_writes(
@@ -161,4 +165,6 @@ pub fn serve_writes(
 
 #[path = "foreground_write_service_probe/session.rs"]
 mod session;
-pub use session::{serve_write_sessions, WriteSession, WriteSessionJob};
+pub use session::{
+    serve_profiled_write_sessions, serve_write_sessions, WriteSession, WriteSessionJob,
+};

@@ -4,7 +4,7 @@ use crate::fuse_vfs_adapter::foreground_write_probe::mounts::{sandbox, timing::I
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::FileExt,
-    sync::{atomic::AtomicUsize, mpsc},
+    sync::{atomic::AtomicUsize, mpsc, Mutex},
     time::Instant,
 };
 use tidefs_local_filesystem::{
@@ -12,7 +12,10 @@ use tidefs_local_filesystem::{
     LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
 };
 use tidefs_local_object_store::{
-    pool::foreground_write_service_probe::{serve_write_sessions, Codec},
+    pool::foreground_write_service_probe::{
+        profile::{self, Sample},
+        serve_profiled_write_sessions, serve_write_sessions, Codec,
+    },
     PoolRedundancyPolicy, StoreOptions,
 };
 
@@ -20,16 +23,52 @@ const WARMUP: usize = 8;
 const SAMPLES: usize = 64;
 const FILES: [&str; 2] = ["/first", "/second"];
 
+#[derive(Clone)]
+pub(in crate::fuse_vfs_adapter) struct TimingSync {
+    calls: Arc<AtomicUsize>,
+    groups: Option<Arc<Mutex<Vec<Sample>>>>,
+}
+
+impl TimingSync {
+    pub(in crate::fuse_vfs_adapter) fn record(&self) {
+        if let Some(groups) = &self.groups {
+            let mut rows = groups.lock().unwrap();
+            // The first successful barrier has no earlier dispatch-thread
+            // start. All following barriers have a full group sample.
+            if let Some(sample) = profile::take() {
+                rows.push(sample);
+            }
+            profile::start();
+        }
+        self.calls.fetch_add(1, Ordering::Release);
+    }
+}
+
+fn profiled() -> bool {
+    std::env::var_os("TIDEFS_TEST_GROUP_PROFILE").is_some()
+}
+
+fn report(which: &str, values: impl Iterator<Item = Sample>) {
+    for value in values {
+        eprintln!("group profile {which} {:?} {:?}", value.nanos, value.calls);
+    }
+}
+
 #[test]
 #[ignore = "exec entry point for matched grouped write timing"]
 fn timed_group_provider() {
-    serve_write_sessions(
-        &sandbox().join("writer"),
-        2,
-        |_| Err(io::Error::other("timed worker cannot be held")),
-        encode_body,
-    )
-    .unwrap();
+    let path = sandbox().join("writer");
+    let hold = |_: &[u8]| Err(io::Error::other("timed worker cannot be held"));
+    if profiled() {
+        let (send, rows) = mpsc::sync_channel(2 * (WARMUP + SAMPLES));
+        serve_profiled_write_sessions(&path, 2, hold, encode_body, &send).unwrap();
+        drop(send);
+        let rows: Vec<_> = rows.into_iter().collect();
+        assert_eq!(rows.len(), 2 * (WARMUP + SAMPLES));
+        report("worker", rows.into_iter().skip(2 * WARMUP));
+    } else {
+        serve_write_sessions(&path, 2, hold, encode_body).unwrap();
+    }
 }
 
 #[test]
@@ -74,7 +113,11 @@ fn timed_group_mount() {
         .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
         .with_timestamp_policy(TimestampPolicy::NoAtime);
     let syncs = Arc::new(AtomicUsize::new(0));
-    adapter.grouped_timing_syncs = Some(Arc::clone(&syncs));
+    let stages = profiled().then(|| Arc::new(Mutex::new(Vec::with_capacity(WARMUP + SAMPLES))));
+    adapter.grouped_timing_syncs = Some(TimingSync {
+        calls: Arc::clone(&syncs),
+        groups: stages.clone(),
+    });
     let (events, _observer) = mpsc::sync_channel(0);
     if arm == "shared" {
         adapter.foreground_write_cohort = Some(Cohort {
@@ -218,6 +261,11 @@ fn timed_group_mount() {
         input.name(),
         WARMUP + SAMPLES
     );
+    if let Some(stages) = stages {
+        let stages = std::mem::take(&mut *stages.lock().unwrap());
+        assert_eq!(stages.len(), WARMUP + SAMPLES - 1);
+        report("owner", stages.into_iter().skip(WARMUP - 1));
+    }
     for ([first, second], writes, sync, cycle) in rows {
         eprintln!("group sample {first} {second} {writes} {sync} {cycle}");
     }

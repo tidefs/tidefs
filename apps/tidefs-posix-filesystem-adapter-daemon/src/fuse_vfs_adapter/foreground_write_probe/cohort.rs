@@ -78,18 +78,21 @@ impl Cohort {
         if !matches!(slot.state, State::Idle) {
             return reply.reply_errno(Errno::EAGAIN);
         }
-        let write =
-            match Probe::receive_write(adapter, req, ctx, ino, fh, offset, data, flags, reply) {
-                Ok(write) => write,
-                Err((errno, reply)) => return reply.reply_errno(errno),
-            };
-        let contract = match Probe::recheck(adapter, &write).and_then(|()| {
-            self.owner
-                .capture_shared_write(slot.inode)
-                .map_err(|error| {
-                    eprintln!("write cohort contract: {error}");
-                    Errno::EAGAIN
-                })
+        let write = match measure(Stage::Ingress, || {
+            Probe::receive_write(adapter, req, ctx, ino, fh, offset, data, flags, reply)
+        }) {
+            Ok(write) => write,
+            Err((errno, reply)) => return reply.reply_errno(errno),
+        };
+        let contract = match measure(Stage::Capture, || {
+            Probe::recheck(adapter, &write).and_then(|()| {
+                self.owner
+                    .capture_shared_write(slot.inode)
+                    .map_err(|error| {
+                        eprintln!("write cohort contract: {error}");
+                        Errno::EAGAIN
+                    })
+            })
         }) {
             Ok(contract) => contract,
             Err(errno) => return write.reply.reply_errno(errno),
@@ -133,7 +136,7 @@ impl Cohort {
         else {
             unreachable!("polled only live preparations");
         };
-        match job.collect() {
+        match measure(Stage::Collect, || job.collect()) {
             Ok((session, result)) => {
                 slot.session = Some(session);
                 if let Some(body) = result {
@@ -192,7 +195,9 @@ impl Cohort {
                 Ok(n) => {
                     slot.state = State::AwaitSync(write.fh);
                     if self.grouped && self.predecessor.is_none() {
-                        match self.owner.staged_shared_write(slot.inode) {
+                        match measure(Stage::Predecessor, || {
+                            self.owner.staged_shared_write(slot.inode)
+                        }) {
                             Ok(proof) => self.predecessor = Some(proof),
                             Err(error) => {
                                 eprintln!("write cohort staged predecessor: {error}");
@@ -344,6 +349,8 @@ impl Cohort {
 
 #[path = "cohort_mounts.rs"]
 mod mounted;
+
+pub(in crate::fuse_vfs_adapter) use timing::TimingSync;
 
 #[path = "cohort_timing.rs"]
 mod timing;

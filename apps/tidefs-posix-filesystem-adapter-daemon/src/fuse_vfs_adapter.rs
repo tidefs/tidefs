@@ -3395,7 +3395,7 @@ pub struct FuseVfsAdapter {
     #[cfg(all(test, target_os = "linux"))]
     foreground_write_cohort: Option<foreground_write_probe::cohort::Cohort>,
     #[cfg(all(test, target_os = "linux"))]
-    grouped_timing_syncs: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    grouped_timing_syncs: Option<foreground_write_probe::cohort::TimingSync>,
     write_dispatch: Mutex<DaemonWriteDispatch<256>>,
     /// Short-lived getattr result cache: (FuseAttrOut, expiry). Invalidation
     /// on setattr or write to the same inode.
@@ -10699,7 +10699,7 @@ impl Filesystem for FuseVfsAdapter {
             return;
         }
         #[cfg(all(test, target_os = "linux"))]
-        if let Some(syncs) = self.grouped_timing_syncs.as_ref().map(Arc::clone) {
+        if let Some(syncs) = self.grouped_timing_syncs.clone() {
             if datasync {
                 return reply.reply_errno(Errno::EOPNOTSUPP);
             }
@@ -10707,16 +10707,15 @@ impl Filesystem for FuseVfsAdapter {
                 return reply.reply_errno(errno);
             }
             let ctx = Self::ctx_from_req(req);
-            let result = if let Some(mut cohort) = self.foreground_write_cohort.take() {
+            use tidefs_local_object_store::pool::foreground_write_service_probe::profile::{self, Stage};
+            let result = profile::measure(Stage::Barrier, || if let Some(mut cohort) = self.foreground_write_cohort.take() {
                 let result = cohort.sync_timed_group(self, &ctx);
                 self.foreground_write_cohort = Some(cohort);
                 result
             } else {
                 self.dispatch_syncfs(&ctx)
-            };
-            if result.is_ok() {
-                syncs.fetch_add(1, Ordering::Release);
-            }
+            });
+            if result.is_ok() { syncs.record(); }
             return reply_empty_ok_or_errno(reply, result);
         }
         #[cfg(all(test, target_os = "linux"))]

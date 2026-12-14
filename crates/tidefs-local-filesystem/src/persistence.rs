@@ -501,9 +501,12 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
-            runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
-        }
+        mounted_write_phase!(RootSelect, || {
+            if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+                runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+            }
+            Ok::<_, FileSystemError>(())
+        })?;
         *queue = self.candidate;
         Ok(self.publication)
     }

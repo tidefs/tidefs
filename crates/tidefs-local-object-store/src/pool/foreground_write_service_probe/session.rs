@@ -121,9 +121,29 @@ fn dispatch(peer: &Arc<Peer>, held: &AtomicUsize, jobs: &mpsc::SyncSender<Job>) 
 /// each. The two workers are shared across connections, not pinned to one.
 pub fn serve_write_sessions(
     path: &Path,
+    accepts: usize,
+    hold: impl Fn(&[u8]) -> io::Result<()> + Sync,
+    prepare: impl Fn(Codec, &[u8]) -> io::Result<Vec<u8>> + Sync,
+) -> io::Result<()> {
+    serve_sessions(path, accepts, hold, prepare, None)
+}
+
+pub fn serve_profiled_write_sessions(
+    path: &Path,
+    accepts: usize,
+    hold: impl Fn(&[u8]) -> io::Result<()> + Sync,
+    prepare: impl Fn(Codec, &[u8]) -> io::Result<Vec<u8>> + Sync,
+    samples: &mpsc::SyncSender<profile::Sample>,
+) -> io::Result<()> {
+    serve_sessions(path, accepts, hold, prepare, Some(samples))
+}
+
+fn serve_sessions(
+    path: &Path,
     mut accepts: usize,
     hold: impl Fn(&[u8]) -> io::Result<()> + Sync,
     prepare: impl Fn(Codec, &[u8]) -> io::Result<Vec<u8>> + Sync,
+    samples: Option<&mpsc::SyncSender<profile::Sample>>,
 ) -> io::Result<()> {
     let listener = socket()?;
     bind(&listener, &SocketAddrUnix::new(path)?)?;
@@ -144,15 +164,21 @@ pub fn serve_write_sessions(
                 else {
                     break;
                 };
+                if samples.is_some() {
+                    profile::start();
+                }
                 let result = prepare_image(peer.fd.as_fd(), request, input, hold, prepare);
                 let mut active = peer.active.lock().unwrap();
                 held.fetch_sub(1, Ordering::Release);
                 let sent = result.and_then(|image| match image {
-                    Some(image) => {
+                    Some(image) => measure(Stage::SendOutput, || {
                         send(peer.fd.as_fd(), &response(request, READY), &[image.as_fd()])
-                    }
+                    }),
                     None => Ok(()),
                 });
+                if let Some(samples) = samples {
+                    let _ = samples.try_send(profile::take().unwrap());
+                }
                 *active = false;
                 if sent.is_err() {
                     let _ = shutdown(&peer.fd, Shutdown::Both);

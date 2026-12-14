@@ -296,6 +296,19 @@ mod dedup;
 mod dedup_refcount;
 pub mod dirty_page_tracker;
 mod directory_table;
+// The native probe feature alone includes these private measurements.
+macro_rules! mounted_write_phase {
+    ($stage:ident, $operation:expr) => {{
+        #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+        {
+            use tidefs_local_object_store::pool::foreground_write_service_probe::profile::{measure, Stage};
+            measure(Stage::$stage, $operation)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "native-checkpoint-probe")))]
+        { ($operation)() }
+    }};
+}
+
 use directory_table::{load_directory, DirectoryTable};
 pub mod encoding;
 mod error;
@@ -18205,7 +18218,8 @@ impl PoolDatasetOwner {
     }
 
     fn finish_mounted_sync(&mut self) -> Result<()> {
-        if let Err(error) = self.store.finish_local_carrier_sync() {
+        let result = mounted_write_phase!(CarrierSync, || self.store.finish_local_carrier_sync());
+        if let Err(error) = result {
             // Commit may already have cleared dirty tracking. An uncertain
             // final barrier cannot be retried through the clean shortcut.
             self.arm_mutation_reopen_fence();
@@ -18739,8 +18753,7 @@ impl PoolDatasetOwner {
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
         let mut attempt = self.begin_mounted_commit();
-        let result = self
-            .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
+        let result = mounted_write_phase!(CommitPrepare, || self.prepare_mounted_commit(&mut attempt, protect_snapshot_append))
             .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared));
         self.settle_mounted_commit(attempt, result)
     }
@@ -19016,7 +19029,7 @@ impl PoolDatasetOwner {
             // Only our own checkpoint can spend this row. Keep peer claims
             // visible while the exclusive owner prices the actual closure.
             let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
-            let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+            let result = mounted_write_phase!(CommitPublish, || persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                 &mut self.store,
                 &self.filesystem.state,
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
@@ -19026,7 +19039,7 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
-            );
+            ));
             drop(staged);
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
         }
