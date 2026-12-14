@@ -4298,10 +4298,11 @@ Offline and mounted rollback now refuse; offline refusal leaves the member
 unchanged. Clearing `access.readonly` allows the same snapshot to restore the
 4 MiB geometry. Snapshot creation, deletion, and clustered rollback are unchanged.
 
-**Taken — session e384, validate the retained map root before volume rollback.**
-Authenticate the captured top-level map node under ordinary live and offline
-rollback admission. Refuse an unreadable root before selecting it. Do not
-turn ordinary rollback into a full snapshot scrub.
+**Volume rollback authenticates the captured top-level map.** A damaged map
+node previously passed offline preflight and ordinary rollback admission.
+Both now refuse without changing the generation, selected volume root, or
+raw checkpoint frontier. Restoring the node allows rollback and exact reopen.
+This bounded check does not replace full snapshot scrub.
 
 **A failed final offline snapshot export releases the ordinary claim.**
 In Linux QA, an injected export-label failure left both mirror members
