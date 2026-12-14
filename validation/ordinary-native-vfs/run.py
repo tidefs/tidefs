@@ -25,16 +25,17 @@ link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
 sync_growth_only = sys.argv[-1] == '--sync-growth-only'
 reuse_empty_only = sys.argv[-1] == '--reuse-empty-only'
+reclaim_refusal_only = sys.argv[-1] == '--ingest-reclaim-refusal-only'
 full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 overwrite_faults_only = sys.argv[-1] == '--overwrite-faults-only'
 refill_frontier_only = sys.argv[-1] == '--refill-frontier-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only:
+if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -1936,6 +1937,75 @@ if reuse_empty_only:
             f'epoch={epoch} first-data={start} end={end} receipt={u64(chosen, 8)}\n'
             f'before={before} pending={pending} folded={after}\n')
         arm.unlink()
+    raise SystemExit(0)
+
+
+def native_ingest_reclaim_refusal():
+    if shutil.which('b3sum') is None:
+        raise SystemExit('--ingest-reclaim-refusal-only requires b3sum')
+    format_offset = 270336
+    span_offsets = (274432, 278528)
+    disk = work / 'ingest-reclaim.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    growth = 'tidefs_growth_old=3'
+    boot(disk, 'inline', 'seed', 'reclaim-seed')
+    boot(disk, 'inline', 'growseed', 'reclaim-before-rollover', extra=growth, seconds=900)
+    with disk.open('rb') as f:
+        prior, mate = [os.pread(f.fileno(), 88, at) for at in span_offsets]
+    assert prior == mate and prior.startswith(b'TFRAWSEL')
+    boot(disk, 'inline', 'growlive', 'reclaim-rollover', extra=growth)
+    boot(disk, 'inline', 'reclaimcontrol', 'reclaim-unmarked-import')
+
+    def digest(path):
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+
+    def seal(body):
+        out = sp.check_output(['b3sum'], input=identity + body)
+        return body + bytes.fromhex(out.split()[0].decode())
+
+    before = digest(disk)
+    with disk.open('rb') as f:
+        header = os.pread(f.fileno(), 80, format_offset)
+        assert header.startswith(b'TFSBLK2\0')
+        identity = header[16:48]
+        left, right = [os.pread(f.fileno(), 88, at) for at in span_offsets]
+        assert left == right == seal(left[:56])
+        assert u64(left, 8) == u64(prior, 8) + 1 and prior == seal(prior[:56])
+        at = u64(left, 16)
+        descriptor = os.pread(f.fileno(), 144, at)
+    assert descriptor.startswith(b'TFRAWDES') and descriptor == seal(descriptor[:112])
+    assert u64(descriptor, 72) > 0 and descriptor[32:72] == prior[16:56]
+    assert left[24:56] == descriptor[112:]
+    marked = seal(b'TFRAWRCM' + descriptor[8:112])
+    selected = seal(left[:24] + marked[112:])
+    # Keep the exported label, receipt and checkpoint inventory unchanged.
+    # These are persisted selector states, not hardware power cuts.
+    for label, copies in (
+        ('mixed-left', (selected, prior)), ('mixed-right', (prior, selected)),
+        ('survivor', (selected, bytes(88))), ('settled', (selected, selected)),
+    ):
+        with disk.open('r+b') as f:
+            assert os.pwrite(f.fileno(), marked, at) == len(marked)
+            for offset, copy in zip(span_offsets, copies):
+                assert os.pwrite(f.fileno(), copy, offset) == len(copy)
+            os.fsync(f.fileno())
+        staged = digest(disk)
+        out = boot(disk, 'inline', 'reclaimrefuse', 'reclaim-' + label)
+        assert digest(disk) == staged, (label, 'kernel changed the member')
+        assert out.count(f'ordinary member: selected ingest reclaim requires guarded startup at {at}') >= 2
+    with disk.open('r+b') as f:
+        assert os.pwrite(f.fileno(), descriptor, at) == len(descriptor)
+        for offset in span_offsets:
+            assert os.pwrite(f.fileno(), left, offset) == len(left)
+        os.fsync(f.fileno())
+    assert digest(disk) == before
+    boot(disk, 'inline', 'reclaimcontrol', 'reclaim-restored-import')
+
+
+if reclaim_refusal_only:
+    native_ingest_reclaim_refusal()
     raise SystemExit(0)
 
 

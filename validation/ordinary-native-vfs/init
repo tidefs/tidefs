@@ -1069,6 +1069,35 @@ whole|wholefold|wholefault)
     fi
     signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
+reclaimcontrol|reclaimrefuse)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    for access in read-only range-writes; do
+        if [ "$phase" = reclaimrefuse ]; then
+            reason='ordinary member: selected ingest reclaim requires guarded startup at '
+            count=$($bb dmesg | $bb grep -cF "$reason" || :)
+            if tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f" >/refusal 2>&1; then
+                echo "unexpected $access import"; exit 76
+            fi
+            $bb cat /refusal
+            $bb grep -F 'Structure needs cleaning' /refusal
+            seen=$($bb dmesg | $bb grep -cF "$reason" || :)
+            [ "$seen" -gt "$count" ]
+            $bb dmesg | $bb grep -F "$reason" | $bb tail -n 1
+        else
+            tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+            if [ "$access" = read-only ]; then
+                tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+                /bin/check-growth growhandoff /native 3
+                $bb umount /native
+            fi
+            tidefsctl pool export "$p" --owner kernel
+        fi
+    done
+    $bb rmmod tidefs_posix_vfs
+    $bb sha256sum -c /before
+    echo "M3:ordinary-named-$phase-verified";;
 repairbad)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
