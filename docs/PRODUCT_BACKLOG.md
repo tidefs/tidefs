@@ -31502,6 +31502,11 @@ The [release comparison](../validation/mounted-ram-admission/README.md#single-ha
 showed no speedup. Median owner throughput fell from 11,328 to 10,716
 reads/s, with overlapping run ranges.
 
+**Taken — session 1550, progress beside a fixed buffered read.**
+On a fixed local Linux read-only import, let eligible large buffered
+misses use the existing bounded pinned worker. Preserve daemon cache
+hits and fills, exact EOF, inline refusal and the writable path.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
