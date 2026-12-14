@@ -1327,6 +1327,16 @@ fn handle_pool_import(
     // Check the selected replay IDs without taking write custody. The child
     // still checks its retained roster before activation.
     if !read_only {
+        // A decoded durable roster has exactly the declared member count.
+        // Do not infer this requirement from the count on legacy labels alone.
+        if selected.features.compat & tidefs_types_pool_label_core::features::TOPOLOGY_ROSTER_V1 != 0
+            && !config.is_complete()
+        {
+            let error = tidefs_pool_import::ImportError::UnavailableDevices {
+                missing: config.missing_indices.clone(),
+            };
+            exit_pool_import_error(&pool_name, json, &error.to_string());
+        }
         let members = config.device_tree.collect_leaves();
         tidefs_local_object_store::pool::validate_placement_replay_roster(
             members.iter().map(|member| member.device_guid),

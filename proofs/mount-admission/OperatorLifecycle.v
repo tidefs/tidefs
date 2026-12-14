@@ -356,6 +356,23 @@ Proof. reflexivity. Qed.
 Print Assumptions colliding_replay_keys_deny_background_writer.
 Print Assumptions read_only_background_import_does_not_require_unique_replay_keys.
 
+(* The launcher knows a declared index is required only for a writer with
+   a durable roster. Retained admission remains independent of this check. *)
+Definition fresh_import_missing_members_allowed read_only durable_roster complete :=
+  read_only || negb durable_roster || complete.
+
+Theorem missing_durable_members_deny_background_writer :
+  fresh_import_missing_members_allowed false true false = false.
+Proof. reflexivity. Qed.
+
+Theorem read_only_or_legacy_import_bypasses_missing_member_preflight read_only durable_roster complete :
+  read_only = true \/ durable_roster = false ->
+  fresh_import_missing_members_allowed read_only durable_roster complete = true.
+Proof. destruct read_only, durable_roster, complete; cbn; intuition discriminate. Qed.
+
+Print Assumptions missing_durable_members_deny_background_writer.
+Print Assumptions read_only_or_legacy_import_bypasses_missing_member_preflight.
+
 (* Foreground startup needs parsed key input before either custody step.
    A valid encoding is not evidence that the disk root authenticates. *)
 Definition foreground_import_may_take_custody preflight key_present key_well_formed :=
