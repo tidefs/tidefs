@@ -1418,6 +1418,11 @@ evidence that it used combined file preparation.
      can use a bounded guarded flush without raising the 64 KiB limit
      for preparation outside the owner. Larger claims, continuous block
      traffic and multiple dirty exports still need a funded route.
+     **Taken — session six, busy mounted export:** keep direct ublk reads
+     running after an unsynced overwrite while FUSE spends the grant.
+     Give the mounted owner a writeback turn without requiring an empty
+     poll. Check live reads, delayed FLUSH, clean shutdown and cold import.
+     This excludes Runtime ledger pricing and corrupt-read teardown.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
