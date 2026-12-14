@@ -254,6 +254,20 @@ impl Chain {
     }
 
     pub(crate) fn step(&mut self, bytes: &[u8; DESCRIPTOR_LEN]) -> Result<Step, &'static str> {
+        self.step_for(bytes, false)
+    }
+
+    /// Interpret only the selected, marked inventory. The caller must
+    /// establish that both selector copies name this exact descriptor.
+    #[allow(dead_code)] // Ordinary native opens never call this.
+    pub(crate) fn step_settled_reclaim(
+        &mut self,
+        bytes: &[u8; DESCRIPTOR_LEN],
+    ) -> Result<Step, &'static str> {
+        self.step_for(bytes, true)
+    }
+
+    fn step_for(&mut self, bytes: &[u8; DESCRIPTOR_LEN], marked_only: bool) -> Result<Step, &'static str> {
         let at = self
             .descriptor_offset()?
             .ok_or("unexpected raw span descriptor")?;
@@ -281,8 +295,11 @@ impl Chain {
         }
         // Both ordinary carriers stop before reading the inventory or
         // acting on either selector. Never retry the older choice.
-        if reclaim {
+        if reclaim && !marked_only {
             return Err(INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP);
+        }
+        if marked_only && (!reclaim || !first || self.split_predecessor.is_some() || checkpoint_len == 0) {
+            return Err("settled ingest reclaim requires a marked checkpoint");
         }
         if checkpoint_len != 0 {
             let metadata_end = inventory_end(at, checkpoint_len)
