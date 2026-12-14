@@ -15225,6 +15225,11 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
+**Taken — snajpagent a013, ordinary mounted allocation timestamps.**
+Compare mode-zero `fallocate` inside and beyond EOF with ext4 on Linux.
+Keep the existing timestamp behavior for growth and `KEEP_SIZE` unless the
+comparison shows a mismatch. Do not change punch or zero-range behavior.
+
 **Explicit same-size truncation releases unwritten reservations past EOF.**
 The Linux FUSE baseline left 64 blocks charged after `ftruncate` at the
 existing 8 KiB EOF. The patched count fell to 16, matching ext4 on Linux
