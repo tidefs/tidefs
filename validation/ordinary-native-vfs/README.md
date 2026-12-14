@@ -167,3 +167,18 @@ rerun reached the same fault and verified the selector state and cold
 readback. Evidence manifest SHA-256:
 `fc2269b87f8fb149b3ae13a3fbd03bde5af0cae8934f664b26d3ff3a2753f92a`.
 This is VM recovery evidence, not an installed-package or physical-power gate.
+
+## Same-member read-only prefix
+
+Run `run.py` with the installed CLI, kernel and VFS module, two fresh
+working directories, and `--read-only-prefix-only`. This focused row
+uses a disposable 96 MiB member and the existing native `cut` marker.
+The host kills QEMU only after 32 `O_DSYNC` writes and `fdatasync`
+complete. It checks all three unchanged Pool selectors and each entry
+and head through the selected head of 32. Two cold native VFS and two
+cold FUSE read-only mounts must return the acknowledged bytes before any
+fold. Each mount must leave the entire member unchanged. FUSE also
+checks the actual read-only mount flags and refusal to create a file.
+Clean FUSE and writable FUSE followed by both read-only carriers serve
+as controls. The row fails after collecting the controls if FUSE exposes
+the older committed bytes. This is a VM kill, not a physical power cut.

@@ -20063,6 +20063,29 @@ it. Pin the selected head and bytes; keep writable FUSE recovery as a
 positive control. This scope is the existing filesystem overwrite log,
 not the new write format, Pool replayable block, or fresh-file admission.
 
+**M3 fails: FUSE read-only mounts expose stale bytes after acknowledged native overwrites.**
+The independently installed QA package at `dad0a4a7e30b35eeea6266add4f523c64444ffef`
+ran the same-member [read-only prefix test](../validation/ordinary-native-vfs/README.md#same-member-read-only-prefix).
+It acknowledged 32 native `O_DSYNC` writes and `fdatasync`, then QEMU
+was killed without folding. All three raw Pool selectors were unchanged
+and the selected intent head was 32. Two cold native read-only mounts
+returned the acknowledged bytes; two cold read-only FUSE mounts instead
+returned the predecessor, with the same mode, size and link count.
+All four opens left the member byte-for-byte unchanged. The clean FUSE
+control returned the predecessor, as expected. A writable FUSE mount
+folded the pending prefix, and both read-only carriers then returned the
+acknowledged bytes. This is a carrier mismatch, not lost data on both
+carriers or a physical power-cut result. The strict row exits 1 on this
+package. Evidence in `tidefs-dev-b851`, `m3-native-log-ro-gate.k9b49b`,
+checkset SHA-256 `10b65d468c86d9885ea855fb2625843ab7f542a3fc3381a3625bc8ee0430f12a`.
+
+The FUSE owner currently returns the committed state before opening the
+intent log when the recovery policy forbids replay. Separate observing
+verified selected state from mutating media. Until a view supports the
+exact selected prefix, refuse activation rather than expose the older
+view. Keep mutable recovery and filesystem formats unchanged at this
+boundary; do not extend the intent writer to EOF growth on this result.
+
 **Design — admit the first file extent through the shared replay authority.**
 The [checked model](design/foreground-storage-redesign.md#admit-the-first-file-extent-through-the-shared-replay-authority)
 binds the acknowledged cut to file size, bytes, and usage before and

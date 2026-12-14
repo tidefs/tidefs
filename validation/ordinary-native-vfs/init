@@ -473,6 +473,32 @@ pendingbad)
     $bb dmesg | $bb grep -F 'ordinary member: payload checksum mismatch at '
     $bb sha256sum -c /before
     echo M3:ordinary-named-pendingbad-verified;;
+fuseview)
+    $bb sha256sum "$f" >/before
+    tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 72; fi
+        $bb sleep 0.05
+    done
+    tidefsctl filesystem mount "$target" /child --read-only
+    for path in mnt child; do
+        $bb grep -E " /$path ro.* - fuse[^ ]* " /proc/self/mountinfo
+    done
+    file=/child/subdir/ordinary
+    [ "$($bb stat -c '%a:%s:%u:%g:%h' "$file")" = '640:26:0:0:1' ]
+    if $bb touch /child/must-not-create >/touch.log 2>&1; then exit 73; fi
+    $bb grep -F 'Read-only file system' /touch.log
+    $bb cp "$file" /observed-bytes
+    printf '%s\n' 'ordinary named filesystem' >/expected-old
+    printf '%s\n' 'Ordinary frZYh FSlesystem' >/expected-new
+    if $bb cmp -s /observed-bytes /expected-new; then printf '%s\n' 'M3:readonly-fuse-bytes=acknowledged'
+    elif $bb cmp -s /observed-bytes /expected-old; then printf '%s\n' 'M3:readonly-fuse-bytes=predecessor'
+    else $bb od -An -tx1 /observed-bytes; exit 74; fi
+    export_pool
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-fuseview-verified;;
 replay)
     import
     /bin/check-write check /child/subdir/ordinary

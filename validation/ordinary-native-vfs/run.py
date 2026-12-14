@@ -15,10 +15,11 @@ from pathlib import Path
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
-if cross_only or link_only or unlink_only:
+read_only_prefix_only = sys.argv[-1] == '--read-only-prefix-only'
+if cross_only or link_only or unlink_only or read_only_prefix_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -1223,6 +1224,69 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
             assert target in run(disk, 'crosssyncreuse', 'reuse')
             assert target in run(disk, 'crosssyncread', 'reuse-cold')
         disk.unlink()
+
+
+def read_only_fuse_prefix():
+    def digest(path):
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+
+    def read_only(disk, phase, label):
+        before = digest(disk)
+        output = boot(disk, 'inline', phase, label)
+        assert digest(disk) == before, f'{label} changed the member'
+        return output
+
+    def outcome(output):
+        states = [line.split('=', 1)[1] for line in output.splitlines()
+                  if line.startswith('M3:readonly-fuse-bytes=')]
+        observed, = states
+        return observed
+
+    disk = work / 'same-member.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    before = disk.read_bytes()
+    assert outcome(read_only(disk, 'fuseview', 'clean-fuse-read-only')) == 'predecessor'
+    boot(disk, 'inline', 'cut')
+    after = disk.read_bytes()
+    slots = (282624, 286720, 290816)
+    for slot in slots:
+        assert before[slot:slot + 80] == after[slot:slot + 80], 'seed Pool selector changed'
+    start = next(i for i, (a, b) in enumerate(zip(before, after)) if a != b)
+    cursor = start
+    writes = [(9, b'fresh'), (11, b'ZY'), (15, b'FS')]
+    writes += [(0, b'O' if i & 1 else b'o') for i in range(3, 32)]
+    for entry, (offset, payload) in enumerate(writes):
+        cursor = staged(after, cursor, entry, offset, payload)
+        assert after[cursor:cursor + 8] == b'VLOSREC1' and u64(after, cursor + 24) == 8
+        assert u64(after, cursor + 96) == entry + 1
+        cursor += 96 + 8 + 16 + 112
+    assert before[cursor:] == after[cursor:] and after[cursor:cursor + 96] == bytes(96)
+    assert digest(disk) == hashlib.sha256(after).hexdigest()
+    read_only(disk, 'pending', 'cut-native-read-only')
+    seen = [outcome(read_only(disk, 'fuseview', f'cut-fuse-read-only-{i}')) for i in (1, 2)]
+    assert seen[0] == seen[1]
+    read_only(disk, 'pending', 'cut-native-read-only-again')
+    assert digest(disk) == hashlib.sha256(after).hexdigest()
+    boot(disk, 'inline', 'replay', 'cut-fuse-writable-fold')
+    assert digest(disk) != hashlib.sha256(after).hexdigest()
+    assert outcome(read_only(disk, 'fuseview', 'folded-fuse-read-only')) == 'acknowledged'
+    read_only(disk, 'folded', 'folded-native-read-only')
+    (evidence / 'readonly-range-view.txt').write_text(
+        f'acknowledged-head=32 unchanged-pool-selectors=3 first-data={start} stop={cursor}\n'
+        f'native-read-only=acknowledged fuse-read-only={seen[0]} fuse-writable=acknowledged\n'
+        f'before={hashlib.sha256(before).hexdigest()} pending={hashlib.sha256(after).hexdigest()} '
+        f'folded={digest(disk)}\n')
+
+    if seen != ['acknowledged'] * 2:
+        raise SystemExit('M3 recovery failed: read-only FUSE returned the predecessor of an acknowledged prefix')
+
+
+if read_only_prefix_only:
+    read_only_fuse_prefix()
+    raise SystemExit(0)
 
 
 for shape in (() if cross_only or link_only or unlink_only else ('inline', 'indexed', 'sparse')):
