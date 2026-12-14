@@ -1112,6 +1112,20 @@ Qed.
 
 Print Assumptions live_scrub_findings_require_matching_identity.
 
+Definition live_mounted_pool_scrub_report expected reply legacy_name mounted_read_only success pass :=
+  live_pool_scrub_report expected reply legacy_name && mounted_read_only && Bool.eqb success pass.
+
+Theorem live_mounted_pool_scrub_requires_matching_scope_and_verdict
+    expected reply legacy_name mounted_read_only success pass :
+  live_mounted_pool_scrub_report expected reply legacy_name mounted_read_only success pass = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ mounted_read_only = true /\ success = pass.
+Proof.
+  unfold live_mounted_pool_scrub_report. rewrite !andb_true_iff, Bool.eqb_true_iff.
+  intros [[Pool Scope] Verdict]. apply live_scrub_findings_require_matching_identity in Pool. tauto.
+Qed.
+
+Print Assumptions live_mounted_pool_scrub_requires_matching_scope_and_verdict.
+
 Definition live_committed_volume_scrub_report expected reply legacy_name requested reported
     committed_read_only success pass error_matches :=
   live_pool_scrub_report expected reply legacy_name && Nat.eqb requested reported &&

@@ -1314,6 +1314,7 @@ fn print_live_owner_response(
         println!("{report:#}");
         return Ok(exit_code);
     }
+    let pool_scrub_json = route.json && (route.command, route.operation) == ("pool", "scrub");
     if route.json && matches!((route.command, route.operation), ("pool" | "snapshot", "scrub"))
         && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })
     {
@@ -1351,6 +1352,17 @@ fn print_live_owner_response(
             }
             if value["pass"].as_bool() != Some(exit_code == 0) {
                 return Err(malformed("live snapshot scrub verdict did not match the exit status"));
+            }
+        } else {
+            if value["scope"].as_str() != Some("mounted-filesystem-content")
+                || value["state_source"].as_str() != Some("live-owner")
+                || value["repair_attempted"].as_bool() != Some(false)
+                || value["repair_writeback"].as_bool() != Some(false)
+            {
+                return Err(malformed("live Pool scrub report did not confirm a read-only mounted-content scan"));
+            }
+            if value["pass"].as_bool() != Some(exit_code == 0) {
+                return Err(malformed("live Pool scrub verdict did not match the exit status"));
             }
         }
         println!("{value:#}");
@@ -1710,6 +1722,10 @@ fn print_live_owner_response(
                 )).transpose()?
             } else if pool_destroy && route.json {
                 detail.map(|detail| live_pool_destroy_error_detail(detail, route)).transpose()?
+            } else if pool_scrub_json {
+                detail.map(|detail| live_typed_error_detail(detail, route,
+                    "live Pool scrub error did not contain a valid diagnostic for the requested command",
+                )).transpose()?
             } else {
                 detail
             };
@@ -4057,6 +4073,9 @@ mod tests {
                 "pool_uuid": hex_uuid(&[0x42; 16]),
                 "pass": false,
                 "state_source": "live-owner",
+                "scope": "mounted-filesystem-content",
+                "repair_attempted": false,
+                "repair_writeback": false,
                 "blocks_scanned": 1,
                 "findings": [{
                     "block_id": {"inode_id": 7, "data_version": 3, "kind": "content-chunk"},
