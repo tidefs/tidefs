@@ -20918,10 +20918,10 @@ the underlying I/O error and the attempted Pool UUID, without claiming
 completion. Text and JSON warn that members may have changed. Exact retries
 completed; conflicting labels and unsupported features still refused.
 
-**Taken — snajpagent 065d, confirmed offline Pool destroy identity.**
-Include the exact verified UUID in the offline JSON completion receipt,
-including zeroing and retry. A wrong UUID or an unfinished write must
-not produce a completion receipt. Leave claim and label behavior unchanged.
+**Offline Pool destroy receipts identify the confirmed Pool.** Successful
+JSON includes the exact UUID, including when a retry uses the retained
+zeroing witness after both discovery labels are gone. Wrong-name and
+wrong-UUID refusals and unconfirmed writes do not report completion.
 
 The offline `.#default` install from exact
 `tidefs/tidefs@fd5f9fbd89e6e7c8d66ccde37f24a31369e35294` on Linux
