@@ -11394,6 +11394,17 @@ outputs but timed the same-source module on the comparison kernel, not the
 pinned Nix Linux image. Evidence manifest SHA-256:
 `c130c951f9575c82bd1515aa95d8fe9789cdd9f3860db0878d58be36f145a8f9`.
 
+**Installed M3 retest after read-only overwrite recovery.** The clean
+QA-signed `90bc71fa5a7b` install ran all 506 ordinary native/FUSE/block
+boots using the same installed CLI, Linux 7.3.8 kernel and modules as the
+read-only overwrite cut tests. The validator at `9939cab33375` covered
+native block publication, damage and ownership controls, and both cold
+carriers after namespace and growth cuts, including the 12 rename/link/
+unlink variants. Guest b851 `m3-native-log-ro-full-matrix.DmbnlN`, evidence
+manifest SHA-256 `51648b81f22184d67e0160802f0f0c0db91b032fd6fd29f1421e57c1bfaf0386`.
+This does not extend the earlier result to physical power loss or the
+native performance gate.
+
 **Taken — session b851, M3 native `O_SYNC` overwrite completion.**
 Use an ordinary native VFS descriptor to reproduce the current refusal of
 `O_SYNC` on an existing, materialized bounded extent. A successful write
@@ -11402,6 +11413,14 @@ prove the completion condition, check a selector I/O failure, and reopen
 the installed package through native VFS and FUSE after a VM cut. Keep
 `O_DSYNC` on the existing data floor, and leave the format, growth editor,
 clustered custody and physical power-cut acceptance alone.
+
+The same installed package mounted the named filesystem with native
+`--range-writes` and accepted `O_DSYNC` on the inode, but ordinary
+`write()` on an `O_SYNC` descriptor returned `EOPNOTSUPP`. Validator
+`8291798cce88` stopped on that syscall, not a setup failure. Native VFS
+source is unchanged between the signed package and the claim. Guest
+b851 `m3-native-full-sync-baseline.exKGDO`, evidence manifest SHA-256
+`06ce9fb972cb5975d3539b1df37d11fda03f46a8a5f0016b04a7468d0e00a8ed`.
 
 **Installed ordinary native VFS metadata `fsync`.** After two overlapping
 `O_DSYNC` writes to an existing plain, singly linked, single-chunk file,
