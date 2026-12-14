@@ -27056,6 +27056,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, revalidate a writable mount's pinned direct read.**
+Try one optional worker read on a writable Linux `noatime` root. Check
+that an unrelated buffered hit can finish while the read waits, and that
+a same-file edit withdraws the view before the worker replies.
+
 **Pool cache status shows fixed direct-read dispatch.**
 Pool and dataset reports distinguish worker dispatch, a busy session and
 engine refusal. Pending work clears on completion, and direct-only activity
