@@ -2480,13 +2480,12 @@ The [live and cold tests](../validation/pack-power/README.md#count-distinct-byte
 reused freed backing space and also verified that 320 KiB of distinct
 bytes still cannot be coalesced in one turn.
 
-**Taken — session 926a, coalesce partially overlapping local pack ranges.**
-Use the original standalone raw singleton ublk writer to test different
-retained slices of the same pack pages. Count each physical page once
-without skipping any original allocation's integrity check. Check old
-key retirement, actual backing-space reuse and exact cold live/snapshot
-bytes. This does not claim raw move, mounted/clustered control, or mirror
-performance.
+**Coalescing counts overlapping local pack pages once.** Nine different
+logical tails needed only 12 physical pages. The [Linux ublk check](../validation/pack-power/README.md#coalesce-overlapping-ranges-in-one-local-pack)
+retired the old pack and retried a failed allocation on the held block
+handle. Exact live and snapshot images survived cuts on both sides of
+selection. This fixes local singleton cleaning; mirror parity and
+mounted, native, S3 and cluster pack control remain open.
 
 **Coalescing trims a slice retained by more than one live range.**
 On a raw singleton ublk owner, two logical ranges kept the same 32 KiB

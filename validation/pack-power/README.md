@@ -472,6 +472,41 @@ mirror timing, recovery ordering, or the on-disk format.
 | Fixed release CLI on the tested revision | `a771c6e2ca71f2884bf90c825dca6548dc08b262d388f08e5c15ff01f0fdd90f` |
 | Nine integrated cases | `b41ac6fa5d247097e4ecd2887e635e2341367ee20c5fbdfe502ee5f97800e6a5` |
 
+## Coalesce overlapping ranges in one local pack
+
+Use `shared-overlap` with `validation/pack-power/live-owner/run.sh` to
+exercise one sealed 64 KiB pack with nine partially overlapping tails.
+Their logical lengths total 72 pages, but they name just 12 physical
+pages in that pack. The stock CLI from `tidefs/tidefs@baf15c803` returned
+no retirement key after the test confirmed `ENOSPC` on the next move.
+
+On `tidefs/tidefs@5f5c04496`, coalescing writes those 12 pages once in
+source order. The existing Pool publisher still verifies every distinct
+original allocation and controls selection and retirement. After retiring
+the 64 KiB source, free space rose from 670 to 674 blocks of 4 KiB. The
+original ublk descriptor (diskseq 12) then completed the move that hit
+`ENOSPC`, consuming 18 blocks without changing the filler. All nine ranges
+still matched. A separate KVM boot on Linux `7.0.0-44-generic` verified
+64 MiB each of live and snapshot data and refused the stale attachment
+instance.
+
+`shared-overlap-before` and `shared-overlap-after` cut the guest before
+the first selector write and after its first sync. Fresh boots verified
+both full images and permitted retirement only of the unselected pack
+in each case. The controls still refuse 320 KiB of distinct pages in one
+turn and pass the ordinary, shared-tail, singleton and subset cases.
+[The checked page-rank rule](../../proofs/local-root/VolumeHandleRetirement.v)
+keeps each retained interval contiguous. The four-source and 256 KiB
+output limits, durability steps and wire format are unchanged. These are
+VM cuts, not physical power-loss qualification.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `5782c5aabd2b6f4a6eb74903e6131694a027f5250d2966b72fc9fc298b483444` |
+| Integrated optimized CLI | `ba4f69f053286ba2b1caace4356f2e65ffc679ee4b94fb8f76d7eb62c907c314` |
+| Integrated Linux check log | `3a6b1af3250570895805c0e5bddd7d66516f502835d6ce2b617a43f3a9ad72f5` |
+| Rocq/refinement check | `5ac08c2f15683f0d5c20cbeb02401e0c2ff28f71fcb9841328d9a1b77c5bdd0b` |
+
 ## Reclaim a leaf with more than four source packs
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL subset`.
