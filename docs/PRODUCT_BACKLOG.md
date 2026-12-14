@@ -54544,17 +54544,15 @@ a write ending at 4,032 bytes and rejects a crossing write with `EFBIG`.
 The rejected write does not change its in-range byte or record an edit.
 Cold readback and both grant returns passed in the full resize run.
 
-**Taken — session 6952, distinguish clustered FUSE resize failure stages.**
-Report the first failed resize after unmount, without changing the fence
-or recording file names or lengths.
-
 **Clustered FUSE resize after leader loss.** The mount now rechecks the
 inode through a bounded election wait before deciding whether to resize.
 It does not retry the mutation. In [mounted trials](../validation/clustered-filesystem/README.md#resize-during-a-leader-election),
 the first `ftruncate` previously returned `EIO` before either survivor
 committed a new term. Four runs now passed with exactly one resize,
 minority refusal and cold readback. Longer elections and earlier path
-lookups can still fail.
+lookups can still fail. The [stopped-holder report](../validation/clustered-filesystem/README.md#identify-the-first-failed-resize)
+distinguishes a failed inode check from an unresolved edit for both
+`SETATTR` and `OPEN` with `O_TRUNC`.
 
 **Clustered FUSE overwrite during follower apply.** A follower now
 journals the next edit without waiting for member publication. It delays

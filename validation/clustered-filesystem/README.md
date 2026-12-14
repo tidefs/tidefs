@@ -2742,6 +2742,29 @@ and in 2.841 seconds with `--lose-slot-one`. These were separate elections
 on one Linux 6.8 VM, not a failover time guarantee. A path lookup can
 still fail before the mount receives a resize request.
 
+#### Identify the first failed resize
+
+After unmount and the grant-return attempt, the holder reports the first
+resize `EIO` from an inode check or edit request. The report names
+`SETATTR` or `OPEN` with `O_TRUNC` and says whether the edit was never
+submitted, remained pending, or left no pending request. It includes the
+error kind and first failed route when available, but not the filename
+or requested length. It is not a receipt for an edit or a grant return.
+
+A gated `SETATTR` returned `EIO` with one voter and submitted no edit.
+Only the patched holder reported the failed inode check. In separate
+runs, the fixture withheld the reply to a committed resize through
+`SETATTR` and through `OPEN` with `O_TRUNC`. Each `fsync` recovered the
+exact edit without republishing it. Cold readback and both grant returns
+passed. The resize fence and retry rules did not change.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Baseline inode check refusal | `9b1e4c35dbed6a786fd822236b8d3b901ba4725c25763d68e9a04d7daada2a66` |
+| `SETATTR` refused before submission | `ec2a507339a2b6834d77191844865217e7fde68bb53cece869e9bcb1d7a2ba99` |
+| Lost `SETATTR` reply | `bdf4431dbe981ab043ab47f490c5ae3b739104c7b42bb174902cab5283a0d955` |
+| Lost `OPEN` with `O_TRUNC` reply | `66eef10ba9978c9b3b4148b6275ce3ce80f096dcbac6eefb49f7406b0a99b815` |
+
 ### Overwrite during a leader election
 
 In the [sync election command](#sync-during-a-leader-election), replace
