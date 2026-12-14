@@ -491,6 +491,44 @@ impl FuseExportUnmount {
         Self::visible_mount(&self.path).is_ok_and(|identity| identity == self.identity)
     }
 
+    fn is_visible_for_report(&self) -> bool {
+        let Ok(table) = fs::read("/proc/self/mountinfo") else { return false; };
+        self.is_visible_in_inventory(&mountinfo_rows(&table).collect::<Vec<_>>())
+    }
+
+    fn is_visible_in_inventory(&self, rows: &[MountInfoRow<'_>]) -> bool {
+        let escaped = Self::mountinfo_path(&self.path);
+        let mut matches = rows.iter().filter(|row| row.path == escaped);
+        let Some(mut row) = matches.next() else { return false; };
+        if matches.next().is_some() || !is_fuse_type(row.kind) || row.id != self.identity.id
+            || mountinfo_device(row.device) != Some(self.identity.device)
+        {
+            return false;
+        }
+
+        // A mount below an overmounted directory can still appear in
+        // mountinfo. On each step to the root, a sibling mounted on an
+        // earlier component would intercept lookup before it reached us.
+        for _ in rows {
+            if row.id == row.parent {
+                return row.path == b"/";
+            }
+            if rows.iter().any(|other| {
+                other.parent == row.parent && other.id != row.id
+                    && (other.path == b"/" || other.path == row.path
+                        || row.path.strip_prefix(other.path).is_some_and(|tail| tail.starts_with(b"/")))
+            }) {
+                return false;
+            }
+            match rows.iter().find(|candidate| candidate.id == row.parent) {
+                Some(parent) => row = parent,
+                // The namespace root's parent may not be in mountinfo.
+                None => return row.path == b"/",
+            }
+        }
+        false
+    }
+
     fn visible_mount(path: &Path) -> Result<FuseMountIdentity, String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
         Self::mount_from_table(path, &table)
@@ -959,15 +997,14 @@ impl SecondaryFilesystemMounts {
             return (None, paths);
         }
         let Ok(table) = fs::read("/proc/self/mountinfo") else { return (None, paths); };
-        let visible = |mount: &FuseExportUnmount| {
-            FuseExportUnmount::mount_from_table(&mount.path, &table)
-                .is_ok_and(|identity| identity == mount.identity)
-        };
-        for mount in self.visible_secondary_mounts(&table) {
+        let rows: Vec<_> = mountinfo_rows(&table).collect();
+        for mount in self.mounts.iter().filter(|mount| {
+            !mount.session.guard.is_finished() && mount.unmount.is_visible_in_inventory(&rows)
+        }) {
             paths.insert(mount.dataset_id, mount.unmount.path.display().to_string());
         }
         let primary = self.primary_mount.as_ref()
-            .filter(|mount| visible(mount))
+            .filter(|mount| mount.is_visible_in_inventory(&rows))
             .map(|mount| mount.path.display().to_string());
         (primary, paths)
     }
@@ -1856,11 +1893,17 @@ fn dispatch_request(
                         // A carrier can still be running after Linux detaches
                         // or covers its path. Status and explicit mountpoint
                         // reuse need the captured mount to be visible there.
-                        let verify_visibility = request.command == LivePoolAdminCommand::PoolStatus
-                            || matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
+                        let status = request.command == LivePoolAdminCommand::PoolStatus;
+                        let explicit_mountpoint = matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
                         current.mountpoint = mounts.mounts.iter()
-                            .find(|mount| mount.primary && !mount.session.guard.is_finished()
-                                && (!verify_visibility || mount.unmount.is_visible()))
+                            .filter(|mount| mount.primary && !mount.session.guard.is_finished())
+                            .find(|mount| {
+                                if status {
+                                    mount.unmount.is_visible_for_report()
+                                } else {
+                                    !explicit_mountpoint || mount.unmount.is_visible()
+                                }
+                            })
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
                         current
                     })

@@ -1130,6 +1130,28 @@ Qed.
 
 Print Assumptions explicit_root_import_reuse_requires_visible_mount.
 
+(* Each link in the recorded mount ancestry must be free of covers that
+   would intercept lookup before it reached the selected mount. *)
+Definition mount_inventory_path running expected observed (covers : list bool) :=
+  if existsb (fun covered => covered) covers then None
+  else managed_root_status_path running expected observed.
+
+Theorem mount_inventory_path_requires_uncovered_ancestry running expected observed covers path :
+  mount_inventory_path running expected observed covers = Some path ->
+  running = true /\ observed = Some expected /\ path = expected /\ ~ In true covers.
+Proof.
+  unfold mount_inventory_path.
+  destruct (existsb (fun covered => covered) covers) eqn:Covers; [discriminate|].
+  intro Selected. apply managed_root_status_path_requires_running_and_matching_mount in Selected.
+  assert (~ In true covers) as Clear.
+  { intro Covered. assert (existsb (fun covered => covered) covers = true).
+    { apply existsb_exists. now exists true. }
+    congruence. }
+  tauto.
+Qed.
+
+Print Assumptions mount_inventory_path_requires_uncovered_ancestry.
+
 (* Progress on a socket does not create a new deadline. A complete reply
    received or qualified at the deadline cannot establish readiness. *)
 Definition timely_pool_ready qualified now deadline :=
