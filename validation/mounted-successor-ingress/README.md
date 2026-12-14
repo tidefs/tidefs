@@ -578,3 +578,32 @@ or demonstrate host-wide worker capacity or matched performance.
 | Adapter test executable | `997721df2ada88e79cb05703c096bc0a93fdb8ddc876abc7cb0256527671f76b` |
 | Nine mounted runs | `699644e3faa7c90e902fa5adc0f7eb4fb82b1e82d5e77e633273675e112db881` |
 | Twenty-one focused adapter regression checks | `1ae261ec85db49702973b75ad3ef7fdde823d93620ca74dc10dd13c4967d89b6` |
+
+## Hold one native write for the next checkpoint
+
+While the member sync waits, the real Linux FUSE adapter can hold one
+4 KiB overwrite of another open file under the experiment flag. The
+adapter checks the handle and limits the request to a full overwrite of
+an unchanged, clean file. It takes the existing dirty-data permit and
+physical append credit. It neither edits the live inode nor replies to
+the write until the first checkpoint settles.
+
+| Ending | Observed reply and recovery |
+| --- | --- |
+| Member sync succeeds | Both requests succeed. An independent reopen sees the new first file and the old peer file until the peer gets its own `fsync`. |
+| Inject `EIO` before the member syscall | Both requests return `EIO`. Reopen sees both predecessors. |
+| Close the completion stream during the member wait | Both requests return `EIO` before the worker is released. The Pool keeps the unpublished checkpoint until the worker ends. Reopen sees both predecessors. |
+| Interrupt the admitted write | Only the write returns `EINTR`. The first `fsync` succeeds. Reopen sees the new first file and the old peer file. |
+| Use two inodes on the same reconciliation stripe | Both requests succeed. The adapter releases the first inode's stripe before it installs the successor, so the two inodes do not deadlock. |
+
+Each ending passed three times with fresh regular-file members on Linux
+`7.0.0-44-generic`. Seventy-six focused adapter checks passed. The trial
+uses a test-only provider. It does not qualify concurrent namespace
+changes, general write admission, host-wide worker capacity, or matched
+OpenZFS performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `85d6f8bbc47f1702144a51e945ef67bb18a862e5` |
+| Adapter test executable | `c8eec92b8784856e09f5657ca66f216fb5892a16653be55d7d0839038e704897` |
+| Fifteen mounted runs and 76 focused adapter checks | `5abca3b10ecc70b9a57277a17cc3270a0174a84cffbe60705052307a04f85552` |
