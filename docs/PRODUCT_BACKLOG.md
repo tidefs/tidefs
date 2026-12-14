@@ -3547,10 +3547,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, Linux direct mount topology refusal after a failed child close.**
-Check the recorded child close result before dispatching ordinary live device
-removal, replacement, or repair on a directly mounted Pool. Keep rebuild and
-managed-root admission unchanged.
+**Direct Linux Pool topology edits refuse after a child fails to close.**
+When a child's FUSE connection is aborted and its close fails, `device
+remove`, `device replace`, and `pool repair` report the recorded close error
+before reaching the storage handler. Linux QA verified that the primary
+remained readable and clean export still refused. Managed-root and rebuild
+admission are unchanged.
 
 **Linux Pool topology edits require a visible direct filesystem mount.**
 An ancestor cover now blocks `device remove`, `device replace`, and `pool
