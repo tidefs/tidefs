@@ -6306,6 +6306,11 @@ nonzero owner reply with a report body now returns a protocol error instead
 of printing a reuse receipt. Text and JSON preserve typed owner refusals
 and successful exact receipts. Scrub findings on failure are unchanged.
 
+**Taken — snajpagent 1c37, visible mount paths in Linux Pool import reuse reports.**
+Name-only reuse still finds the same owner when a cover hides its mount.
+Report a mount path only if the captured carrier is visible. Keep reuse
+admission and teardown unchanged.
+
 **Explicit Linux Pool import reuse checks directly mounted filesystems.**
 A parent cover previously let `pool import --mountpoint` confirm a path that
 reached host data instead of a directly mounted TideFS filesystem. Linux QA
