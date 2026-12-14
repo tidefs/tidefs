@@ -718,6 +718,19 @@ Proof. reflexivity. Qed.
 
 Print Assumptions busy_inventory_connection_preserves_rows_and_records_error.
 
+(* A connected owner's exchange has one deadline. Completion at or after
+   the deadline records an error without adding a row. *)
+Definition inventory_reply_step (now deadline rows errors : nat) :=
+  if Nat.ltb now deadline then (rows, errors, true) else (rows, S errors, false).
+
+Theorem late_inventory_reply_preserves_rows_and_records_error now deadline rows errors :
+  deadline <= now -> inventory_reply_step now deadline rows errors = (rows, S errors, false).
+Proof.
+  intro Late. apply Nat.ltb_ge in Late. unfold inventory_reply_step. now rewrite Late.
+Qed.
+
+Print Assumptions late_inventory_reply_preserves_rows_and_records_error.
+
 (* Reporting live status uses the same reply identity gate, plus the
    requested projection. A malformed human projection supplies no facts. *)
 Definition live_pool_status_facts success expected reply projection :=

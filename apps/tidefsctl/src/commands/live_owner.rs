@@ -796,6 +796,8 @@ pub(crate) fn request_live_snapshot_spool(pool: &str, args: LivePoolAdminArgs) -
     }
 }
 
+const INVENTORY_REPLY_BUDGET: Duration = Duration::from_secs(5);
+
 /// A cached manifest locates a candidate; only its live endpoint answers an inventory query.
 pub(crate) fn report_inventory(
     command: &str,
@@ -864,7 +866,18 @@ pub(crate) fn report_inventory(
         let result = manifest_socket_endpoint(&manifest, &route).and_then(|path| {
             match try_connect_owner_socket(&path) {
                 Ok(stream) => {
-                    exchange_live_owner_request(stream, &live_owner_request(&route)?).map(Some)
+                    let request = live_owner_request(&route)?;
+                    let deadline = Instant::now() + INVENTORY_REPLY_BUDGET;
+                    let response = exchange_live_owner_request(
+                        DeadlineSocket { stream, deadline },
+                        &request,
+                    );
+                    if Instant::now() >= deadline {
+                        return Err(LiveOwnerRequestError::Unavailable(
+                            "live owner did not finish its inventory reply within five seconds".into(),
+                        ));
+                    }
+                    response.map(Some)
                 }
                 Err(err)
                     if matches!(
@@ -1033,7 +1046,7 @@ fn launched_owner_ready_at(
         let stream = try_connect_owner_socket(&path)
             .map_err(|err| LiveOwnerRequestError::Unavailable(err.to_string()))?;
         exchange_live_owner_request(
-            StartupSocket { stream, deadline },
+            DeadlineSocket { stream, deadline },
             &live_owner_request(&route)?,
         )
     };
@@ -1084,31 +1097,31 @@ fn try_connect_owner_socket(path: &Path) -> io::Result<UnixStream> {
 }
 
 // Socket timeouts are relative to each syscall. Recompute the remainder so
-// partial progress cannot extend startup's budget. Ordinary admin I/O is unchanged.
-struct StartupSocket {
+// partial progress cannot extend the exchange budget. Direct admin I/O is unchanged.
+struct DeadlineSocket {
     stream: UnixStream,
     deadline: Instant,
 }
 
-impl StartupSocket {
+impl DeadlineSocket {
     fn remaining(&self) -> io::Result<Duration> {
         self.deadline
             .checked_duration_since(Instant::now())
             .filter(|remaining| !remaining.is_zero())
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::TimedOut, "Pool readiness deadline elapsed")
+                io::Error::new(io::ErrorKind::TimedOut, "live owner exchange deadline elapsed")
             })
     }
 }
 
-impl Read for StartupSocket {
+impl Read for DeadlineSocket {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.stream.set_read_timeout(Some(self.remaining()?))?;
         self.stream.read(buf)
     }
 }
 
-impl Write for StartupSocket {
+impl Write for DeadlineSocket {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.stream.set_write_timeout(Some(self.remaining()?))?;
         self.stream.write(buf)

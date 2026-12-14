@@ -333,6 +333,9 @@ These commands do not apply to FUSE, native, mirror, S3, or cluster owners.
 Run `tidefsctl pool list`, `tidefsctl pool status`, or `tidefsctl dataset list`
 without a name to inspect live userspace pools on this host.
 `filesystem list` and `volume list` provide the corresponding typed views.
+Aggregate inventory allows five seconds for each connected owner to reply.
+If an owner times out, the command keeps the other rows, reports the error,
+and exits nonzero. Commands targeting one named Pool are unchanged.
 A busy FUSE writer does not block dataset listing. The list still shows
 committed datasets and their mountpoints; it shows `-` (JSON `null`) when
 current space usage and availability cannot be sampled. Use `pool scan
