@@ -24658,19 +24658,20 @@ spent 47.51/13.55 s listing, 7.25/6.01 s checking attributes, and
 envelope or a completed TideFS comparison. Log SHA-256:
 `c6e7f9282bfcb019294bdb36c9c9f35d9442e3a78eca35e25aeca945a75ccb1f`.
 
-**Taken — session eight, bound foreground filesystem manifest updates.**
-Start with filesystem-owned manifest state for ordinary mounted file and
-parent-directory updates. Compare a bounded authenticated update against
-the complete current manifest; keep the existing Pool selection, object
-receipts, final sync, and pre- and post-selection failure behavior. A
-prototype must account for unchanged references, retirements, namespace
-visibility on read-only reopen, and damaged or missing selected pages.
-Do not acknowledge raw intent alone or change format before proving these
-boundaries. This does not claim raw allocation or volume publication.
-The next slice is the [owner-scoped exact object-key check](design/bounded-metadata-publication.md#check-changed-object-keys-against-the-selected-ranges):
-keep stable logical positions without rebuilding the complete key map in
-each selecting sync. Preserve fresh selected-page refusal. No native EOF
-writer, independent selector, or on-media key index is part of this slice.
+**Mounted checkpoint reuses the key ranges of identical manifest pages.**
+The selecting writer checks the exact staged bytes, indexes changed rows,
+and derives reclaim from the displaced predecessor ranges. The unchanged
+reader still verifies the full signed manifest. See the
+[fixed-edit Linux archive results](../validation/source-tree-slice/manifest-delta.md).
+This removes the second full key index, not the flat read, hash, and encode.
+
+**Taken — session eight, bound the remaining manifest checkpoint work.**
+Keep the existing Pool selection, object receipts, final sync, and pre- and
+post-selection failure behavior. The remaining work is to avoid building the
+first complete index and encoding both flat transcripts on each supported
+small edit. Preserve exact selected-page refusal, retirements, and visibility
+on a fresh read-only mount. No new native EOF writer, independent selector,
+or raw allocation change is part of this ownership.
 
 **Not shipped — transaction-local extent-map staging scratch.**
 The private encoder preserved the inline and paged bytes at the storage
