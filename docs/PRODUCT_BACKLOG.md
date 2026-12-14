@@ -52099,11 +52099,38 @@ ublk, virtiofs and vhost-user-blk fixtures again from their expected nesting
 with the same archive, not a newer build. These VM and circuit checks do
 not qualify independent power cuts, hardware fencing or the real board.
 
-**Taken — session b851, run the Linux card fixture from an installed profile.**
-Let the existing Linux acceptance fixture use both installed binaries without
-building Rust or substituting a checkout binary. Run the existing owner-loss
-row from one signed installation. This covers the fixture entry point and
-installed path only, not the snapshot work, card protocol, or physical board.
+**Linux card owner-loss recovery from a disconnected install.**
+The [Linux card fixture](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+accepts `--profile` as of `117aa81c7`. It requires both installed executables
+and does not invoke Cargo. Missing CLI and missing owner profiles were
+refused before test setup. The exact QA-signed source was
+`2e5c152aa3c71cbfe9de6118f03b3b3d73b16ffb`, before rebasing the fixture
+onto `master`. The rebase did not change the fixture or its card code.
+
+A second receiver installed into an empty store in a private network
+namespace. QEMU 8.2.2 ran Linux 6.8.0-155 against the generated LiteX
+card under Verilator 5.020. Both guest devices synced, lost their serving
+workers before handback, and recovered the exact bytes on fresh sessions.
+Ordinary restart, the wrong retired session and a wrong digest at the
+right generation were all refused before granting a successor. Both
+successors completed handback. Coq 8.20.1 with `coqchk` rechecked
+`Handoff.recovered_grant` and `Handoff.unfinished_refuses` without extra
+assumptions (Stdlib import spelling adjusted in the scratch copy).
+
+Guest b851 `m6-installed-card-recovery.Qn3wb5`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `683ea35aa5446e5876c3e3af4b0b9dbe4495ce85994695957457a7fc53372055` |
+| Runtime transfer (78,141,395 bytes) | `d6977ef9fbfa0ecfcc0df8fdf5b59a68b20d727f392770c7bb159a612ad0deb3` |
+| Installed card owner | `0e2d1dfbdf3f661caeb3081ff3c615fad9aa59a0ec0595530ef63bccd97e8cb8` |
+| Build and disconnected install evidence | `14a658b2f6508814519e2f5f2d5771828ae0936cc80c81e4239d9beeb2152a79` |
+| Independent receiver and Linux owner-loss evidence | `6f6f7b04fdd117aa01c4f842beaa113b277c0b4fe668f47e6a0861660d983dd8` |
+| Card handoff model log | `e6b1980a6ece53344766a79f6c0b006fce56bf42b0f191a8a449022744386f5e` |
+
+This confirms the installed runtime path through the simulated endpoint.
+It does not qualify the physical FPGA, stale PCIe DMA, power loss or
+production signing. This archive is separate from the M2–M5 replay above.
 
 **Signed offline installation includes the existing card owner.**
 `fab4c5b3ac05` installs `bin/tidefs-card-owner` and checks that
