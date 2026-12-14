@@ -26210,6 +26210,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, join read payload and generation fencing.**
+Use one mount-cache guard for generation validation and payload access.
+Keep range generations, owner permissions and writeback behavior. Compare
+warm writable reads and verify stale fill rejection after mutations and
+snapshot replacement.
+
 **Fixed Linux host mounts can reuse GETATTR replies.**
 [Warm reopens](../validation/mounted-ram-admission/README.md#reuse-fixed-attributes-on-warm-reopens)
 cut FUSE attribute requests from 6,178 to two, with bytes, times,
