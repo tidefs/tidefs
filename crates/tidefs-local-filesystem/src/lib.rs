@@ -2667,6 +2667,8 @@ type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
 // critical section, and cannot see accounting from a partially applied turn.
 #[derive(Debug)]
 struct PublishedDatasetSpace {
+    pool_name: String,
+    pool_uuid: [u8; 16],
     catalog: Arc<DatasetCatalog>,
     space: Vec<(DatasetId, (u64, u64))>,
 }
@@ -3012,6 +3014,8 @@ impl SharedPoolDatasetOwner {
         let catalog = owner.store.committed_dataset_catalog().snapshot()
             .expect("new Pool catalog");
         let published_dataset_space = Arc::new(RwLock::new(PublishedDatasetSpace {
+            pool_name: owner.store.pool().config().name.clone(),
+            pool_uuid: owner.store.pool().pool_guid(),
             catalog,
             space: Vec::new(),
         }));

@@ -1020,12 +1020,51 @@ fn reply_confirms_pool(value: &serde_json::Value, route: &LivePoolRoute<'_>) -> 
         && manifest_pool_uuid_bytes(value) == route.pool_uuid
 }
 
+fn parse_live_dataset_inventory(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON dataset inventory"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live dataset inventory did not confirm the requested Pool name and UUID"));
+    }
+    let Some(items) = value["items"].as_array().filter(|_| value["ok"].as_bool() == Some(true)) else {
+        return Err(malformed("live dataset inventory did not contain a successful items array"));
+    };
+    let requested_kind = match route.args.0.get("type") {
+        Some(LivePoolAdminArg::String(kind)) => Some(kind.as_str()),
+        _ => None,
+    };
+    if !items.iter().all(|row| {
+        let (Some(name), Some(path), Some(kind)) = (
+            row["name"].as_str(), row["path"].as_str(), row["type"].as_str(),
+        ) else { return false; };
+        let name_matches = if path.is_empty() {
+            name == route.pool && kind == "filesystem"
+        } else {
+            name.strip_prefix(route.pool).and_then(|suffix| suffix.strip_prefix('/')) == Some(path)
+        };
+        row["pool"].as_str() == Some(route.pool) && manifest_pool_uuid_bytes(row) == route.pool_uuid
+            && name_matches && matches!(kind, "filesystem" | "volume" | "snapshot")
+            && requested_kind.is_none_or(|requested| kind == requested)
+    }) {
+        return Err(malformed("live dataset inventory contained a row outside the requested Pool or type"));
+    }
+    Ok(value)
+}
+
 fn append_inventory_json(
     route: &LivePoolRoute<'_>,
     body: LivePoolAdminResponseBody,
     rows: &mut Vec<serde_json::Value>,
 ) -> Result<(), String> {
-    let mut value = if live_owner_status_scope(route).is_some() {
+    let mut value = if (route.command, route.operation) == ("dataset", "list") {
+        parse_live_dataset_inventory(&body, route).map_err(request_error_message)?
+    } else if live_owner_status_scope(route).is_some() {
         parse_identified_status_reply(&body, route).map_err(request_error_message)?
     } else {
         let LivePoolAdminResponseBody::MachineJson(body) = body else {
@@ -1332,6 +1371,19 @@ fn print_live_owner_response(
             )));
         }
     }
+    let dataset_list_json = route.json && (route.command, route.operation) == ("dataset", "list");
+    if dataset_list_json {
+        if exit_code == 0 {
+            let value = parse_live_dataset_inventory(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live dataset list must carry an error, not inventory rows",
+            )));
+        }
+    }
     if exit_code == 0 {
         match (route.command, route.operation) {
             ("snapshot", "get") if route.json => {
@@ -1489,6 +1541,11 @@ fn print_live_owner_response(
                 .as_deref()
                 .map(parse_live_owner_machine_json)
                 .transpose()?;
+            if dataset_list_json && detail.as_ref().is_some_and(|value| value.get("items").is_some()) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live dataset list must carry an error, not inventory rows",
+                )));
+            }
             if device_remove_json {
                 if let Some(value) = detail.as_ref().filter(|value| {
                     matches!(value["status"].as_str(), Some("evacuation_incomplete" | "removed"))

@@ -3698,6 +3698,9 @@ impl SharedPoolDatasetOwner {
         let Ok(view) = self.published_dataset_space.read() else {
             return live_admin_error(1, "live dataset space view poisoned");
         };
+        // Identity comes from the same published owner view as the rows, not
+        // from the request or the writer lock.
+        let identity = wants_json.then(|| (view.pool_name.clone(), view.pool_uuid));
         let catalog = Arc::clone(&view.catalog);
         let space = view.space.clone();
         drop(view);
@@ -3716,7 +3719,8 @@ impl SharedPoolDatasetOwner {
             space.binary_search_by_key(id, |row| row.0).ok()
                 .map_or((None, None), |index| (Some(space[index].1.0), Some(space[index].1.1)))
         };
-        if wants_json {
+        if let Some((pool, uuid)) = identity {
+            let pool_uuid = live_admin_hex_encode(&uuid);
             let values: Vec<_> = entries
                 .iter()
                 .map(|(path, id, dataset_type, _, _, _)| {
@@ -3724,7 +3728,8 @@ impl SharedPoolDatasetOwner {
                     let (row_used_bytes, row_available_bytes) = capacity(id, *dataset_type);
                     json!({
                         "pool": pool,
-                        "name": tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
+                        "pool_uuid": pool_uuid,
+                        "name": tidefs_dataset_lifecycle::qualified_dataset_name(&pool, path),
                         "path": tidefs_dataset_lifecycle::operator_dataset_path(path),
                         "type": dataset_type.to_string(),
                         "used": row_used_bytes,
@@ -3740,6 +3745,8 @@ impl SharedPoolDatasetOwner {
             return live_admin_ok_json(json!({
                 "ok": true,
                 "pool": pool,
+                "pool_name": pool,
+                "pool_uuid": pool_uuid,
                 "items": values,
             }));
         }

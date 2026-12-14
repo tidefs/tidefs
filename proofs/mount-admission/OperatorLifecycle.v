@@ -1177,6 +1177,26 @@ Qed.
 
 Print Assumptions live_snapshot_inventory_requires_identity_and_both_arrays.
 
+(* The complete batch must pass before any row is merged. An empty matching
+   inventory is valid; a matching envelope does not vouch for a foreign row. *)
+Definition live_dataset_inventory success expected reply items_array (row_in_scope : nat -> bool) rows :=
+  lists_pool success expected reply && items_array && forallb row_in_scope rows.
+
+Theorem live_dataset_inventory_requires_exact_pool_and_all_rows_in_scope
+    success expected reply items_array row_in_scope (rows : list nat) :
+  live_dataset_inventory success expected reply items_array row_in_scope rows = true ->
+  success = true /\ reply = Some expected /\ items_array = true /\
+  (forall row, In row rows -> row_in_scope row = true).
+Proof.
+  unfold live_dataset_inventory. rewrite !andb_true_iff.
+  intros [[Pool Items] Rows].
+  apply pool_list_requires_matching_live_identity in Pool as [Success Identity].
+  split; [exact Success |]. split; [exact Identity |]. split; [exact Items |].
+  exact (proj1 (forallb_forall row_in_scope rows) Rows).
+Qed.
+
+Print Assumptions live_dataset_inventory_requires_exact_pool_and_all_rows_in_scope.
+
 (* Exit success alone is not a passing live filesystem integrity report. *)
 Definition live_integrity_evidence success expected reply passing_filesystem_check :=
   lists_pool success expected reply && passing_filesystem_check.
