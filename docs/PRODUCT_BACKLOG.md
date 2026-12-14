@@ -54561,9 +54561,11 @@ passed both arms and exact handback. The fixture establishes all three
 journal baselines before arming the cut; it does not relax either
 post-cut comparison or change the mounted protocol.
 
-**Taken — session 6952, verify clustered FUSE append refusal after a flag change.**
-Check opening with `O_APPEND`, then setting it on a live descriptor.
-Verify that refusal leaves both file and journal unchanged.
+**Clustered FUSE append refusal.** On Linux, the mounted overwrite
+fixture verified that `O_APPEND` open and a write after setting
+`O_APPEND` on a live descriptor both return `EOPNOTSUPP`. Adding
+`O_TRUNC` to the append open did not change the file. `fsync` left all
+three journals unchanged. Ordinary overwrites and cold handback passed.
 
 **Clustered FUSE payload boundary.** The mounted resize fixture accepts
 a write ending at 4,032 bytes and rejects a crossing write with `EFBIG`.

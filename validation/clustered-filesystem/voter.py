@@ -251,6 +251,8 @@ def main():
                    help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
     edit.add_argument('--overwrite', action='store_true', help='overwrite an existing range instead of renaming')
+    p.add_argument('--check-append-refusal', action='store_true',
+                   help='refuse O_APPEND at open and after a descriptor flag change')
     edit.add_argument('--resize', action='store_true', help='extend a file with ftruncate instead of renaming')
     edit.add_argument('--truncate-open', action='store_true', help='lose the reply to open with O_TRUNC')
     p.add_argument('--rename-preflight', action='store_true', help='check alias, occupied target and writes after name reuse')
@@ -368,6 +370,10 @@ def main():
     if args.mixed_cell and (not args.mounted or not args.overwrite or cut_leader or args.reply_cut
                             or args.measure_read or args.observe_stream or args.mount_refused or waiter):
         p.error('--mixed-cell needs its own plain mounted overwrite')
+    if args.check_append_refusal and not (args.mounted and args.overwrite and not (
+            cut_leader or args.reply_cut or args.measure_read or args.measure_overwrite
+            or args.mount_refused or args.observe_stream or waiter)):
+        p.error('--check-append-refusal requires a plain mounted overwrite')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
     if args.read_siblings and not (args.measure_read or args.measure_overwrite):
@@ -2540,6 +2546,32 @@ def main():
                 print('partial replies: range and lookup reconnected; failed sweep returned EIO and the next read recovered',
                       flush=True)
 
+            if args.check_append_refusal:
+                path = mount / 'source'
+                fd = opened.fileno()
+                before = tuple(journal_commands(journal(current_leader()[0]), committed_only=True))
+                wait_for(lambda: all(tuple(journal_commands(journal(s), committed_only=committed)) == before
+                                     for s in SLOTS for committed in (True, False)),
+                         'voters did not reach a common command baseline before append refusal')
+                checksums = {s: fingerprint(seeded[s][1][0]) for s in SLOTS}
+                for flags in (os.O_APPEND, os.O_APPEND | os.O_TRUNC):
+                    fail_with(errno.EOPNOTSUPP, lambda: os.close(os.open(path, os.O_RDWR | flags)),
+                              'mount accepted an append open')
+                flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+                fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_APPEND)
+                try:
+                    require(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND, 'descriptor did not enter append mode')
+                    fail_with(errno.EOPNOTSUPP, lambda: os.write(fd, b'APP'),
+                              'live descriptor accepted an append write')
+                finally:
+                    fcntl.fcntl(fd, fcntl.F_SETFL, flags)
+                os.fsync(fd)
+                require(os.pread(fd, len(DATA) + 3, 0) == DATA, 'refused append changed the file')
+                for s in SLOTS:
+                    check_retry_commands(journal(s), before)
+                    require(fingerprint(seeded[s][1][0]) == checksums[s], 'refused append changed a member')
+                print('append open and append on a live descriptor refused without edits', flush=True)
+
             if args.overwrite or size_election:
                 fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', 4032),
                           'out-of-range overwrite was admitted')
@@ -3067,7 +3099,7 @@ def main():
             require([payload[:8] for _, payload in edits] == [b'TFSRENA1', b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1']
                     and all(committed_edits(journal(s), 4) == edits for s in SLOTS),
                     'expected the same two renames, overwrite and resize on all voters')
-        if (cut_leader or interruptions
+        if (cut_leader or interruptions or args.check_append_refusal
                 or (args.overwrite and streams is not None and not args.reply_cut)):
             if not cut_leader and not args.hold_follower_apply:
                 edits = committed_edits(journal(SLOTS[0]), 1 if unsent_resize else 2)

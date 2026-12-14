@@ -494,6 +494,14 @@ mutation because Linux can still have the old inode size. A clean remount
 obtains the committed size. The flat file profile caps size at 4,032
 bytes. Append and file creation remain outside this mounted profile.
 
+Run `--mounted --overwrite --check-append-refusal` to verify the
+`O_APPEND` boundary. The mount returns `EOPNOTSUPP` both when opening
+with `O_APPEND` (including with `O_TRUNC`) and when writing after adding
+`O_APPEND` to an open descriptor. Clearing the flag and calling `fsync`
+leaves the original bytes, members, and journals unchanged. Ordinary
+overwrites on the same descriptor survive a cold restart, and both
+writers return their grants.
+
 Run `--mounted --resize` without a reply cut to check the payload
 boundary. The fixture writes through the last allowed byte and verifies
 the original prefix, zero-filled gap, and new tail. A two-byte write
