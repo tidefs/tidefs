@@ -2149,6 +2149,57 @@ fn pool_export_failure_cannot_print_a_completion_receipt() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_filesystem_mount_and_unmount_errors_publish_only_typed_diagnostics() {
+    for (subcommand, operation, other, command) in [
+        ("mount", "mount", "unmount", LivePoolAdminCommand::FilesystemMount),
+        ("umount", "unmount", "mount", LivePoolAdminCommand::FilesystemUnmount),
+    ] {
+        let run = |response| {
+            let root = tempfile::tempdir().unwrap();
+            let mountpoint = root.path().join("mounted");
+            fs::create_dir(&mountpoint).unwrap();
+            let mut args = vec!["filesystem", subcommand, "exact/child"];
+            if operation == "mount" {
+                args.push(mountpoint.to_str().unwrap());
+            }
+            let server = serve_reply(root.path(), "exact", EXACT, command, LivePoolAdminOutput::MachineJson, response);
+            let output = run_command(root.path(), &args, true);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            (output.status.code(), report)
+        };
+        let mut detail = json!({
+            "kind": "owner_busy", "command": "filesystem", "operation": operation, "retryable": true,
+            "ok": true, "pool_name": "other", "pool_uuid": WRONG_UUID, "dataset": "other/child",
+            "mountpoint": "/owner/mount", "read_only": false, "error": "unverified", "detail": {"state": "Active"},
+        });
+        let refusal = |detail: &Value| LivePoolAdminResponse::error_machine_json(1, "owner declined request", detail.to_string());
+        let (code, report) = run(refusal(&detail));
+        assert_eq!(code, Some(1), "{report}");
+        assert_eq!(report["pool_name"], "exact", "{report}");
+        assert_eq!(report["pool_uuid"], EXACT, "{report}");
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["error"], "owner declined request", "{report}");
+        assert_eq!(report["kind"], "owner_busy", "{report}");
+        assert_eq!(report["retryable"], true, "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+        for field in ["dataset", "mountpoint", "read_only", "detail"] {
+            assert!(report.get(field).is_none(), "{report}");
+        }
+        detail["operation"] = json!(other);
+        let (code, report) = run(refusal(&detail));
+        assert_eq!(code, Some(2), "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+        assert!(report["error"].as_str().unwrap().contains("valid diagnostic"), "{report}");
+        let (code, report) = run(LivePoolAdminResponse::error(1, "plain refusal"));
+        assert_eq!(code, Some(1), "{report}");
+        assert_eq!(report["error"], "plain refusal", "{report}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_pool_import_and_export_errors_publish_only_typed_diagnostics() {
     for (operation, command) in [
         ("import", LivePoolAdminCommand::PoolImport),
