@@ -3976,6 +3976,58 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_property_report_requires_the_requested_selection() {
+        use serde_json::json;
+
+        let single = json!({"property": "state.generation", "value": 3});
+        let all = json!({"items": [single.clone()]});
+        for (requested, fields, accepted) in [
+            ("state.generation", single.clone(), true),
+            ("snapshot.source_generation", single.clone(), false),
+            ("state.generation", all.clone(), false),
+            ("all", single, false),
+            ("all", all, true),
+            ("all", json!({"items": []}), false),
+            ("all", json!({"items": [{"property": "state.generation"}]}), false),
+            ("state.generation", json!({"property": "state.generation"}), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("owner.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            write_owner_manifest(dir.path(), &socket);
+            let mut report = fields;
+            report.as_object_mut().unwrap().extend([
+                ("ok".into(), json!(true)), ("operation".into(), json!("get")),
+                ("type".into(), json!("snapshot")), ("name".into(), json!("root@saved")),
+                ("pool".into(), json!("tank")), ("pool_name".into(), json!("tank")),
+                ("pool_uuid".into(), json!(hex_uuid(&[0x42; 16]))),
+            ]);
+            let owner = spawn_owner_response(listener, LivePoolAdminResponse::ok_machine_json(report.to_string()));
+            let route = LivePoolRoute {
+                command: "snapshot",
+                operation: "get",
+                pool: "tank",
+                pool_uuid: Some([0x42; 16]),
+                json: true,
+                args: live_admin_args([
+                    ("target", LivePoolAdminArg::String("root@saved".into())),
+                    ("property", LivePoolAdminArg::String(requested.into())),
+                ]),
+            };
+            let result = send_live_owner_request_at(dir.path(), &route);
+            let request = owner.join().unwrap();
+            assert_eq!(request.command, LivePoolAdminCommand::SnapshotGet);
+            assert_eq!(request.args.0.get("property"), route.args.0.get("property"));
+            if accepted {
+                assert_eq!(result.unwrap(), 0, "{report}");
+            } else {
+                assert!(matches!(result, Err(LiveOwnerRequestError::Owner { ref message, .. })
+                    if message.contains("requested property selection")), "{requested}: {report}: {result:?}");
+            }
+        }
+    }
+
+    #[test]
     fn device_property_report_requires_exact_pool_and_valid_member() {
         let member = hex_uuid(&[0x81; 16]);
         let route = LivePoolRoute {
