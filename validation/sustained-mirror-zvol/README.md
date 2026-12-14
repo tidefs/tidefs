@@ -1678,6 +1678,41 @@ checks sibling overlap and fallback, not serial throughput.
 | All 18 guest consoles and host CPU sample | `d64cc902813cba6ed9ac7782a4454a615cb503dc0407f89d047707348a89c107` |
 | Unchanged `DirtyVolumeMap.v` Rocq recheck | `b3bf9f64be4f8d254383781fbee7f46c40c49c68b6217b28ba1d92d4bb7a9b41` |
 
+## File-backed virtio-pmem diagnostic
+
+**Do not use file-backed virtio-pmem to close the serial gate.** Both
+arms used the same two ext4-backed files under QEMU 8.2.2, with each
+256 MiB GPT partition exposed by `virtio-pmem-pci`. The guest reported
+write-back on both devices. The Linux `7.0.0-44-generic` kernel, direct
+4 KiB consumer, syncs and whole-guest cuts were unchanged. TideFS ran
+`16d21d100`; OpenZFS used module `2.4.1-1ubuntu5.1` and tools
+`2.2.2-0ubuntu9.5`. This tested regular host storage, not real persistent
+memory or host power loss.
+
+Both 64-write smoke arms reopened exactly. In the first sustained pair,
+both fresh guests verified all 16,384 pages after the cut. TideFS reached
+82.216 writes/s at 15.219 ms p95; OpenZFS reached 92.870 writes/s at
+14.974 ms p95. This was slower than the earlier `virtio-blk` result on
+both arms, but was not a controlled comparison between transports.
+
+The second TideFS arm completed all 12,288 synced writes, and both
+members agreed on generation 17. Its cold boot hit the original attach
+readiness deadline before the byte check. On separate copies of the
+same members, a traced virtio-pmem boot passed the original readiness
+check, verified all pages and exported; a virtio-blk boot failed before
+verification and logged a member read I/O error during shutdown. The
+cause of the variable startup time was not established. The runner
+stopped at the failed trial, so there is no sustained median. This
+experiment changed neither the default carrier nor the publisher.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `05064d3d5c2b28a1ae4df325110d42758f2e053281bdb08925cbaac26b9032f1` |
+| Two smoke arms | `fafc947bb5a0ce292f472496768881b60499f164c5a349ff023ec7f4185de847` |
+| Sustained run and input digests | `f053a9872a82b02b6c1d7c0a481c271fd4b9862f447e4798ded962363cbed4fd` |
+| Copied members and traced cold verification | `cfb5d177774728e52952620aead9636ceb5fa3772542dda3018136674d305de6` |
+| Cold virtio-blk control | `8d07fdb6a2fea6b43bcf5464c4e477bea615fa8a7b2e80da9961e57c63f34818` |
+
 ## Matched mixed repeat on ce405c21b
 
 **Cold recovery passed in all six runs. Sustained performance failed.**

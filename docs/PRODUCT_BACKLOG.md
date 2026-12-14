@@ -1171,11 +1171,11 @@ evidence that it used combined file preparation.
     do not pursue another shrinking of the same two-stage graph as the
     parity fix. Standalone durability, recovery from either member and
     timed xfstests remain open for a faster publisher.
-  - **Taken — session 926a: compare mirrored serial writes on file-backed virtio-pmem.**
-    Use the unchanged TideFS publisher and OpenZFS on equal persistent host
-    files with the same serial consumer and separate cold boots. This compares
-    another I/O transport, not the existing virtio-blk acceptance gate. Do not
-    bypass guest flush, loosen recovery, or qualify physical power loss.
+  - **File-backed virtio-pmem did not close the serial mirror gap.** The
+    [transport diagnostic](../validation/sustained-mirror-zvol/README.md#file-backed-virtio-pmem-diagnostic)
+    completed one matched sustained pair but aborted at the second TideFS
+    cold attach deadline. A separate boot recovered the exact image from
+    both copied members. No default, publisher, or acceptance gate changed.
   - **Ordinary mirror waits dominate the serial write.** The [sustained stage
     trace](../validation/sustained-mirror-zvol/README.md#which-stage-the-serial-mirror-waits-for)
     observed the ordered prepare and selection on 12,224 of 12,288 writes.
