@@ -280,6 +280,20 @@ Qed.
 Theorem sync_recheck_needs_pair fuel i p t rest :
   barrier_ok fuel (Miss i p t rest) = true -> i = true /\ p = true /\ t = true.
 Proof. destruct fuel; simpl; try discriminate. repeat rewrite andb_true_iff. tauto. Qed.
+Definition retained_listing h s (refused : bool) trace :=
+  root_page h s (barrier_ok (if refused then 3 else 0) trace).
+
+Theorem retained_listing_needs_fresh_majority h s refused trace rows :
+  retained_listing h s refused trace = Some rows ->
+  h = Captured rows /\ s = Idle /\ final_answer trace = true /\
+  sweeps trace <= 4 /\ (refused = false -> sweeps trace = 1).
+Proof.
+  unfold retained_listing. destruct h as [|before]; simpl; try discriminate.
+  intro H. apply directory_reply_is_captured in H as [I [B <-]].
+  apply sync_recheck_bounded in B as [F L].
+  destruct refused, trace; simpl in *; intuition lia.
+Qed.
+
 Theorem sync_recheck_never_resolves_edit live exact retry trace :
   directory_sync live Pending exact retry (barrier_ok 3 trace) = true ->
   exact = true /\ retry = true /\ final_answer trace = true /\ sweeps trace <= 4.

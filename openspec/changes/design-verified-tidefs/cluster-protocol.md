@@ -383,6 +383,16 @@ alone does not qualify for the wait. Directory captures, zero-length inode
 observations and guest lookups are unchanged. Check both name results
 against the new term and require `EIO` for both on a lone voter.
 
+### List a retained directory after leader loss
+
+On `READDIR` with a live captured handle, check the selected view before
+using its names and offsets. Use the same bounded wait as the mounted
+root check: a refusal at the last serving voter and two closed routes
+can qualify a failed sweep. The final sweep still needs a fresh majority.
+Do not rebuild the capture or substitute the current namespace after a
+rename. A sync-only handle or unresolved edit cannot serve names. Leave
+new captures, sync and edit retries unchanged.
+
 ### Read an inode from the verified filesystem
 
 At `tidefs/tidefs@867752e37`, 64 mounted reads of 442 bytes issued 1,472

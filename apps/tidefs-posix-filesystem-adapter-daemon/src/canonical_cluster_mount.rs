@@ -191,7 +191,7 @@ impl Filesystem for Adapter<'_, '_> {
             if !self.queue.pending() {
                 if self
                     .runtime
-                    .block_on(self.queue.check_mount_root())
+                    .block_on(self.queue.check_mounted_view())
                     .is_err()
                 {
                     return reply.error(libc::EIO);
@@ -487,13 +487,17 @@ impl Filesystem for Adapter<'_, '_> {
         }
         // An open handle preserves ordering and cookies, not authority to
         // respond from cached names after loss of the selected quorum view.
-        if let Err(e) = self.barrier() {
-            return reply.error(e);
+        let Some(rows) = self.directories[&fh].as_deref() else {
+            return reply.error(libc::EIO);
+        };
+        if self
+            .runtime
+            .block_on(self.queue.check_mounted_view())
+            .is_err()
+        {
+            return reply.error(libc::EIO);
         }
-        match &self.directories[&fh] {
-            Some(rows) => super::canonical_mount::directory_page(rows, offset, reply),
-            None => reply.error(libc::EIO),
-        }
+        super::canonical_mount::directory_page(rows, offset, reply);
     }
     fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
         if node != ROOT || self.directories.remove(&fh).is_none() {
