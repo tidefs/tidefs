@@ -102,6 +102,14 @@ fn member_id(member: &File) -> io::Result<[u8; 16]> {
     Ok(id)
 }
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum ProbeBarrier {
+    Sync = 0,
+    Hold = 1,
+    HoldAfterReplyLoss = 2,
+}
+
 /// One reserved service slot. The experiment reserves it off dispatch so
 /// a saturated service cannot first stage a Pool checkpoint.
 pub struct Reservation(OwnedFd);
@@ -117,7 +125,7 @@ impl Reservation {
         }
     }
 
-    pub fn submit(self, job: SharedCheckpointSync, held: bool) -> io::Result<InFlight> {
+    pub fn submit(self, job: SharedCheckpointSync, barrier: ProbeBarrier) -> io::Result<InFlight> {
         let identity = member_id(&job.member)?;
         let member = File::open(format!("/proc/self/fd/{}", job.member.as_raw_fd()))?;
         if member_id(&member)? != identity {
@@ -125,7 +133,7 @@ impl Reservation {
         }
         let (custody, lease) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
         let mut request = [0; REQUEST];
-        request[0] = u8::from(held);
+        request[0] = barrier as u8;
         request[1..17].copy_from_slice(&rand::random::<[u8; 16]>());
         request[17..].copy_from_slice(&identity);
         send(self.0.as_fd(), &request, &[member.as_fd(), lease.as_fd()])?;
@@ -214,6 +222,10 @@ fn run(peer: OwnedFd, slot: Slot, held_job: &impl Fn() -> io::Result<()>) -> io:
     match request[0] {
         0 => {}
         1 => held_job()?,
+        2 => {
+            rustix::net::shutdown(&peer, rustix::net::Shutdown::Write)?;
+            held_job()?;
+        }
         _ => return Err(invalid("unknown probe mode")),
     }
     let errno = rustix::fs::fdatasync(&member)
@@ -222,6 +234,9 @@ fn run(peer: OwnedFd, slot: Slot, held_job: &impl Fn() -> io::Result<()>) -> io:
     drop(member);
     drop(lease);
     drop(slot);
+    if request[0] == ProbeBarrier::HoldAfterReplyLoss as u8 {
+        return Ok(());
+    }
     let mut result = [0; RESPONSE];
     result[..REQUEST].copy_from_slice(&request);
     result[REQUEST..].copy_from_slice(&errno.to_le_bytes());

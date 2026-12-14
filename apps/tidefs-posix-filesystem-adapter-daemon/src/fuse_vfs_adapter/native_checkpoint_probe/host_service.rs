@@ -61,6 +61,12 @@ fn shared_checkpoint_host_mount() {
         "right" => (root.join("right"), false, 0x35, 0x45),
         _ => panic!("unknown mount role"),
     };
+    let lose = held && std::env::var_os("TIDEFS_TEST_SHARED_CHECKPOINT_LOSS").is_some();
+    let barrier = match (held, lose) {
+        (true, true) => ProbeBarrier::HoldAfterReplyLoss,
+        (true, false) => ProbeBarrier::Hold,
+        (false, _) => ProbeBarrier::Sync,
+    };
     std::fs::create_dir(&own).unwrap();
     let member = own.join("device.img");
     std::fs::File::create_new(&member)
@@ -100,7 +106,7 @@ fn shared_checkpoint_host_mount() {
         provider: Provider::Host {
             reservation: Some(reservation),
             in_flight: None,
-            held,
+            barrier,
         },
         turn: None,
         lost: false,
@@ -147,7 +153,27 @@ fn shared_checkpoint_host_mount() {
         let mut bytes = [0; 4096];
         peer.read_exact_at(&mut bytes, 0).unwrap();
         assert_eq!(bytes, [0x59; 4096]);
-        assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        if lose {
+            assert_eq!(
+                outcome
+                    .recv_timeout(WAIT)
+                    .unwrap()
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EIO)
+            );
+            // Socket EOF does not finish the member job. Its Pool still
+            // refuses another write and keeps serving existing reads.
+            assert_eq!(
+                target
+                    .write_at(&[0x76; 4096], 0)
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EBUSY)
+            );
+        } else {
+            assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
         std::fs::File::create_new(root.join("left-read")).unwrap();
         await_marker(&root.join("right-selected")).unwrap();
     } else {
@@ -156,9 +182,32 @@ fn shared_checkpoint_host_mount() {
             "right must sync while left's worker is held"
         );
     }
-    outcome.recv_timeout(WAIT).unwrap().unwrap();
+    if !lose {
+        outcome.recv_timeout(WAIT).unwrap().unwrap();
+    }
     drop((target, peer, sync.join().unwrap()));
-    session.join().unwrap();
+    if lose {
+        let (done, ended) = mpsc::sync_channel(1);
+        let close = std::thread::spawn(move || done.send(session.join()).unwrap());
+        assert!(matches!(
+            ended.recv_timeout(Duration::from_millis(150)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(!root.join("release").exists());
+        std::fs::File::create_new(root.join("draining")).unwrap();
+        assert_eq!(
+            ended
+                .recv_timeout(WAIT)
+                .unwrap()
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
+        close.join().unwrap();
+        assert!(owner.borrow().mutation_requires_reopen());
+    } else {
+        session.join().unwrap();
+    }
     drop(owner);
     let reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
         &own,
@@ -170,14 +219,17 @@ fn shared_checkpoint_host_mount() {
         RecoveryPolicy::ReadOnly,
     )
     .unwrap();
-    assert_eq!(reopened.read_file("/selected").unwrap(), &[after; 4096]);
+    assert_eq!(
+        reopened.read_file("/selected").unwrap(),
+        &[if lose { before } else { after }; 4096]
+    );
     assert_eq!(reopened.read_file("/peer").unwrap(), &[0x59; 4096]);
     if !held {
         assert!(!root.join("release").exists());
         std::fs::File::create_new(root.join("right-selected")).unwrap();
     }
     eprintln!(
-        "independent Pool process {}: {role} selected exact bytes",
+        "independent Pool process {}: {role} recovered exact bytes; reply_loss={lose}",
         std::process::id()
     );
 }

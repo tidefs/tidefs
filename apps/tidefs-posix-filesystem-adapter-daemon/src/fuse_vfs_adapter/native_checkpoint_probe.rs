@@ -15,7 +15,9 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 
-use tidefs_local_object_store::pool::checkpoint_service_probe::{InFlight, Reservation};
+use tidefs_local_object_store::pool::checkpoint_service_probe::{
+    InFlight, ProbeBarrier, Reservation,
+};
 
 #[path = "native_checkpoint_probe/host_service.rs"]
 mod host_service;
@@ -29,7 +31,7 @@ enum Provider {
     Host {
         reservation: Option<Reservation>,
         in_flight: Option<InFlight>,
-        held: bool,
+        barrier: ProbeBarrier,
     },
 }
 
@@ -51,9 +53,9 @@ impl Provider {
             Self::Host {
                 reservation,
                 in_flight,
-                held,
+                barrier,
             } => {
-                *in_flight = Some(reservation.take().unwrap().submit(job, *held)?);
+                *in_flight = Some(reservation.take().unwrap().submit(job, *barrier)?);
                 Ok(())
             }
         }
