@@ -324,6 +324,27 @@ Theorem volume_status_never_releases_grants writer operator expected sealed barr
   snd (inspect_only writer operator expected sealed barrier view) = view.
 Proof. reflexivity. Qed.
 
+(* Delivery of a status report cannot change the reservation table or
+   turn a missing quorum observation into a successful empty report. *)
+Definition status_exit (report : option reservation_view) (delivered : bool) :=
+  if delivered then match report with Some _ => 0 | None => 2 end else 1.
+
+Theorem status_success_requires_confirmed_delivery writer operator expected sealed barrier view delivered :
+  let '(report, unchanged) := inspect_only writer operator expected sealed barrier view in
+  unchanged = view /\
+  (status_exit report delivered = 0 ->
+   delivered = true /\ exists minimum, barrier = Some minimum /\ minimum <= applied_position view).
+Proof.
+  unfold inspect_only. split; [reflexivity|].
+  destruct delivered; [|discriminate].
+  destruct (volume_status writer operator expected sealed barrier view) eqn:S; [|discriminate].
+  intros _. split; [reflexivity|].
+  apply volume_status_requires_current_quorum in S as (_ & _ & minimum & B & P & ->).
+  now exists minimum.
+Qed.
+
+Print Assumptions status_success_requires_confirmed_delivery.
+
 (* Resume never writes payload. It either publishes missing labels in order
    or confirms the complete seed without any new label publication. *)
 Record seed_install := SeedInstall {

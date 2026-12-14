@@ -1081,7 +1081,21 @@ impl HolderArgs {
     }
 }
 
+fn write_volume_status(
+    context: &str,
+    write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::io::Write;
+
+    let mut out = io::stdout().lock();
+    write(&mut out)
+        .and_then(|()| out.flush())
+        .map_err(|error| io::Error::other(format!("{context}: {error}")))
+}
+
 pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool> {
+    use std::io::Write;
+
     let deploy = validate(&args.deployment)?;
     let pool = canonical_hex(deploy.domain.pool);
     let dataset = canonical_hex(deploy.domain.dataset);
@@ -1132,13 +1146,13 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
         });
     let Some((slot, view)) = observed else {
         if args.json {
-            println!(
-                "{}",
-                serde_json::json!({"pool_id": pool, "dataset_id": dataset,
-                "status": "unknown", "reason": "no quorum-confirmed reservation view"})
-            );
+            write_volume_status(
+                "no quorum-confirmed reservation view; could not deliver unknown status to stdout",
+                |out| writeln!(out, "{}", serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+                    "status": "unknown", "reason": "no quorum-confirmed reservation view"})),
+            )?;
         } else {
-            eprintln!("Volume {pool}/{dataset}: unknown; no quorum-confirmed reservation view. Check voter reachability, deployment identities and majority health.");
+            cluster_message(format_args!("Volume {pool}/{dataset}: unknown; no quorum-confirmed reservation view. Check voter reachability, deployment identities and majority health."));
         }
         return Ok(false);
     };
@@ -1151,45 +1165,47 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
             "read"
         }
     };
-    if args.json {
-        let grants: Vec<_> = view.blockers.iter().map(|g| serde_json::json!({
-            "holder": canonical_hex(g.holder), "incarnation": g.incarnation, "serial": g.serial,
-            "mode": mode(g.mode), "recall_requested": g.recall_requested,
-        })).collect();
-        let mut report = serde_json::json!({"pool_id": pool, "dataset_id": dataset,
-            "status": "confirmed", "source": "quorum", "voter_slot": slot,
-            "applied_index": view.applied_index, "grants": grants});
-        if writer.is_some() {
-            report["own_pending_writer_ticket"] = serde_json::json!(ticket);
+    write_volume_status("could not deliver quorum-confirmed reservation view to stdout", |out| {
+        if args.json {
+            let grants: Vec<_> = view.blockers.iter().map(|g| serde_json::json!({
+                "holder": canonical_hex(g.holder), "incarnation": g.incarnation, "serial": g.serial,
+                "mode": mode(g.mode), "recall_requested": g.recall_requested,
+            })).collect();
+            let mut report = serde_json::json!({"pool_id": pool, "dataset_id": dataset,
+                "status": "confirmed", "source": "quorum", "voter_slot": slot,
+                "applied_index": view.applied_index, "grants": grants});
+            if writer.is_some() {
+                report["own_pending_writer_ticket"] = serde_json::json!(ticket);
+            }
+            writeln!(out, "{report}")
+        } else {
+            writeln!(out,
+                "Volume {pool}/{dataset}: quorum confirmed by voter {slot} at applied index {}",
+                view.applied_index
+            )?;
+            if view.blockers.is_empty() {
+                writeln!(out, "No committed grants.")?;
+            }
+            for g in view.blockers {
+                writeln!(out,
+                    "{} grant {}: holder {} incarnation {}, recall {}",
+                    mode(g.mode),
+                    g.serial,
+                    canonical_hex(g.holder),
+                    g.incarnation,
+                    if g.recall_requested {
+                        "requested"
+                    } else {
+                        "not requested"
+                    }
+                )?;
+            }
+            if let Some(ticket) = ticket {
+                writeln!(out, "Your pending writer ticket: {ticket}")?;
+            }
+            writeln!(out, "Reservation status only; not device liveness or fencing evidence.")
         }
-        println!("{report}");
-    } else {
-        println!(
-            "Volume {pool}/{dataset}: quorum confirmed by voter {slot} at applied index {}",
-            view.applied_index
-        );
-        if view.blockers.is_empty() {
-            println!("No committed grants.");
-        }
-        for g in view.blockers {
-            println!(
-                "{} grant {}: holder {} incarnation {}, recall {}",
-                mode(g.mode),
-                g.serial,
-                canonical_hex(g.holder),
-                g.incarnation,
-                if g.recall_requested {
-                    "requested"
-                } else {
-                    "not requested"
-                }
-            );
-        }
-        if let Some(ticket) = ticket {
-            println!("Your pending writer ticket: {ticket}");
-        }
-        println!("Reservation status only; not device liveness or fencing evidence.");
-    }
+    })?;
     Ok(true)
 }
 
