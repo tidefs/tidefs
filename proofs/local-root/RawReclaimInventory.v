@@ -282,10 +282,46 @@ Example projection_omits_a_birth_not_every_row_with_the_same_key :
   [Row 8 11 57; Row 9 13 74].
 Proof. reflexivity. Qed.
 
-(* Self rows belong to the completion root and its receipt. Their
-   checksums are not part of the root's projected-inventory commitment.
-   Recovery must authenticate them explicitly, not mask and forget them.
-   The seal is an abstract exact identity of the other projected rows. *)
+(* The inline commitment omits only the two checksums that would depend on
+   the completing root itself. Row shape stands for the encoded location,
+   length and kind, and the identity is the exact key/birth pair. *)
+Record wire_row := WireRow {
+  identity : nat * nat;
+  shape : nat;
+  checksum : nat
+}.
+
+Definition same_birth (a b : nat * nat) :=
+  (fst a =? fst b) && (snd a =? snd b).
+
+Definition self_row root receipt r :=
+  same_birth (identity r) root || same_birth (identity r) receipt.
+
+Definition mask_self_checksum root receipt r :=
+  if self_row root receipt r then WireRow (identity r) (shape r) 0 else r.
+
+Theorem projection_masks_no_identity_or_shape root receipt r :
+  identity (mask_self_checksum root receipt r) = identity r /\
+  shape (mask_self_checksum root receipt r) = shape r.
+Proof. unfold mask_self_checksum. destruct (self_row root receipt r); auto. Qed.
+
+Theorem projection_masks_only_the_two_named_checksums root receipt r :
+  checksum (mask_self_checksum root receipt r) <> checksum r ->
+  identity r = root \/ identity r = receipt.
+Proof.
+  unfold mask_self_checksum. destruct (self_row root receipt r) eqn:E; [|tauto].
+  intros _. unfold self_row, same_birth in E.
+  apply orb_true_iff in E. destruct (identity r), root, receipt.
+  simpl in *. rewrite !andb_true_iff, !Nat.eqb_eq in E.
+  destruct E as [[-> ->] | [-> ->]]; auto.
+Qed.
+
+Example a_different_birth_for_the_same_key_is_not_masked :
+  mask_self_checksum (2, 7) (3, 8) (WireRow (2, 6) 10 99) = WireRow (2, 6) 10 99.
+Proof. reflexivity. Qed.
+
+(* The seal is an abstract identity of the masked projected inventory.
+   Recovery must also authenticate the original self rows. *)
 Record expected := Expect {
   projected_seal : nat;
   completing_receipt : nat;
@@ -313,6 +349,8 @@ Example a_partially_installed_reclaim_cannot_expose_the_return :
 Proof. reflexivity. Qed.
 
 Print Assumptions projection_keeps_exactly_the_non_dead_rows.
+Print Assumptions projection_masks_no_identity_or_shape.
+Print Assumptions projection_masks_only_the_two_named_checksums.
 Print Assumptions recovery_requires_projection_and_the_unmasked_completion.
 End ClosedIngestProjection.
 

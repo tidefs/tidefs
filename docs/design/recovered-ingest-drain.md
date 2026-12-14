@@ -1535,19 +1535,41 @@ or promote another row for the same key. Reject relocation or any change
 to the projection inputs between preparing the completion and staging
 `I2`; do not derive a different return under the same assignment.
 
-Commit to the ordered non-self rows and their count in a separate digest
-domain. Bind the member, layout, frontier, other inventory metadata, and the
-exact scratch and return geometry to that commitment in the completing
-root. Exclude only the two preassigned completion and receipt rows: their
-checksums would make the root depend on itself. Independently require
-those two rows by address, birth, length and kind, then verify the actual
-completion and its receipt under the existing `R1` choice. A matching
-projection cannot stand in for that verification. Compute the commitment
-as part of the inventory traversal; do not materialize a second inventory
-or read the dropped payloads to compute it. Use the fixed byte and row
-limits for the inventory, and charge this pass to the background turn,
-not to each append. The pass is still linear in retained rows, so do not
-use it to serialize unrelated members or repeat it for every open handle.
+Commit to the full ordered `I2` inventory. Zero only the checksum fields
+of the two preassigned completion rows to avoid a dependency on the final
+`R1` bytes. The digest still covers both rows' keys, births, addresses,
+payload lengths and kinds. Match the mask by exact key and birth, not by
+key alone. Require one row for each of the two distinct identities. All
+other checksums stay in the digest, including earlier births of either key.
+Verify both original frames and the receipt under the exact `R1` choice.
+The projection digest cannot stand in for that verification.
+
+Use the BLAKE3 derive-key context `tidefs:raw-member:ingest-reclaim-projection`.
+Feed the Pool and member GUIDs, then the member data limit, metadata
+start and end, append window start and end, and total row count. Encode
+each number as a little-endian `u64`. Follow those fields with the exact
+inventory header, omission table and encoded rows in their stored order,
+replacing only the eight checksum bytes in each named row with zeros.
+The header carries the address width and exact next birth. Use the
+member's canonical width and the existing inventory byte limit. `I2`
+has no held-workspace trailer. Check the actual metadata extent against
+the charged scratch reservation and the returned range against the
+expected window. Those independent assignment fields are in `R1`; do not
+substitute the reserved scratch length for the encoded metadata extent.
+Do not hash the selected descriptor or `I1` selector seal into this
+commitment: those also depend on the final `R1` bytes. The fixed row
+widths let the planner calculate the metadata extent before encoding
+`R1`. Refuse if the staged image differs from that plan.
+
+The Store planner and verifier use the same encoder and field order.
+Compute the digest during the checked row traversal of the sealed
+inventory, before append replay, with one hasher and no second row
+buffer. Verify the descriptor's full image digest and the ordinary
+inventory invariants as well, including unique births and disjoint
+ranges. Do not retain the old rows or read their payloads to recompute
+the digest. The projection adds work linear in retained rows on the
+background turn or cold open, not per append or file handle. This does
+not remove the member-wide inventory cost or justify a shared Pool lock.
 
 On cold `I2/R1`, check the projection of the sealed checkpoint, not the
 Store history after append replay. Later ordinary appends can change
@@ -1628,8 +1650,8 @@ not against the cursor after ordinary replay.
 Derive the bytes from the verified predecessor, frozen assignment and
 exact signed coverage, then quote and stage the typed root and receipt
 in the exact landing slots. Bind the projected inventory before encoding
-the root: omit only these two self rows from its digest, and authenticate
-both separately. A separately stored retirement record would add a body
+the root: mask only the checksums in these two rows, and authenticate
+both frames separately. A separately stored retirement record would add a body
 and receipt and would introduce two more checksum-dependent rows to
 handle. Keep the evidence inline instead. Verify `I1` and the installed
 typed pair under the same retained custody before permitting the `R1`
@@ -1732,10 +1754,11 @@ restage an installed inventory. It assumes verified geometry and exact
 observations; it does not prove that the current allocator offers them.
 
 [RawReclaimInventory.ClosedIngestProjection](../../proofs/local-root/RawReclaimInventory.v)
-checks that the projection retains exactly the non-dead rows and that a
-matching projection alone cannot authorize recovery. The model assumes an
-authenticated dead set and an exact projection identity; it does not prove
-the wire encoding, digest, or Store replay implementation.
+checks that the projection retains exactly the non-dead rows, that
+masking changes only the two named checksums, and that a matching
+projection alone cannot authorize recovery. The model assumes an
+authenticated dead set and an exact projection identity; it does not
+prove the wire encoding, digest, or Store replay implementation.
 
 [RawReclaimInventory.ClosedIngestStartup](../../proofs/local-root/RawReclaimInventory.v)
 checks that the reclaim choice never falls back to ordinary open, that
@@ -1759,9 +1782,11 @@ exact; a retained pin must prevent the return. After settlement, let a
 trial allocation cross the returned interval while preserving the
 selected descriptor. Then test a second funded cycle rather than assuming
 the occupied `I2` scratch is back in reserve. This Runtime test is open.
-For cold `I2/R1`, add controls that change an unrelated row or the frontier
-under a valid Store image seal, or alter a completion row excluded from the
-projection. Refuse each without exposing the return. The positive control
+For cold `I2/R1`, change an unrelated row, a completion row's location or
+kind, or the inventory frontier under a valid Store image seal. Refuse on
+the projection check. Separately change a masked checksum and show that
+the unchanged projection does not bypass exact frame verification.
+Neither failure exposes the return. The positive control
 must reopen after reusing the range and verify the projection without
 reading the old log. Exercise ordinary userspace and native refusal on
 both orders of a mixed span pair and on a settled `I2`. Guarded negatives
