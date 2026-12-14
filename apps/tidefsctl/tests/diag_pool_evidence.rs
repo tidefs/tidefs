@@ -75,6 +75,63 @@ fn diag(members: &[&Path]) -> Value {
 }
 
 #[test]
+fn offline_pool_evidence_uses_the_extent_from_the_selected_label() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member-with-different-label-copies");
+    write_member(&member, 0, PoolState::Exported, Some(41));
+
+    let file = File::options().read(true).write(true).open(&member).unwrap();
+    let mut leading = [0; POOL_LABEL_V1_EXT_WIRE_SIZE];
+    file.read_exact_at(&mut leading, 0).unwrap();
+    let mut rejected = tidefs_types_pool_label_core::decode_label(&leading).unwrap();
+    // The primary copy has a damaged name but a checked label checksum. The
+    // intact backup identifies the Pool and its own distinct root table.
+    rejected.pool_name[0] = 0xff;
+    rejected.system_area_pointer = SYSTEM_AREA + 4096;
+    let mut old_system = build_system_area(&[], 1);
+    write_committed_root_entry(&mut old_system, SYSTEM_AREA_HEADER_SIZE, 42, 1, 0, 0);
+    let rejected = seal_label(rejected).unwrap();
+    encode_label(&rejected, &mut leading).unwrap();
+    file.write_all_at(&leading, 0).unwrap();
+    file.write_all_at(&old_system, rejected.system_area_pointer).unwrap();
+    file.sync_all().unwrap();
+
+    let report = diag(&[&member]);
+    let entry = &report["entries"][0];
+    assert_eq!(report["availability"], "available", "{report}");
+    assert_eq!(entry["name"], "diagnostic");
+    assert_eq!(entry["latest_txg"], 41, "unselected root extent: {report}");
+}
+
+#[test]
+fn segment_root_uses_the_open_member_after_its_path_is_replaced() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member");
+    let replacement = temp.path().join("replacement");
+    for (path, txg, offset) in [
+        (&member, 41, SYSTEM_AREA + 4096),
+        (&replacement, 42, SYSTEM_AREA + 8192),
+    ] {
+        let segment = SegmentDescriptor::new(
+            1, offset, COMMITTED_ROOT_ENTRY_SIZE as u64, SegmentState::Sealed,
+        );
+        let system = build_system_area(&[segment], 0);
+        write_member_with_system_area(path, 0, PoolState::Exported, &system);
+        let mut footer = [0; COMMITTED_ROOT_ENTRY_SIZE];
+        write_committed_root_entry(&mut footer, 0, txg, 1, 1, offset);
+        let file = File::options().write(true).open(path).unwrap();
+        file.write_all_at(&footer, offset).unwrap();
+        file.sync_all().unwrap();
+    }
+    let mut scan = tidefs_pool_scan::scan_diagnostic_pools(std::slice::from_ref(&member)).unwrap();
+    let selected = scan.pools.get_mut(&[1; 16]).unwrap().as_mut().unwrap();
+
+    fs::rename(replacement, &member).unwrap();
+    assert_eq!(selected.segment_root().unwrap().unwrap().commit_group, 41);
+    assert_eq!(diag(&[&member])["entries"][0]["latest_txg"], 42);
+}
+
+#[test]
 fn offline_pool_evidence_reports_inputs_without_valid_labels() {
     let temp = tempfile::tempdir().unwrap();
     let member = temp.path().join("member");

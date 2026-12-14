@@ -3737,10 +3737,13 @@ not open the Store or take an inspection claim for that roster. The Linux
 check preserved the member, envelope, and existing import record. This does
 not add key-bearing diagnostics or change ordinary import.
 
-**Taken — snajpagent ba0690, bind segment diagnostics to selected labels and retained members.**
-Read root tables and footers from the same opened member and selected label
-copy that supplied the exported roster. Do not select an older copy again by
-path. Ordinary Store inspection keeps its custody checks.
+**Segment diagnostics read the selected labels and retained members.** Root
+tables and footers are read from the same opened members that supplied the
+exported roster. On Linux, a rejected primary label no longer supplied TXG 42
+in place of the selected backup's TXG 41, and replacing a member path did not
+redirect a retained read. This does not freeze media against concurrent
+writes. Ordinary Store inspection still takes its own claim and re-admits
+its members.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
