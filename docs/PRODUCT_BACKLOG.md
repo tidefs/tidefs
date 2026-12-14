@@ -27949,6 +27949,10 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery: compare the 128 KiB range witness with kernel RBD.**
+Use the same direct reads, verification, guest resources, and clean seed.
+Do not treat the previous 4 KiB comparison as evidence for wide requests.
+
 **Measured — an experimental range witness reduces warm managed ublk requests.**
 In three installed Linux RXE runs, the 32 KiB queue reduced a warm aligned
 128 KiB read from 32 completions to four without peer payload. A later
