@@ -4834,7 +4834,7 @@ successful retry against each of two exported Pools with the same name.
 Linux CLI regression now lists the volume snapshot on an exported singleton
 and both snapshot kinds on a mixed mirror. Both leave member hashes and
 labels unchanged. Wrong filesystem keys and held import claims produce no
-partial inventory. The `with_exported_read_only_pool` helper retains exact
+partial inventory. The `try_with_exported_read_only_pool` helper retains exact
 read-only members under the claim; other inspection commands can reuse it
 without a second roster opener. Snapshot mutations are unchanged.
 
@@ -6073,10 +6073,11 @@ claim, a clean retry serves the saved bytes read-only and releases the claim
 on unmount. Mirrored and named-filesystem exports still pass. This does not
 change claim recovery after a failed release.
 
-**Taken — snajpagent a013, preserve offline snapshot list and claim release errors.**
-Use the fallible read-only claim path for inventory and remove its now-unused
-infallible wrapper. Verify both causes and no inventory rows on failure,
-including JSON, and a clean retry on the same exported members.
+**Offline snapshot list reports inventory and claim release failures together.**
+An authentication error and an injected claim release error appear together
+in text and JSON, with no inventory rows. A release failure also withholds a
+complete inventory. A clean retry on Linux listed the saved snapshot without
+changing the member. Live routing and roster admission are unchanged.
 
 **Offline filesystem property reads respect the import claim.** With explicit
 devices, `filesystem get` and `filesystem list-props` collect rows while the
