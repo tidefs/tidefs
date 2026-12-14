@@ -57,6 +57,7 @@ mod manifest_pages;
 use manifest_pages::VerifiedPages;
 
 pub(crate) use manifest_pages::requires_pages as manifest_requires_pages;
+pub(crate) use manifest_pages::check_page_length as check_manifest_page_length;
 
 pub(crate) fn manifest_page_keys(
     keyspace: FilesystemObjectKeyspace,

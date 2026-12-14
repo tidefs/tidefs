@@ -18,11 +18,16 @@ use crate::{
 use tidefs_types_polymorphic_xattr_core::{XATTR_BTREE_ROOT_MAGIC, XATTR_BUNDLE_MAGIC};
 
 pub(crate) fn root_authentication_digest(domain: &[u8], bytes: &[u8]) -> RootAuthenticationDigest {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(domain);
-    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    let mut hasher = root_authentication_digest_hasher(domain, bytes.len() as u64);
     hasher.update(bytes);
     RootAuthenticationDigest::from_bytes32(*hasher.finalize().as_bytes())
+}
+
+pub(crate) fn root_authentication_digest_hasher(domain: &[u8], len: u64) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    hasher.update(&len.to_le_bytes());
+    hasher
 }
 
 pub(crate) fn root_authentication_record_for_bytes(
@@ -249,6 +254,34 @@ pub(crate) fn decode_indexed_transaction_manifest(
     bytes: &[u8],
 ) -> Result<IndexedTransactionManifest> {
     let mut decoder = Decoder::new("local filesystem transaction manifest", bytes);
+    let (transaction_id, generation) = decode_transaction_manifest_header(&mut decoder)?;
+    let count = decoder.read_count_bounded(
+        decoder.remaining() / crate::root_authentication_wire::MANIFEST_ROW_BYTES,
+    )?;
+    let mut entries = Vec::with_capacity(count);
+    let mut positions = HashMap::with_capacity(count);
+    for position in 0..count {
+        let entry = decode_transaction_manifest_entry(&mut decoder)?;
+        match positions.entry(entry.object_key) {
+            Entry::Vacant(slot) => {
+                slot.insert(position);
+            }
+            Entry::Occupied(_) => return Err(duplicate_manifest_key()),
+        }
+        entries.push(entry);
+    }
+    decoder.finish()?;
+    Ok(IndexedTransactionManifest {
+        manifest: TransactionManifestRecord {
+            transaction_id,
+            generation,
+            entries,
+        },
+        positions,
+    })
+}
+
+pub(crate) fn decode_transaction_manifest_header(decoder: &mut Decoder<'_>) -> Result<(u64, u64)> {
     decoder.expect_magic(TRANSACTION_MANIFEST_MAGIC)?;
     let version = decoder.read_u16()?;
     if version != FILESYSTEM_FORMAT_VERSION {
@@ -265,50 +298,29 @@ pub(crate) fn decode_indexed_transaction_manifest(
     }
     let transaction_id = decoder.read_u64()?;
     let generation = decoder.read_u64()?;
-    let max_entries = decoder.remaining() / 44; // u16+u16+ObjectKey(32)+u64 per entry
-    let count = decoder.read_count_bounded(max_entries)?;
-    let mut entries = Vec::with_capacity(count);
-    let mut positions = HashMap::with_capacity(count);
-    for position in 0..count {
-        let raw_role = decoder.read_u16()?;
-        let role = TransactionManifestObjectRole::try_from(raw_role).map_err(|_| {
-            FileSystemError::Decode {
-                object: "local filesystem transaction manifest",
-                reason: "unknown manifest object role",
-            }
-        })?;
-        if decoder.read_u16()? != 0 {
-            return Err(FileSystemError::Decode {
-                object: "local filesystem transaction manifest",
-                reason: "reserved entry field is non-zero",
-            });
+    Ok((transaction_id, generation))
+}
+
+pub(crate) fn decode_transaction_manifest_entry(decoder: &mut Decoder<'_>) -> Result<TransactionManifestEntry> {
+    let raw_role = decoder.read_u16()?;
+    let role = TransactionManifestObjectRole::try_from(raw_role).map_err(|_| {
+        FileSystemError::Decode {
+            object: "local filesystem transaction manifest",
+            reason: "unknown manifest object role",
         }
-        let mut key_bytes = [0_u8; 32];
-        key_bytes.copy_from_slice(decoder.read_bytes(32)?);
-        let object_key = ObjectKey::from_bytes32(key_bytes);
-        match positions.entry(object_key) {
-            Entry::Vacant(slot) => {
-                slot.insert(position);
-            }
-            Entry::Occupied(_) => {
-                return Err(duplicate_manifest_key())
-            }
-        }
-        let checksum = IntegrityDigest64(decoder.read_u64()?);
-        entries.push(TransactionManifestEntry {
-            role,
-            object_key,
-            checksum,
+    })?;
+    if decoder.read_u16()? != 0 {
+        return Err(FileSystemError::Decode {
+            object: "local filesystem transaction manifest",
+            reason: "reserved entry field is non-zero",
         });
     }
-    decoder.finish()?;
-    Ok(IndexedTransactionManifest {
-        manifest: TransactionManifestRecord {
-            transaction_id,
-            generation,
-            entries,
-        },
-        positions,
+    let mut key_bytes = [0_u8; 32];
+    key_bytes.copy_from_slice(decoder.read_bytes(32)?);
+    Ok(TransactionManifestEntry {
+        role,
+        object_key: ObjectKey::from_bytes32(key_bytes),
+        checksum: IntegrityDigest64(decoder.read_u64()?),
     })
 }
 

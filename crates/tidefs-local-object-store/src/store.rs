@@ -14879,6 +14879,27 @@ pub fn checksum64(bytes: &[u8]) -> IntegrityDigest64 {
     IntegrityDigest64(record_wire::checksum64(bytes))
 }
 
+/// Incrementally compute the same checksum as [`checksum64`].
+#[derive(Debug)]
+pub struct PayloadChecksum(blake3::Hasher);
+
+impl Default for PayloadChecksum {
+    fn default() -> Self {
+        Self(blake3::Hasher::new_derive_key(record_wire::PAYLOAD_CHECKSUM_CONTEXT))
+    }
+}
+
+impl PayloadChecksum {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finish(&self) -> IntegrityDigest64 {
+        let hash = self.0.finalize();
+        IntegrityDigest64(u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap()))
+    }
+}
+
 use record_wire::checksum64_with_seed;
 
 pub(crate) fn discover_segment_ids(segments_dir: &Path) -> Result<Vec<u64>> {

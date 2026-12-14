@@ -1833,6 +1833,9 @@ impl ReclaimEntryEvidence {
     }
 }
 
+mod paged_reclaim;
+use paged_reclaim::PagedReclaimManifest;
+
 /// One exact canonical filesystem graph. Dropping this cursor grants no
 /// deletion authority. Every entry must be checked before its set is usable.
 #[derive(Debug)]
@@ -1840,11 +1843,13 @@ pub(crate) struct CanonicalReclaimWalk {
     root: RootCommitRecord,
     keyspace: FilesystemObjectKeyspace,
     entries: std::vec::IntoIter<TransactionManifestEntry>,
+    paged: Option<Box<PagedReclaimManifest>>,
 }
 
 pub(crate) enum ReclaimEdge {
     End,
     Deferred,
+    PageRead,
     Visited,
 }
 
@@ -1864,7 +1869,37 @@ impl CanonicalReclaimWalk {
             keyspace,
         )?;
         keys.extend(pages);
-        let walk = Self { root, keyspace, entries: manifest.entries.into_iter() };
+        let walk = Self { root, keyspace, entries: manifest.entries.into_iter(), paged: None };
+        walk.protect_envelope(keys);
+        Ok(walk)
+    }
+
+    pub(crate) fn begin_idle(
+        pool: &Pool,
+        keyspace: FilesystemObjectKeyspace,
+        summary: &CommittedRootSummary,
+        key: RootAuthenticationKey,
+        keys: &mut HashSet<ObjectKey>,
+    ) -> Result<Self> {
+        if !pool.has_single_raw_checkpoint_inventory()
+            || !manifest_requires_pages(summary.manifest_entry_count)
+        {
+            return Self::begin(pool, keyspace, summary, key, keys);
+        }
+        let root = root_commit_from_summary(summary);
+        let (authentication, _, marker) =
+            read_transaction_envelope_head(&root, key, keyspace, |part, key| {
+                read_pool_transaction_envelope_part(pool, part, key)
+            })?;
+        let Some((len, pages)) = manifest_page_keys(
+            keyspace, root.transaction_id, &marker, Some(root.manifest_entry_count),
+        )? else {
+            return Err(FileSystemError::CorruptState {
+                reason: "paged reclaim requires a manifest page marker",
+            });
+        };
+        let paged = Box::new(PagedReclaimManifest::new(len, pages, authentication.manifest_digest));
+        let walk = Self { root, keyspace, entries: Vec::new().into_iter(), paged: Some(paged) };
         walk.protect_envelope(keys);
         Ok(walk)
     }
@@ -1886,7 +1921,7 @@ impl CanonicalReclaimWalk {
                 TransactionEnvelopePart::Page => None,
             })
         }).ok()?;
-        Some(Self { root, keyspace, entries: manifest.entries.into_iter() })
+        Some(Self { root, keyspace, entries: manifest.entries.into_iter(), paged: None })
     }
 
     pub(crate) fn protect_envelope(&self, keys: &mut HashSet<ObjectKey>) {
@@ -1896,6 +1931,7 @@ impl CanonicalReclaimWalk {
 
     pub(crate) fn is_complete(&self) -> bool {
         self.entries.as_slice().is_empty()
+            && self.paged.as_ref().is_none_or(|manifest| manifest.is_complete())
     }
 
     /// Check one edge. A cache miss consumes the strict-check budget;
@@ -1908,8 +1944,41 @@ impl CanonicalReclaimWalk {
         evidence: &mut ReclaimEntryEvidence,
         strict_checks: &mut usize,
     ) -> Result<ReclaimEdge> {
-        let Some(entry) = self.entries.as_slice().first() else {
-            return Ok(ReclaimEdge::End);
+        let paged_entry;
+        let entry = if let Some(paged) = self.paged.as_mut() {
+            if paged.is_complete() {
+                return Ok(ReclaimEdge::End);
+            }
+            if let Some(entry) = paged.entry()? {
+                paged_entry = entry;
+                &paged_entry
+            } else {
+                let Some(remaining) = strict_checks.checked_sub(1) else {
+                    return Ok(ReclaimEdge::Deferred);
+                };
+                *strict_checks = remaining;
+                if let Some(page) = paged.read_next(&self.root, |key| {
+                    // This cursor is only used on a raw singleton whose Data
+                    // and Metadata slots are on the same member. Refuse an
+                    // oversized slot before allocating or reading its body.
+                    if pool.raw_primary_store().location_of(key).is_some_and(|location| {
+                        location.payload_len > crate::root_authentication_wire::MANIFEST_MAX_PAGE as u64
+                    }) {
+                        return Err(FileSystemError::CorruptState {
+                            reason: "filesystem transaction manifest page has wrong length",
+                        });
+                    }
+                    read_pool_transaction_envelope_part(pool, TransactionEnvelopePart::Page, key)
+                })? {
+                    keys.insert(page);
+                }
+                return Ok(ReclaimEdge::PageRead);
+            }
+        } else {
+            let Some(entry) = self.entries.as_slice().first() else {
+                return Ok(ReclaimEdge::End);
+            };
+            entry
         };
         let Some(dependencies) =
             evidence.observe(pool, entry, &self.root, self.keyspace, strict_checks)?
@@ -1920,7 +1989,11 @@ impl CanonicalReclaimWalk {
             keys.extend(dependencies);
         }
         keys.insert(entry.object_key);
-        self.entries.next();
+        if let Some(paged) = self.paged.as_mut() {
+            paged.consume(entry.object_key);
+        } else {
+            self.entries.next();
+        }
         Ok(ReclaimEdge::Visited)
     }
 }
@@ -1946,7 +2019,7 @@ pub(crate) fn collect_canonical_reclaim_keys(
             match walk.advance(pool, &mut keys, evidence, &mut strict_checks)? {
                 ReclaimEdge::End => break,
                 ReclaimEdge::Deferred => return Ok(None),
-                ReclaimEdge::Visited => {}
+                ReclaimEdge::Visited | ReclaimEdge::PageRead => {}
             }
         }
     }
@@ -4369,15 +4442,23 @@ pub(crate) fn read_pool_authenticated_transaction_manifest(
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<(Vec<u8>, TransactionManifestRecord, Vec<ObjectKey>)> {
     read_authenticated_transaction_envelope(root, root_authentication_key, keyspace, |part, key| {
-        match part {
-            TransactionEnvelopePart::Superblock => {
-                Ok(pool.get_requiring_placement_receipt(DeviceIoClass::Metadata, key)?)
-            }
-            TransactionEnvelopePart::Manifest | TransactionEnvelopePart::Page => Ok(pool
-                .get_with_current_receipt(DeviceIoClass::Metadata, key)?
-                .map(|(bytes, _)| bytes)),
-        }
+        read_pool_transaction_envelope_part(pool, part, key)
     })
+}
+
+fn read_pool_transaction_envelope_part(
+    pool: &Pool,
+    part: TransactionEnvelopePart,
+    key: ObjectKey,
+) -> Result<Option<Vec<u8>>> {
+    match part {
+        TransactionEnvelopePart::Superblock => {
+            Ok(pool.get_requiring_placement_receipt(DeviceIoClass::Metadata, key)?)
+        }
+        TransactionEnvelopePart::Manifest | TransactionEnvelopePart::Page => Ok(pool
+            .get_with_current_receipt(DeviceIoClass::Metadata, key)?
+            .map(|(bytes, _)| bytes)),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4396,6 +4477,34 @@ pub(crate) fn read_authenticated_transaction_envelope(
     keyspace: FilesystemObjectKeyspace,
     mut read: impl FnMut(TransactionEnvelopePart, ObjectKey) -> Result<Option<Vec<u8>>>,
 ) -> Result<(Vec<u8>, TransactionManifestRecord, Vec<ObjectKey>)> {
+    let (root_authentication, superblock_bytes, stored_manifest) =
+        read_transaction_envelope_head(root, root_authentication_key, keyspace, &mut read)?;
+    let manifest_page_keys = manifest_page_keys(
+        keyspace,
+        root.transaction_id,
+        &stored_manifest,
+        Some(root.manifest_entry_count),
+    )?
+    .map_or_else(Vec::new, |(_, keys)| keys.collect());
+    let manifest_bytes = read_transaction_manifest_payload(
+        keyspace,
+        root.transaction_id,
+        stored_manifest,
+        Some(root.manifest_entry_count),
+        |key| read(TransactionEnvelopePart::Page, key),
+    )?;
+    let manifest =
+        validate_root_transaction_manifest_bytes(root, &root_authentication, &manifest_bytes)?;
+
+    Ok((superblock_bytes, manifest, manifest_page_keys))
+}
+
+fn read_transaction_envelope_head(
+    root: &RootCommitRecord,
+    root_authentication_key: RootAuthenticationKey,
+    keyspace: FilesystemObjectKeyspace,
+    mut read: impl FnMut(TransactionEnvelopePart, ObjectKey) -> Result<Option<Vec<u8>>>,
+) -> Result<(RootAuthenticationRecord, Vec<u8>, Vec<u8>)> {
     let root_authentication = validate_root_authentication_record(root, root_authentication_key)?;
     if !root.has_manifest() {
         return Err(FileSystemError::CorruptState {
@@ -4424,24 +4533,7 @@ pub(crate) fn read_authenticated_transaction_envelope(
             reason: "canonical filesystem root has no receipt-backed transaction manifest",
         },
     )?;
-    let manifest_page_keys = manifest_page_keys(
-        keyspace,
-        root.transaction_id,
-        &stored_manifest,
-        Some(root.manifest_entry_count),
-    )?
-    .map_or_else(Vec::new, |(_, keys)| keys.collect());
-    let manifest_bytes = read_transaction_manifest_payload(
-        keyspace,
-        root.transaction_id,
-        stored_manifest,
-        Some(root.manifest_entry_count),
-        |key| read(TransactionEnvelopePart::Page, key),
-    )?;
-    let manifest =
-        validate_root_transaction_manifest_bytes(root, &root_authentication, &manifest_bytes)?;
-
-    Ok((superblock_bytes, manifest, manifest_page_keys))
+    Ok((root_authentication, superblock_bytes, stored_manifest))
 }
 
 fn read_pool_transaction_candidate_objects(

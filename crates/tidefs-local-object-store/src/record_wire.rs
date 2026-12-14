@@ -308,8 +308,9 @@ fn checksum_header(src: &[u8; RECORD_HEADER_LEN]) -> u64 {
 /// The 64-bit value does not replace production record or receipt digests.
 #[must_use]
 pub(crate) fn checksum64(bytes: &[u8]) -> u64 {
-    read_u64(&blake3::derive_key("TideFS payload checksum", bytes)[..8])
+    read_u64(&blake3::derive_key(PAYLOAD_CHECKSUM_CONTEXT, bytes)[..8])
 }
+pub(crate) const PAYLOAD_CHECKSUM_CONTEXT: &str = "TideFS payload checksum";
 fn checksum64_with_seed_and_len(bytes: &[u8], seed: u64) -> u64 {
     let mut framed = [0_u8; 8];
     framed.copy_from_slice(&(bytes.len() as u64).to_le_bytes());

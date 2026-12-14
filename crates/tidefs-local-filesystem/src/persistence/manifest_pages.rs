@@ -206,6 +206,29 @@ pub(super) fn row_range(bytes: Range<usize>) -> Range<usize> {
         ..(bytes.end - LOGICAL_HEADER) / ROW_BYTES
 }
 
+pub(crate) fn check_page_length(
+    remaining: usize,
+    first: bool,
+    last: bool,
+    length: usize,
+) -> Result<()> {
+    let header = if first { LOGICAL_HEADER } else { 0 };
+    if length < header + ROW_BYTES
+        || length > MAX_PAGE
+        || (length - header) % ROW_BYTES != 0
+        || if last {
+            length != remaining
+        } else {
+            length < MIN_PAGE || length >= remaining
+        }
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "filesystem transaction manifest page has wrong length",
+        });
+    }
+    Ok(())
+}
+
 /// Visit the exact bounded spans in stored order, with no copy required.
 /// The caller binds the logical bytes to the authenticated root.
 pub(super) fn visit_pages<B: AsRef<[u8]>>(
@@ -225,21 +248,7 @@ pub(super) fn visit_pages<B: AsRef<[u8]>>(
             reason: "filesystem transaction manifest page is missing",
         })?;
         let page = page.as_ref();
-        let last = index + 1 == count;
-        let header = if index == 0 { LOGICAL_HEADER } else { 0 };
-        if page.len() < header + ROW_BYTES
-            || page.len() > MAX_PAGE
-            || (page.len() - header) % ROW_BYTES != 0
-            || if last {
-                page.len() != len - offset
-            } else {
-                page.len() < MIN_PAGE || page.len() >= len - offset
-            }
-        {
-            return Err(FileSystemError::CorruptState {
-                reason: "filesystem transaction manifest page has wrong length",
-            });
-        }
+        check_page_length(len - offset, index == 0, index + 1 == count, page.len())?;
         let end = offset + page.len();
         visit(key, offset..end, page)?;
         offset = end;

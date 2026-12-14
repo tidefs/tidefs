@@ -9497,9 +9497,7 @@ impl PoolDatasetOwner {
             .expect("created above");
         if plan.current_walk.is_none() {
             if let Some(root) = plan.roots.next() {
-                // One signed manifest is the admission unit. Its paged
-                // authentication and decode are separate from object visits.
-                plan.current_walk = Some(recovery::CanonicalReclaimWalk::begin(
+                plan.current_walk = Some(recovery::CanonicalReclaimWalk::begin_idle(
                     self.store.pool(),
                     keyspace,
                     &root,
@@ -9525,7 +9523,7 @@ impl PoolDatasetOwner {
                 &mut self.filesystem.idle_reclaim_evidence,
                 &mut strict_checks,
             )? {
-                recovery::ReclaimEdge::Deferred => break,
+                recovery::ReclaimEdge::Deferred | recovery::ReclaimEdge::PageRead => break,
                 recovery::ReclaimEdge::End => {
                     plan.current_walk = None;
                     break;
