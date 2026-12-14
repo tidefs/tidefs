@@ -78,6 +78,9 @@ pub struct LiveOwnerConfig {
     pub rebuild_only: bool,
 }
 
+/// Maximum encoded size of an `owner.json` discovery record.
+pub const MAX_LIVE_OWNER_MANIFEST_BYTES: usize = 64 * 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LiveOwnerManifest {
     pub protocol: String,
@@ -1490,6 +1493,11 @@ fn write_manifest(path: &Path, manifest: &LiveOwnerManifest) -> Result<(), Strin
     let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(manifest)
         .map_err(|err| format!("encode live owner manifest: {err}"))?;
+    if bytes.len() > MAX_LIVE_OWNER_MANIFEST_BYTES {
+        return Err(format!(
+            "live owner manifest exceeds {MAX_LIVE_OWNER_MANIFEST_BYTES} bytes"
+        ));
+    }
     fs::write(&tmp, bytes)
         .map_err(|err| format!("write live owner manifest {}: {err}", tmp.display()))?;
     fs::rename(&tmp, path)

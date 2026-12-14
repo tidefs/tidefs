@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Duration, Instant};
 
+use tidefs_posix_filesystem_adapter_daemon::live_owner::MAX_LIVE_OWNER_MANIFEST_BYTES;
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse, LivePoolAdminResponseBody,
@@ -2227,7 +2228,7 @@ fn read_manifest_file(path: &Path) -> io::Result<String> {
 
     // A FIFO can block on open before we can inspect it. Check the same
     // descriptor we'll read, so replacing the pathname cannot bypass the check.
-    let mut file = std::fs::File::from(open(
+    let file = std::fs::File::from(open(
         path,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
@@ -2238,9 +2239,17 @@ fn read_manifest_file(path: &Path) -> io::Result<String> {
             "manifest must be a regular file",
         ));
     }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text)
+    // Read one extra byte to distinguish an exact fit from a truncated record.
+    let mut bytes = Vec::new();
+    file.take(MAX_LIVE_OWNER_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_LIVE_OWNER_MANIFEST_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("manifest exceeds {MAX_LIVE_OWNER_MANIFEST_BYTES} bytes"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
 fn read_manifest_if_exists(

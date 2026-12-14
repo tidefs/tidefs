@@ -729,6 +729,20 @@ Proof. now destruct opened. Qed.
 
 Print Assumptions owner_manifest_read_requires_regular_file.
 
+(* The publisher and the reader admit the same encoded length. The reader
+   checks one extra byte, so a valid prefix cannot hide an oversized file. *)
+Definition owner_manifest_size_allowed length limit := Nat.leb length limit.
+
+Theorem oversized_manifest_prefix_cannot_be_accepted length limit :
+  limit < length -> owner_manifest_size_allowed (Nat.min length (S limit)) limit = false.
+Proof.
+  intro TooLong. assert (S limit <= length) as Bound by exact TooLong.
+  rewrite Nat.min_r by exact Bound. unfold owner_manifest_size_allowed.
+  apply Nat.leb_gt. apply Nat.lt_succ_diag_r.
+Qed.
+
+Print Assumptions oversized_manifest_prefix_cannot_be_accepted.
+
 (* A full owner queue is not an absent endpoint or a verified inventory row.
    Keep earlier rows, record the error, and continue the inventory. *)
 Inductive inventory_connection := InventoryAbsent | InventoryBusy | InventoryConnected.
