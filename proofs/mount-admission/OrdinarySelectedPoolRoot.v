@@ -105,3 +105,17 @@ Proof. unfold diagnostic_store_inspection. apply Bool.andb_false_r. Qed.
 
 Print Assumptions diagnostic_inspection_requires_lifecycle_agreement.
 Print Assumptions invalid_selected_layout_does_not_attempt_inspection.
+
+(* Store inspection needs an agreeing label TXG. Segment-format scans
+   have a separate rule for selecting among checked root records. *)
+Definition diagnostic_store_txg_admitted otherwise_admitted oldest newest :=
+  andb otherwise_admitted (Nat.eqb oldest newest).
+
+Theorem diagnostic_store_inspection_requires_agreeing_txg admitted oldest newest :
+  diagnostic_store_txg_admitted admitted oldest newest = true -> oldest = newest.
+Proof.
+  unfold diagnostic_store_txg_admitted. rewrite Bool.andb_true_iff.
+  intros [_ Agrees]. now apply Nat.eqb_eq in Agrees.
+Qed.
+
+Print Assumptions diagnostic_store_inspection_requires_agreeing_txg.

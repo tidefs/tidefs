@@ -248,6 +248,9 @@ fn pool_summary_from_label_group(
             Ok(_) if has_store_layout && tidefs_pool_import::verify_selected_device_layouts(labels).is_err() => {
                 Some("exported-label-only-invalid-device-layout")
             }
+            Ok(_) if has_store_layout && tidefs_pool_import::verify_selected_commit_groups(labels).is_err() => {
+                Some("exported-label-only-conflicting-commit-groups")
+            }
             Ok(_) if has_store_layout && encrypted => {
                 Some("exported-label-only-encryption-key-required")
             }
