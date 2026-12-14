@@ -314,7 +314,8 @@ int fsync(int fd) {
         errno = EIO;
         return -1;
     }
-    if (getenv("TIDEFS_TEST_SYNC_FOLLOWUP") && stall_member(fd, 1)) {
+    if ((getenv("TIDEFS_TEST_SYNC_FOLLOWUP") && stall_member(fd, 1))
+        || (getenv("TIDEFS_TEST_SYNC_DISJOINT") && stall_member(fd, 2))) {
         errno = EIO;
         return -1;
     }
@@ -330,7 +331,8 @@ int fdatasync(int fd) {
         errno = EIO;
         return -1;
     }
-    if (getenv("TIDEFS_TEST_SYNC_FOLLOWUP") && stall_member(fd, 1)) {
+    if ((getenv("TIDEFS_TEST_SYNC_FOLLOWUP") && stall_member(fd, 1))
+        || (getenv("TIDEFS_TEST_SYNC_DISJOINT") && stall_member(fd, 2))) {
         errno = EIO;
         return -1;
     }
