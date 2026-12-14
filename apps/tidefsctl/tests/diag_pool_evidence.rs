@@ -234,3 +234,37 @@ fn offline_pool_evidence_keeps_footer_locations_on_their_own_member() {
     assert_eq!(fs::read(&table_member).unwrap(), table_before);
     assert_eq!(fs::read(&other).unwrap(), before);
 }
+
+#[test]
+fn offline_pool_evidence_requires_the_footer_to_fit_in_its_segment() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member");
+    let end = SYSTEM_AREA + 8192;
+    let width = COMMITTED_ROOT_ENTRY_SIZE as u64;
+    let offset = end - width;
+    let mut footer = [0; COMMITTED_ROOT_ENTRY_SIZE];
+    write_committed_root_entry(&mut footer, 0, 41, 1, 1, offset);
+
+    let short = SegmentDescriptor::new(1, end - 1, 1, SegmentState::Sealed);
+    let exact = SegmentDescriptor::new(1, offset, width, SegmentState::Sealed);
+    let overflow = SegmentDescriptor::new(0, u64::MAX - width + 1, width, SegmentState::Sealed);
+    for (segments, txg) in [
+        (vec![short], None),
+        (vec![exact.clone()], Some(41)),
+        // An invalid earlier descriptor must not suppress a valid footer.
+        (vec![overflow, exact], Some(41)),
+    ] {
+        let system = build_system_area(&segments, 0);
+        write_member_with_system_area(&member, 0, PoolState::Exported, &system);
+        let file = File::options().write(true).open(&member).unwrap();
+        file.write_all_at(&footer, offset).unwrap();
+        file.sync_all().unwrap();
+        let before = fs::read(&member).unwrap();
+
+        let report = diag(&[&member]);
+        let availability = if txg.is_some() { "available" } else { "limited" };
+        assert_eq!(report["availability"], availability, "{report}");
+        assert_eq!(report["entries"][0]["latest_txg"], serde_json::json!(txg));
+        assert_eq!(fs::read(&member).unwrap(), before);
+    }
+}

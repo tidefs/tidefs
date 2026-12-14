@@ -3538,9 +3538,12 @@ named a different segment. The scanner now ignores that footer and still
 reports a matching footer in either member order. System-area root lookup
 is unchanged; this does not certify Store integrity.
 
-**Taken — snajpagent ba0690, bound diagnostic footer reads to sealed segment extents.**
-Ignore a segment too short for a footer or whose end cannot be represented.
-Check that a matching footer still works at the exact minimum length.
+**Offline diagnostic footer reads stay within the sealed segment.**
+On Linux, `diag --devices` used bytes preceding a one-byte segment as a root.
+The scanner now skips segments too short to hold a footer and rejects
+overflowing end offsets before seeking. An exact-width footer still works,
+including after an invalid segment descriptor. This is diagnostic evidence,
+not verification of the full Store.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
