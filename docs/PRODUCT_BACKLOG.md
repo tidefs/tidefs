@@ -58152,6 +58152,11 @@ the offline profile. Check cold admission and handback of both Linux
 devices through the installed launcher and owner, without loading Python
 modules or running owner binaries from a checkout.
 
+**Taken — FPGA gateware maintainer: verify volume growth past 32-bit sectors.**
+Extend the existing guest resize test to grow a sparse volume past 2 TiB.
+Check that a synced write above that boundary survives a cold reopen
+without overwriting its low-sector alias or disrupting virtio-fs.
+
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
 shared owner refused handback and both histories stayed busy. A cold boot
