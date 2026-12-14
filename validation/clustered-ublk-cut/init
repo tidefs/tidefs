@@ -2221,6 +2221,14 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             rc=0
             recall "$writer_holder" 2 >/recall.log 2>&1 || rc=$?
             [ "$rc" = 2 ] && grep -Fq 'recall unconfirmed:' /recall.log || { cat /recall.log; fail 'wrong serial recalled live writer'; }
+            if [ "$planned_recall_stdout_full" = 1 ]; then
+                [ -c /dev/full ] || fail 'missing full output device'
+                rc=0
+                recall "$writer_holder" 1 >/dev/full 2>/recall-output.log || rc=$?
+                cat /recall-output.log
+                echo "CUT-RECALL-STDOUT-EXIT $rc"
+                grant_view CUT-RECALL-STDOUT-STATUS
+            fi
             recall "$writer_holder" 1 >/recall.log 2>&1 || { cat /recall.log; fail 'exact recall not confirmed'; }
             cat /recall.log
             grep -Fq 'return and fencing not confirmed' /recall.log || fail 'recall described as a completed fence'

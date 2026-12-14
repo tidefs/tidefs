@@ -7969,10 +7969,20 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, report failure to deliver the planned block recall receipt.**
-After quorum marks the exact grant for recall, the CLI panics if stdout
-rejects the receipt. Report the marked grant without implying return or
-fencing. Verify the successor still waits for the old writer's drain.
+**Fixed — planned block recall reports a failed receipt write.**
+In the [installed Linux recall check](../validation/clustered-ublk-cut/README.md#request-recall-of-a-live-block-grant),
+the old CLI panicked when `/dev/full` rejected the receipt after quorum
+marked the grant. The candidate exited `1` and reported the exact marked
+grant and index, without implying return or fencing. A fresh quorum still
+showed the marked grant. A successor queued with no device, waited for
+the old writer's retirement and committed return, and verified exact I/O.
+Ordinary planned recall and the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `65b0eee25c6f4870a13f08a0ddc392585e555cace7a14abed7d7e5ce4c3119ae` |
+| Old CLI console and switch trace | `5892bed46fe94d02bbb031e2e32cd44273326b0f0dcf3db9a7aeb28c1239fed3` |
+| Candidate Linux console and switch archive | `caba8fc72380af29641e4c709f0f0e067fa0c75a87fb83c5f084549386439a9e` |
 
 **Fixed — writer-ticket cancellation reports a failed receipt write.**
 In the [installed Linux recovery check](../validation/clustered-ublk-cut/README.md#recover-an-abandoned-writer-ticket),

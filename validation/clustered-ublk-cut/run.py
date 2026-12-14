@@ -462,6 +462,7 @@ def stage(opts, report, tmp):
                                       f'volume_status_stdout_full={int(opts.volume_status_stdout_full)}\n'
                                       f'cancel_after_expiry={int(opts.cancel_after_expiry)}\n'
                                       f'cancel_ticket_stdout_full={int(opts.cancel_ticket_stdout_full)}\n'
+                                      f'planned_recall_stdout_full={int(opts.planned_recall_stdout_full)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
@@ -1416,6 +1417,15 @@ def writer_handoff(lab, elected):
     lab.wait('successor retires after exact I/O', lambda: 5 not in lab.vm, 120, holders=(5,))
     require(lab.has(4, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not retire and commit return')
     check_successor(lab, 5, 'write-successor', lab.opts.blocks)
+    if lab.opts.planned_recall_stdout_full:
+        grants = reissue_grants(lab, 4, 'CUT-RECALL-STDOUT-STATUS')
+        require(len(grants) == 1 and grants[0]['holder'] == WRITERS[0] and
+                grants[0]['serial'] == 1 and grants[0]['mode'] == 'write' and grants[0]['recall_requested'],
+                'recall output failure did not leave the original grant marked and charged')
+        require(lab.has(4, 'CUT-RECALL-STDOUT-EXIT 1') and any(
+            re.search(r'grant 1 marked at index [1-9][0-9]* \(voter \d+\); return and fencing not confirmed', line)
+            and 'could not deliver recall receipt to stdout:' in line for line in lab.lines[4]),
+            'committed recall did not report its receipt-delivery failure')
     print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
 
 
@@ -4212,6 +4222,8 @@ def main():
                         help='recover a drained frame source after expiry and voter election')
     parser.add_argument('--reader-return-reissue', action='store_true',
                         help='recover a drained ublk reader after expiry and voter election')
+    parser.add_argument('--planned-recall-stdout-full', action='store_true',
+                        help='send the first confirmed recall receipt to /dev/full; requires --planned-recall')
     parser.add_argument('--planned-recall', action='store_true',
                         help='request an exact writer recall with the CLI before a successor queues')
     parser.add_argument('--roster-drift', action='store_true',
@@ -4565,6 +4577,8 @@ def main():
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
     require(not opts.live_writer_pipe_full or opts.writer_handoff,
             '--live-writer-pipe-full requires --writer-handoff')
+    require(not opts.planned_recall_stdout_full or opts.planned_recall,
+            '--planned-recall-stdout-full requires --planned-recall')
     if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket:
         selected = next(name for name in ('writer_handoff', 'planned_recall', 'writer_machine_cut', 'cancel_writer_ticket')
                         if getattr(opts, name))
@@ -4572,6 +4586,8 @@ def main():
         if selected == 'cancel_writer_ticket':
             allowed.add('cancel_ticket_stdout_full')
             allowed.add('cancel_after_expiry')
+        if selected == 'planned_recall':
+            allowed.add('planned_recall_stdout_full')
         if selected == 'writer_handoff':
             allowed.add('live_writer_pipe_full')
         conflicting = {name for name, value in vars(opts).items()

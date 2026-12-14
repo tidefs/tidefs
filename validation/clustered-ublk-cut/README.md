@@ -803,8 +803,17 @@ or fence. Close users of the old device and let the existing holder drain,
 retire its device and return the grant. A pinned device or incomplete
 peer transfer can still block the next writer. Exit `2` means quorum did
 not confirm recall: check `volume-status`, connectivity, and the original
-holder. Exit `1` reports invalid local inputs. This command cannot recall
-another holder with a different key or force-release any grant.
+holder. Exit `1` reports a local error. If it says recall was marked but
+stdout rejected the receipt, check `volume-status` and let the existing
+holder drain. The output failure does not undo the mark or fence the old
+holder. This command cannot recall another holder with a different key
+or force-release any grant.
+
+Run `--planned-recall --planned-recall-stdout-full --blocks 2 --member-mib 192`
+to reject the first committed recall receipt with `/dev/full`. The CLI must
+name the marked grant and index on stderr. Quorum must still show that grant
+as charged, and the successor must wait until the old holder retires and
+returns it.
 
 ## Recover an abandoned writer ticket
 
