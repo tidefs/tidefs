@@ -49938,6 +49938,13 @@ physical power-cut result.
 | Installed CLI | `443f5fa2fb4b6e58f3bba45f45893d611b99b81e32cf02c3ab8e59a7f3fc0724` |
 | Process cut and fresh provisioning consoles | `f5ae3386abc805872657e83cd734054fc021a5af8794a6f2572cd24ee0759932` |
 
+**Taken — session nine, interrupted block seed with only its backup label.**
+Cut the installed process after writing the backup but before writing
+primary. On a dedicated offline target with a zero primary region, require
+the entire backup region and synced payload to match the trusted source
+before writing only the primary. Keep nonmatching or torn labels refused;
+no filesystem seed, writable import, or enrollment changes.
+
 `11a860247` adds `cluster volume-create-deployment`: publish the checked
 public bundle without reading private keys or replacing an existing name.
 The installed package at `51e5a3d2c` accepted the copied bundle and refused
