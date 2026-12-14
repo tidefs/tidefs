@@ -1317,6 +1317,9 @@ evidence that it used combined file preparation.
      plan before deletion. Compare grouped removals with separate roots;
      neither substitutes for turnover. The model checks the price at each
      stop. The mounted grant and delayed FLUSH still fail on `71309142a`.
+     **Taken — session six:** measure what the queue removals on the
+     saved mixed mirror cost against the bytes they could return. Specify
+     how Pool distinguishes debt reduction from usable space under pressure.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and
