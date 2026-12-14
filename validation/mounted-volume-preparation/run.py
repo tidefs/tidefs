@@ -241,7 +241,21 @@ def sparse_read_image(staged, uncovered=False):
     return bytes(half - BLOCK) + DIRTY_BLOCK + middle + PREFIX + bytes(half - 2 * BLOCK)
 
 
+def padded_pair_bytes(gap):
+    return bytes(BLOCK) + PAIR_PREFIX + bytes(gap) + SPAN + bytes(BLOCK)
+
+
 def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
+    if kind == 'read-padded-pair':
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+        try:
+            print('ready', flush=True)
+            assert sys.stdin.buffer.read(1) == b'g'
+            block_io(fd, branch_offset, padded_pair_bytes(third_offset))
+            print('done', flush=True)
+        finally:
+            os.close(fd)
+        return
     if kind in ('read-mapless', 'read-mapless-staged', 'read-captured', 'read-captured-partial'):
         staged = kind != 'read-mapless'
         fd = os.open(path, (os.O_RDWR if staged else os.O_RDONLY) | os.O_DIRECT)
@@ -486,7 +500,8 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
     print('done', flush=True)
 
 
-def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, read_split=False):
+def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, read_split=False,
+             outer_padding=False):
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
@@ -534,6 +549,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
     leaf_zero = leaf_two or leaf_same_side or mode.startswith('block-read-leaves-zero')
     gap = bytes(BLOCK * (2 if mode == 'block-read-pair-wide-gap'
                          else int(mode.startswith('block-read-pair-gap'))))
+    padded_offset = BOUNDARY - len(PAIR_PREFIX) - BLOCK if leaf_read else BLOCK
+    padded_gap = len(leaf_gap if leaf_read else gap)
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
     flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
@@ -1446,7 +1463,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 third = start('third', disks['third'])
             if dual:
                 second = start('sibling', disks['sibling'])
-            if pair_read:
+            if outer_padding:
+                block = start('read-padded-pair', disks['volume'], str(padded_offset), str(padded_gap))
+            elif pair_read:
                 kind = 'read-wide-gap' if len(gap) > BLOCK else 'read-gap' if gap else 'read-pair'
                 block = start(kind, disks['volume'])
             elif split:
@@ -1631,7 +1650,9 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 check_volume_node(members, disks['volume'], allocations, 'payload', 0)
             if receipt_hold:
                 if mirror:
-                    if pair_read:
+                    if outer_padding:
+                        read_at, expected = padded_offset, padded_pair_bytes(padded_gap)
+                    elif pair_read:
                         read_at, expected = 4 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + gap + SPAN[:2 * BLOCK]
                     elif leaf_read:
                         read_at, expected = BOUNDARY - 2 * BLOCK, PAIR_PREFIX[2 * BLOCK:] + leaf_gap + SPAN[:2 * BLOCK]
@@ -1976,7 +1997,13 @@ if __name__ == '__main__':
         parser.add_argument('--read-map-level', type=int, choices=range(1, 6), default=0,
                             help='hold a clean leaf or bottom map at the given root level')
         parser.add_argument('--read-split', action='store_true', help='hold the second leaf of a clean split read')
+        parser.add_argument('--outer-padding', action='store_true',
+                            help='include a hole at each end of a mirrored allocation pair')
         args = parser.parse_args()
+        if args.outer_padding and (not args.mirror or args.mode not in (
+                'block-read-pair-serial', 'block-read-pair-overlap', 'block-read-pair-wide-gap',
+                'block-read-leaves-gap', 'block-read-leaves-gap-overlap')):
+            parser.error('--outer-padding requires a mounted mirror pair receipt hold')
         if args.read_split and not args.mode.startswith('block-read-node-leaf-'):
             parser.error('--read-split requires a clean leaf hold')
         if args.read_map_level and not args.mode.startswith('block-read-node-'):
@@ -2004,4 +2031,4 @@ if __name__ == '__main__':
         if args.short_peer_map and (not args.mirror or not args.mode.endswith('-overlap')):
             parser.error('--short-peer-map requires a mirror overlap run')
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-                 args.mirror, args.short_peer_map, args.read_map_level, args.read_split)
+                 args.mirror, args.short_peer_map, args.read_map_level, args.read_split, args.outer_padding)
