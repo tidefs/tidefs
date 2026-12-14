@@ -6,7 +6,7 @@
 #[path = "support/replay_roster.rs"]
 mod replay_roster;
 
-use replay_roster::{digest, fixture, AMBIGUOUS, NAME, POOL};
+use replay_roster::{digest, fixture, AMBIGUOUS};
 use std::fs;
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, LocalObjectStore, StoreOptions};
 use tidefs_pool_import::{
@@ -17,7 +17,7 @@ use tidefs_pool_import::{
 fn writable_local_import_uses_one_to_one_replay_keys() {
     for colliding in [true, false] {
         let work = tempfile::tempdir().unwrap();
-        let (members, guids) = fixture(work.path(), colliding);
+        let (members, guids, pool) = fixture(work.path(), colliding);
         let metadata = work.path().join("metadata");
         fs::create_dir(&metadata).unwrap();
         let locks = work.path().join("locks");
@@ -40,7 +40,7 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
             mount.export().unwrap();
 
             let before = members.each_ref().map(|p| digest(p));
-            let mut owner = pool_import_owned_for_carrier(&paths, &locks, POOL, NAME, None).unwrap();
+            let mut owner = pool_import_owned_for_carrier(&paths, &locks, pool.uuid, &pool.name, None).unwrap();
             drop(
                 owner
                     .open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::VolumeProbe)
@@ -74,14 +74,14 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
                 LocalObjectStore::open_block_device_read_only_existing(
                     member,
                     options.clone(),
-                    POOL,
+                    pool.uuid,
                     guids[index],
                 )
                 .unwrap();
                 assert!(LocalObjectStore::open_block_device_read_only_existing(
                     member,
                     options.clone(),
-                    POOL,
+                    pool.uuid,
                     guids[1 - index],
                 )
                 .is_err());

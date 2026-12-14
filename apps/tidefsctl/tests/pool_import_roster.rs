@@ -19,7 +19,9 @@ use tidefs_types_pool_label_core::{
 #[path = "support/replay_roster.rs"]
 mod replay_roster;
 
-use replay_roster::{digest, fixture, AMBIGUOUS, CAPACITY, NAME, POOL};
+use replay_roster::{digest, fixture, uuid_hex, AMBIGUOUS, CAPACITY};
+
+const NAME: &str = "replay-roster";
 
 #[test]
 fn pool_scan_refusal_identifies_exact_paths() {
@@ -235,7 +237,7 @@ fn pool_scan_reports_invalid_utf8_names_without_masking_a_valid_copy() {
 #[test]
 fn pool_scan_refuses_invalid_topology_roster_evidence() {
     let work = tempfile::tempdir().unwrap();
-    let (members, _) = fixture(work.path(), false);
+    let (members, _, _) = fixture(work.path(), false);
     let scan = |json| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.args(["pool", "scan"]);
@@ -302,7 +304,7 @@ fn pool_scan_refuses_invalid_topology_roster_evidence() {
 #[test]
 fn pool_scan_locates_invalid_lifecycle_and_evacuation_evidence() {
     let work = tempfile::tempdir().unwrap();
-    let (members, guids) = fixture(work.path(), false);
+    let (members, guids, _) = fixture(work.path(), false);
     let scan = |json| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.args(["pool", "scan"]);
@@ -375,10 +377,10 @@ fn pool_scan_locates_invalid_lifecycle_and_evacuation_evidence() {
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn discovery_refuses_disagreeing_fallback_rosters() {
     let work = tempfile::tempdir().unwrap();
-    let (members, guids) = fixture(work.path(), false);
+    let (members, guids, pool) = fixture(work.path(), false);
     let status = |paths: &[PathBuf]| {
         Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-            .args(["pool", "status", NAME, "--json", "--devices"])
+            .args(["pool", "status", &pool.name, "--json", "--devices"])
             .args(paths)
             .output()
             .unwrap()
@@ -399,7 +401,7 @@ fn discovery_refuses_disagreeing_fallback_rosters() {
     // full GUID, generation and declared count, but not the common roster.
     let competing_roster = [[0xF1; 16], guids[1]];
     let backup_offset = CAPACITY - POOL_LABEL_SIZE as u64;
-    let claim_name = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim_name = uuid_hex(&pool.uuid);
     let claim = Path::new("/run/tidefs/import").join(claim_name);
     for roster in [Some(competing_roster.as_slice()), None] {
         let sealed = seal_label_with_all_extensions(label.clone(), Some(&layout), roster, None)
@@ -448,8 +450,8 @@ fn discovery_refuses_disagreeing_fallback_rosters() {
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_conflicting_selected_pool_names() {
     let work = tempfile::tempdir().unwrap();
-    let (members, roster) = fixture(work.path(), false);
-    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let (members, roster, pool) = fixture(work.path(), false);
+    let uuid = uuid_hex(&pool.uuid);
     let claim = Path::new("/run/tidefs/import").join(uuid);
     let backup = CAPACITY - POOL_LABEL_SIZE as u64;
     let file = File::options().read(true).write(true).open(&members[1]).unwrap();
@@ -465,23 +467,23 @@ fn offline_status_refuses_conflicting_selected_pool_names() {
     let mut raw = vec![0; POOL_LABEL_SIZE];
     encode_label_with_all_extensions(&sealed, Some(&layout), Some(&roster), None, &mut raw).unwrap();
 
-    let status = |name, paths: [&PathBuf; 2]| {
+    let status = |name: &str, paths: [&PathBuf; 2]| {
         Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
             .args(["pool", "status", name, "--json", "--devices"])
             .args(paths).output().unwrap()
     };
     file.write_all_at(&raw, backup).unwrap();
     file.sync_all().unwrap();
-    let predecessor = status(NAME, members.each_ref());
+    let predecessor = status(&pool.name, members.each_ref());
     assert!(predecessor.status.success(), "{predecessor:?}");
     let report: serde_json::Value = serde_json::from_slice(&predecessor.stdout).unwrap();
-    assert_eq!(report["pool_name"], NAME, "{report}");
+    assert_eq!(report["pool_name"], pool.name, "{report}");
     assert_eq!(report["health"], "ONLINE", "{report}");
 
     file.write_all_at(&raw, 0).unwrap();
     file.sync_all().unwrap();
     let before = members.each_ref().map(|path| digest(path));
-    let outcomes = [status(NAME, members.each_ref()), status(other, [&members[1], &members[0]])];
+    let outcomes = [status(&pool.name, members.each_ref()), status(other, [&members[1], &members[0]])];
     assert!(outcomes.iter().all(|output| output.status.code() == Some(1)), "{outcomes:?}");
     for output in outcomes {
         assert!(output.stderr.is_empty(), "{output:?}");
@@ -490,7 +492,7 @@ fn offline_status_refuses_conflicting_selected_pool_names() {
         assert!(report.get("health").is_none(), "{report}");
         let error = report["error"].as_str().unwrap();
         assert!(error.contains("Pool member names disagree"), "{report}");
-        assert!(error.contains(NAME) && error.contains(other), "{report}");
+        assert!(error.contains(&pool.name) && error.contains(other), "{report}");
         assert!(members.iter().all(|path| error.contains(path.to_str().unwrap())), "{report}");
     }
     let inventory = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
@@ -498,7 +500,7 @@ fn offline_status_refuses_conflicting_selected_pool_names() {
         .args(&members).output().unwrap();
     assert!(inventory.status.success(), "{inventory:?}");
     let report: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
-    assert_eq!(report["devices"][0]["pool_name"], NAME, "{report}");
+    assert_eq!(report["devices"][0]["pool_name"], pool.name, "{report}");
     assert_eq!(report["devices"][1]["pool_name"], other, "{report}");
     assert_eq!(members.each_ref().map(|path| digest(path)), before);
     assert!(!claim.exists(), "{}", claim.display());
@@ -718,8 +720,8 @@ fn offline_export_refuses_a_shortened_member_before_writing() {
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_export_refuses_unsupported_selected_label_features() {
     let work = tempfile::tempdir().unwrap();
-    let (members, roster) = fixture(work.path(), false);
-    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let (members, roster, pool) = fixture(work.path(), false);
+    let uuid = uuid_hex(&pool.uuid);
     let claim = Path::new("/run/tidefs/import").join(uuid);
     let backup = CAPACITY - POOL_LABEL_SIZE as u64;
     let file = File::options().read(true).write(true).open(&members[1]).unwrap();
@@ -735,7 +737,7 @@ fn offline_export_refuses_unsupported_selected_label_features() {
 
     let export = |force| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-        cmd.args(["pool", "export", NAME]);
+        cmd.args(["pool", "export", &pool.name]);
         if force {
             cmd.arg("--force");
         }
@@ -778,8 +780,8 @@ fn offline_export_refuses_invalid_selected_device_layouts() {
     };
 
     let work = tempfile::tempdir().unwrap();
-    let (members, roster) = fixture(work.path(), false);
-    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let (members, roster, pool) = fixture(work.path(), false);
+    let uuid = uuid_hex(&pool.uuid);
     let claim = Path::new("/run/tidefs/import").join(uuid);
     let backup = CAPACITY - POOL_LABEL_SIZE as u64;
     let file = File::options().read(true).write(true).open(&members[1]).unwrap();
@@ -803,7 +805,7 @@ fn offline_export_refuses_invalid_selected_device_layouts() {
 
     let export = |force| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-        cmd.args(["pool", "export", NAME]);
+        cmd.args(["pool", "export", &pool.name]);
         if force {
             cmd.arg("--force");
         }
@@ -1393,8 +1395,8 @@ fn offline_status_refuses_a_root_extent_outside_the_layout() {
     use tidefs_local_object_store::device_layout::decode_device_layout_v1;
 
     let work = tempfile::tempdir().unwrap();
-    let (members, roster) = fixture(work.path(), false);
-    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let (members, roster, pool) = fixture(work.path(), false);
+    let uuid = uuid_hex(&pool.uuid);
     let claim = Path::new("/run/tidefs/import").join(uuid);
     let file = File::options().read(true).write(true).open(&members[1]).unwrap();
     let mut original = vec![0; POOL_LABEL_SIZE];
@@ -1415,7 +1417,7 @@ fn offline_status_refuses_a_root_extent_outside_the_layout() {
     };
     let status = |members: &[PathBuf], json| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-        cmd.args(["pool", "status", NAME]);
+        cmd.args(["pool", "status", &pool.name]);
         if json {
             cmd.arg("--json");
         }
@@ -1459,12 +1461,12 @@ fn offline_status_refuses_a_root_extent_outside_the_layout() {
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_a_shortened_member() {
     let work = tempfile::tempdir().unwrap();
-    let (members, _) = fixture(work.path(), false);
-    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let (members, _, pool) = fixture(work.path(), false);
+    let uuid = uuid_hex(&pool.uuid);
     let claim = Path::new("/run/tidefs/import").join(uuid);
     let request = |paths: &[&PathBuf], json: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-        command.args(["pool", "status", NAME]);
+        command.args(["pool", "status", &pool.name]);
         if json {
             command.arg("--json");
         }
@@ -1604,7 +1606,7 @@ fn offline_status_requires_a_valid_member_roster() {
 #[ignore = "requires an isolated Linux guest with FUSE and an empty /run/tidefs"]
 fn pool_import_refuses_ambiguous_mounted_roster_before_writing() {
     let work = tempfile::tempdir().unwrap();
-    let (members, _) = fixture(work.path(), true);
+    let (members, _, pool) = fixture(work.path(), true);
     let mount = work.path().join("mount");
     fs::create_dir(&mount).unwrap();
     let before = members.each_ref().map(|p| digest(p));
@@ -1612,7 +1614,7 @@ fn pool_import_refuses_ambiguous_mounted_roster_before_writing() {
         let output = Command::new("timeout")
             .args(["--kill-after=2s", "10s", env!("CARGO_BIN_EXE_tidefsctl")])
             .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
-            .args(["pool", "import", NAME, "--foreground", "--mountpoint"])
+            .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
             .arg(&mount)
             .arg("--devices")
             .args(paths)
@@ -1636,27 +1638,27 @@ fn background_import_reports_ambiguous_replay_keys_before_launch() {
     let work = tempfile::tempdir().unwrap();
     let collision_dir = work.path().join("collision");
     fs::create_dir(&collision_dir).unwrap();
-    let (members, _) = fixture(&collision_dir, true);
-    let claim = Path::new("/run/tidefs/import").join("4d".repeat(16));
+    let (members, _, pool) = fixture(&collision_dir, true);
+    let claim = Path::new("/run/tidefs/import").join(uuid_hex(&pool.uuid));
     assert!(!claim.exists(), "fixture Pool already claimed");
     let fingerprint = || members.each_ref().map(|member| {
         (digest(member), fs::metadata(member).unwrap().modified().unwrap())
     });
     let before = fingerprint();
-    let import = |paths: &[PathBuf]| {
+    let import = |name: &str, paths: &[PathBuf]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
-            .args(["pool", "import", NAME, "--devices"]).args(paths);
+            .args(["pool", "import", name, "--devices"]).args(paths);
         command
     };
-    let export = || Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args(["pool", "export", NAME]).output().unwrap();
+    let export = |name: &str| Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "export", name]).output().unwrap();
     for (json, paths) in [(true, members.clone()), (false, [members[1].clone(), members[0].clone()])] {
         let mount = work.path().join(if json { "json-mount" } else { "text-mount" });
-        let output = import(&paths).arg("--mountpoint").arg(&mount)
+        let output = import(&pool.name, &paths).arg("--mountpoint").arg(&mount)
             .args(json.then_some("--json")).output().unwrap();
         if output.status.success() {
-            let cleanup = export();
+            let cleanup = export(&pool.name);
             panic!("a colliding roster started an owner: {output:?}; export: {cleanup:?}");
         }
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -1677,7 +1679,7 @@ fn background_import_reports_ambiguous_replay_keys_before_launch() {
 
     // The empty collision fixture has no filesystem root to reopen. Verify
     // that read-only import passes this gate and reaches key preflight.
-    let read_only = import(&members).args(["--no-mount", "--read-only", "--json"])
+    let read_only = import(&pool.name, &members).args(["--no-mount", "--read-only", "--json"])
         .env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX").output().unwrap();
     assert_eq!(read_only.status.code(), Some(1), "{read_only:?}");
     let report: serde_json::Value = serde_json::from_slice(&read_only.stdout).unwrap();
@@ -1687,14 +1689,16 @@ fn background_import_reports_ambiguous_replay_keys_before_launch() {
 
     let control_dir = work.path().join("distinct");
     fs::create_dir(&control_dir).unwrap();
-    let (distinct, _) = fixture(&control_dir, false);
-    let output = import(&distinct).args(["--no-mount", "--json"]).output().unwrap();
+    let (distinct, _, control_pool) = fixture(&control_dir, false);
+    let output = import(&control_pool.name, &distinct).args(["--no-mount", "--json"]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let cleanup = export();
+    let cleanup = export(&control_pool.name);
     assert!(cleanup.status.success(), "{cleanup:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["state"], "Active", "{report}");
     assert_eq!(report["read_only"], false, "{report}");
+    assert_eq!(report["pool_uuid"], uuid_hex(&control_pool.uuid), "{report}");
+    assert!(!Path::new("/run/tidefs/import").join(uuid_hex(&control_pool.uuid)).exists());
     assert!(!claim.exists());
 }
 
@@ -1702,8 +1706,8 @@ fn background_import_reports_ambiguous_replay_keys_before_launch() {
 #[ignore = "requires Linux FUSE and writable TideFS runtime directories"]
 fn background_writable_import_reports_missing_durable_member_indices() {
     let work = tempfile::tempdir().unwrap();
-    let (members, _) = fixture(work.path(), false);
-    let claim = Path::new("/run/tidefs/import").join("4d".repeat(16));
+    let (members, _, pool) = fixture(work.path(), false);
+    let claim = Path::new("/run/tidefs/import").join(uuid_hex(&pool.uuid));
     assert!(!claim.exists(), "fixture Pool already claimed");
     let fingerprint = || members.each_ref().map(|member| {
         (digest(member), fs::metadata(member).unwrap().modified().unwrap())
@@ -1712,11 +1716,11 @@ fn background_writable_import_reports_missing_durable_member_indices() {
     let import = |paths: &[PathBuf]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
-            .args(["pool", "import", NAME, "--devices"]).args(paths);
+            .args(["pool", "import", &pool.name, "--devices"]).args(paths);
         command
     };
     let export = || Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args(["pool", "export", NAME]).output().unwrap();
+        .args(["pool", "export", &pool.name]).output().unwrap();
 
     for (index, present) in members.iter().enumerate() {
         let mount = work.path().join(format!("missing-{}", 1 - index));
@@ -1771,8 +1775,8 @@ fn background_writable_import_reports_missing_durable_member_indices() {
 fn offline_volume_create_refuses_before_writing_any_member() {
     for colliding in [true, false] {
         let work = tempfile::tempdir().unwrap();
-        let (members, _) = fixture(work.path(), colliding);
-        let claim = Path::new("/run/tidefs/import/").join("4d".repeat(16));
+        let (members, _, pool) = fixture(work.path(), colliding);
+        let claim = Path::new("/run/tidefs/import/").join(uuid_hex(&pool.uuid));
         assert!(!claim.exists(), "fixture Pool already claimed");
         for (index, paths) in [members.clone(), [members[1].clone(), members[0].clone()]]
             .into_iter()
@@ -1785,7 +1789,7 @@ fn offline_volume_create_refuses_before_writing_any_member() {
                     .unwrap();
                 (digest(member), file.metadata().unwrap().modified().unwrap())
             });
-            let volume = format!("{NAME}/vol-{index}");
+            let volume = format!("{}/vol-{index}", pool.name);
             let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
                 .args([
                     "volume",

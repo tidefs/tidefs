@@ -13,9 +13,31 @@ use tidefs_types_pool_label_core::{
 };
 
 pub(super) const CAPACITY: u64 = 32 << 20;
-pub(super) const NAME: &str = "replay-roster";
-pub(super) const POOL: [u8; 16] = [77; 16];
 pub(super) const AMBIGUOUS: &str = "pool topology contains ambiguous placement replay IDs";
+
+pub(super) struct FixturePool {
+    pub(super) name: String,
+    pub(super) uuid: [u8; 16],
+}
+
+impl FixturePool {
+    fn new() -> Self {
+        // CLI claims use the UUID; name-only cleanup also needs a private name.
+        let mut uuid = [0; 16];
+        File::open("/dev/urandom")
+            .unwrap()
+            .read_exact(&mut uuid)
+            .unwrap();
+        Self {
+            name: format!("replay-roster-{}", uuid_hex(&uuid)),
+            uuid,
+        }
+    }
+}
+
+pub(super) fn uuid_hex(uuid: &[u8; 16]) -> String {
+    uuid.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 pub(super) fn digest(path: &Path) -> blake3::Hash {
     let mut hash = blake3::Hasher::new();
@@ -30,10 +52,11 @@ pub(super) fn digest(path: &Path) -> blake3::Hash {
     }
 }
 
-pub(super) fn fixture(dir: &Path, colliding: bool) -> ([PathBuf; 2], [[u8; 16]; 2]) {
+pub(super) fn fixture(dir: &Path, colliding: bool) -> ([PathBuf; 2], [[u8; 16]; 2], FixturePool) {
+    let pool = FixturePool::new();
     let config = PoolCreateConfig {
-        pool_name: NAME.into(),
-        pool_guid: Some(POOL),
+        pool_name: pool.name.clone(),
+        pool_guid: Some(pool.uuid),
         redundancy: RedundancyPolicy::replicated(1),
         encryption_key: None,
         clustered: false,
@@ -87,5 +110,5 @@ pub(super) fn fixture(dir: &Path, colliding: bool) -> ([PathBuf; 2], [[u8; 16]; 
             .unwrap();
         file.sync_all().unwrap();
     }
-    (members, guids)
+    (members, guids, pool)
 }
