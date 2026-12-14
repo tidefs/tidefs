@@ -4056,6 +4056,10 @@ in JSON without starting a child, creating a mountpoint, or changing the
 member. The child still authenticates the on-disk root. Reusing an existing
 owner does not require the caller to supply the key again.
 
+**Taken — snajpagent bb61, key validation before foreground Pool import custody.**
+Reject missing or malformed root authentication keys before creating the
+Pool runtime directory or acquiring the claim. Keep on-disk root verification.
+
 **Background Pool import can recover after ordinary owner loss.** The former
 launcher stopped at cached owner metadata even after the provider released the
 import record. The Linux FUSE test now refuses writable and read-only import
