@@ -1491,7 +1491,12 @@ fn print_live_owner_response(
     let exit_code = response.exit_code;
     let command = route.command;
     let operation = route.operation;
-    let snapshot_extract_file = (command, operation) == ("snapshot", "extract")
+    let snapshot_file_operation = match (command, operation) {
+        ("snapshot", "extract") => true,
+        ("snapshot", "send") => !matches!(route.args.0.get("target_addr"), Some(LivePoolAdminArg::String(_))),
+        _ => false,
+    };
+    let snapshot_file_output = snapshot_file_operation
         && matches!(route.args.0.get("output"), Some(LivePoolAdminArg::String(_)));
     let block_close_prefix = match (command, operation) {
         ("volume", "detach") => Some(("Detached ", "detach confirmation")),
@@ -1973,7 +1978,7 @@ fn print_live_owner_response(
             if !route.json && (is_scrub_route(route) || is_pool_check_route(route)
                 || (exit_code == 0 && (filesystem_carrier || device_state
                     || device_topology.is_some() || dataset_create_or_resize || dataset_set
-                    || snapshot_extract_file))) =>
+                    || snapshot_file_output))) =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();
