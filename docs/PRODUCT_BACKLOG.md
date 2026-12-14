@@ -5821,6 +5821,12 @@ See the [late writer refusal test](../validation/clustered-ublk-cut/README.md#re
 Errors after a possible device allocation still need confirmed teardown;
 guest and externally managed devices are unchanged.
 
+**Taken — session nine, clustered guest writer socket bind refusal.**
+Check the installed `block cluster-guest` path when its real listener bind
+fails after the writer grant commits. Recover only the exact unused grant
+before any guest session; keep the existing fencing contract after the
+listener starts serving. Local guest exports are outside this slice.
+
 **Landed — return the unused grant after a late Linux ublk refusal.**
 If the managed peer reader fails before attempting device allocation, it
 releases its unused queue pin, drops the cache and its host reservation,
