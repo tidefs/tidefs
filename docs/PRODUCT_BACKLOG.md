@@ -40805,6 +40805,40 @@ moved it into the copy itself, with a missing output name. None is a fix.
 | Compact pages | `42357070bf178a16e28ceab815580866a2a0f9eefd0f4f05a20ed58ffc7ce8e8` |
 | Closed-file prefix | `9de73510914a2bad7090348d23ad3ce540d346feaa2e4cdddf814aee002d07ca` |
 
+The later private allocator candidate distinguishes staging from the
+post-selection reserve. Every new write must fit sectors absent from the
+selected predecessor. Only the successor's exact retired bytes count toward
+its future reserve. On the uncapped 256 MiB loop/FUSE/ublk test, Strict and
+Writeback both completed filesystem `fsync`, 192 named overwrites and
+flushes, and exact cold read-only verification after owner loss. Default
+content grain copied 265,814,016 bytes, 512 KiB below the reference. The
+existing 512 KiB grain setting copied 266,469,376 bytes, 128 KiB above the
+reference, with the same recovery result. This does not justify changing
+the default: both grain settings failed the separate mixed refill test.
+
+The first mixed replacement cannot spend the old file's sectors while its
+truncate is only live in memory. Smaller physical manifest pages, using the
+existing logical bytes and marker, removed the contiguous span failure but
+still could not preserve the 64 KiB post-selection floor with the chunks
+left in the reclaim queue. Selecting the new EOF with exact predecessor-only
+plain content retirement brought the first refill from zero to 264,241,152
+bytes and reached exact cold recovery of the accepted data, but all five
+refills were short and only one overlapping named flush completed. A focused
+run still saw `ENOSPC` on the first 128 KiB write after a successful truncate.
+Require the truncate to select before returning if following growth relies
+on the release, and close the separate named admission gap. The real mixed
+pass, native consumer, and equal-contract performance remain unverified.
+No code or format from these experiments is shipped.
+
+| Additional private 256 MiB loop evidence | SHA-256 |
+| --- | --- |
+| Default grain Strict copy/flush/recovery | `0ef97a0838dc8698ae7d1260bb1a5e1a83814ae2c6d12376546688b0ba1eca96` |
+| Default grain Writeback copy/flush/recovery | `427638468367189f695e0b003b3e552ba1a952c13fbb4e58036947cc077890e2` |
+| 512 KiB grain Strict copy/flush/recovery | `f007d0c5aa05502dd75a9646835144320ad27f471ed4898dc4eda6afe64bde90` |
+| 512 KiB grain Writeback copy/flush/recovery | `263e140389538c2c146056892d14c5677c136c4e3462d64e5dbd9166f678f260` |
+| Strict mixed exact EOF retirement, failed progress gate | `40c7ef4a442485b87e9bb8f94cf38c38e70813c78dd0c3472dd5e5a875db43b5` |
+| Strict first write after deferred truncate | `206b7587b855b3b06a2457725784c6f6fd78f1cfee9fca5853e870cf0338ffa2` |
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and
