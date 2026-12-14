@@ -2652,11 +2652,13 @@ fn read_offline_pool_properties(
     json: bool,
     live_args: LivePoolAdminArgs,
 ) -> (tidefs_local_filesystem::operator_properties::PropertyRows, [u8; 16]) {
+    use tidefs_pool_import::ImportError;
+
     let (devs, config, selected) = route_pool_property_devices(pool, devices, operation, json, &live_args);
     let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
         .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error));
     let options = StoreOptions::default();
-    let report = tidefs_pool_import::with_exported_read_only_pool(
+    let report = tidefs_pool_import::try_with_exported_read_only_pool(
         devs,
         std::path::Path::new("/run/tidefs/import"),
         config.pool_uuid,
@@ -2664,19 +2666,21 @@ fn read_offline_pool_properties(
         &options,
         |read_only| {
             if read_only.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
+                return Err(ImportError::Inspection {
+                    msg: "opened member name no longer matches the requested Pool".into(),
+                });
             }
             let pool_uuid = read_only.pool_guid();
             tidefs_local_filesystem::operator_properties::inspect_offline_pool_properties(
                 read_only, options.clone(), selector,
                 || super::required_root_authentication_key(&format!("pool {operation}")),
-            ).map(|rows| (rows, pool_uuid))
+            ).map(|rows| (rows, pool_uuid)).map_err(|msg| ImportError::Inspection { msg })
         },
     );
     let error = match report {
-        Ok(Ok(rows)) => return rows,
-        Ok(Err(error)) => error,
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+        Ok(rows) => return rows,
+        Err(ImportError::Inspection { msg }) => msg,
+        Err(ImportError::AlreadyImported { pool_uuid }) => {
             verify_live_pool_member_inputs(&config, &selected)
                 .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error.to_string()));
             super::live_owner::route_imported_with_format_and_args(
