@@ -130,3 +130,19 @@ Theorem same_idle_turn_keeps_debt_without_strict_retirement
     scheduled singleton exact complete room checkpoint_due debt :
   handoff (same_idle_turn scheduled singleton exact complete room checkpoint_due && false) debt = debt.
 Proof. now rewrite andb_false_r. Qed.
+
+(* One verified result is scratch owned by the worker, not a publication
+   ticket. A busy borrow retains it without changing the engine or debt. *)
+Definition retry_idle_envelope {A : Type} (owner current : bool)
+    (pending : option A) (old : A) (debt : list nat) :=
+  if owner then
+    (None, (if current then match pending with Some next => next | None => old end else old, debt))
+  else (pending, (old, debt)).
+
+Theorem busy_idle_envelope_keeps_result_and_debt {A : Type} current pending (old : A) debt :
+  retry_idle_envelope false current pending old debt = (pending, (old, debt)).
+Proof. reflexivity. Qed.
+
+Theorem stale_idle_envelope_retry_drops_only_scratch {A : Type} pending (old : A) debt :
+  retry_idle_envelope true false pending old debt = (None, (old, debt)).
+Proof. reflexivity. Qed.

@@ -2376,6 +2376,39 @@ struct IdleReclaimEnvelope {
     read: PreparedMemberMetadata<2>,
 }
 
+/// Worker-owned reclaim rotation and at most one authenticated, pin-free
+/// envelope awaiting adoption. Dropping the cursor loses no selected debt.
+#[derive(Default)]
+pub struct MountedIdleReclaimCursor {
+    after: Option<[u8; 16]>,
+    pending: Option<VerifiedIdleReclaimEnvelope>,
+}
+
+struct VerifiedIdleReclaimEnvelope {
+    dataset: [u8; 16],
+    generation: u64,
+    cursor: Arc<()>,
+    root: CommittedRootSummary,
+    keyspace: FilesystemObjectKeyspace,
+    births: [RawReceiptIdentity; 2],
+    walk: recovery::CanonicalReclaimWalk,
+}
+
+impl VerifiedIdleReclaimEnvelope {
+    fn adopt(self, owner: &mut SharedPoolOwnerGuard<'_>) {
+        owner.with_idle_reclaim_dataset(self.dataset, |owner| {
+            let engine = &mut owner.owner.owner;
+            if !engine.idle_reclaim_envelope_current(self.generation, &self.cursor, &self.root, self.keyspace, self.births) {
+                return;
+            }
+            let cursor = engine.filesystem.idle_reclaim_preparation.as_mut().expect("checked current cursor");
+            cursor.roots.next();
+            self.walk.protect_envelope(&mut cursor.keys);
+            cursor.current_walk = Some(self.walk);
+        });
+    }
+}
+
 #[derive(Clone, Copy)]
 enum IdleReclaimTrigger {
     Ordinary,
@@ -4333,48 +4366,53 @@ impl SharedPoolDatasetOwner {
     /// One scheduler turn in the existing Pool rotation. Reading an
     /// envelope off-owner is not permission to advance a replacement cursor.
     pub fn try_idle_reclaim_pool_slice(
-        &self, after: &mut Option<[u8; 16]>, max_items: usize, max_checks: usize, max_check_time: Duration,
+        &self, cursor: &mut MountedIdleReclaimCursor, max_items: usize, max_checks: usize, max_check_time: Duration,
     ) -> Result<Option<(IdleReclaimSlice, bool)>> {
         let Some(mut owner) = self.try_borrow_mut() else { return Ok(None); };
-        let next = owner.next_idle_reclaim_dataset(*after);
+        let preparing = IdleReclaimSlice { preparing: true, ..IdleReclaimSlice::default() };
+        if max_items != 0 {
+            if let Some(verified) = cursor.pending.take() {
+                // The original turn already moved rotation past this dataset.
+                verified.adopt(&mut owner);
+                return Ok(Some((preparing, owner.has_pool_idle_reclaim_work())));
+            }
+        }
+        let next = owner.next_idle_reclaim_dataset(cursor.after);
         let dataset = next.unwrap_or(self.dataset);
         let plan = if max_items != 0 {
             owner.with_idle_reclaim_dataset(dataset, |owner| owner.owner.owner.capture_idle_reclaim_envelope()).flatten()
         } else {
             None
         };
-        if let Some(plan) = plan {
-            drop(owner);
-            let walk = plan.read.read_pair().ok().flatten().and_then(|bytes| {
-                recovery::CanonicalReclaimWalk::from_inline_envelope(&plan.root, plan.keyspace, plan.key, bytes)
+        let Some(IdleReclaimEnvelope { generation, cursor: identity, root, keyspace, key, births, read }) = plan else {
+            let slice = owner.idle_reclaim_pool_slice(&mut cursor.after, max_items, max_checks, max_check_time)?;
+            return Ok(Some((slice, owner.has_pool_idle_reclaim_work())));
+        };
+        drop(owner);
+        let walk = read.read_pair().ok().flatten().and_then(|bytes| {
+            recovery::CanonicalReclaimWalk::from_inline_envelope(&root, keyspace, key, bytes)
+        });
+        cursor.after = next;
+        let Some(mut current) = self.try_borrow_mut() else {
+            cursor.pending = walk.map(|walk| VerifiedIdleReclaimEnvelope {
+                dataset, generation, cursor: identity, root, keyspace, births, walk,
             });
-            // Count the attempted turn even if the owner is now busy; no
-            // raw pin or reference to a mounted engine crosses this wait.
-            let Some(mut current) = self.try_borrow_mut() else {
-                *after = next;
-                return Ok(None);
-            };
-            let guarded = current.with_idle_reclaim_dataset(dataset, |owner| {
-                let engine = &mut owner.owner.owner;
-                if !engine.idle_reclaim_envelope_current(plan.generation, &plan.cursor, &plan.root, plan.keyspace, plan.births) {
-                    return None;
-                }
-                let Some(walk) = walk else {
-                    // A verification refusal passes no bytes to the strict walk.
-                    return Some(owner.idle_reclaim_slice(max_items, max_checks, max_check_time));
-                };
-                let cursor = engine.filesystem.idle_reclaim_preparation.as_mut().expect("checked current cursor");
-                cursor.roots.next();
-                walk.protect_envelope(&mut cursor.keys);
-                cursor.current_walk = Some(walk);
-                None
-            }).flatten();
-            *after = next;
-            let slice = guarded.transpose()?.unwrap_or(IdleReclaimSlice { preparing: true, ..IdleReclaimSlice::default() });
-            return Ok(Some((slice, current.has_pool_idle_reclaim_work())));
+            return Ok(Some((preparing, true)));
+        };
+        if let Some(walk) = walk {
+            VerifiedIdleReclaimEnvelope { dataset, generation, cursor: identity, root, keyspace, births, walk }
+                .adopt(&mut current);
+            return Ok(Some((preparing, current.has_pool_idle_reclaim_work())));
         }
-        let slice = owner.idle_reclaim_pool_slice(after, max_items, max_checks, max_check_time)?;
-        Ok(Some((slice, owner.has_pool_idle_reclaim_work())))
+        // A verification refusal passes no bytes to the strict walk.
+        let guarded = current.with_idle_reclaim_dataset(dataset, |owner| {
+            if !owner.owner.owner.idle_reclaim_envelope_current(generation, &identity, &root, keyspace, births) {
+                return None;
+            }
+            Some(owner.idle_reclaim_slice(max_items, max_checks, max_check_time))
+        }).flatten();
+        let slice = guarded.transpose()?.unwrap_or(preparing);
+        Ok(Some((slice, current.has_pool_idle_reclaim_work())))
     }
 
     /// Idle services must yield rather than queue behind foreground I/O.
