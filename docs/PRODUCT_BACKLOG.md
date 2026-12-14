@@ -23393,6 +23393,10 @@ The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handof
 keeps mixed span choices guarded and requires a separately funded no-copy
 checkpoint. The selectable completion format and carrier are open.
 
+**Taken — snajpagent: bind the selectable ingest composition to retirement evidence.**
+Define the root edge, its publication and lifetime, and native admission
+without allowing the read-only inspection envelope to become selectable.
+
 **Private Store trial — append into a returned ingest log range.**
 On Linux file and loop block members, partial writes to fixed scratch
 preserved the old inventory and log. After settling the reclaim inventory,
