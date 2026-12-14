@@ -18553,10 +18553,12 @@ After uncovering the mount, both produce the same bytes as before the cover.
 Same-mount output and offline send still work. This is an admission check,
 not a pin against later external changes to the Linux mount namespace.
 
-**Taken — snajpagent a013, preflight missing snapshot output parents.**
-Reject a missing or non-directory parent before local send or extract opens
-its source. Check Linux CLI error ordering and keep symlinked directories and
-no-clobber publication working. This does not reserve the destination.
+**Local snapshot file output requires an existing parent directory.**
+On Linux, send and extract report a missing, dangling, or non-directory parent
+before looking up the source, with or without explicit members. A symlink to
+a directory still works, as do same-mount output and offline send and extract.
+This check does not reserve the path; staged publication still checks for
+replacement.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
