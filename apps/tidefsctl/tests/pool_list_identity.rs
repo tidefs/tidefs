@@ -641,6 +641,63 @@ fn live_dataset_creation_requires_exact_pool_object_and_shape() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_scrub_json_reports_stdout_failure_without_panicking() {
+    for (surface, target, request, scope) in [
+        ("pool", "exact", LivePoolAdminCommand::PoolScrub, "mounted-filesystem-content"),
+        ("volume", "exact/vol", LivePoolAdminCommand::VolumeScrub, "committed-volume"),
+        ("snapshot", "exact@saved", LivePoolAdminCommand::SnapshotScrub, "retained-filesystem-snapshot"),
+    ] {
+        let refusal = "owner declined scrub";
+        for (code, owner_refuses) in [(0, false), (2, false), (2, true)] {
+            let mut report = json!({
+                "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+                "scope": scope, "state_source": "live-owner", "pass": code == 0,
+                "repair_attempted": false, "repair_writeback": false,
+            });
+            if surface == "volume" {
+                report["target"] = json!(target);
+                report["scan_error"] = if code == 0 { Value::Null } else { json!("could not verify volume") };
+            } else if surface == "snapshot" {
+                report["snapshot"] = json!(target);
+            }
+            let response = || if owner_refuses {
+                LivePoolAdminResponse::error(code, refusal)
+            } else {
+                LivePoolAdminResponse::command_report_machine_json(code, report.to_string())
+            };
+            let args = [surface, "scrub", target];
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::MachineJson, response());
+            let output = run_command(root.path(), &args, true);
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert!(output.stderr.is_empty(), "{output:?}");
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+            let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+            if owner_refuses {
+                assert_eq!(printed["error"], refusal, "{printed}");
+            } else {
+                assert_eq!(printed, report);
+            }
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::MachineJson, response());
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &args, true)
+                .stdout(Stdio::from(full))
+                .output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(stderr.contains(&format!("tidefsctl {surface} scrub: failed to write live scrub JSON to stdout:")), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+            assert_eq!(stderr.contains(refusal), owner_refuses, "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_volume_scrub_checks_pool_target_scope_and_verdict() {
     let run = |response| {
         let root = tempfile::tempdir().unwrap();
