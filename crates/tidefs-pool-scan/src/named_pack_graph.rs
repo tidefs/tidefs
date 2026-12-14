@@ -20,6 +20,7 @@ pub struct LinuxPackBacking {
     ext4_mount_options: HashSet<PathBuf>,
     btrfs_mount_id: Option<u64>,
     dm_nodes: Vec<PathBuf>,
+    has_null_block: bool,
 }
 
 /// The verified filesystem hosting a directory or a loop image. A loop
@@ -66,11 +67,13 @@ impl LinuxPackBacking {
                 dm_nodes.push(node.clone());
             }
         }
+        let has_null_block = contains_null_block(&dependencies)?;
         Ok(Self {
             dependencies,
             ext4_mount_options,
             btrfs_mount_id,
             dm_nodes,
+            has_null_block,
         })
     }
 
@@ -98,7 +101,7 @@ impl LinuxPackBacking {
                 "pack directory depends on an unverified iSCSI attachment",
             ));
         }
-        if include!("named_pack_ram_dependency.inc") {
+        if self.has_null_block || include!("named_pack_ram_dependency.inc") {
             return Err(io::Error::other(
                 "pack directory depends on a volatile RAM block device",
             ));
@@ -129,6 +132,57 @@ impl LinuxPackBacking {
         }
         Ok(())
     }
+}
+
+// Configfs can give a null_blk disk any name. Match its registered block
+// major, not the basename of a device created by module parameters.
+fn contains_null_block(dependencies: &HashSet<PathBuf>) -> io::Result<bool> {
+    let mut virtual_nodes = dependencies.iter()
+        .filter(|node| node.parent() == Some(Path::new("/sys/devices/virtual/block")))
+        .peekable();
+    if virtual_nodes.peek().is_none() {
+        return Ok(false);
+    }
+    let Some(driver_major) = null_block_major(File::open("/proc/devices")?)? else {
+        return Ok(false);
+    };
+    for node in virtual_nodes {
+        let dev = fs::read_to_string(node.join("dev"))?;
+        let node_major = dev.split_once(':').and_then(|(base, _)| base.parse::<u32>().ok())
+            .ok_or_else(|| io::Error::other("cannot identify pack backing block major"))?;
+        if include!("named_pack_null_block_major.inc") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn null_block_major(registry: impl Read) -> io::Result<Option<u32>> {
+    const REGISTRY_LIMIT: u64 = 64 * 1024;
+    let mut registry = registry.take(REGISTRY_LIMIT + 1);
+    let mut text = String::new();
+    registry.read_to_string(&mut text)?;
+    let unverified = || io::Error::other("cannot verify null block driver registration");
+    if text.len() as u64 > REGISTRY_LIMIT || !text.ends_with('\n') {
+        return Err(unverified());
+    }
+    let mut lines = text.lines().skip_while(|line| *line != "Block devices:");
+    lines.next().ok_or_else(unverified)?;
+    let mut registered = None;
+    for row in lines {
+        let mut fields = row.split_ascii_whitespace();
+        let major = fields.next();
+        if fields.next() != Some("nullb") {
+            continue;
+        }
+        let major = major.and_then(|number| number.parse::<u32>().ok())
+            .filter(|&number| number != 0 && fields.next().is_none())
+            .ok_or_else(unverified)?;
+        if registered.replace(major).is_some() {
+            return Err(unverified());
+        }
+    }
+    Ok(registered)
 }
 
 // Mountinfo reports Btrfs's effective superblock options. The held
@@ -245,7 +299,19 @@ fn loop_pack_dependencies(node: &Path) -> io::Result<(u64, FilesystemBacking)> {
 
 #[cfg(test)]
 mod tests {
-    use super::verify_btrfs_write_barriers;
+    use super::{null_block_major, verify_btrfs_write_barriers};
+
+    #[test]
+    fn observes_null_blk_registration_in_the_block_section_only() {
+        let registry = "Character devices:\n 17 nullb\n\nBlock devices:\n  8 sd\n 251 nullb\n";
+        assert_eq!(null_block_major(registry.as_bytes()).unwrap(), Some(251));
+        let no_null = "Character devices:\n 17 nullb\n\nBlock devices:\n  8 sd\n";
+        assert_eq!(null_block_major(no_null.as_bytes()).unwrap(), None);
+        for invalid in ["Character devices:\n", "Block devices:\n 251 nullb",
+                        "Block devices:\n x nullb\n", "Block devices:\n 251 nullb\n 252 nullb\n"] {
+            assert!(null_block_major(invalid.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn observes_only_the_held_btrfs_mount() {

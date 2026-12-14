@@ -915,11 +915,13 @@ Print Assumptions completed_required_pack_log_is_observed.
    The iSCSI transport names its session device session%u and scans SCSI
    targets below it. The refinement requires stable canonical sysfs paths;
    a decimal session component is conservatively opaque even without opening
-   a device or enumerating the host's session list. RAM (brd and zram)
-   is also disallowed: it is locally visible but sync cannot make its
-   block contents survive a reboot. A zram writeback edge does not make
-   the device itself persistent. The same reachability proof applies to
-   each excluded class, including leaves below stacked devices. *)
+   a device or enumerating the host's session list. RAM storage cannot
+   survive a reboot. A zram writeback edge does not make the device
+   persistent. A null_blk device can use any configfs name but its block
+   major is registered as nullb and it has no persistent mode. Refine its
+   observation by comparing the kernel-registered major against the exact
+   sysfs block device's major in the same stable graph. The reachability
+   proof applies to each excluded class, including below stacked devices. *)
 Theorem admitted_pack_roster_excludes_disallowed_nodes {Key : Type}
     (disallowed : Key -> bool) edges observed roots :
   (forall key, In key roots -> In key observed) ->
@@ -954,6 +956,8 @@ Redirect "named-pack-ram-dependency" Eval vm_compute in
                 .is_some_and(|id| !id.is_empty() && id.iter().all(u8::is_ascii_digit))
         })
 })"%string.
+Redirect "named-pack-null-block-major" Eval vm_compute in
+  "node_major == driver_major"%string.
 Print Assumptions admitted_pack_roster_excludes_disallowed_nodes.
 
 (* Kernel observations contain the effective option, not just differences
