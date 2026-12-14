@@ -276,6 +276,50 @@ fn scoped_live_inventory_json_reports_stdout_failure_without_panicking() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn live_property_text_reports_delivery_failure_without_copying_values() {
+    let guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for (surface, route, request, operands) in [
+        ("pool", "pool", LivePoolAdminCommand::PoolGet, vec!["exact", "compression.bytes_in"]),
+        ("device", "device", LivePoolAdminCommand::DeviceGet, vec!["exact", guid, "state.present"]),
+        ("filesystem", "dataset", LivePoolAdminCommand::DatasetGet, vec!["exact", "access.readonly"]),
+        ("volume", "dataset", LivePoolAdminCommand::DatasetGet, vec!["exact/vol", "space.capacity"]),
+        ("snapshot", "snapshot", LivePoolAdminCommand::SnapshotGet, vec!["exact@saved", "identity.guid"]),
+    ] {
+        let mut args = vec![surface, "get"];
+        args.extend(operands);
+        let run = |response, fail_stdout| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request, LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), &args, false);
+            if fail_stdout {
+                command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            output
+        };
+        let text = "NAME  PROPERTY  VALUE\nexact  example  fixture-value";
+        let normal = run(LivePoolAdminResponse::ok_text(text), false);
+        assert!(normal.status.success() && normal.stderr.is_empty(), "{normal:?}");
+        assert_eq!(normal.stdout, format!("{text}\n").into_bytes());
+
+        let failed = run(LivePoolAdminResponse::ok_text(text), true);
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {error}");
+        assert!(error.starts_with(&format!("tidefsctl {route} get: failed to write live property text to stdout:")), "{error}");
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(!error.contains("fixture-value"), "{error}");
+
+        let refused = run(LivePoolAdminResponse::error(2, "owner declined property read"), true);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{error}");
+        assert!(error.contains("refused request: owner declined property read"), "{error}");
+        assert!(!error.contains("failed to write"), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_property_json_reports_stdout_failure_without_panicking() {
     let guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

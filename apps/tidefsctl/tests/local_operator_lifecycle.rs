@@ -10686,7 +10686,7 @@ fn cluster_status_distinguishes_an_unsupported_request_from_no_owner() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_device_get_reports_the_selected_mirror_member() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "device-property-member");
@@ -10713,6 +10713,21 @@ fn live_device_get_reports_the_selected_mirror_member() {
         assert_eq!(all["member_path"], locator, "{all}");
         assert!(all["items"].as_array().unwrap().iter()
             .any(|row| row["property"] == "identity.path" && row["value"] == locator), "{all}");
+        let text = || {
+            let mut command = ctl();
+            command.args(["device", "get", &pool.name, guid, "identity.guid"]);
+            command
+        };
+        let normal = String::from_utf8(success(text().output().unwrap())).unwrap();
+        assert!(normal.contains(guid), "{normal}");
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = text().stdout(Stdio::from(full)).output().unwrap();
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{error}");
+        assert!(error.starts_with("tidefsctl device get: failed to write live property text to stdout:"), "{error}");
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert!(!error.contains(guid), "{error}");
+        assert_eq!(get(guid, "identity.guid")["value"], guid);
     }
     pool.export();
 }
