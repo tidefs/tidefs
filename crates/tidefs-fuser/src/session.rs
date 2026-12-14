@@ -66,6 +66,7 @@ pub(crate) struct SessionReadiness {
     #[cfg(all(target_os = "linux", feature = "abi-7-31"))]
     pub(crate) expire_only: std::sync::atomic::AtomicBool,
     carrier_failed: AtomicBool,
+    loop_stopped: AtomicBool,
     initialized: Mutex<bool>,
     changed: Condvar,
 }
@@ -275,6 +276,15 @@ impl<FS: Filesystem> Session<FS> {
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             None,
         );
+        // Destroy can wait behind another carrier's startup. Readiness must
+        // reflect the stopped request loop before teardown completes.
+        self.dispatch.readiness.loop_stopped.store(true, Ordering::Release);
+        if let Err(err) = &run {
+            eprintln!(
+                "FUSE session run loop exiting on mount {}: {err}",
+                self.mountpoint.display()
+            );
+        }
         self.dispatch.destroy_once();
         let destroy = self
             .dispatch
@@ -365,13 +375,7 @@ impl<FS: Filesystem> Session<FS> {
                         if self.ch.receive(buf).err().and_then(|next| next.raw_os_error())
                             == Some(ENODEV) => break,
                     // Unhandled error
-                    _ => {
-                        eprintln!(
-                            "FUSE session run loop exiting: read error on mount {}: {err}",
-                            self.mountpoint.display()
-                        );
-                        return Err(err);
-                    }
+                    _ => return Err(err),
                 },
             }
         }
@@ -419,6 +423,7 @@ impl<FS: 'static + Filesystem + Send> Session<FS> {
 
 impl<FS: Filesystem> Drop for Session<FS> {
     fn drop(&mut self) {
+        self.dispatch.readiness.loop_stopped.store(true, Ordering::Release);
         if self.dispatch.destroy_result.is_none() {
             self.dispatch.destroy_once();
             if let Some(Err(errno)) = self.dispatch.destroy_result {
@@ -501,6 +506,11 @@ impl BackgroundSession {
     /// Report a terminal carrier error without taking ownership of the session.
     pub fn carrier_failed(&self) -> bool {
         self.readiness.carrier_failed.load(Ordering::Acquire)
+    }
+
+    /// Report that the request loop has stopped, even if teardown is pending.
+    pub fn request_loop_stopped(&self) -> bool {
+        self.readiness.loop_stopped.load(Ordering::Acquire)
     }
 
     /// Unmount, join the background thread and return its terminal result.

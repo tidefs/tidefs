@@ -1194,6 +1194,20 @@ impl SecondaryFilesystemMounts {
         Ok(())
     }
 
+    fn check_startup_carriers(&self) -> Result<(), String> {
+        if let Some(mount) = self
+            .mounts
+            .iter()
+            .find(|mount| mount.session.request_loop_stopped())
+        {
+            return Err(format!(
+                "FUSE carrier for filesystem '{}' stopped before live owner publication",
+                mount.dataset,
+            ));
+        }
+        Ok(())
+    }
+
     fn open_carrier(
         &mut self,
         manifest: &LiveOwnerManifest,
@@ -1533,7 +1547,18 @@ fn start_owner(
     }
     #[cfg(target_os = "linux")]
     label_owner_process(&manifest.pool_name);
-    if let Err(error) = write_manifest(&manifest_path, &manifest) {
+    if let Err(error) = write_manifest(&manifest_path, &manifest, || {
+        // The manifest write can take time after child restore. Recheck at
+        // the rename boundary and leave the registered sessions to unwind.
+        #[cfg(target_os = "linux")]
+        if let Some(mounts) = &export_completion.state.secondary {
+            return mounts
+                .lock()
+                .map_err(|_| "secondary filesystem mount lock poisoned".to_owned())?
+                .check_startup_carriers();
+        }
+        Ok(())
+    }) {
         cleanup_endpoint(&socket_path, &manifest_path);
         return Err(error);
     }
@@ -1630,7 +1655,11 @@ fn prepare_socket_path(path: &Path) -> Result<(), String> {
     }
 }
 
-fn write_manifest(path: &Path, manifest: &LiveOwnerManifest) -> Result<(), String> {
+fn write_manifest(
+    path: &Path,
+    manifest: &LiveOwnerManifest,
+    before_publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(manifest)
         .map_err(|err| format!("encode live owner manifest: {err}"))?;
@@ -1641,6 +1670,12 @@ fn write_manifest(path: &Path, manifest: &LiveOwnerManifest) -> Result<(), Strin
     }
     fs::write(&tmp, bytes)
         .map_err(|err| format!("write live owner manifest {}: {err}", tmp.display()))?;
+    if let Err(error) = before_publish() {
+        let cleanup = fs::remove_file(&tmp).map_err(|err| {
+            format!("remove unpublished live owner manifest {}: {err}", tmp.display())
+        });
+        return combine_completion_results(Err(error), cleanup);
+    }
     fs::rename(&tmp, path)
         .map_err(|err| format!("publish live owner manifest {}: {err}", path.display()))
 }
@@ -5308,12 +5343,12 @@ mod tests {
         let mut record = manifest();
         let encoded_len = serde_json::to_vec_pretty(&record).unwrap().len();
         record.backing_dir.push_str(&"x".repeat(MAX_LIVE_OWNER_MANIFEST_BYTES - encoded_len));
-        write_manifest(&path, &record).unwrap();
+        write_manifest(&path, &record, || Ok(())).unwrap();
         let published = fs::read(&path).unwrap();
         assert_eq!(published.len(), MAX_LIVE_OWNER_MANIFEST_BYTES);
 
         record.backing_dir.push('x');
-        let error = write_manifest(&path, &record).unwrap_err();
+        let error = write_manifest(&path, &record, || Ok(())).unwrap_err();
         assert!(error.contains("exceeds 65536 bytes"), "{error}");
         assert_eq!(fs::read(&path).unwrap(), published);
         assert!(!path.with_extension("json.tmp").exists());

@@ -75,6 +75,26 @@ Proof. reflexivity. Qed.
 Print Assumptions startup_export_requires_positive_close.
 Print Assumptions failed_startup_drain_requires_recovery.
 
+(* Startup checks the whole registered roster again after restoring children,
+   rather than treating each carrier's earlier INIT as current readiness. *)
+Definition restored_carriers_ready (serving : list bool) :=
+  forallb (fun live => live) serving.
+
+Theorem stopped_restored_carrier_refuses_publication serving :
+  In false serving -> restored_carriers_ready serving = false.
+Proof.
+  intro Stopped. destruct (restored_carriers_ready serving) eqn:Ready; [|reflexivity].
+  unfold restored_carriers_ready in Ready.
+  apply forallb_forall with (x := false) in Ready; [discriminate | exact Stopped].
+Qed.
+
+Theorem serving_restored_roster_allows_publication serving :
+  (forall live, In live serving -> live = true) -> restored_carriers_ready serving = true.
+Proof. unfold restored_carriers_ready. apply forallb_forall. Qed.
+
+Print Assumptions stopped_restored_carrier_refuses_publication.
+Print Assumptions serving_restored_roster_allows_publication.
+
 (* The JSON receipt identifies the completed route. Only the live userspace
    owner reports shutdown completion; neither offline labels nor the kernel
    control reply establish that fact. *)
