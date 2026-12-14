@@ -241,6 +241,8 @@ def main():
                           help='lose voters before unmount or withhold a recall or release reply')
     p.add_argument('--stop-holder', action='store_true',
                    help='kill the writer with a return reply withheld and restart only the followers')
+    p.add_argument('--check-recovered-return', action='store_true',
+                   help='replay the saved return and check the original release index')
     p.add_argument('--lose-slot-one', action='store_true',
                    help='require voter 1 as the leader to stop, leaving voters 2 and 3')
     p.add_argument('--observe-stream', action='store_true',
@@ -372,6 +374,8 @@ def main():
         p.error('--read-siblings requires --measure-read or --measure-overwrite')
     if args.stop_holder and args.return_cut not in RETURN_REPLIES:
         p.error('--stop-holder requires --return-cut recall or release')
+    if args.check_recovered_return and not (args.stop_holder and args.return_cut == 'release'):
+        p.error('--check-recovered-return requires --return-cut release --stop-holder')
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
@@ -692,6 +696,25 @@ def main():
                  'replacement proposed something besides the Busy attempt')
         print(diagnostic, flush=True)
 
+    def recover_saved_return(release_index=None):
+        state = args.work / 'holder-1'
+        files = tuple(state.iterdir())
+        require(sum(p.suffix == '.returned' for p in files) == 1, 'holder did not save its drain')
+        before = {p: fingerprint(p) for p in files}
+        result = lab.run('cluster', 'filesystem-recover-return', '--grant', '1', *holder_options(1), check=False)
+        if release_index is None:
+            require(result.returncode == 2 and not result.stdout
+                    and b'return unconfirmed:' in result.stderr,
+                    f'recovery without voters did not stay unconfirmed: {result.stderr!r}')
+            print('saved return stayed unconfirmed without voters', flush=True)
+        else:
+            prefix = f'return confirmed: holder {"aa" * 16} incarnation 1 grant 1 committed at index {release_index}'
+            require(result.returncode == 0 and not result.stderr
+                    and re.fullmatch(re.escape(prefix) + r' \(voter [123]\)\n', result.stdout.decode()),
+                    f'recovery did not report the original release: {result.stdout!r} {result.stderr!r}')
+            print(result.stdout.decode().strip(), flush=True)
+        require({p: fingerprint(p) for p in state.iterdir()} == before, 'recovery changed saved holder state')
+
     def cut_return(leader, term):
         detach = ['umount', '-c', mount]
         if hold:
@@ -709,6 +732,8 @@ def main():
             stop()
             cutting.clear()
             hold.resume.set()
+            if args.check_recovered_return:
+                recover_saved_return()
             pair = tuple(s for s in SLOTS if s != leader)
             for s in pair:
                 start('return-cold', s)
@@ -860,6 +885,12 @@ def main():
                 and payload[104:] == certificate('w1.der').read_bytes(),
                 'release did not name the current recall and writer')
         print(f'lost {args.return_cut} reply: recall {index} term {t}, one release at {slot}', flush=True)
+        if args.check_recovered_return:
+            prefix = tuple(journal_commands(journal(leader), committed_only=True))
+            recover_saved_return(slot)
+            recover_saved_return(slot)
+            for s in SLOTS:
+                check_retry_commands(journal(s), prefix)
 
     def after_sync_eio(fd, leader, pair, directory=None):
         # Only the pending case has to recover the original receipt.

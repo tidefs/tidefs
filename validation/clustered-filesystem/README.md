@@ -1112,6 +1112,14 @@ a cold majority. A second writer remained blocked on the original grant.
 The journals retained the committed resize without a recall, release, or
 extra edit. Member bytes and the original holder state stayed unchanged.
 
+Run the mounted fixture with `--mounted --overwrite --return-cut release
+--stop-holder --check-recovered-return` to check recovery after a committed
+release loses its reply. The fixture kills the original holder before it
+receives the reply. With no voters running, recovery exits `2` and keeps
+the checkpoint. After the two followers restart, both retries report the
+original release index without appending a command. The successor reads
+the exact synced bytes and returns its own grant.
+
 ## Separate Linux VM recovery
 
 Run `machine.py` in private mount and network namespaces on a Linux test

@@ -55672,10 +55672,6 @@ hardware qualification.
 | Installed CLI | `1b3f0f7a817d7799a720953b000a3923a0366ca1d7eeb6fd798bb38c544aa096` |
 | Status, ordinary and interrupted return runs | `d37df1de1d5ceaa81605c28d997a625aec2c7c13a7f9f6591c2507c1bf3b3c95` |
 
-**Taken — session 6952, verify a checkpointed filesystem return after a lost release reply.**
-Recover the same release index after the original holder and leader stop,
-and verify that retry does not append another release.
-
 **Fixed — recover a drained clustered filesystem writer return.**
 The old CLI lost its return authority if the holder died after unmount but
 before submitting the return. The holder now saves the authenticated drain
@@ -55685,6 +55681,10 @@ holder, reconstruct drain from an absent mount, or release an unresolved edit.
 The command is registered as local-only. On copies of the failed resize
 state, it refused recovery without a drain checkpoint and left the
 original writer grant outstanding after quorum returned.
+The saved-checkpoint test also withheld a committed release reply. With
+no voters the result stayed unconfirmed; after the two followers
+restarted, both retries reported the original release without appending
+a command. The next writer read the synced bytes and returned its grant.
 
 On installed Linux `7.0.0-44-generic`, the switch cut the unmounted holder
 before the return connection reached any voter. An independent writer was
