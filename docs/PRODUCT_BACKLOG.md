@@ -55569,6 +55569,10 @@ hardware qualification.
 | Installed CLI | `1b3f0f7a817d7799a720953b000a3923a0366ca1d7eeb6fd798bb38c544aa096` |
 | Status, ordinary and interrupted return runs | `d37df1de1d5ceaa81605c28d997a625aec2c7c13a7f9f6591c2507c1bf3b3c95` |
 
+**Taken — session 6952, verify recovery refuses an undrained clustered filesystem resize.**
+Use copies of the failed holder and voter state to check that no return
+authority can be recovered without a drain checkpoint.
+
 **Fixed — recover a drained clustered filesystem writer return.**
 The old CLI lost its return authority if the holder died after unmount but
 before submitting the return. The holder now saves the authenticated drain
