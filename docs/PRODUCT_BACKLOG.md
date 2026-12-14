@@ -30037,10 +30037,12 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, carry the verified checksum through pinned reads.**
-Compare the raw reader's verified compact checksum with the independent
-manifest checksum. Keep placement receipts, integrity digests and decode
-checks. Verify a wrong manifest checksum and measure mixed reads.
+**Mounted member reads reuse the verified compact checksum.**
+The raw reader carries the checksum with the exact bytes it verified.
+The filesystem still checks the manifest, and the member batch still
+checks the record digests and placement receipt. A mismatched manifest
+checksum fails the read. The [mounted comparison](../validation/local-read-progress/README.md#check-compact-checksum-reuse)
+did not establish a throughput gain.
 
 **Pinned payload reads use a bounded vectored transfer on Linux.**
 The worker reads the indexed header and tail without moving the payload.

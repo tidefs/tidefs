@@ -186,6 +186,24 @@ Closing the descriptor must release the entry and bytes without clearing
 activity. The second Pool's sample stays empty. Export and reimport the
 first Pool to check that its counters reset.
 
+### Check compact checksum reuse
+
+`member_chunk_checks_manifest_against_verified_frame_checksum` checks
+that a valid raw frame still fails on a mismatched manifest checksum,
+version, or length. The object-store tests check checksum export from
+both the split and pinned readers. On Linux 6.8.0-147, the mounted
+short-frame and root and writable-child overwrite checks passed.
+The four detached-write tests that failed in the broader filesystem
+run failed at the same assertions on the unchanged baseline.
+
+The TideFS-only comparison used one file-backed Pool and alternated
+`tidefs/tidefs@3f49a2b` and that source with the checksum patch.
+Each build ran twelve 512-pair batches. Both dispatched all 6,144 direct
+reads to workers, with no buffered fills in the measured batches.
+Median batch throughput was 424.5 and 436 pairs/s and median batch
+large-read p95 was 2.28 and 2.15 ms. The batch ranges overlap, so the
+comparison does not establish a throughput or latency gain.
+
 ### Check vectored pinned payload reads
 
 Run `pinned-manifest.py TIDEFSCTL SCRATCH` in the same private mount

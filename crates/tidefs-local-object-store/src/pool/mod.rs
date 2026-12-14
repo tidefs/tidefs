@@ -3135,6 +3135,22 @@ impl PreparedMemberReads {
         workers: Option<&rayon::ThreadPool>,
         consume: impl Fn(usize, Vec<u8>, &PlacementReceipt) -> T + Sync,
     ) -> Option<Vec<Result<T>>> {
+        self.read_map_checked(workers, |i, bytes, _, receipt| consume(i, bytes, receipt))
+    }
+
+    /// Carry the compact checksum already verified by the raw frame reader.
+    /// This does not replace the independently verified placement receipt.
+    pub fn read_with_verified_checksums(
+        self, workers: Option<&rayon::ThreadPool>,
+    ) -> Option<Vec<Result<(Vec<u8>, IntegrityDigest64)>>> {
+        self.read_map_checked(workers, |_, bytes, checksum, _| (bytes, checksum))
+    }
+
+    fn read_map_checked<T: Send>(
+        self,
+        workers: Option<&rayon::ThreadPool>,
+        consume: impl Fn(usize, Vec<u8>, IntegrityDigest64, &PlacementReceipt) -> T + Sync,
+    ) -> Option<Vec<Result<T>>> {
         use rayon::prelude::*;
 
         let verify = |(index, plan): (usize, &PreparedMemberRead)| -> Result<Option<T>> {
@@ -3182,7 +3198,7 @@ impl PreparedMemberReads {
                 };
                 &decoded
             };
-            let Some(payload) = self.accounting.observe(
+            let Some((payload, checksum)) = self.accounting.observe(
                 self.lease.read_payload(&plan.payload, self.vectored_payload),
             )? else {
                 return Ok(None);
@@ -3198,7 +3214,7 @@ impl PreparedMemberReads {
                     });
                 }
             }
-            Ok(Some(consume(index, payload, receipt)))
+            Ok(Some(consume(index, payload, checksum, receipt)))
         };
         let read = |input: (usize, &PreparedMemberRead)| {
             let speculative = !matches!(input.1.receipt, PreparedReadReceipt::Observed(_));
@@ -37625,6 +37641,28 @@ mod tests {
         assert!(plan.read(None).is_none());
         let plan = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
         assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+    }
+
+    #[test]
+    fn detached_member_payload_exports_its_verified_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "checked-chunk", 8 << 20);
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"checked chunk");
+        let bytes = vec![0x71; 128 * 1024];
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, &bytes).unwrap();
+        pool.sync_all().unwrap();
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let keys = [(key, receipt.generation, bytes.len() as u64)];
+        let expected = crate::checksum64(&bytes);
+        for pinned in [false, true] {
+            let reader = source.pin().unwrap();
+            let read = if pinned { reader.prepare_pinned(&keys) } else { reader.prepare(&keys) };
+            let (exact, checksum) = read.unwrap().unwrap().read_with_verified_checksums(None)
+                .unwrap().pop().unwrap().unwrap();
+            assert_eq!(exact, bytes);
+            assert_eq!(checksum, expected);
+        }
     }
 
     #[test]

@@ -2131,14 +2131,14 @@ impl MemberReadPlan {
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
         let Self { manifest, read, offset, len } = self;
         let Some(read) = read else { return Ok(Some(vec![0; len])); };
-        let Some(output) = read.read(workers) else {
+        let Some(output) = read.read_with_verified_checksums(workers) else {
             return Ok(None);
         };
         // Policy may have changed since the chunk was written. Redirects
         // and compressed chunks must use the existing read path.
         let algorithm = CONTENT_CHUNK_MAGIC.len() + 2;
         if output.iter().any(|result| {
-            result.as_ref().is_ok_and(|bytes| {
+            result.as_ref().is_ok_and(|(bytes, _)| {
                 is_dedup_redirect(bytes)
                     || (bytes.starts_with(&CONTENT_CHUNK_MAGIC)
                         && bytes.get(algorithm..algorithm + 2).is_some_and(|tag| tag != [0, 0]))
@@ -2148,10 +2148,10 @@ impl MemberReadPlan {
         }
         let mut output = output.into_iter();
         read_content_range_with(&ContentLayout::Chunked(manifest), offset, len, |inode_id, chunk_ref| {
-            let raw = output.next().ok_or(FileSystemError::CorruptState {
+            let (raw, checksum) = output.next().ok_or(FileSystemError::CorruptState {
                 reason: "leased read is missing an exact chunk result",
             })??;
-            try_validate_chunk_bytes_with_get(inode_id, chunk_ref, &raw, |_| Ok(None))?
+            decode_member_chunk(inode_id, chunk_ref, &raw, checksum)?
                 .map(|(chunk, _)| chunk)
                 .ok_or(FileSystemError::CorruptState {
                     reason: "Pool-authorized content chunk checksum or decode mismatch",
@@ -2517,6 +2517,17 @@ pub(crate) fn try_validate_chunk_bytes_with_get(
         return Ok(None);
     }
     try_decode_checked_chunk(inode_id, chunk_ref, raw_bytes, read_canonical)
+}
+
+// `checksum` belongs to the exact, untransformed raw frame from the member
+// batch. Compare independent manifest evidence before decoding those bytes.
+fn decode_member_chunk(
+    inode_id: InodeId, chunk_ref: &ContentChunkRef, raw: &[u8], checksum: IntegrityDigest64,
+) -> Result<Option<(ContentChunkObject, bool)>> {
+    if checksum != chunk_ref.checksum {
+        return Ok(None);
+    }
+    try_decode_checked_chunk(inode_id, chunk_ref, raw, |_| Ok(None))
 }
 
 fn try_decode_checked_chunk(
@@ -6745,6 +6756,26 @@ mod tests {
                 generation: receipt.generation,
             }
         );
+    }
+
+    #[test]
+    fn member_chunk_checks_manifest_against_verified_frame_checksum() {
+        let payload = vec![3; 128 * 1024];
+        let record = test_record(9, 4, payload.len() as u64);
+        let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off()).unwrap();
+        let verified = checksum64(&encoded);
+        let row = ContentChunkRef {
+            chunk_index: 0,
+            data_version: record.data_version,
+            len: payload.len() as u32,
+            checksum: verified,
+            placement_receipt_generation: 1,
+        };
+        let read = |row: &ContentChunkRef| decode_member_chunk(record.inode_id, row, &encoded, verified).unwrap();
+        assert_eq!(read(&row).unwrap().0.bytes, payload);
+        assert!(read(&ContentChunkRef { checksum: checksum64(b"other frame"), ..row }).is_none());
+        assert!(read(&ContentChunkRef { data_version: row.data_version + 1, ..row }).is_none());
+        assert!(read(&ContentChunkRef { len: row.len - 1, ..row }).is_none());
     }
 
     #[test]

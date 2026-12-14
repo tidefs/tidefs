@@ -1029,18 +1029,18 @@ impl RawReadLease {
     }
 
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
-        self.read_payload(record, false)
+        Ok(self.read_payload(record, false)?.map(|(bytes, _)| bytes))
     }
 
-    pub(crate) fn read_payload(&self, record: &LeasedRawRecord, vectored: bool) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn read_payload(&self, record: &LeasedRawRecord, vectored: bool) -> Result<Option<(Vec<u8>, IntegrityDigest64)>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
-        let split = || LocalObjectStore::read_bound_raw_record(
+        let split = || LocalObjectStore::read_bound_raw_frame(
             &self.current_file, &self.path, self.data_end, location,
         );
         #[cfg(target_os = "linux")]
         let transfer = if vectored {
-            LocalObjectStore::try_read_vectored_raw_payload(
+            LocalObjectStore::try_read_vectored_raw_frame(
                 &self.current_file, &self.path, location, self.data_end,
             ).unwrap_or_else(split)
         } else {
@@ -1048,10 +1048,10 @@ impl RawReadLease {
         };
         #[cfg(not(target_os = "linux"))]
         let transfer = { let _ = vectored; split() };
-        let (payload, compression) = transfer?;
+        let DecodedStoredRecord { header, payload, .. } = transfer?;
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
-        if compression != 0 {
+        if header.compression_algorithm != 0 {
             return Ok(None);
         }
         if let Some(expected) = &record.checksum {
@@ -1064,7 +1064,9 @@ impl RawReadLease {
                 });
             }
         }
-        Ok(Some(payload))
+        // The frame verifier already hashed these exact bytes and checked this
+        // checksum. Never attach it to transformed or subsequently read data.
+        Ok(Some((payload, header.payload_checksum)))
     }
 }
 
@@ -12971,8 +12973,21 @@ impl LocalObjectStore {
         data_end: u64,
         location: ObjectLocation,
     ) -> Result<(Vec<u8>, u8)> {
-        Self::try_read_small_raw_record(file, path, location, data_end)
-            .unwrap_or_else(|| Self::read_current_raw_record(file, path, data_end, location))
+        Self::read_bound_raw_frame(file, path, data_end, location)
+            .map(|frame| (frame.payload, frame.header.compression_algorithm))
+    }
+
+    fn read_bound_raw_frame(
+        file: &File, path: &Path, data_end: u64, location: ObjectLocation,
+    ) -> Result<DecodedStoredRecord> {
+        let read = RawPositionedIo::Recovery;
+        if let Some(frame) = Self::try_read_small_raw_record_with(file, path, location, data_end, read) {
+            let frame = frame?;
+            validate_location_header(location, frame.header)?;
+            return Ok(frame);
+        }
+        Self::read_raw_record_tail_with_read(file, path, data_end, location, read)?
+            .into_verified_record(path, location)
     }
 
     fn try_read_small_raw_record(
@@ -13030,9 +13045,9 @@ impl LocalObjectStore {
     }
 
     #[cfg(target_os = "linux")]
-    fn try_read_vectored_raw_payload(
+    fn try_read_vectored_raw_frame(
         file: &File, path: &Path, location: ObjectLocation, data_end: u64,
-    ) -> Option<Result<(Vec<u8>, u8)>> {
+    ) -> Option<Result<DecodedStoredRecord>> {
         // Bound both the allocation and the one transfer by the held index.
         if !(64 * 1024..=256 * 1024).contains(&location.payload_len) {
             return None;
@@ -13058,7 +13073,7 @@ impl LocalObjectStore {
                 &header_bytes, location, data_end, RawFrameFormat::PoolCurrent,
             )?;
             let tail = RawRecordTail { header, header_bytes, range, bytes };
-            validate_location_record(location, tail.into_verified_record(path, location)?)
+            tail.into_verified_record(path, location)
         })())
     }
 
@@ -16326,6 +16341,10 @@ mod block_device_open_tests {
         let data_end = block_bootstrap_data_end();
         assert_eq!(store.read_raw_plain_frame_once(location).unwrap().as_deref(),
             Some(b"plain root bytes".as_slice()));
+        let wrong = ObjectLocation { sequence: location.sequence + 1, ..location };
+        assert!(matches!(LocalObjectStore::read_bound_raw_frame(&store.current_file, &image, data_end, wrong),
+            Err(StoreError::CorruptHeader { .. })));
+
 
         // Keep the admitted region and indexed length unchanged, but cut
         // the underlying carrier in the frame's trailer. The ordinary
@@ -16357,7 +16376,8 @@ mod block_device_open_tests {
         let location = store.location_of(key).unwrap();
         let file = &store.current_file;
         let end = location.record_offset + LocalObjectStore::checked_record_total_len_u64(location.payload_len);
-        let vectored = |bound| LocalObjectStore::try_read_vectored_raw_payload(file, &image, location, bound);
+        let vectored = |bound| LocalObjectStore::try_read_vectored_raw_frame(file, &image, location, bound)
+            .map(|result| validate_location_record(location, result?));
         let split = || LocalObjectStore::read_bound_raw_record(file, &image, end, location);
         assert_eq!(vectored(end).unwrap().unwrap(), (payload.clone(), 0));
         assert_eq!(split().unwrap(), (payload, 0));

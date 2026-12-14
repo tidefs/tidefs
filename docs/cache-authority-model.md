@@ -883,6 +883,15 @@ Compare exact mounted reads and worker syscalls on the same baseline.
 Check a short transfer, a changed frame and an overwrite during the hold.
 Reject the transport if the mixed workload shows a repeatable regression.
 
+### Reuse the compact checksum from the verified raw frame
+
+Pass the compact checksum from the exact stored frame through the member
+batch. The raw verifier has checked it against the returned bytes. Do
+not attach it to transformed data or take it from a different read.
+The filesystem still compares it with the manifest, then checks the
+chunk's exact length and identity. The independent record digests,
+placement digest, and receipt observations remain in place.
+
 ### Report pinned manifest metadata by Pool
 
 Share the existing capped manifest slot with writable child workers.

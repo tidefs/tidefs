@@ -1788,6 +1788,15 @@ Proof. reflexivity. Qed.
 Print Assumptions short_vectored_frame_uses_split.
 Print Assumptions invalid_complete_vectored_frame_does_not_retry.
 
+(* The verifier attests the checksum of these exact, untransformed bytes.
+   Carrying it forward does not change the manifest comparison. *)
+Theorem verified_frame_checksum_preserves_manifest_gate
+    {Bytes : Type} (checksum : Bytes -> nat) bytes verified expected :
+  checksum bytes = verified ->
+  Nat.eqb verified expected = Nat.eqb (checksum bytes) expected.
+Proof. now intros <-. Qed.
+Print Assumptions verified_frame_checksum_preserves_manifest_gate.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.
