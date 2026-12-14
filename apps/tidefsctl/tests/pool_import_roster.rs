@@ -939,8 +939,117 @@ fn offline_destroy_preserves_conflicting_redundant_labels() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
-fn offline_destroy_reports_unconfirmed_partial_label_publication() {
+fn offline_export_reports_an_unconfirmed_label_rollback() {
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("member.img");
+    File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+    let name = "unconfirmed-export";
+    let pool = PoolCreator::create_pool(
+        std::slice::from_ref(&path),
+        &PoolCreateConfig {
+            pool_name: name.into(),
+            pool_guid: None,
+            redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        },
+    )
+    .unwrap();
+    let uuid = pool
+        .pool_guid
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    let export = |force, json, limited| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "export", name]);
+        if force {
+            command.arg("--force");
+        }
+        if json {
+            command.arg("--json");
+        }
+        command.arg("--devices").arg(&path);
+        if limited {
+            limit_child_file_size(&mut command, (backup + 320) as libc::rlim_t);
+        }
+        command.output().unwrap()
+    };
+    let before = digest(&path);
+    let interrupted = export(true, true, true);
+    assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
+    assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
+    let report: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(
+        report["kind"], "export_label_rollback_unconfirmed",
+        "{report}"
+    );
+    assert_eq!(report["attempted_pool_uuid"], uuid, "{report}");
+    assert_eq!(report["pool_name"], name, "{report}");
+    assert_eq!(report["members_may_have_changed"], true, "{report}");
+    assert!(report.get("state").is_none(), "{report}");
+    let write_error = format!("write label at {backup}: File too large");
+    assert!(
+        report["error"].as_str().unwrap().contains(&write_error),
+        "{report}"
+    );
+    let rollback = report["rollback_errors"].as_array().unwrap();
+    assert!(!rollback.is_empty(), "{report}");
+    assert!(
+        rollback
+            .iter()
+            .all(|error| error.as_str().unwrap().contains(&write_error)),
+        "{report}"
+    );
+    assert!(!claim.exists(), "{}", claim.display());
+
+    let text = export(true, false, true);
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    let error = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        error.contains("Pool label rollback unconfirmed") && error.contains(&write_error),
+        "{error}"
+    );
+    let no_write = export(false, true, true);
+    assert!(no_write.status.success(), "{no_write:?}");
+    let retry = export(true, true, false);
+    assert!(retry.status.success(), "{retry:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(receipt["state"], "Exported", "{receipt}");
+    assert_eq!(receipt["pool_uuid"], uuid, "{receipt}");
+    // Forced export rewrites the same state on this fixture. A byte match
+    // does not prove that the CLI successfully rewrote and synced the backup.
+    assert_eq!(digest(&path), before);
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+fn limit_child_file_size(command: &mut Command, bytes: libc::rlim_t) {
     use std::os::unix::process::CommandExt;
+
+    // SAFETY: this changes only the child's limit and signal disposition before exec.
+    unsafe {
+        command.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: bytes,
+                rlim_max: bytes,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_destroy_reports_unconfirmed_partial_label_publication() {
     use tidefs_types_pool_label_core::PoolState;
 
     let work = tempfile::tempdir().unwrap();
@@ -999,21 +1108,7 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
             if json {
                 command.arg("--json");
             }
-            // SAFETY: this changes only the child's limit and signal disposition before exec.
-            unsafe {
-                command.pre_exec(move || {
-                    let limit = libc::rlimit {
-                        rlim_cur: write_limit,
-                        rlim_max: write_limit,
-                    };
-                    if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
-                        || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
-                    {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+            limit_child_file_size(&mut command, write_limit);
             command.output().unwrap()
         };
         let interrupted = run_interrupted(true);
