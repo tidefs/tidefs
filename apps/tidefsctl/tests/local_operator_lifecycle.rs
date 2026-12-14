@@ -1634,6 +1634,49 @@ fn live_import_refuses_a_bad_root_extent_on_a_reopened_member() {
     assert!(reason.contains("committed-root extent lies outside DeviceLayoutV1 system area"), "{report}");
 }
 
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn live_import_refuses_a_reopened_member_marked_destroyed() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-member-state");
+    json(pool.create().arg("--no-mount"));
+    let import = |path: &Path| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(path);
+        command
+    };
+    let selected = work.path().join("selected.img");
+    fs::copy(&pool.member, &selected).unwrap();
+    let owner = json(&mut import(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    // Both an exported copy and the active original can select this owner.
+    assert_eq!(json(&mut import(&selected))["pid"], owner["pid"]);
+    let replacement = work.path().join("destroyed.img");
+    copy_member_with_label_edit(&selected, &replacement, |label| label.pool_state = PoolState::Destroyed);
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let retired = digest(&replacement);
+    let original = digest(&pool.member);
+    let output = replace_discovered_pool_member(
+        &work.path().join("discovery.trace"), &selected, &replacement,
+        &["pool", "import", &pool.name, "--no-mount", "--json"],
+    );
+    assert_eq!(digest(&selected), retired);
+    assert_eq!(digest(&pool.member), original);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(json(&mut import(&pool.member))["pid"], owner["pid"]);
+    pool.export();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    assert_eq!(report["error"], "pool state DESTROYED does not permit import", "{report}");
+}
+
 fn replace_discovered_pool_member(
     trace: &Path, selected: &Path, replacement: &Path, args: &[&str],
 ) -> Output {
