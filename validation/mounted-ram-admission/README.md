@@ -83,6 +83,25 @@ Nonparticipating mount namespaces, older versions, clustered FUSE,
 native mounts, and other block paths
 are outside this policy. It is not a cluster-wide limit.
 
+## Check repeated buffered EOF tails
+
+In a disposable Linux FUSE guest with 4 KiB pages and a fresh private
+`/run`, run `eof-tail.py BEFORE AFTER SCRATCH` with the two `tidefsctl`
+binaries and an existing scratch directory outside `/run`. Pass
+`--control-only` to run a single baseline batch without mutations.
+
+The test drops the kernel page before each request. The first request
+must not fill the cache. After the second, Pool and dataset status show
+the 733-byte tail charged as a window. A sparse extension beyond the
+cached page must remove it. Truncate and reimport must return exact bytes.
+
+On Linux 6.8.0-147, four batches per build on the same file-backed Pool
+turned 1,024 owner misses on `tidefs/tidefs@abad9fe2b` into 1,024 owner
+hits with the patch. The median of batch medians fell from 141 to 75 µs.
+The median of batch p95s fell from 188 to 95 µs. This measures repeated
+buffered tail reads on that Pool, not sequential throughput or a
+comparison with another filesystem.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE
