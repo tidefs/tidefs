@@ -3012,7 +3012,8 @@ fn change_exported_filesystem_snapshot<A, T>(
     devices: &[PathBuf],
     operation: &str,
     live_args: LivePoolAdminArgs,
-    inspect: impl FnOnce(&LocalFileSystem) -> Result<ControlFlow<T, A>, String>,
+    // A read-only result also carries the finding to report if release fails.
+    inspect: impl FnOnce(&LocalFileSystem) -> Result<ControlFlow<(T, String), A>, String>,
     change: impl FnOnce(&mut LocalFileSystem, A) -> Result<T, String>,
 ) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, operation);
@@ -3058,8 +3059,8 @@ fn change_exported_filesystem_snapshot<A, T>(
         Ok((key, fs.mounted_dataset_id(), plan))
     })();
     let (key, dataset, admitted) = match preflight {
-        Ok((_, _, ControlFlow::Break(report))) => {
-            owner.export().map_err(|error| format!("release read-only import claim: {error}"))?;
+        Ok((_, _, ControlFlow::Break((report, finding)))) => {
+            owner.export().map_err(|error| format!("release read-only import claim: {error}; {finding}"))?;
             return Ok(report);
         }
         Ok((key, dataset, ControlFlow::Continue(admitted))) => (key, dataset, admitted),
@@ -3281,6 +3282,10 @@ fn handle_prune(args: SnapshotPruneArgs) {
             "prune",
             live_args,
             |fs| fs.inspect_offline_snapshot_prune(policy.clone())
+                .map(|inspection| inspection.map_break(|report| {
+                    let finding = format!("no snapshots pruned:\n{report}");
+                    (report, finding)
+                }))
                 .map_err(|error| error.to_string()),
             |fs, admission| fs.prune_admitted_snapshots(admission)
                 .map_err(|error| format!("failed to prune snapshots: {error}")),

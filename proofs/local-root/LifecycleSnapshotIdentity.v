@@ -519,3 +519,15 @@ Theorem uncertain_destroy_does_not_report_confirmed_deletion :
   single_destroy_reports_deleted PruneGroupSelectionUnknown = false /\
   single_destroy_must_reopen PruneGroupSelectionUnknown true = true.
 Proof. split; reflexivity. Qed.
+
+(* A read-only prune finding does not select a root. Losing the claim release
+   changes the command status, not the finding or selected generation. *)
+Definition finish_prune_noop {Report : Type} (report : Report) (released : bool) :=
+  (report, 0, released).
+
+Theorem failed_prune_noop_release_preserves_report_and_zero_deletions
+    {Report : Type} (report : Report) :
+  finish_prune_noop report false = (report, 0, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_prune_noop_release_preserves_report_and_zero_deletions.
