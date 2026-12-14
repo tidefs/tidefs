@@ -192,7 +192,9 @@ pub struct ClusterPoolImportResponse {
     pub success: bool,
     /// Committed root epoch recovered during import (only on success).
     pub committed_root_epoch: Option<u64>,
-    /// Number of intent log records replayed (only on success).
+    /// Number of device intent-log records accepted by the import replay pass
+    /// (only on success; zero for read-only import). This is not a count of
+    /// mutations applied to a mounted filesystem.
     pub intent_log_replayed: Option<u64>,
     /// Error message if import failed.
     pub error: Option<String>,

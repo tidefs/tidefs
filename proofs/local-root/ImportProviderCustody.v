@@ -44,6 +44,17 @@ Proof. unfold admits_requested_import. now rewrite andb_true_iff, !Nat.eqb_eq. Q
 
 Print Assumptions requested_import_requires_selected_and_held_identity.
 
+(* The completed import supplies its observed device intent-log count.
+   A refusal supplies no count, not a successful observation of zero. *)
+Definition import_reply_replay_count (completed : option nat) :=
+  match completed with Some count => Some count | None => None end.
+
+Theorem import_reply_preserves_replay_observation completed count :
+  import_reply_replay_count completed = Some count <-> completed = Some count.
+Proof. now destruct completed. Qed.
+
+Print Assumptions import_reply_preserves_replay_observation.
+
 Theorem releasing_one_provider_cannot_rearm_takeover eligible remaining :
   remaining <> 0 -> may_replace eligible remaining = false.
 Proof. destruct remaining; [contradiction | intros _; apply no_takeover_with_live_provider]. Qed.

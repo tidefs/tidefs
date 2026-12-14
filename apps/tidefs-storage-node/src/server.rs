@@ -5065,7 +5065,12 @@ fn handle_cluster_pool_message(
                 .unwrap_or_else(|| std::path::PathBuf::from("/tmp/tidefs-import-locks"));
             let (success, committed_root_epoch, intent_log_replayed, error) =
                 match pool_import_for_uuid(&device_paths, &lock_dir, req.read_only, req.pool_guid) {
-                    Ok(imported) => (true, imported.stats.committed_root_epoch, Some(0), None),
+                    Ok(imported) => (
+                        true,
+                        imported.stats.committed_root_epoch,
+                        Some(imported.stats.intent_log_replayed),
+                        None,
+                    ),
                     Err(e) => (false, None, None, Some(format!("{e:?}"))),
                 };
             Some(ClusterPoolMessage::ImportResponse(

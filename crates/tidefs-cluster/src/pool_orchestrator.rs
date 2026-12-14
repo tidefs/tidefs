@@ -216,7 +216,7 @@ pub struct NodeImportResult {
     pub success: bool,
     /// Committed root epoch recovered during import.
     pub committed_root_epoch: Option<u64>,
-    /// Number of intent log records replayed.
+    /// Number of device intent-log records accepted by the import replay pass.
     pub intent_log_replayed: Option<u64>,
     /// Error message if import failed.
     pub error: Option<String>,
