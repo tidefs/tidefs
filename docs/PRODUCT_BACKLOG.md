@@ -6151,6 +6151,11 @@ the existing JSON refusal on stdout. Text `get` and `list-props` keep their
 error on stderr. Linux checked that neither member bytes nor import claims
 changed. Live routing and successful property reports are unchanged.
 
+**Taken — snajpagent ba0690, preserve offline Pool property read and claim release errors.**
+When a property read fails inside the admitted read-only Store and the
+diagnostic claim cannot be released, `pool get` and `list-props` report
+both errors without property rows. Leave the setter and live routing alone.
+
 **Dataset commands refuse unused paths before contacting the owner.**
 On Linux, `volume create --devices` previously created a volume even with an
 extra blank image. Creation and dataset inventory now refuse that input in
