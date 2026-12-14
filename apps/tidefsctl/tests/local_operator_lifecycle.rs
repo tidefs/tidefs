@@ -1564,8 +1564,12 @@ fn live_pool_status_reports_only_the_visible_direct_primary_mount() {
     let name_only = json(ctl().args(["pool", "import", &pool.name]));
     assert_eq!(name_only["already_owned"], true, "{name_only}");
     assert_eq!(name_only["pid"], before["pid"], "{name_only}");
+    assert!(name_only["mountpoint"].is_null(), "reuse reported a hidden direct primary mount: {name_only}");
 
     drop(cover);
+    let restored_reuse = json(ctl().args(["pool", "import", &pool.name]));
+    assert_eq!(restored_reuse["pid"], before["pid"], "{restored_reuse}");
+    assert_eq!(restored_reuse["mountpoint"], before["mountpoint"], "{restored_reuse}");
     let reused = json(&mut import());
     assert_eq!(reused["pid"], before["pid"], "{reused}");
     assert_eq!(reused["mountpoint"], before["mountpoint"], "{reused}");
@@ -1657,6 +1661,7 @@ fn explicit_pool_import_requires_the_visible_root_mount() {
     fs::write(&payload, b"not TideFS contents").unwrap();
     let covered = import().arg("--json").output().unwrap();
     let name_only = json(ctl().args(["pool", "import", &pool.name]));
+    let text_reuse = success(ctl().args(["pool", "import", &pool.name]).output().unwrap());
     assert_eq!(fs::read(&payload).unwrap(), b"not TideFS contents");
     drop(cover);
     let restored = json(&mut import());
@@ -1665,6 +1670,7 @@ fn explicit_pool_import_requires_the_visible_root_mount() {
     success(Command::new("umount").arg("--lazy").arg(&pool.mount).output().unwrap());
     assert!(!payload.exists());
     let detached = import().output().unwrap();
+    let detached_reuse = json(ctl().args(["pool", "import", &pool.name]));
     drop(held);
     pool.export();
 
@@ -1681,6 +1687,11 @@ fn explicit_pool_import_requires_the_visible_root_mount() {
     assert!(String::from_utf8_lossy(&detached.stderr).contains(reason), "{detached:?}");
     assert_eq!(name_only["pid"], owner["pid"]);
     assert_eq!(name_only["already_owned"], true);
+    assert!(name_only["mountpoint"].is_null(), "reuse reported a hidden managed root mount: {name_only}");
+    assert!(String::from_utf8_lossy(&text_reuse).contains("mountpoint: not mounted"), "{text_reuse:?}");
+    assert_eq!(detached_reuse["pid"], owner["pid"], "{detached_reuse}");
+    assert_eq!(detached_reuse["already_owned"], true, "{detached_reuse}");
+    assert!(detached_reuse["mountpoint"].is_null(), "reuse reported a detached root: {detached_reuse}");
     assert_eq!(restored["pid"], owner["pid"]);
     assert_eq!(restored["already_owned"], true);
 
