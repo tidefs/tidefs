@@ -20155,6 +20155,10 @@ On a Linux file-backed singleton, verification accepted the original
 birth at a moved address and refused equal bytes at new births. This
 checks one receipted dependency, not a complete hold or workspace.
 
+**Taken — snajpagent: bound closed ingest dependency batch reads.**
+Precharge framed reads and bytes across the batch and refuse a short
+budget before reading any dependency frame on the closed singleton.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
