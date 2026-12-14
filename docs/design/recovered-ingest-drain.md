@@ -844,6 +844,22 @@ The Linux regression filled a sector from that gap through a normal
 append after reopen, then reopened again and verified both the predecessor
 guard and the new record.
 
+Closed startup can check one aligned range against a settled checkpoint.
+It excludes the whole append window, the checkpoint metadata, and the
+records already loaded in the retained inventory. It rereads only the
+fixed span and receipt selectors, not the inventory. The inventory walk
+is in memory and belongs to cold startup, not the streaming write path.
+The check assumes continued member custody. It neither charges the range
+nor prevents a later checkpoint from changing the geometry.
+
+On Linux file and loop members, the check accepted the proposed range
+under the settled predecessor and refused it once the successor inventory
+retained a frame there. Mixed selectors and a selector change after open
+also caused refusal. A separate Store test refused overlap with a
+retained log, the selected descriptor, and the ordinary append window.
+The closed Pool checks left the image unchanged. Linux log SHA-256:
+`4e4c1b2a0b5c0a2ff517304873193a727cb0d984363c396c3c8fc5251667dc31`.
+
 For ingest, check the proposed aligned range against the **whole**
 ordinary append window, not just its written prefix. Also exclude the
 selected descriptor, retained births (including history and unresolved

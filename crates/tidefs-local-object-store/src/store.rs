@@ -18551,6 +18551,12 @@ mod block_device_open_tests {
         let reserve = raw_span::Active::checkpoint_metadata_bytes(image_bytes).unwrap();
         let scratch = parent_end..parent_end + reserve;
         assert!(scratch.end <= limit && reserve >= 2 * align);
+        let cold = inspect();
+        cold.verify_ingest_workspace_exclusion(scratch.clone()).unwrap();
+        for unavailable in [old_window.clone(), returning.clone(), parent_descriptor..parent_end] {
+            assert!(cold.verify_ingest_workspace_exclusion(unavailable).is_err());
+        }
+        drop(cold);
         let place = |gap: &std::ops::Range<u64>| raw_span::Active::checkpoint_metadata_start(gap, image_bytes);
         assert_eq!(place(&scratch), Some(scratch.start));
         assert!(place(&(scratch.start..scratch.end - align)).is_none());

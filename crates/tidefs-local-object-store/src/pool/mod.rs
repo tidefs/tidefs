@@ -23045,6 +23045,15 @@ mod tests {
 
         let disk = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
         let inspect = || Pool::open_read_only_existing(config.clone(), props.clone(), &options);
+        #[cfg(target_os = "linux")]
+        let closed = || {
+            let mut selected_label = vec![0; pool_label::POOL_LABEL_SIZE];
+            disk.read_exact_at(&mut selected_label, 0).unwrap();
+            Pool::open_admitted(
+                config.clone(), props.clone(), &options, AdmittedPoolOpen::IngestStartupInspection,
+                [(path.clone(), AdmittedPoolMember { file: disk.try_clone().unwrap(), selected_label })].into(),
+            )
+        };
         let write_spans = |slots: crate::store::TestRawSpanSlots| {
             for (offset, bytes) in slots {
                 disk.write_all_at(bytes.as_slice(), offset).unwrap();
@@ -23074,6 +23083,46 @@ mod tests {
             assert_eq!(store.find_raw_canonical_prepare(&wire).unwrap(), installed.then_some(r1_location.sequence));
             assert_eq!(store.raw_member_next_record(), Some(old_frontier + if installed { 2 } else { 0 }));
             assert_eq!(store.span_slots_for_test(), slots, "inspection must not repair the span copies");
+            #[cfg(target_os = "linux")]
+            {
+                use std::io::Read;
+
+                let image = || {
+                    let mut read = fs::File::open(path).unwrap().take(64 << 20);
+                    let mut digest = blake3::Hasher::new();
+                    let mut buf = [0; 65536];
+                    loop {
+                        let count = read.read(&mut buf).unwrap();
+                        if count == 0 { break; }
+                        digest.update(&buf[..count]);
+                    }
+                    digest.finalize()
+                };
+                let before = image();
+                let closed = closed().unwrap();
+                let align = 4096;
+                let start = new_root.record_offset;
+                let outside = start..start + align;
+                let inside = start - align..start;
+                if installed {
+                    // Even when R0 still wins, a frame retained by I1 is not
+                    // scratch. Mixed I0/I1 also fails settled admission.
+                    assert!(closed.verify_ingest_startup_workspace(outside).is_err());
+                } else {
+                    closed.read_ingest_startup_root().unwrap();
+                    closed.verify_ingest_startup_workspace(outside.clone()).unwrap();
+                    assert!(closed.verify_ingest_startup_workspace(start..start + align - 1).is_err());
+                    // A previously admitted owner cannot reuse its geometry
+                    // after even one on-media selector has changed.
+                    write_spans([i0[0], i1[1]]);
+                    assert_invalid_options_reason_contains(
+                        closed.verify_ingest_startup_workspace(outside), "raw checkpoint predecessor selection changed",
+                    );
+                    write_spans(i0);
+                }
+                assert!(closed.verify_ingest_startup_workspace(inside).is_err());
+                assert_eq!(image(), before);
+            }
         }
 
         // Select the real sealed receipt on the fixture Store without running
