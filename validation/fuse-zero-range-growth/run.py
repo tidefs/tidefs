@@ -332,6 +332,44 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print(f'{label} of existing metadata advanced only ctime by path and descriptor', flush=True)
 
+    def current_append_flag():
+        failures = []
+        for writeback in (False, True):
+            phase = f'append-{writeback}'
+            options = ('--options', 'noatime') + (('--writeback-cache',) if writeback else ())
+            start(phase, options=options)
+            expected = {}
+            for opened_append in (False, True):
+                path = mount / f'{phase}-{opened_append}'
+                path.write_bytes(b'abcdefgh')
+                flags = os.O_RDWR | (os.O_APPEND if opened_append else 0)
+                fd = os.open(path, flags)
+                try:
+                    for append, byte, want in ((True, b'I', b'abcdefghI'),
+                                                (False, b'J', b'aJcdefghI'),
+                                                (True, b'K', b'aJcdefghIK')):
+                        current = fcntl.fcntl(fd, fcntl.F_GETFL)
+                        current = (current | os.O_APPEND) if append else (current & ~os.O_APPEND)
+                        fcntl.fcntl(fd, fcntl.F_SETFL, current)
+                        assert bool(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND) == append
+                        assert os.pwrite(fd, byte, 1) == 1
+                        os.fsync(fd)
+                        got = os.pread(fd, 32, 0)
+                        if got != want:
+                            failures.append((path.name, append, got, want))
+                    expected[path] = want
+                finally:
+                    os.close(fd)
+            stop()
+            start(f'reopen-{phase}', options=options)
+            for path, want in expected.items():
+                got = path.read_bytes()
+                if got != want:
+                    failures.append((path.name, 'reopen', got, want))
+            stop()
+        assert not failures, failures
+        print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
+
     def equal_timestamp_updates():
         class Timespec(ctypes.Structure):
             _fields_ = [('sec', ctypes.c_long), ('nsec', ctypes.c_long)]
@@ -830,6 +868,7 @@ def run(cli, scratch, mode):
              'chmod-times': ownership_or_mode_times,
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
+             'current-append-flag': current_append_flag,
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'relatime-noatime-read': relatime_noatime_read,
@@ -934,6 +973,8 @@ if __name__ == '__main__':
                       help='check ctime after setting the current UID or GID explicitly')
     mode.add_argument('--equal-timestamp-updates', dest='mode', action='store_const',
                       const='equal-timestamp-updates', help='check ctime after assigning existing atime or mtime')
+    mode.add_argument('--current-append-flag', dest='mode', action='store_const',
+                      const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',
