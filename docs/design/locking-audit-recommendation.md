@@ -420,6 +420,15 @@ pay it once the follower has offered. The Linux probe must hold only the
 follower pack after releasing the prior member sync, prove the leader
 selects and replies before release, and check every volume after reopen.
 
+If no follower joined and no private follower pack is draining, a lone
+standalone FLUSH that can pin its predecessor may transfer its scratch
+charge to the existing serial permit before releasing the Pool lock.
+The permit must be available immediately; otherwise keep the ready slot.
+Later requests can form one pair without increasing peak scratch or pin
+counts. This changes neither shared member sync nor recovery authority.
+Hold the lone mirror predecessor and a later guard's member sync, then
+require two ready arrivals to select together during the first hold.
+
 ## Matched performance judgment
 
 | Compare against | What its sources establish | What TideFS must match before claiming a win |

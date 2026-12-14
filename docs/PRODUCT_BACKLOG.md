@@ -46156,6 +46156,11 @@ Two later FLUSHes still completed while the follower was paused. The
 original pair shared one publication, and all five volumes reopened
 byte-for-byte. The live owner still authenticates maps and selects roots.
 
+**Taken — release the ready slot when a lone standalone FLUSH changes to serial admission (snajpagent).**
+Use an existing serial permit to retain the lone pack during its held
+predecessor read. Two later ready mirror requests must be able to share a
+publication. No extra scratch credit, pin slots, or early durability reply.
+
 **A standalone FLUSH can publish without a still-packing follower.**
 On Linux the leader selected and replied while the follower remained
 paused; the baseline waited. Two later FLUSHes still published serially
