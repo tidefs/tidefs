@@ -1624,12 +1624,17 @@ evidence that it used combined file preparation.
      after five adjacent 256 KiB direct writes without a client barrier.
      Runtime can now publish earlier requests before a new one exceeds
      the guarded limit. Delayed FLUSH, clean export and cold reads passed.
-     **Taken — session six, volume dirty before the file grant:** reverse
-     admission order on the same local mirror. If the owner accepts a file
-     reservation with a larger image already buffered, require full spend
-     before the client's next FLUSH and exact recovery of both datasets.
-     Cover mounted coordination, not the Runtime ledger, singleton refill,
-     checkpoint preparation or small equal-member pressure.
+     **Reservation after the burst:** `900abd154` [passed both orders](../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
+     with five direct writes and 1,280 file syncs. Without a grant the
+     median time through sync for 24 writes fell from 819.67 to 205.07 ms,
+     but the median slowest write rose from 1.12 to 40.98 ms. Reduce that
+     wait without losing the bounded drain. Mixed-load parity remains open.
+     **Taken — session six, mounted mirror recovery after a crossing write:**
+     check a sudden owner loss with a live block descriptor, a synced file
+     prefix and an unspent grant. Recover the acknowledged file and block
+     bytes, snapshot and clone, then finish the reservation and export.
+     Cover mounted FUSE and ublk recovery, not standalone queue teardown,
+     physical power loss or the small equal-member pressure case.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte

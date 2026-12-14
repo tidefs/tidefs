@@ -535,6 +535,38 @@ Cold import found `EXPORTED`, all five new ranges, the original clone,
 the synced file prefix and 1,064,960 reserved zero bytes. Neither member
 selected an inventory. This run took 457 s.
 
+On `900abd154`, `mirror-late` passed in 417 s and `mirror-stream` in
+408 s. Both runs synced all 1,280 file writes before the block FLUSH.
+FLUSH, detach and first export passed. Each new owner admitted `EXPORTED`
+and verified the 20 MiB file, zero bytes reserved, all five new ranges,
+the rest of the source and the original clone. Both members selected an
+inventory in each run (229,339 and 235,685 bytes respectively). Optimized
+Linux CLI SHA-256: `14d4a2cd663ebecbbfaf767571612b50471ee369cf7a8512506ab99b8d3796b6`.
+
+**Cost without a reservation.** Use the same two 160 MiB ext4-backed
+members and an empty 8 MiB volume. With no file, snapshot or clone,
+issue five adjacent 256 KiB direct writes from offset zero, then one
+`fsync`. Read back, detach, export and verify on a fresh import. Repeat
+on that volume with 24 writes from zero using different data. Time each
+burst from the first write through `fsync`, excluding verification. All
+runs below passed the read and reopen checks. Each cell lists three
+runs in ms. The two builds ran on the same guest; the first pair also
+had pilot runs between them.
+
+| Build | Writes | All writes before sync | Slowest write | Sync | Total |
+| --- | ---: | --- | --- | --- | --- |
+| `7824f4b3c` | 5 | 3.22, 3.27, 3.27 | 0.89, 0.83, 0.92 | 200.11, 179.90, 176.46 | 203.33, 183.17, 179.73 |
+| `900abd154` | 5 | 41.45, 42.20, 40.19 | 38.74, 39.61, 37.59 | 19.31, 19.78, 20.44 | 60.76, 61.98, 60.64 |
+| `7824f4b3c` | 24 | 27.36, 15.24, 15.97 | 1.67, 0.96, 1.12 | 923.82, 804.43, 784.05 | 951.17, 819.67, 800.02 |
+| `900abd154` | 24 | 172.61, 173.39, 175.34 | 40.98, 40.80, 41.78 | 30.88, 31.68, 31.19 | 203.49, 205.07, 206.53 |
+
+Median total time fell from 183.17 to 60.76 ms and from 819.67 to
+205.07 ms. The crossing write now waits for the previous publication.
+In the longer burst the median maximum rose from 1.12 to 40.98 ms.
+An unshipped version that published objects individually took 877.30 ms
+with a 152.77 ms maximum in one run. This diagnostic does not establish
+p95, mixed-load throughput or parity with OpenZFS.
+
 **One busy export.** On optimized `58efbfab6`, all 42,863 direct reads
 returned the new page. The file synced 20,135,936 bytes before `ENOSPC`.
 The delayed block FLUSH and detach failed. Cold import found `ACTIVE`,
