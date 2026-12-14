@@ -9067,6 +9067,21 @@ impl LocalObjectStore {
         {
             return Err(StoreError::InvalidOptions { reason: "raw canonical prepare does not extend the exact current choice" });
         }
+        // A zero epoch under a checkpoint means the birth came from the
+        // inventory, not its append window. Check both copies before the
+        // receipt witness can make this birth selectable.
+        if let Some(span) = self.raw_span.filter(|span| {
+            record.header.raw_window_epoch == 0 && span.epoch() != 0
+        }) {
+            span.verify_settled_selectors(&self.current_file, &self.root)
+                .inspect_err(|error| {
+                    if matches!(error, StoreError::InvalidOptions {
+                        reason: raw_span::CHECKPOINT_PREDECESSOR_CHANGED,
+                    }) {
+                        self.fence_raw_checkpoint_predecessor();
+                    }
+                })?;
+        }
         self.set_raw_receipt_selection(Some(birth))?;
         self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
         Ok(())
@@ -13014,7 +13029,7 @@ impl LocalObjectStore {
                 return Err(invalid());
             }
         }
-        span.verify_workspace_selectors(&self.current_file, &self.root)?;
+        span.verify_settled_selectors(&self.current_file, &self.root)?;
         self.verify_raw_receipt_selector()
     }
 
@@ -13031,7 +13046,7 @@ impl LocalObjectStore {
         }
         // Recovery already checked this hold against the window, metadata,
         // and inventory rows. Recheck selection without walking history again.
-        span.verify_workspace_selectors(&self.current_file, &self.root)?;
+        span.verify_settled_selectors(&self.current_file, &self.root)?;
         self.verify_raw_receipt_selector()
     }
 

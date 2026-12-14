@@ -237,7 +237,7 @@ impl Active {
 
     // The owner already verified and loaded the descriptor and inventory.
     // Do not follow a changed selector or reread the entire inventory here.
-    pub(super) fn verify_workspace_selectors(self, file: &File, path: &Path) -> Result<()> {
+    pub(super) fn verify_settled_selectors(self, file: &File, path: &Path) -> Result<()> {
         let expected = self.selection.encode(self.id);
         for offset in [SELECTOR, SELECTOR + ALIGN] {
             let mut observed = [0; SELECTOR_LEN];
