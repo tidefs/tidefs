@@ -160,6 +160,20 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions filesystem_carrier_json_output_failure_preserves_outcome.
 
+(* Report failure preserves both a confirmed deletion's identity and the
+   reason for a refusal; it does not change the owner's decision. *)
+Inductive DatasetDestroyOutcome (Identity Reason : Type) :=
+  | DatasetDeleted : Identity -> DatasetDestroyOutcome Identity Reason
+  | DatasetDestroyRefused : Reason -> DatasetDestroyOutcome Identity Reason.
+
+Theorem dataset_destroy_json_output_failure_preserves_outcome {Identity Reason : Type}
+    (outcome : DatasetDestroyOutcome Identity Reason) owner_exit written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery outcome owner_exit written flushed = (1, Some outcome).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions dataset_destroy_json_output_failure_preserves_outcome.
+
 (* The root belongs to the pool even when there is no root carrier. Mounting
    and unmounting it don't close the pool or the logical root engine. *)
 Inductive RootSession := Detached | Attached.

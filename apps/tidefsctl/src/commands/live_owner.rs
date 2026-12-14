@@ -731,6 +731,13 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "device state", Some(message));
         } else if let Some(subject) = live_device_topology_subject(&route) {
             write_live_report_json_or_exit(&route, &out, subject, Some(message));
+        } else if (command, operation) == ("dataset", "destroy") {
+            let target = match route.args.0.get("target") {
+                Some(LivePoolAdminArg::String(target)) => target.as_str(),
+                _ => pool,
+            };
+            let outcome = format!("dataset '{target}': {message}");
+            write_live_report_json_or_exit(&route, &out, "dataset destroy", Some(&outcome));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1602,7 +1609,12 @@ fn print_live_owner_response(
     if dataset_destroy_json {
         if exit_code == 0 {
             let receipt = parse_live_dataset_destroy_receipt(&response.body, route)?;
-            println!("{receipt:#}");
+            let kind = receipt["type"].as_str().expect("validated dataset type");
+            let name = receipt["name"].as_str().expect("validated dataset name");
+            let id = receipt["id"].as_str().expect("validated dataset ID");
+            let target = tidefs_dataset_lifecycle::qualified_dataset_name(route.pool, name);
+            let outcome = format!("{kind} '{target}' (ID {id}) logically destroyed");
+            write_live_report_json_or_exit(route, &receipt, "dataset destroy", Some(&outcome));
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
