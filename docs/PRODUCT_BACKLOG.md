@@ -27768,6 +27768,11 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, retain a small direct-read manifest per open view.**
+Reuse bounded metadata only after checking the exact indexed manifest and
+receipt under the current raw pin. Account it to the Pool and leave direct
+payload reads and their proofs unchanged.
+
 **Writable direct handles recover a withdrawn clean read view.**
 After sync, the existing descriptor can use the worker again without a
 reopen. Dirty reads still use the guarded path. The [mounted comparison](../validation/local-read-progress/README.md#verify-read-view-refresh-without-reopening)
