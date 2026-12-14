@@ -5900,8 +5900,23 @@ pub(crate) fn reachable_inodes_from_root(
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod bounded_rebake;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod signed_graph;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn inspect_ingest_signed_graphs(pool: Pool, key: RootAuthenticationKey) -> Result<Option<()>> {
+    PoolRuntime::inspect_ingest_graph(pool, |mut reads| {
+        let (predecessor, successor) = reads.roots();
+        for root in [predecessor, successor] {
+            // Cached bytes have already paid for their reads. The retained
+            // reader precharges every other framed pair.
+            signed_graph::read_graph(root, key, &mut reads, |_, _, _| Ok(()), |reads, key, _| {
+                Ok(reads.read(key)?)
+            })?;
+        }
+        Ok(())
+    })
+}
 
 #[cfg(test)]
 mod selection_authority_tests {

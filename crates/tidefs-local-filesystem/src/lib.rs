@@ -7333,6 +7333,14 @@ impl PoolDatasetOwner {
         )
     }
 
+    /// Authenticate both filesystem graphs of an installed ingest prepare.
+    /// `None` means no installed pair. Success is not proof of stream
+    /// coverage and does not select a root or grant write authority.
+    #[cfg(target_os = "linux")]
+    pub fn inspect_ingest_signed_graphs(pool: Pool, key: RootAuthenticationKey) -> Result<Option<()>> {
+        recovery::inspect_ingest_signed_graphs(pool, key)
+    }
+
     fn open_filesystem_on_pool(
         store: Pool,
         dataset_path: &str,

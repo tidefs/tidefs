@@ -443,5 +443,19 @@ Example signed_equal_length_substitution_refuses :
   checked Installed true true true 1 1 [Chunk 0 4 2] [Chunk 0 4 3] = false.
 Proof. reflexivity. Qed.
 
+(* This inspection returns a graph verdict only, not a coverage or
+   selection decision. The raw boundary admits only an installed pair. *)
+Definition inspect_graphs landing (predecessor_ok successor_ok : bool) : option bool :=
+  match landing with
+  | Installed => Some (predecessor_ok && successor_ok)
+  | _ => None
+  end.
+
+Theorem successful_inspection_requires_both_graphs landing predecessor_ok successor_ok :
+  inspect_graphs landing predecessor_ok successor_ok = Some true ->
+  landing = Installed /\ predecessor_ok = true /\ successor_ok = true.
+Proof. destruct landing, predecessor_ok, successor_ok; simpl; intuition discriminate. Qed.
+
 Print Assumptions checked_requires_signed_exact_ordered_coverage.
+Print Assumptions successful_inspection_requires_both_graphs.
 End SignedCoverage.
