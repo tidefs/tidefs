@@ -1282,3 +1282,38 @@ Redirect "named-pack-open-verify-span" Eval vm_compute in "span.pack_page.is_som
 Print Assumptions unverified_named_pack_backing_refuses_open.
 Print Assumptions opened_named_pack_custody_is_exact.
 Print Assumptions missing_snapshot_only_pack_refuses_open.
+
+(* One positioned read supplies a sequence of complete allocations. A proved
+   split describes byte identity, not integrity of an unverified buffer. *)
+Section GatheredNamedPackRead.
+Variable check : list nat -> nat -> bool.
+
+Fixpoint gathered_exact (rows : list (list nat * nat)) (observed : list nat) : bool :=
+  match rows with
+  | [] => Nat.eqb (List.length observed) 0
+  | (payload, digest) :: tail =>
+      check (firstn (List.length payload) observed) digest &&
+      gathered_exact tail (skipn (List.length payload) observed)
+  end.
+
+Theorem gathered_exact_is_independent rows :
+  gathered_exact rows (List.concat (map fst rows)) =
+  forallb (fun '(payload, digest) => check payload digest) rows.
+Proof.
+  induction rows as [|[payload digest] tail IH]; simpl; [reflexivity|].
+  rewrite firstn_app, firstn_all, Nat.sub_diag. simpl. rewrite app_nil_r.
+  rewrite skipn_app, skipn_all, Nat.sub_diag. simpl. now rewrite IH.
+Qed.
+
+Theorem a_failed_row_refuses_gather rows payload digest :
+  In (payload, digest) rows -> check payload digest = false ->
+  gathered_exact rows (List.concat (map fst rows)) = false.
+Proof.
+  intros member refused. rewrite gathered_exact_is_independent.
+  destruct (forallb _ rows) eqn:ok; [|reflexivity].
+  apply forallb_forall with (x := (payload, digest)) in ok; [congruence|exact member].
+Qed.
+End GatheredNamedPackRead.
+
+Print Assumptions gathered_exact_is_independent.
+Print Assumptions a_failed_row_refuses_gather.
