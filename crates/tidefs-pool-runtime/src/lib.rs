@@ -2018,8 +2018,11 @@ impl PoolRuntime {
         if protected_transaction.is_some() && !self.can_protect_coupled_raw_root() {
             return Err(PoolRuntimeError::CorruptRoot("protected filesystem transaction lost its Pool authority"));
         }
+        if let Some(transaction) = protected_transaction {
+            encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        }
         if let Some(queue) = reclaim {
-            self.finish_reclaim_queue_omissions(queue, &next)?;
+            self.finish_reclaim_queue_omissions(queue, &next, &encoded_updates)?;
         }
         if protected_transaction.is_some() || (growing_grant && self.can_protect_coupled_raw_root()) {
             // Selecting a larger grant costs append space itself. Protect the
@@ -2028,9 +2031,6 @@ impl PoolRuntime {
             let protected = self.held_payload_with_grants(floor)?;
             // Both classes share this complete replica roster. Price the
             // whole transaction before staging any immutable dependencies.
-            if let Some(transaction) = protected_transaction {
-                encoded_updates.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
-            }
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(next, &encoded_updates, Some(protected))?;
         } else {
@@ -2211,7 +2211,7 @@ impl PoolRuntime {
         next.generation = next_generation(next.generation)?;
         let mut entries = Vec::with_capacity(update.pages.len() + 1);
         append_reclaim_update(&mut next, update, &mut entries)?;
-        self.finish_reclaim_queue_omissions(update, &next)?;
+        self.finish_reclaim_queue_omissions(update, &next, &entries)?;
         if let Some(held) = self.protected_coupled_raw_root_bytes()? {
             self.publish_root_with_required_dependencies(next, &entries, Some(held))
         } else {
@@ -2223,17 +2223,20 @@ impl PoolRuntime {
         &mut self,
         update: FilesystemReclaimQueueUpdate<'_>,
         next: &CanonicalPoolRoot,
+        retry: &[(ObjectKey, &[u8])],
     ) -> Result<()> {
         if self.external_mutation_deadline.is_some() || self.root.replicated_volume.is_some()
             || !self.pool.has_complete_raw_protection_mirror()
         {
             return Ok(());
         }
-        let mut candidates: Vec<_> = update.pages.iter().filter(|(key, _)|
-            self.pool.raw_mirror_reuse_needs_retirement(*key)).collect();
-        if candidates.is_empty() {
-            return Ok(());
-        }
+        let select = |key| self.pool.raw_mirror_reuse_needs_retirement(key)
+            || self.pool.raw_mirror_has_unselected_dependency(key, &self.root.member_next_records);
+        let mut candidates: Vec<_> = update.pages.iter().filter(|(key, _)| select(*key)).take(65).collect();
+        let index_key = filesystem_reclaim_index_key(update.dataset_id, blake3::hash(update.index).as_bytes());
+        let index_partial = self.pool.raw_mirror_has_unselected_dependency(index_key, &self.root.member_next_records);
+        if candidates.is_empty() && !index_partial { return Ok(()); }
+        if candidates.len() + usize::from(index_partial) > 64 { return Err(StoreError::NoSpace.into()); }
         self.validate_root_publication(next)?;
         candidates.sort_unstable_by_key(|(key, _)| *key);
         let mut named = vec![false; candidates.len()];
@@ -2252,14 +2255,37 @@ impl PoolRuntime {
                 return Err(invalid());
             }
         }
-        let entries: Vec<_> = candidates.into_iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
-        volume_retirement::verify_omissions_unreachable(self, &entries)?;
+        let mut old = Vec::new();
+        let mut abandon = Vec::new();
+        for (key, bytes) in candidates {
+            let pair = (*key, bytes.as_slice());
+            if self.pool.raw_mirror_has_unselected_dependency(*key, &self.root.member_next_records) {
+                abandon.push(pair);
+            } else {
+                old.push(pair);
+            }
+        }
+        if index_partial { abandon.push((index_key, update.index)); }
+        let all: Vec<_> = old.iter().chain(&abandon).copied().collect();
+        volume_retirement::verify_omissions_unreachable(self, &all)?;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
         let held = self.held_payload_with_grants(floor)?;
         let digest = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
-        match self.pool.finish_raw_mirror_omissions(digest, &entries, held) {
-            Err(error) if self.publication_requires_reopen() => Err(PoolRuntimeError::PublicationOutcomeUncertain(error)),
-            result => result.map_err(Into::into),
+        let result = (|| {
+            self.pool.finish_raw_mirror_omissions(digest, &old, held)?;
+            if !abandon.is_empty() {
+                let mut preview = next.clone();
+                preview.member_next_records = self.pool.raw_member_next_records();
+                let len = encode_pool_root(&preview).len();
+                let held = self.protect_root_growth(held, len)?;
+                self.pool.abandon_raw_mirror_dependency_prepares(digest, &self.root.member_next_records,
+                    &abandon, retry, len, held)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Err(PoolRuntimeError::Store(error)) if self.publication_requires_reopen() => Err(PoolRuntimeError::PublicationOutcomeUncertain(error)),
+            result => result,
         }
     }
 

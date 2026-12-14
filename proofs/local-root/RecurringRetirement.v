@@ -171,3 +171,98 @@ Qed.
 Print Assumptions no_peer_completion_with_short_successor.
 Print Assumptions cold_selector_cut_and_lease_loser.
 Print Assumptions second_stop_is_unpublished_and_idempotent.
+
+(* Abandon an exact half-prepared immutable dependency, not an ordinary
+   read repair. A body can be complete even if its receipt never reached
+   media. The authenticated predecessor can still demand other objects
+   in the same append window; only the checked typed slots are eligible.
+   The observation contract stands for both the current selected graph
+   (including queue indexes) and the absence of all Store/Runtime holds. *)
+Inductive prepare_slots := Vacant | Body (birth : nat) | BodyReceipt (birth receipt : nat).
+Record prepare_view := PrepareView {
+  predecessor : nat;
+  append_epoch : nat;
+  left_slots : prepare_slots;
+  right_slots : prepare_slots;
+  reachable : bool;
+  lease : bool
+}.
+Definition half_shape here peer :=
+  match here, peer with
+  | Body _, Vacant | BodyReceipt _ _, Vacant => true
+  | _, _ => false
+  end.
+Definition same_slots x y :=
+  match x, y with
+  | Vacant, Vacant => true
+  | Body a, Body b => a =? b
+  | BodyReceipt a b, BodyReceipt c d => (a =? c) && (b =? d)
+  | _, _ => false
+  end.
+Definition side_slots (left : bool) v := if left then left_slots v else right_slots v.
+
+Definition abandon_half v (left : bool) root frontier observed exact available held retry :=
+  let here := side_slots left v in
+  let peer := side_slots (negb left) v in
+  if (root =? predecessor v) && (frontier =? append_epoch v)
+    && same_slots observed here && half_shape here peer && exact
+    && negb (reachable v || lease v) && (held + retry <=? available)
+  then PrepareView (predecessor v) (S (append_epoch v)) Vacant Vacant false false
+  else v.
+
+Theorem abandon_preserves_root_and_respects_live_authority v side root frontier seen exact available held retry :
+  predecessor (abandon_half v side root frontier seen exact available held retry) = predecessor v /\
+  ((reachable v = true \/ lease v = true \/ exact = false \/ available < held + retry) ->
+   abandon_half v side root frontier seen exact available held retry = v).
+Proof.
+  unfold abandon_half. destruct (root =? predecessor v), (frontier =? append_epoch v),
+    (same_slots seen (side_slots side v)), (half_shape (side_slots side v) (side_slots (negb side) v)),
+    exact, (reachable v) eqn:R, (lease v) eqn:L, (held + retry <=? available) eqn:F;
+    cbn; split; try reflexivity; try tauto.
+  intros [K | [K | [K | K]]]; try discriminate.
+  now apply Nat.leb_le in F; lia.
+Qed.
+
+Theorem old_abandon_cannot_touch_a_new_frontier v side root frontier seen exact available held retry :
+  frontier <> append_epoch v -> abandon_half v side root frontier seen exact available held retry = v.
+Proof.
+  intros H. apply Nat.eqb_neq in H. unfold abandon_half. now rewrite H, ?Bool.andb_false_r.
+Qed.
+
+Theorem cold_retry_after_half_abandon root frontier here (left : bool) free held retry :
+  half_shape here Vacant = true -> held + retry <= free ->
+  let v := if left then PrepareView root frontier here Vacant false false
+           else PrepareView root frontier Vacant here false false in
+  let after := abandon_half v left root frontier here true free held retry in
+  after = PrepareView root (S frontier) Vacant Vacant false false /\
+  abandon_half after left root frontier here true free held retry = after /\
+  abandon_half after left root (S frontier) here true free held retry = after.
+Proof.
+  intros H Fit. apply Nat.leb_le in Fit.
+  assert (Fresh : forall other_epoch, abandon_half
+       (PrepareView root (S frontier) Vacant Vacant false false)
+       left root other_epoch here true free held retry =
+       PrepareView root (S frontier) Vacant Vacant false false).
+  { intro other_epoch. unfold abandon_half. destruct left;
+      cbn [side_slots negb half_shape left_slots right_slots]; now rewrite ?Bool.andb_false_r. }
+  assert (First : abandon_half
+       (if left then PrepareView root frontier here Vacant false false
+        else PrepareView root frontier Vacant here false false)
+       left root frontier here true free held retry =
+       PrepareView root (S frontier) Vacant Vacant false false).
+  { destruct here as [|birth|birth receipt]; cbn in H; try discriminate;
+      destruct left; unfold abandon_half;
+      cbn [side_slots negb half_shape left_slots right_slots predecessor append_epoch reachable lease same_slots];
+      now rewrite !Nat.eqb_refl, Fit. }
+  cbn zeta. rewrite First. repeat split; apply Fresh.
+Qed.
+
+Theorem matched_pair_cannot_be_abandoned root frontier birth other receipt peer_receipt reachable lease side seen exact free held retry :
+  let v := PrepareView root frontier (BodyReceipt birth receipt) (BodyReceipt other peer_receipt) reachable lease in
+  abandon_half v side root frontier seen exact free held retry = v.
+Proof. cbn zeta; unfold abandon_half; destruct side; cbn [side_slots left_slots right_slots negb half_shape]; now rewrite ?Bool.andb_false_r. Qed.
+
+Print Assumptions abandon_preserves_root_and_respects_live_authority.
+Print Assumptions old_abandon_cannot_touch_a_new_frontier.
+Print Assumptions cold_retry_after_half_abandon.
+Print Assumptions matched_pair_cannot_be_abandoned.

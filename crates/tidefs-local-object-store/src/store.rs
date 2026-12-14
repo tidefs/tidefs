@@ -147,6 +147,7 @@ pub(crate) struct RawCheckpointPlan {
     omitted: usize,
     copies: Vec<(ObjectLocation, ObjectLocation)>,
     online: bool,
+    replay_unselected_tail: bool,
     epoch: u64,
     frontier: (u64, u64),
 }
@@ -10728,6 +10729,41 @@ impl LocalObjectStore {
             })
     }
 
+    /// One exact current-epoch body and at most its immediately following
+    /// receipt. A relocated inventory entry is not an append candidate.
+    pub(crate) fn unselected_raw_prepare(
+        &self, key: ObjectKey, receipt: ObjectKey, floor: u64,
+    ) -> Option<(ObjectLocation, Option<ObjectLocation>)> {
+        let active = self.raw_span.filter(|active| active.epoch() != 0)?;
+        let [body] = self.version_locations(key) else { return None; };
+        let append_birth = |loc: ObjectLocation| {
+            loc.sequence >= floor && loc.record_offset >= active.start
+                && loc.record_offset.checked_add(Self::checked_record_total_len_u64(loc.payload_len))
+                    .is_some_and(|end| end <= self.current_offset)
+                && self.location_of(loc.key) == Some(loc)
+        };
+        if !append_birth(*body) { return None; }
+        let copy = match self.version_locations(receipt) {
+            [] if self.location_of(receipt).is_none() => None,
+            [copy] if append_birth(*copy)
+                && body.sequence.checked_add(1) == Some(copy.sequence)
+                && body.record_offset.checked_add(Self::checked_record_total_len_u64(body.payload_len))
+                    == Some(copy.record_offset) => Some(*copy),
+            _ => return None,
+        };
+        Some((*body, copy))
+    }
+
+    pub(crate) fn plan_raw_checkpoint_abandon_prepares(
+        &self, prepares: &[(ObjectLocation, Option<ObjectLocation>)], held_and_retry: u64,
+    ) -> Result<Option<RawCheckpointPlan>> {
+        if prepares.is_empty() || !self.raw_checkpoint_authority_ready() {
+            return Ok(None);
+        }
+        self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares)
+    }
+
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
         &self.raw_mirror_omissions
     }
@@ -10767,9 +10803,28 @@ impl LocalObjectStore {
         unreachable: &[(ObjectKey, ObjectKey)],
         verified_ceiling: Option<ObjectLocation>,
         retire_store_usage: bool,
+        mirror_omissions: RawMirrorOmissions,
+        verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
+        grant_demand: Option<u64>,
+    ) -> Result<Option<RawCheckpointPlan>> {
+        self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
+            unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
+            verified_rebuild_receipts, grant_demand, &[])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_raw_checkpoint_projection(
+        &self,
+        protected_exact_locations: &[ObjectLocation],
+        online: bool,
+        latest: &[RawPoolCheckpointProjection],
+        unreachable: &[(ObjectKey, ObjectKey)],
+        verified_ceiling: Option<ObjectLocation>,
+        retire_store_usage: bool,
         mut mirror_omissions: RawMirrorOmissions,
         verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
         grant_demand: Option<u64>,
+        unpublished: &[(ObjectLocation, Option<ObjectLocation>)],
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
         let Some(active) = self.raw_span.filter(|_| self.pool_bound_block_member) else {
@@ -10831,6 +10886,20 @@ impl LocalObjectStore {
                 projected_index.remove(&k);
             }
             omitted_keys.push(key);
+        }
+        for &(body, copy) in unpublished {
+            let receipt = crate::pool::placement_receipt_object_key(body.key);
+            if [body.key, receipt].into_iter().any(|key| self.raw_named_birth_held(key))
+                || self.unselected_raw_prepare(body.key, receipt, body.sequence) != Some((body, copy))
+                || omitted_keys.contains(&body.key)
+            {
+                return Ok(None);
+            }
+            for key in [body.key, receipt] {
+                projected.remove(&key);
+                projected_index.remove(&key);
+            }
+            omitted_keys.push(body.key);
         }
         let current_only_usage = if retire_store_usage {
             self.raw_checkpoint_current_usage_keys()
@@ -10901,7 +10970,10 @@ impl LocalObjectStore {
             limit,
             self.raw_checkpoint_locations(&self.history)?,
         )?;
-        let minimum = active.end.saturating_sub(self.current_offset);
+        let replay_unselected_tail = !unpublished.is_empty();
+        // Unlike proactive reclamation, replay can spend free window bytes to
+        // clear a blocked retry, but never below that retry's funded floor.
+        let minimum = if replay_unselected_tail { 0 } else { active.end.saturating_sub(self.current_offset) };
         let retained_locations = |history: &StoreHistory| -> Result<Vec<_>> {
             let mut locations = self.raw_checkpoint_locations(history)?;
             locations.extend(hold.clone());
@@ -11016,7 +11088,7 @@ impl LocalObjectStore {
         let transition = active.checkpoint_transition(descriptor, window, payload, limit)?;
         Ok(Some(RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements, mirror_omissions,
-            completed, omitted_keys, omitted, copies, online, epoch: active.epoch(),
+            completed, omitted_keys, omitted, copies, online, replay_unselected_tail, epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         }))
     }
@@ -11055,7 +11127,7 @@ impl LocalObjectStore {
         }
         let RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements, mirror_omissions,
-            completed, omitted_keys, omitted, copies, online, ..
+            completed, omitted_keys, omitted, copies, online, replay_unselected_tail, ..
         } = plan;
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
         self.ensure_pool_raw_mutation_allowed()?;
@@ -11070,7 +11142,7 @@ impl LocalObjectStore {
             return Err(error);
         }
         let mut attempt = attempt;
-        self.verify_raw_checkpoint_predecessor(active, online)
+        self.verify_raw_checkpoint_predecessor(active, online, replay_unselected_tail)
             .inspect_err(|error| {
                 if matches!(error, StoreError::Io { .. }) {
                     if let Some(attempt) = attempt.take() {
@@ -11132,15 +11204,17 @@ impl LocalObjectStore {
         &mut self,
         active: raw_span::Active,
         online: bool,
+        replay_unselected_tail: bool,
     ) -> Result<()> {
         let predecessor_read = if online {
             RawPositionedIo::SingleAttempt
         } else {
             RawPositionedIo::Recovery
         };
-        let replay_limit = if active.has_empty_checkpoint(self.current_offset) {
-            // No zero stop was installed. Use the same selected window as
-            // cold replay so an unobserved first frame cannot be dropped.
+        let replay_limit = if replay_unselected_tail || active.has_empty_checkpoint(self.current_offset) {
+            // A stopped prepare need not have written a zero successor.
+            // Re-observe the whole reachable prefix, including its boundary;
+            // the comparison below must still match every cached record.
             self.capacity_bytes()
         } else {
             self.verify_block_device_tail_terminator_with_read(self.current_offset, predecessor_read)
@@ -13180,7 +13254,8 @@ impl LocalObjectStore {
         let plan = RawCheckpointPlan {
             transition, projected, index, retained_retirements, mirror_omissions,
             completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
-            copies: vec![(from, to)], online: true, epoch: active.epoch(),
+            copies: vec![(from, to)], online: true, replay_unselected_tail: false,
+            epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         };
         assert!(self.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);

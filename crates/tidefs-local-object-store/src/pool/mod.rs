@@ -19636,6 +19636,118 @@ impl Pool {
         Ok(())
     }
 
+    /// Discover a one-member prepare. Neither this hint nor a matching
+    /// digest authorizes a read or a change to the selected root.
+    pub fn raw_mirror_has_unselected_dependency(
+        &self, key: ObjectKey, selected: &BTreeMap<[u8; 16], u64>,
+    ) -> bool {
+        self.raw_mirror_dependency_members(key, selected).next().is_some()
+    }
+
+    fn raw_mirror_dependency_members<'a>(
+        &'a self, key: ObjectKey, selected: &'a BTreeMap<[u8; 16], u64>,
+    ) -> impl Iterator<Item = (usize, ObjectLocation, Option<ObjectLocation>)> + 'a {
+        let receipt = placement_receipt_object_key(key);
+        (0..2).filter_map(move |idx| {
+            let member = self.devices.get(idx)?.store();
+            let peer = self.devices.get(1 - idx)?.store();
+            if [key, receipt].into_iter().any(|slot| !peer.version_locations(slot).is_empty())
+                || !peer.ordinary_raw_slots_are_vacant(key, receipt)
+            {
+                return None;
+            }
+            let floor = *selected.get(&self.device_guid_for_index(idx))?;
+            let (body, copy) = member.unselected_raw_prepare(key, receipt, floor)?;
+            Some((idx, body, copy))
+        })
+    }
+
+    /// Clear only the exact, unreachable one-member prepares of an immutable
+    /// retry. The typed owner supplies the selected frontiers and the full
+    /// retry shape under its exclusive write authority.
+    pub fn abandon_raw_mirror_dependency_prepares(
+        &mut self,
+        current_digest: [u8; 32],
+        selected: &BTreeMap<[u8; 16], u64>,
+        prepares: &[(ObjectKey, &[u8])],
+        retry: &[(ObjectKey, &[u8])],
+        root_len: usize,
+        held: u64,
+    ) -> Result<()> {
+        if prepares.is_empty() { return Ok(()); }
+        let invalid = || StoreError::InvalidOptions { reason: "raw mirror dependency prepare is no longer exact" };
+        self.ensure_writable("abandon raw mirror dependency prepares")?;
+        if !self.has_complete_raw_protection_mirror() || !self.raw_checkpoint_roster_ready()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.replacement_evidence.is_some() || selected.len() != 2 || prepares.len() > 64
+        {
+            return Err(invalid());
+        }
+        let predecessor = self.check_raw_mirror_named_projection(current_digest)?.ok_or_else(invalid)?;
+        let mut per_member = [Vec::new(), Vec::new()];
+        let mut seen = BTreeSet::new();
+        for &(key, bytes) in prepares {
+            let receipt = placement_receipt_object_key(key);
+            if !seen.insert(key) || key == Self::canonical_root_key()
+                || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_pool_pending_deletion_key(key)
+            {
+                return Err(invalid());
+            }
+            if self.devices.iter().any(|member| [key, receipt].into_iter()
+                .any(|slot| member.store().raw_named_birth_held(slot)))
+            {
+                return Err(StoreError::NoSpace);
+            }
+            let (idx, body, copy) = self.raw_mirror_dependency_members(key, selected).next().ok_or_else(invalid)?;
+            let store = self.devices[idx].store();
+            if store.get_at_location(body)? != bytes { return Err(invalid()); }
+            if copy.is_some() {
+                let (receipt, stored) = self.read_raw_mirror_pair(idx, key)?.ok_or_else(invalid)?;
+                if receipt.epoch != predecessor.epoch || receipt.generation <= predecessor.generation
+                    || stored != bytes
+                {
+                    return Err(invalid());
+                }
+            }
+            per_member[idx].push((body, copy));
+        }
+        let payload = retry.iter().try_fold(self.data_object_append_cost(root_len as u64)?, |total, (_, bytes)| {
+            total.checked_add(self.data_object_append_cost(bytes.len() as u64)?).ok_or(StoreError::NoSpace)
+        })?;
+        // Use the ordinary publisher's framing and predecessor retirement
+        // prices. Cover a receipt refill even if none is needed right now.
+        let old = self.load_current_placement_receipt_strict(&[0, 1], Self::canonical_root_key())?
+            .ok_or_else(invalid)?;
+        let mut remaining = BTreeMap::from([(0, u64::MAX), (1, u64::MAX)]);
+        self.charge_replacement_retirement(&old, &mut remaining)?;
+        let mut plans = Vec::new();
+        for (idx, prepares) in per_member.iter().enumerate() {
+            let store = self.devices[idx].store_mut();
+            if !store.settle_raw_omission_authority()? { return Err(StoreError::NoSpace); }
+            let sync_cost = store.root_publication_sync_cost()?;
+            let demand = held.checked_add(payload)
+                .and_then(|n| n.checked_add(u64::MAX - remaining[&idx]))
+                .and_then(|n| n.checked_add(store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)))
+                .and_then(|n| n.checked_add(LocalObjectStore::checked_record_total_len_u64(0)))
+                .and_then(|n| n.checked_add(sync_cost))
+                .ok_or(StoreError::NoSpace)?;
+            if prepares.is_empty() {
+                let (capacity, free) = store.pool_member_append_capacity().ok_or_else(invalid)?;
+                if data_append_credit(capacity, free) < demand { return Err(StoreError::NoSpace); }
+                continue;
+            }
+            let plan = store.plan_raw_checkpoint_abandon_prepares(prepares, demand)?.ok_or(StoreError::NoSpace)?;
+            plans.push((idx, plan));
+        }
+        for (idx, plan) in plans {
+            if self.devices[idx].store_mut().install_raw_checkpoint(plan, &mut Vec::new(), None)?.0 == 0 {
+                return Err(StoreError::NoSpace);
+            }
+        }
+        Ok(())
+    }
+
     /// A completely absent pair on a member is possible after a cut between
     /// inventory installs. A half pair, unverified frame, or wrong target is
     /// not absence and cannot justify retiring either copy.
@@ -29289,7 +29401,29 @@ mod tests {
             let mut cold = Pool::open(config.clone(), properties.clone(), &options).unwrap();
             assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), None);
             assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
+            // Stop after only the first member's new append. Neither this
+            // prepare nor the earlier selected omission is a readable pair.
+            let selected = cold.raw_member_next_records();
+            cold.devices[omitted].store_mut().put_prepublication_pool_internal(page, payload).unwrap();
+            cold.devices[omitted].store_mut().sync_prepublication_batch().unwrap();
+            let mut cold = {
+                drop(cold);
+                Pool::open(config.clone(), properties.clone(), &options).unwrap()
+            };
+            assert!(cold.get_with_current_receipt(IoClass::Data, page).is_err());
+            assert!(cold.raw_mirror_has_unselected_dependency(page, &selected));
+            let frontiers = cold.raw_member_next_records();
+            assert!(!cold.raw_mirror_has_unselected_dependency(page, &frontiers));
+            let wrong = [(page, &b"different"[..])];
+            assert!(cold.abandon_raw_mirror_dependency_prepares(digest, &selected, &wrong, &entries, 7, 0).is_err());
+            assert!(matches!(cold.abandon_raw_mirror_dependency_prepares(digest, &selected,
+                &entries, &entries, 7, 64 << 20), Err(StoreError::NoSpace)));
+            assert_eq!(cold.raw_member_next_records(), frontiers);
+            cold.abandon_raw_mirror_dependency_prepares(digest, &selected, &entries, &entries, 7, 0).unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), None);
+            assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
             let new = cold.ensure_prepublication_data_object_with_receipt(page, payload).unwrap();
+            assert!(cold.abandon_raw_mirror_dependency_prepares(digest, &selected, &entries, &entries, 7, 0).is_err());
             assert!(new.generation > old.generation);
             assert!(cold.finish_raw_mirror_omissions(digest, &entries, 0).is_err());
             drop(cold);
