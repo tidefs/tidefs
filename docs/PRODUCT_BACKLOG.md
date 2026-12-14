@@ -7657,6 +7657,12 @@ Discovery continues after the first failed write, so later owner diagnostics
 still reach stderr without inventory rows. Normal formatting and scoped,
 offline, and JSON inventory are unchanged.
 
+**Taken — snajpagent 326b, check live `block reclaim` output delivery.**
+Distinguish a failed stdout write from a refused job request. For a confirmed
+change, report the confirmed attachment identity and observed state so the
+operator knows to inspect the job before retrying. Keep ordinary text, JSON,
+and the live control protocol unchanged.
+
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
 file, an alias, and a partition-shaped name. It also returned success for a
