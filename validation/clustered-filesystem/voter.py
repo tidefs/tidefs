@@ -1673,7 +1673,10 @@ def main():
                     os.chown(entry, uid, gid)
                 os.chown(private, uid, gid)
                 with (args.work / 'litex-card.log').open('xb') as log:
-                    sp.run(['setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--no-new-privs',
+                    # Teardown on timeout includes the card, QEMU and owner sessions.
+                    sp.run(['unshare', '--mount', '--propagation', 'private', '--pid', '--fork',
+                            '--kill-child', '--mount-proc', '--',
+                            'setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--no-new-privs',
                             carrier, '--quorum-file', spec, '--wide-ddr', '--profile', args.litex_card,
                             args.guest_kernel, args.guest_module or 'builtin'],
                            stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=900, check=True)
