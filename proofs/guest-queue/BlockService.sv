@@ -3,21 +3,24 @@
 // ReadOnlyBlock.read_exact, flush_exact, id_exact and StableWrite.write_exact
 // with write_refused on read-only grants. Compare widened byte arithmetic.
 module block_plan_check(input [31:0] kind, input [63:0] sector, sectors,
-    input [17:0] input_len, output_len, input flush_negotiated, discard_negotiated, zeroes_negotiated, read_only, output exact);
+    input [17:0] input_len, output_len,
+    input flush_negotiated, discard_negotiated, zeroes_negotiated, read_only, single_block, output exact);
     wire [2:0] action;
     tidefs_block_plan dut(.*);
     wire [73:0] at = {1'b0,sector,9'b0};
     wire [73:0] capacity = {1'b0,sectors,9'b0};
     wire read_ok = input_len==0 && output_len>0 && output_len<=131072 &&
-        output_len%512==0 && at+output_len<=capacity;
+        output_len%512==0 && at+output_len<=capacity &&
+        (!single_block || (output_len==4096 && at%4096==0));
     wire write_ok = !read_only && output_len==0 && input_len>0 && input_len<=131072 &&
-        input_len%512==0 && at+input_len<=capacity;
+        input_len%512==0 && at+input_len<=capacity &&
+        (!single_block || (input_len==4096 && at%4096==0));
     wire [2:0] plan = kind==0 ? (read_ok ? 0 : 4) :
                       kind==1 ? (write_ok ? 1 : 4) :
                       kind==4 ? (!flush_negotiated ? 5 :
                                 (sector==0 && input_len==0 && output_len==0 ? 2 : 4)) :
                       kind==8 ? (sector==0 && input_len==0 && output_len==20 ? 3 : 4) :
-                      (kind==11 && discard_negotiated) || (kind==13 && zeroes_negotiated) ?
+                      !single_block && ((kind==11 && discard_negotiated) || (kind==13 && zeroes_negotiated)) ?
                           (!read_only && sector==0 && input_len==16 && output_len==0 ?
                            (kind==11 ? 6 : 7) : 4) : 5;
     assign exact = action==plan;

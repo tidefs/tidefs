@@ -11,7 +11,7 @@ module management_step(
     input valid_map, output invariant, transition);
     wire mgmt_ack, mgmt_err, waiting, locked, net_load, file_load, net_retire, file_retire;
     wire [31:0] mgmt_dat_r;
-    wire net_read_only;
+    wire net_read_only, net_single_block;
     wire [6:0] cursor;
     wire [287:0] tag_words, mount_tag;
     wire [959:0] resources;
@@ -49,7 +49,7 @@ module management_step(
         (cursor==0 ? a==32 || a==48 : a==cursor);
     wire command = write && locked && mgmt_dat_w==1;
     wire growth = proposed>sectors && net_generation!=0 && grant[127:64]>net_generation;
-    wire nl = write && locked && cursor==46 && a==46 && (mgmt_dat_w==1 || mgmt_dat_w==2) &&
+    wire nl = write && locked && cursor==46 && a==46 && (mgmt_dat_w>=1 && mgmt_dat_w<=3) &&
         size_ok(proposed) && (proposed==sectors || growth);
     wire fl = command && cursor==60 && a==60;
     wire nr = command && !cursor && a==47;
@@ -66,7 +66,7 @@ module management_step(
                   cursor<30 || (cursor>=64 && cursor<=73)) &&
         mount_tag==(locked ? tag_words : 0) && (!locked || tag_ok(tag_words)) &&
         (!locked || size_ok(sectors)) && ((locked && cursor!=0) || !grant);
-    reg next_locked, next_waiting, next_read_only;
+    reg next_locked, next_waiting, next_read_only, next_single_block;
     reg [6:0] next_cursor;
     reg [287:0] next_tag;
     reg [959:0] next_resources;
@@ -77,6 +77,8 @@ module management_step(
         // install, guest reset, or file handoff cannot change the mode.
         next_read_only <= cold_reset || (nr && net_removed) ? 1 :
             (nl && net_installed) ? mgmt_dat_w==2 : net_read_only;
+        next_single_block <= cold_reset || (nr && net_removed) ? 0 :
+            (nl && net_installed) ? mgmt_dat_w==3 : net_single_block;
         next_locked <= !cold_reset && (locked || seal);
         next_waiting <= request && !waiting;
         next_cursor <= cold_reset ? 0 : boot && a==29 ? 64 :
@@ -94,5 +96,5 @@ module management_step(
     end
     assign transition = locked==next_locked && waiting==next_waiting && cursor==next_cursor &&
         resources==next_resources && tag_words==next_tag &&
-        grant==next_grant && net_read_only==next_read_only;
+        grant==next_grant && net_read_only==next_read_only && net_single_block==next_single_block;
 endmodule

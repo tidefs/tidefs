@@ -17,6 +17,7 @@ class Management(LiteXModule):
         self.status, self.net_generation, self.file_generation = Signal(8), Signal(64), Signal(64)
         self.net_load, self.file_load, self.net_retire, self.file_retire = (Signal() for _ in range(4))
         self.net_read_only = Signal(reset=1)
+        self.net_single_block = Signal()
         self.net_installed, self.file_installed = Signal(), Signal()
         self.net_removed, self.file_removed = Signal(), Signal()
 
@@ -55,9 +56,10 @@ class Management(LiteXModule):
                   (self.grant[64:128] > self.net_generation))
         command = write & locked & (bus.dat_w == 1)
         read_only = write & locked & (bus.dat_w == 2)
+        single_block = write & locked & (bus.dat_w == 3)
         read = full & ~bus.we & ((addr == 31) | ((addr[5:] == 1) & (addr[:4] >= 14)))
         self.comb += [
-            self.net_load.eq((command | read_only) & (addr == 46) & (cursor == 46) &
+            self.net_load.eq((command | read_only | single_block) & (addr == 46) & (cursor == 46) &
                              size_ok(proposed) & ((proposed == sectors) | growth)),
             self.file_load.eq(command & (addr == 60) & (cursor == 60)),
             self.net_retire.eq(command & (addr == 47) & (cursor == 0)),
@@ -74,8 +76,10 @@ class Management(LiteXModule):
         ]
         self.sync += [
             self.waiting.eq(request & ~self.waiting),
-            If(self.cold_reset | (self.net_retire & self.net_removed), self.net_read_only.eq(1))
-                .Elif(self.net_load & self.net_installed, self.net_read_only.eq(read_only)),
+            If(self.cold_reset | (self.net_retire & self.net_removed),
+                self.net_read_only.eq(1), self.net_single_block.eq(0)
+            ).Elif(self.net_load & self.net_installed,
+                self.net_read_only.eq(read_only), self.net_single_block.eq(single_block)),
             If(self.cold_reset, locked.eq(0)).Elif(seal, locked.eq(1)),
             If(self.cold_reset, cursor.eq(0))
                 .Elif(boot & (addr == 29), cursor.eq(64))
@@ -102,6 +106,7 @@ class Management(LiteXModule):
         self.comb += [
             region.eq(words(0)[:9]), sectors.eq(Mux(self.locked, words(1, 2), 0)),
             serial.eq(words(3, 5)), blk.read_only.eq(self.net_read_only),
+            blk.single_block.eq(self.net_single_block),
             fs.mount_tag.eq(self.mount_tag),
             self.status.eq(Cat(net.bound, file.bound, net_fenced, file_fenced,
                                blk.quarantine, fs.quarantine, net.online, file.online)),

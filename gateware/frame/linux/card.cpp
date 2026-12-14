@@ -58,7 +58,7 @@ struct Mac {
         active = next;
         first_packet = packets;
         refusals = 0;
-        read_only = next.read_only;
+        read_only = next.block_mode == TIDEFS_BLOCK_RO;
         ++grants;
     }
     void drain() const {
@@ -437,11 +437,12 @@ struct Board {
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 0;
         c.ddr_admitted = 1; // The DDR model needs no PHY calibration.
     }
-    void power_on(uint32_t timeout = 32768) {
+    void power_on(uint32_t timeout = 32768, bool single_block = false) {
         auto map = resources(timeout);
         auto volume = net.manager < 0 ? fixture(false) : net.receive_grant();
         auto filesystem = file.manager < 0 ? fixture(true) : file.receive_grant();
-        if (net.manager < 0) volume.read_only = net.read_only;
+        if (net.manager < 0) volume.block_mode = single_block ? TIDEFS_BLOCK_QUORUM :
+            net.read_only ? TIDEFS_BLOCK_RO : TIDEFS_BLOCK_RW;
         cold_reset();
         confirmed(tidefs_boot(&bus, &map, &volume, &filesystem), "board boot");
         if (net.manager >= 0) net.admit(volume);

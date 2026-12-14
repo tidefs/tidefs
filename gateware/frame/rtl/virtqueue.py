@@ -97,6 +97,7 @@ class BlockSpan(LiteXModule):
     def __init__(self):
         self.size, self.count, self.segments = Signal(32), Signal(7), Signal(6)
         self.input_bytes, self.capacity = Signal(18), Signal(18)
+        self.single_block = Signal()
         self.writable, self.more, self.allowed, self.payload = (Signal() for _ in range(4))
         # Only the data portion counts against SIZE_MAX and SEG_MAX.
         size = self.size[:13]
@@ -107,12 +108,13 @@ class BlockSpan(LiteXModule):
         status = self.writable & ~self.more
         direction = Mux(self.writable, (incoming >= 16) & ((incoming == 16) | (outgoing == status)),
                         self.more & (self.capacity == 0))
-        limit = self.SIZE_MAX * self.SEG_MAX
+        segments = Mux(self.single_block, 1, self.SEG_MAX)
+        limit = Mux(self.single_block, self.SIZE_MAX, self.SIZE_MAX * self.SEG_MAX)
         self.comb += [
             self.payload.eq(size > framing),
             self.allowed.eq((self.count < 64) & (self.size[13:] == 0) & (size != 0) & direction &
                             (size <= self.SIZE_MAX + framing) &
-                            (self.segments <= self.SEG_MAX - self.payload) &
+                            (Cat(self.segments, C(0, 1)) + self.payload <= segments) &
                             (incoming <= limit + 16) & (outgoing <= limit + status)),
         ]
 
@@ -192,7 +194,7 @@ class SplitQueue(LiteXModule):
         self.dma = dma = QueueDma()
         self.commit = commit = QueueCommit()
         self.cold_reset, self.stop, self.stopped = dma.cold_reset, Signal(), Signal()
-        self.bind_valid, self.block, self.hiprio = Signal(), Signal(), Signal()
+        self.bind_valid, self.block, self.hiprio, self.single_block = (Signal() for _ in range(4))
         self.base, self.limit = Signal(64), Signal(64)
         self.desc, self.avail, self.used = Signal(64), Signal(64), Signal(64)
         self.slots, self.start_cursor = Signal(8), Signal(16)
@@ -262,7 +264,8 @@ class SplitQueue(LiteXModule):
                 check_span.writable.eq(writable), check_span.more.eq(more),
                 check_span.input_bytes.eq(self.input_bytes), check_span.capacity.eq(self.capacity),
             ]
-        self.comb += [file_span.hiprio.eq(hiprio), file_span.reply_length.eq(self.reply_length)]
+        self.comb += [span_check.single_block.eq(self.single_block),
+                      file_span.hiprio.eq(hiprio), file_span.reply_length.eq(self.reply_length)]
         descriptor_ok = (flags <= 3) & within & Mux(block, span_check.allowed, file_span.allowed)
         spans = Memory(82, 64, name='spans')
         wp = spans.get_port(write_capable=True)

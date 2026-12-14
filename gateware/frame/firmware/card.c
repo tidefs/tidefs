@@ -60,15 +60,15 @@ static enum tidefs_result install(const struct tidefs_bus *bus, bool files,
             if (g->sectors[i]) return TIDEFS_BAD_GRANT;
         for (unsigned i = 0; i < sizeof g->serial; ++i)
             if (g->serial[i]) return TIDEFS_BAD_GRANT;
-        if (g->read_only) return TIDEFS_BAD_GRANT;
-    } else if (g->read_only > 1) {
+        if (g->block_mode != TIDEFS_BLOCK_RW) return TIDEFS_BAD_GRANT;
+    } else if (g->block_mode > TIDEFS_BLOCK_QUORUM) {
         return TIDEFS_BAD_GRANT;
     }
     CHECK(words(bus, start, g->session, 2));
     CHECK(words(bus, start + 2, g->generation, 2));
     CHECK(words(bus, start + 4, g->key, 8));
     if (!files) CHECK(words(bus, 44, g->sectors, 2));
-    CHECK(put(bus, files ? 60 : 46, 1 + g->read_only));
+    CHECK(put(bus, files ? 60 : 46, 1 + g->block_mode));
     CHECK(expect(bus, start + 14, UINT32_MAX, word(g->generation)));
     CHECK(expect(bus, start + 15, UINT32_MAX, word(g->generation + 4)));
     return expect(bus, STATUS, LOCKED | ((BOUND | FENCED | QUARANTINE | ONLINE) << files),

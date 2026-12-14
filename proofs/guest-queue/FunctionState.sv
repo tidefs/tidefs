@@ -47,7 +47,7 @@ endmodule
 // Subtract framing from the cumulative stream before counting data.
 // A span may include the end of the header or the final status byte.
 module segment_check(input [6:0] count, input [5:0] segments, input [31:0] size,
-    input writable, more, input [17:0] input_bytes, capacity, output exact);
+    input writable, more, single_block, input [17:0] input_bytes, capacity, output exact);
     wire allowed, payload;
     tidefs_block_span dut(.*);
     wire [32:0] incoming = {15'b0,input_bytes} + (writable ? 0 : {1'b0,size});
@@ -57,8 +57,9 @@ module segment_check(input [6:0] count, input [5:0] segments, input [31:0] size,
     wire [32:0] data = writable ? out_data-capacity : incoming>start ? incoming-start : 0;
     wire shape = writable ? incoming>=16 && (incoming==16 || out_data==0) :
                             more && capacity==0;
-    wire valid = count<64 && size!=0 && shape && incoming<=131088 && out_data<=131072 &&
-                 segments+(data!=0)<=32 && data<=4096;
+    wire [32:0] budget = single_block ? 4096 : 131072;
+    wire valid = count<64 && size!=0 && shape && incoming<=budget+16 && out_data<=budget &&
+                 segments+(data!=0)<=(single_block ? 1 : 32) && data<=4096;
     assign exact = allowed==valid && (!allowed || payload==(data!=0));
 endmodule
 

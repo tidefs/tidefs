@@ -148,6 +148,35 @@ static void reject_ranges(Board &b) {
     cerr << "PASSED discard and write-zeroes negotiation, flags and bounds refused without DDR or TX" << endl;
 }
 
+static void quorum_geometry(Board &b) {
+    constexpr unsigned logical_block = 1u << 6;
+    b.power_on(512, true);
+    auto rd = [&](unsigned at) { return b.bar(false, false, at, 4, 0); };
+    auto wr = [&](unsigned at, unsigned n, unsigned value) { b.bar(false, true, at, n, value); };
+    require(rd(4) == (0x206 | logical_block) && rd(0x308) == 4096 &&
+            rd(0x30c) == 1 && rd(0x314) == 4096, "wrong quorum block geometry");
+    wr(20, 1, 1); wr(20, 1, 3);
+    wr(12, 4, 6); wr(8, 4, 1); wr(12, 4, 19); wr(20, 1, 11);
+    require(b.bar(false, false, 20, 1, 0) == 3, "ignored missing logical block negotiation");
+    wr(20, 1, 0);
+    require(!b.bar(false, false, 20, 1, 0), "reset before quorum block retry");
+    b.block.put(4, 2, 0x404);
+    configure(b, false, 0, logical_block);
+    auto *ram = b.block.ram;
+    auto put = [&](unsigned at, uint32_t data) { memcpy(ram + at, &data, sizeof data); };
+    // One 4 KiB segment at sector 1 is in range but not aligned.
+    put(16, Endpoint::first + 2048); put(24, 1); put(28, 2); put(4104, 1);
+    ram[2048] = 0xff;
+    wr(0x100, 2, 0);
+    for (unsigned n = 0; n < 30000 && !b.c.blk_irq; ++n) b.tick();
+    require(b.c.blk_irq && ram[2048] == 1 && ram[514] == 1 && ram[520] == 1,
+            "missing unaligned quorum OUT refusal");
+    require(!b.net.packets && b.net.request.empty() && !b.volume.stores && !b.c.net_fenced,
+            "unaligned quorum OUT reached storage");
+    wr(20, 1, 0);
+    cerr << "PASSED quorum block geometry and unaligned OUT refusal without DDR or TX" << endl;
+}
+
 static void management_faults(Board &b) {
     auto map = b.resources(512);
     auto block = b.fixture(false), file = b.fixture(true);
@@ -233,6 +262,7 @@ static void contention() {
     management_faults(b);
     reject_write(b);
     reject_ranges(b);
+    quorum_geometry(b);
     b.power_on(512);
     b.block.put(4, 2, 4);
     auto &v = b.volume, &h = b.hip, &f = b.ordinary;

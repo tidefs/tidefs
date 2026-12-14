@@ -88,9 +88,10 @@ class VirtioFunction(LiteXModule):
         # the service still owes stable writes when the driver declines it.
         # Access belongs to the installed grant, not the driver's feature mask.
         if block:
-            self.read_only = Signal()
-            required = Mux(self.read_only, C(0x26, 32), C(6, 32))
-            offered = required | 0x200 | Mux(self.read_only, 0, (1 << 13) | (1 << 14))
+            self.read_only, self.single_block = Signal(), Signal()
+            range_ops = ~self.read_only & ~self.single_block
+            required = 6 | Mux(self.read_only, 1 << 5, 0) | Mux(self.single_block, 1 << 6, 0)
+            offered = required | 0x200 | Mux(range_ops, (1 << 13) | (1 << 14), 0)
         else:
             required = offered = C(0, 32)
         address, data = self.address, self.data
@@ -128,10 +129,11 @@ class VirtioFunction(LiteXModule):
             self.discard_negotiated = Signal()
             self.zeroes_negotiated = Signal()
             self.comb += [self.flush_negotiated.eq(features[9] & ctrl.run),
-                          self.discard_negotiated.eq(features[13] & ctrl.run & ~self.read_only),
-                          self.zeroes_negotiated.eq(features[14] & ctrl.run & ~self.read_only)]
+                          self.discard_negotiated.eq(features[13] & ctrl.run & range_ops),
+                          self.zeroes_negotiated.eq(features[14] & ctrl.run & range_ops)]
             read.update({0x300: self.sectors[:32], 0x304: self.sectors[32:],
-                         0x308: BlockSpan.SIZE_MAX, 0x30c: BlockSpan.SEG_MAX,
+                         0x308: BlockSpan.SIZE_MAX, 0x30c: Mux(self.single_block, 1, BlockSpan.SEG_MAX),
+                         0x314: Mux(self.single_block, 4096, 0),
                          0x324: RANGE_MAX_SECTORS, 0x328: 1, 0x32c: DISCARD_ALIGN,
                          0x330: RANGE_MAX_SECTORS, 0x334: 1, 0x338: 1})
         else:
@@ -158,6 +160,7 @@ class VirtioFunction(LiteXModule):
             self.comb += [
                 q.cold_reset.eq(ctrl.cold_reset), q.stop.eq(~ctrl.run),
                 q.bind_valid.eq(ctrl.run & q.stopped), q.block.eq(int(block)),
+                q.single_block.eq(self.single_block if block else 0),
                 q.hiprio.eq(int(not block and number == 0)),
                 q.base.eq(self.base), q.limit.eq(self.limit), q.start_cursor.eq(0),
                 q.desc.eq(r.desc), q.avail.eq(r.avail), q.used.eq(r.used), q.slots.eq(r.size[:8]),
@@ -232,7 +235,7 @@ class VirtioCard(LiteXModule):
         # A file storage fence still allows queue completion with EIO.
         # PCIe/DMA faults continue to stop the function and require reset.
         self.volume = volume = BlockService(
-            blk.queues[0], blk.sectors, blk.read_only, self.flush_negotiated,
+            blk.queues[0], blk.sectors, blk.read_only, blk.single_block, self.flush_negotiated,
             blk.discard_negotiated, blk.zeroes_negotiated, net.install)
         self.staging = staging = StagedVolume(volume)
         self.link = link = StorageLink(b'TIDEBLK1')

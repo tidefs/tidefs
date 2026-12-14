@@ -37,8 +37,9 @@ struct tidefs_map {
 };
 
 // A complete record from a private manager stream. No native alignment.
+enum tidefs_block_mode { TIDEFS_BLOCK_RW, TIDEFS_BLOCK_RO, TIDEFS_BLOCK_QUORUM };
 struct tidefs_grant {
-    uint8_t generation[8], sectors[8], serial[20], read_only, session[8], key[32];
+    uint8_t generation[8], sectors[8], serial[20], block_mode, session[8], key[32];
 };
 
 // Serialize all calls. Exclude guest access to the selected function through
