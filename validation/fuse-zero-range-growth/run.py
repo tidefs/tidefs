@@ -7,6 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess as sp
 import tempfile
 import time
@@ -162,6 +163,68 @@ def run(cli, scratch, mode):
         print('failed shrink preserved charges; retry released the suffix, and regrowth preserved only the prefix',
               flush=True)
 
+    def same_size_truncate():
+        nonlocal owner
+        cases = {'fd': 2 * PAGE, 'path': 2 * PAGE, 'empty-fd': 0, 'open-trunc': 0,
+                 'buffered': 2 * PAGE, 'grow': 2 * PAGE}
+
+        def verify(path, data, blocks):
+            st = path.stat()
+            assert (st.st_size, st.st_blocks) == (len(data), blocks), (
+                path.name, st.st_size, st.st_blocks, blocks)
+            assert path.read_bytes() == data, path.name
+
+        start('reserve')
+        for name, size in cases.items():
+            path = mount / name
+            data = hashlib.shake_256(name.encode()).digest(size)
+            with path.open('xb', buffering=0) as f:
+                assert f.write(data) == size
+                os.fsync(f.fileno())
+                assert fallocate(f.fileno(), KEEP_SIZE, 4 * PAGE, 6 * PAGE) == 0, ctypes.get_errno()
+                os.fdatasync(f.fileno())
+        sync_dir()
+        stop()
+        start('same-size')
+        expected = {}
+        for name, size in cases.items():
+            path = mount / name
+            data = hashlib.shake_256(name.encode()).digest(size)
+            reserved_blocks = (size + 6 * PAGE) // 512
+            verify(path, data, reserved_blocks)
+            blocks = size // 512
+            with path.open('r+b', buffering=0) as f:
+                if name == 'path':
+                    os.truncate(path, size)
+                elif name == 'open-trunc':
+                    os.close(os.open(path, os.O_WRONLY | os.O_TRUNC))
+                elif name == 'grow':
+                    # The same FUSE request must not execute a second size
+                    # operation after it has already grown the file.
+                    os.ftruncate(f.fileno(), 3 * PAGE)
+                    data += bytes(PAGE)
+                    blocks = reserved_blocks
+                else:
+                    if name == 'buffered':
+                        patch = b'previously accepted overwrite'
+                        assert os.pwrite(f.fileno(), patch, 0) == len(patch)
+                        data = patch + data[len(patch):]
+                    os.ftruncate(f.fileno(), size)
+                os.fdatasync(f.fileno())
+                verify(path, data, blocks)
+            expected[path] = (data, blocks)
+        owner.kill()
+        assert owner.wait(timeout=10) == -signal.SIGKILL
+        owner = None
+        if os.path.ismount(mount):
+            sp.run(['umount', mount], timeout=10, check=True)
+        start('recover-after-owner-loss')
+        for path, (data, blocks) in expected.items():
+            verify(path, data, blocks)
+        stop()
+        print('same-size truncates released the reservations and kept the bytes after SIGKILL and reopen',
+              flush=True)
+
     def tail_fault():
         so, arm, hit = (row / key for key in ('fail-tail.so', 'arm', 'hit'))
         sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-o',
@@ -268,7 +331,7 @@ def run(cli, scratch, mode):
         ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
         if mode is not None:
             {'allocate-eio': allocate_fault, 'punch': punch_reservations, 'punch-eio': punch_fault,
-             'shrink': shrink_reservations}[mode]()
+             'shrink': shrink_reservations, 'same-size': same_size_truncate}[mode]()
             return
         start('initial')
         cases = ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap')
@@ -354,5 +417,7 @@ if __name__ == '__main__':
                       help='check that a failed crossing punch preserves bytes and reservations')
     mode.add_argument('--shrink', dest='mode', action='store_const', const='shrink',
                       help='check unwritten reservation release on a mounted shrink')
+    mode.add_argument('--same-size', dest='mode', action='store_const', const='same-size',
+                      help='check reservation release on a same-size truncate or empty O_TRUNC')
     args = parser.parse_args()
     run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

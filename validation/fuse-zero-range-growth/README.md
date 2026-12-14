@@ -37,3 +37,9 @@ A member read error must preserve the original bytes and allocation.
 The successful retry must release the entire allocated suffix. After
 reopen, growing the file again must read zeros beyond the retained prefix
 without restoring the old reservation. This arm uses the same interposer.
+
+Use `--same-size` to check descriptor and path truncation to the current
+EOF, including `O_TRUNC` on an empty preallocated file. A prior overwrite
+must survive; a separate growth must leave beyond-EOF reservations in
+place. After `fdatasync`, the fixture kills its FUSE owner and checks the
+exact bytes and blocks after reopen. This is process loss, not power loss.
