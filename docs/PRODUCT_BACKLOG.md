@@ -18027,10 +18027,14 @@ directory syncs. Two full trace attempts did not complete TideFS's cut and
 readback. This is diagnostic evidence, not a close-policy change or full
 performance acceptance.
 
-**Taken — snajpagent a013, reopen a detached local FUSE directory by descriptor.**
-Compare `openat(dirfd, ".", O_DIRECTORY)` after removal and name reuse
-with ext4. The new descriptor must address the held inode; relative child
-creation must not reattach it or change the replacement directory.
+**Local FUSE reopens a detached directory by inode.**
+After `rmdir` and name reuse, `openat(dirfd, ".", O_DIRECTORY)` now opens
+the held zero-link inode, not the replacement. The
+[Linux FUSE regression](../validation/mounted-held-directory-sync/README.md)
+matched ext4: the new descriptor lists no children and can sync, and
+relative child creation still fails with `ENOENT`. The replacement's inode
+and bytes survived owner kill and reopen. Named dataset roots still resolve
+to the real root inode. This does not cover clustered mounts or power loss.
 
 **Local mounted `rmdir` preserves an open directory until its last close.**
 The [Linux FUSE regression](../validation/mounted-held-directory-sync/README.md)

@@ -13,8 +13,10 @@ The test holds a descriptor on each directory, then renames `source` over
 zero links, and `fsync` on that descriptor succeeds. The test also removes
 an open empty directory and reuses its name. The old descriptor still
 reports the original inode with zero links, lists no children, and can sync.
-Removing the nonempty replacement fails with `ENOTEMPTY`. An ext4 control
-runs the same checks.
+`openat` on `.` through the old descriptor opens that same inode. Creating a
+child through the detached descriptor still fails with `ENOENT`, and removing
+the nonempty replacement fails with `ENOTEMPTY`. An ext4 control runs the
+same checks.
 
 The test explicitly syncs one patterned file, then creates a second file
 without syncing or closing it. It syncs the moved directory using the
