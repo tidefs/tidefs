@@ -14813,6 +14813,72 @@ fn live_qualified_bookmarks_change_only_the_mounted_child() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_two_operand_snapshot_holds_require_the_visible_root() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "hold-root");
+    let parent = work.path().join("parent");
+    fs::create_dir(&parent).unwrap();
+    pool.mount = parent.join("root");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &child]));
+    let root_snapshot = format!("{}@saved", pool.name);
+    let child_snapshot = format!("{child}@saved");
+    for snapshot in [&root_snapshot, &child_snapshot] {
+        success(ctl().args(["snapshot", "create", snapshot]).output().unwrap());
+    }
+    let legacy = |pool: &Pool<'_>, operation, explicit| {
+        let mut command = ctl();
+        command.args(["snapshot", operation, &pool.name, "saved"]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        command.output().unwrap()
+    };
+    let child_holds = |operation| {
+        success(ctl().args(["snapshot", operation, &child_snapshot]).output().unwrap())
+    };
+    let root_row = b"snapshot hold 'saved' kind=snapshot holds=1\n";
+    let child_row = b"snapshot hold 'child@saved' kind=snapshot holds=1\n";
+    success(legacy(&pool, "hold", false));
+    child_holds("hold");
+    assert_eq!(success(legacy(&pool, "holds", true)), root_row);
+    assert_eq!(child_holds("holds"), child_row);
+    let assert_root_unmounted = |pool: &Pool<'_>, explicit: bool| {
+        for operation in ["holds", "hold", "release"] {
+            let output = legacy(pool, operation, explicit);
+            assert_eq!(output.status.code(), Some(1), "{operation}: {output:?}");
+            assert!(output.stdout.is_empty(), "{operation}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("'root' is not mounted"),
+                "{operation}: {output:?}");
+        }
+    };
+    pool.export();
+
+    // The named child is now the primary carrier. Neither name-only nor
+    // explicit selection of this Pool may substitute it for the root.
+    pool.mount_dataset_again(Some("child"), &[], &[]);
+    assert_eq!(child_holds("holds"), child_row);
+    for explicit in [false, true] {
+        assert_root_unmounted(&pool, explicit);
+        assert_eq!(child_holds("holds"), child_row);
+    }
+    pool.export();
+    assert_eq!(success(legacy(&pool, "holds", true)), root_row);
+    pool.mount_again(&[]);
+    assert_eq!(success(legacy(&pool, "holds", false)), root_row);
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!pool.mount.exists());
+    assert_root_unmounted(&pool, false);
+    drop(cover);
+    assert_eq!(success(legacy(&pool, "holds", false)), root_row);
+    success(legacy(&pool, "release", true));
+    assert_eq!(success(legacy(&pool, "holds", false)), b"snapshot hold 'saved' kind=snapshot holds=0\n");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "qualified-holds");
