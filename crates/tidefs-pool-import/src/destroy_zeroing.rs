@@ -150,24 +150,22 @@ pub(super) fn resume(paths: &[PathBuf], pool: Id, name: &str) -> Result<bool, Im
             }
         }
     }
-    // A previous process may have written every witness but died before its
-    // first barrier. Re-establish durability before any erasure on retry.
-    for handle in &mut handles {
-        handle.sync_label_writes()?;
-    }
-    for (handle, (copy, member, _)) in handles.iter_mut().zip(offsets.iter().copied()) {
-        if evidence(handle, copy)? != Some((pool, member, expected)) {
-            return Err(invalid(
-                "could not reverify the durable Pool label-zeroing roster",
-            ));
+    super::confirm_destroy_label_publication(pool, || {
+        // A previous process may have written every witness but died before
+        // its first barrier. Re-establish durability before erasure on retry.
+        for handle in &mut handles {
+            handle.sync_label_writes()?;
         }
-    }
-    zero(
-        handles
-            .iter_mut()
-            .zip(offsets.into_iter().map(|(copy, _, _)| copy)),
-    )?;
-    Ok(true)
+        for (handle, (copy, member, _)) in handles.iter_mut().zip(offsets.iter().copied()) {
+            if evidence(handle, copy)? != Some((pool, member, expected)) {
+                return Err(invalid(
+                    "could not reverify the durable Pool label-zeroing roster",
+                ));
+            }
+        }
+        zero(handles.iter_mut().zip(offsets.into_iter().map(|(copy, _, _)| copy)))?;
+        Ok(true)
+    })
 }
 
 fn zero<'a>(

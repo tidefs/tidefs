@@ -156,6 +156,14 @@ pub enum ImportError {
         /// The failure releasing the exact local claim.
         release: Box<ImportError>,
     },
+    /// Offline destroy reached label publication or resumed label zeroing,
+    /// but did not confirm the requested terminal state on every member.
+    DestroyLabelPublicationUnconfirmed {
+        /// Identity admitted under the offline Pool claim.
+        pool_uuid: [u8; 16],
+        /// Failure that prevented confirmation of the terminal state.
+        source: Box<ImportError>,
+    },
     /// Another importer has already claimed this pool (import mutex).
     AlreadyImported {
         /// Pool UUID.
@@ -263,6 +271,9 @@ impl std::fmt::Display for ImportError {
             }
             Self::ExportClaimRelease { export, release } => {
                 write!(f, "{export}; release import claim for recovery: {release}")
+            }
+            Self::DestroyLabelPublicationUnconfirmed { source, .. } => {
+                write!(f, "{source}; Pool destroy label publication is unconfirmed")
             }
             Self::AlreadyImported { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} is already imported")
@@ -1951,13 +1962,25 @@ fn destroy_pool_labels(
     }
     // Publish and verify both terminal families before giving any media
     // permission to erase its discovery areas.
-    write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Backup)?;
-    write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Primary)?;
-    if zero_superblock {
-        let witness = destroy_zeroing::roster_witness(pool_uuid, pool_name, &mut identities)?;
-        destroy_zeroing::publish_and_zero(&mut devices, pool_uuid, &witness)?;
-    }
-    Ok(())
+    confirm_destroy_label_publication(pool_uuid, || {
+        write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Backup)?;
+        write_and_verify_destroyed_label_family(&mut devices, DestroyLabelCopy::Primary)?;
+        if zero_superblock {
+            let witness = destroy_zeroing::roster_witness(pool_uuid, pool_name, &mut identities)?;
+            destroy_zeroing::publish_and_zero(&mut devices, pool_uuid, &witness)?;
+        }
+        Ok(())
+    })
+}
+
+fn confirm_destroy_label_publication<T>(
+    pool_uuid: [u8; 16],
+    publish: impl FnOnce() -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
+    publish().map_err(|source| ImportError::DestroyLabelPublicationUnconfirmed {
+        pool_uuid,
+        source: Box::new(source),
+    })
 }
 
 #[derive(Clone, Copy)]

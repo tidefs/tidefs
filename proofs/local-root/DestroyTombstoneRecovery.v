@@ -96,3 +96,19 @@ Print Assumptions unsupported_label_refuses_publication.
 Print Assumptions invalid_label_layout_refuses_publication.
 Print Assumptions shortened_member_refuses_publication.
 Print Assumptions same_generation_wrong_member_refuses_publication.
+
+(* Admission and publication are distinct. An attempt can leave a partial
+   terminal label even though a verified retirement receipt is unavailable. *)
+Inductive destroy_publication_report := RefusedBeforePublication | PublicationUnconfirmed | PublicationVerified.
+
+Definition report_destroy_publication (admitted verified : bool) :=
+  if admitted then
+    if verified then PublicationVerified else PublicationUnconfirmed
+  else RefusedBeforePublication.
+
+Theorem unconfirmed_destroy_means_admitted_but_not_verified admitted verified :
+  report_destroy_publication admitted verified = PublicationUnconfirmed <->
+  admitted = true /\ verified = false.
+Proof. destruct admitted, verified; cbn; intuition discriminate. Qed.
+
+Print Assumptions unconfirmed_destroy_means_admitted_but_not_verified.

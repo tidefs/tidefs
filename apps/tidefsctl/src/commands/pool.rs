@@ -2296,6 +2296,31 @@ fn handle_pool_destroy(
                 );
             }
         }
+        Err(tidefs_pool_import::ImportError::DestroyLabelPublicationUnconfirmed {
+            pool_uuid,
+            source,
+        }) => {
+            let attempted_pool_uuid = hex_guid(&pool_uuid);
+            let recovery = "inspect the supplied members before retrying with the same Pool UUID, complete roster, and zeroing option";
+            if json {
+                let out = serde_json::json!({
+                    "ok": false,
+                    "operation": "destroy",
+                    "pool_name": pool_name,
+                    "kind": "destroy_label_publication_unconfirmed",
+                    "attempted_pool_uuid": attempted_pool_uuid,
+                    "zero_superblock": zero_superblock,
+                    "members_may_have_changed": true,
+                    "error": source.to_string(),
+                    "recovery": recovery,
+                });
+                println!("{out:#}");
+            } else {
+                eprintln!("tidefsctl: pool destroy failed: {source}");
+                eprintln!("Pool '{pool_name}' ({attempted_pool_uuid}) destroy label publication is unconfirmed; members may have changed; {recovery}");
+            }
+            process::exit(1);
+        }
         Err(err) => {
             if json {
                 let out = serde_json::json!({
