@@ -1649,15 +1649,7 @@ fn decode_chunk_payload(
                     reason: "zstd decompression of content chunk payload failed",
                 };
                 if let Some(len) = expected {
-                    // Use the final output as history instead of allocating
-                    // a separate buffer sized by the stored frame's window.
-                    let mut out = vec![0; len as usize];
-                    let decoded = zstd::bulk::decompress_to_buffer(payload, &mut out)
-                        .map_err(failure)?;
-                    if decoded != out.len() {
-                        return Err(mismatch());
-                    }
-                    out
+                    decode_zstd_exact(payload, len as usize)?
                 } else {
                     zstd::decode_all(payload).map_err(failure)?
                 }
@@ -1695,6 +1687,42 @@ fn decode_chunk_payload(
     };
 
     Ok(result_bytes)
+}
+
+#[cfg(feature = "data-policy")]
+fn decode_zstd_exact(payload: &[u8], len: usize) -> Result<Vec<u8>> {
+    use zstd::zstd_safe::{DCtx, DParameter, InBuffer, OutBuffer};
+
+    let corrupt = || FileSystemError::CorruptState {
+        reason: "zstd decompression of content chunk payload failed",
+    };
+    let mut context = DCtx::try_create().ok_or_else(corrupt)?;
+    // Keep the streaming decoder's frame checks, but use the final output
+    // as history. Do not change the slice or rewind its cursor mid-stream.
+    context
+        .set_parameter(DParameter::StableOutBuffer(true))
+        .map_err(|_| corrupt())?;
+    let mut bytes = vec![0; len];
+    let mut input = InBuffer { src: payload, pos: 0 };
+    let mut output = OutBuffer::around(bytes.as_mut_slice());
+    loop {
+        let before = (input.pos, output.pos());
+        let remaining = context
+            .decompress_stream(&mut output, &mut input)
+            .map_err(|_| corrupt())?;
+        if remaining == 0 && input.pos == payload.len() {
+            break;
+        }
+        if before == (input.pos, output.pos()) {
+            return Err(corrupt());
+        }
+    }
+    if output.pos() != len {
+        return Err(FileSystemError::CorruptState {
+            reason: "decoded content chunk length does not match manifest",
+        });
+    }
+    Ok(bytes)
 }
 
 pub(crate) struct Decoder<'a> {

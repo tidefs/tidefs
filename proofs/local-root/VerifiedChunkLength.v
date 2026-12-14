@@ -16,37 +16,32 @@ Section Chunk.
     - rewrite Nat.min_l by exact larger. lia.
     - rewrite Nat.min_r by exact fits. reflexivity.
   Qed.
-  (* A successful bulk codec consumes the input and writes no more than
-     capacity bytes. An oversized result is a codec error, not a prefix. *)
-  Definition bounded_decode (capacity : nat) (decoded : option (list Byte)) :=
-    match decoded with
-    | Some bytes => if length bytes <=? capacity then Some bytes else None
-    | None => None
-    end.
+  Inductive decision := Accept | Refuse | Continue.
 
-  Definition accept_bulk expected (decoded : option (list Byte)) :=
-    match bounded_decode expected decoded with
-    | Some bytes => if length bytes =? expected then Some bytes else None
-    | None => None
-    end.
+  Definition check_step frame_end input_size output_size old_in old_out used_in used_out :=
+    if frame_end && (used_in =? input_size) then
+      if used_out =? output_size then Accept else Refuse
+    else if (old_in =? used_in) && (old_out =? used_out) then Refuse else Continue.
 
-  Theorem bulk_and_stream_accept_the_same_complete_output expected decoded :
-    accept_bulk expected decoded =
-      match decoded with
-      | Some bytes => if complete_chunk expected bytes then Some bytes else None
-      | None => None
-      end.
+  Theorem stable_stream_accepts_only_at_the_exact_end ended si so i0 o0 i o :
+    check_step ended si so i0 o0 i o = Accept <->
+    ended = true /\ i = si /\ o = so.
   Proof.
-    unfold accept_bulk, bounded_decode.
-    destruct decoded as [bytes|]; [|reflexivity].
-    destruct (Nat.eq_dec (length bytes) expected) as [Exact | Different].
-    - assert (Complete : complete_chunk expected bytes = true).
-      { apply (proj2 (exact_output_is_unchanged expected bytes)). exact Exact. }
-      rewrite Complete, Exact, Nat.leb_refl. simpl. now rewrite Exact, Nat.eqb_refl.
-    - assert (Incomplete : complete_chunk expected bytes = false).
-      { destruct (complete_chunk expected bytes) eqn:E; [|reflexivity].
-        apply (proj1 (exact_output_is_unchanged expected bytes)) in E. contradiction. }
-      apply Nat.eqb_neq in Different. rewrite Incomplete.
-      destruct (length bytes <=? expected); simpl; now rewrite ?Different.
+    unfold check_step.
+    destruct (ended && (i =? si)) eqn:End;
+      destruct (o =? so) eqn:Length;
+      try destruct ((i0 =? i) && (o0 =? o));
+      rewrite ?andb_true_iff, ?andb_false_iff, ?Nat.eqb_eq, ?Nat.eqb_neq in *;
+      intuition congruence.
+  Qed.
+
+  Theorem a_continuing_step_advances_a_cursor ended si so i0 o0 i o :
+    i0 <= i -> o0 <= o ->
+    check_step ended si so i0 o0 i o = Continue -> i0 + o0 < i + o.
+  Proof.
+    unfold check_step.
+    destruct (ended && (i =? si)); [destruct (o =? so); discriminate|].
+    destruct ((i0 =? i) && (o0 =? o)) eqn:E; [discriminate|].
+    apply andb_false_iff in E. destruct E as [E | E]; apply Nat.eqb_neq in E; lia.
   Qed.
 End Chunk.

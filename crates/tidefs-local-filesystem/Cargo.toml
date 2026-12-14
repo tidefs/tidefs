@@ -16,7 +16,7 @@ description = "TideFS local filesystem: userspace product core pending kernel ex
 blake3 = "=1.5.5"
 tempfile = { workspace = true }
 hashbrown = { version = "0.15", default-features = false, features = ["inline-more"] }
-zstd = { version = "0.13", default-features = false, optional = true }
+zstd = { version = "0.13", default-features = false, optional = true, features = ["experimental"] }
 lz4_flex = { version = "0.11", optional = true }
 tidefs-dataset-feature-flags = { workspace = true }
 tidefs-extent-map = { workspace = true }
