@@ -68,6 +68,18 @@ fn serve_reply(
     mode: LivePoolAdminOutput,
     response: LivePoolAdminResponse,
 ) -> thread::JoinHandle<()> {
+    let reply = format!("{}\n", serde_json::to_string(&response).unwrap());
+    serve_raw_reply(root, name, uuid, expected_command, mode, reply)
+}
+
+fn serve_raw_reply(
+    root: &Path,
+    name: &'static str,
+    uuid: &'static str,
+    expected_command: LivePoolAdminCommand,
+    mode: LivePoolAdminOutput,
+    reply: String,
+) -> thread::JoinHandle<()> {
     let directory = root.join(uuid);
     fs::create_dir(&directory).unwrap();
     let socket = directory.join("owner.sock");
@@ -110,7 +122,7 @@ fn serve_reply(
             assert_eq!(request.output, mode);
             assert_eq!(request.pool, name);
             assert_eq!(request.pool_uuid.as_deref(), Some(uuid));
-            writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+            stream.write_all(reply.as_bytes()).unwrap();
             return;
         }
     })
@@ -139,6 +151,41 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
     let output = command.output().unwrap();
     assert_ne!(output.status.code(), Some(124), "{output:?}");
     output
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_list_refuses_an_unterminated_reply_and_keeps_healthy_rows() {
+    const UNTERMINATED: &str = "00000000000000000000000000000005";
+    let root = tempfile::tempdir().unwrap();
+    let incomplete = serve_raw_reply(
+        root.path(),
+        "unterminated",
+        UNTERMINATED,
+        LivePoolAdminCommand::PoolStatus,
+        LivePoolAdminOutput::MachineJson,
+        serde_json::to_string(&status("unterminated", UNTERMINATED)).unwrap(),
+    );
+    let healthy = serve_reply(
+        root.path(),
+        "exact",
+        EXACT,
+        LivePoolAdminCommand::PoolStatus,
+        LivePoolAdminOutput::MachineJson,
+        status("exact", EXACT),
+    );
+    let output = run_command(root.path(), &["pool", "list"], true);
+    incomplete.join().unwrap();
+    healthy.join().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["pools"], json!([{"pool_name": "exact", "pool_uuid": EXACT}]));
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{report}");
+    let error = errors[0].as_str().unwrap();
+    assert!(error.contains(&format!("unterminated ({UNTERMINATED})")), "{error}");
+    assert!(error.contains("missing newline terminator"), "{error}");
 }
 
 #[test]
