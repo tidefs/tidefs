@@ -16036,6 +16036,10 @@ file bytes survived clean reopen. A ctime supplied by the kernel still wins;
 direct inode updates and guest FUSE retain their previous behavior. This
 check does not cover clustered mounts or physical power loss.
 
+**Taken — snajpagent a013, local adapter SETATTR must reject a released file handle.**
+Keep supplied descriptor identity for resize requests. Verify the existing
+released-handle failure and preserve valid descriptor and path truncation.
+
 **Open — local adapter SETATTR can fall back after an invalid file handle.**
 The existing `vfs_adapter_dispatch_setattr_released_file_handle_ebadf` test
 returned success and changed the size instead of returning `EBADF`, both
