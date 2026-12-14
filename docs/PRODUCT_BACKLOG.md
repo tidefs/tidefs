@@ -40065,6 +40065,11 @@ snapshot verified after reclaim ran. An injected prepublication failure
 left the predecessor root and queue unchanged. This verifies durable
 reclaim work, not additional usable space on mirrors.
 
+**Taken — session e384, preserve bounded reclaim work on named filesystem rollback.**
+On a complete raw Pool, roll back a named filesystem and verify its selected
+queue after reopen. The parent filesystem and any retained snapshots must
+stay unchanged. This does not cover destruction or unbounded differences.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
