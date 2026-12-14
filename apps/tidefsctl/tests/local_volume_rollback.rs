@@ -523,7 +523,7 @@ fn offline_snapshot_properties_use_the_captured_roots_without_writing_members() 
 }
 
 #[test]
-#[ignore = "requires writable TideFS runtime directories"]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
 fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes() {
     use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -568,14 +568,16 @@ fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes()
 
     let command = |op, dataset| {
         let target = format!("{pool}/{dataset}");
-        ctl()
-            .args(["snapshot", op, &target, "--devices"])
-            .args(&members)
-            .output()
-            .unwrap()
+        let mut command = ctl();
+        command.args(["snapshot", op, &target, "--devices"]).args(&members);
+        command
     };
-    success(command("create", "data@saved"));
-    success(command("create", "data@disposable"));
+    let captured = command("create", "data@saved").stdout(full_stdout()).output().unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
+    let rows = success(command("create", "data@disposable").output().unwrap());
+    let rows = String::from_utf8(rows).unwrap();
+    assert!(rows.starts_with("volume snapshot 'data@disposable' source='data' kind=volume ") && rows.ends_with(" created\n"), "{rows}");
     let mut runtime = open();
     runtime.create_volume_clone("clone", "data@saved").unwrap();
     drop(runtime);
@@ -588,14 +590,14 @@ fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes()
         );
     };
     assert_no_member_writes(&members, || {
-        refuse(command("create", "data@saved"), "already exists");
-        refuse(command("destroy", "data@missing"), "not found");
+        refuse(command("create", "data@saved").output().unwrap(), "already exists");
+        refuse(command("destroy", "data@missing").output().unwrap(), "not found");
         refuse(
-            command("destroy", "data@saved"),
+            command("destroy", "data@saved").output().unwrap(),
             "retained by published clone",
         );
     });
-    success(command("destroy", "data@disposable"));
+    success(command("destroy", "data@disposable").output().unwrap());
     let closed = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
     assert!(
         closed["devices"]
@@ -620,6 +622,12 @@ fn offline_volume_snapshot_lifecycle_checks_the_selected_catalog_before_writes()
             [0x51; 4096]
         );
     }
+    let diagnostic = String::from_utf8_lossy(&captured.stderr);
+    assert_eq!(captured.status.code(), Some(1), "creation confirmation stdout failure: {diagnostic}");
+    assert!(diagnostic.contains("failed to write creation confirmation to stdout"), "{diagnostic}");
+    assert!(diagnostic.contains(&format!("Pool '{pool}' exported after creation of '{pool}/data@saved'")), "{diagnostic}");
+    assert!(diagnostic.lines().any(|line| line.contains("volume snapshot 'data@saved' source='data' kind=volume ") && line.ends_with(" created")), "{diagnostic}");
+    assert!(!diagnostic.contains("panicked"), "{diagnostic}");
 }
 
 #[test]

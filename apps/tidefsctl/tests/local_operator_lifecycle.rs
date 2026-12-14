@@ -5111,12 +5111,13 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn exported_snapshot_create_captures_the_selected_filesystem() {
     let work = tempfile::tempdir().unwrap();
     for (pool_name, filesystem) in [("exported-root-capture", None), ("exported-child-capture", Some("child"))] {
         let mut pool = Pool::new(work.path(), pool_name);
-        assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+        let metadata = json(pool.create().arg("--no-mount"));
+        assert_eq!(metadata["state"], "EXPORTED");
         let source = if let Some(path) = filesystem {
             let source = format!("{}/{path}", pool.name);
             json(ctl().args(["filesystem", "create", &source, "--devices"]).arg(&pool.member));
@@ -5160,8 +5161,10 @@ fn exported_snapshot_create_captures_the_selected_filesystem() {
         assert_eq!(digest(), before);
         set("access.readonly=false");
 
-        let created = success(create().output().unwrap());
-        assert!(String::from_utf8_lossy(&created).contains(" created"), "{created:?}");
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let created = create().stdout(Stdio::from(full)).output().unwrap();
+        let uuid = metadata["pool_guid"].as_str().unwrap().replace('-', "");
+        assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
         let before = digest();
         let duplicate = create().output().unwrap();
         assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already exists"), "{duplicate:?}");
@@ -5177,6 +5180,14 @@ fn exported_snapshot_create_captures_the_selected_filesystem() {
         let labels = tidefs_pool_scan::scan_labels(&[member]).unwrap();
         let exported = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
         assert_eq!(exported.state, tidefs_types_pool_label_core::PoolState::Exported);
+        let diagnostic = String::from_utf8_lossy(&created.stderr);
+        assert_eq!(created.status.code(), Some(1), "creation confirmation stdout failure: {diagnostic}");
+        assert!(diagnostic.contains("failed to write creation confirmation to stdout"), "{diagnostic}");
+        let selected = format!("{}/{}@saved", pool.name, filesystem.unwrap_or("root"));
+        let snapshot = if filesystem.is_some() { "child@saved" } else { "saved" };
+        assert!(diagnostic.contains(&format!("Pool '{}' exported after creation of '{selected}'", pool.name)), "{diagnostic}");
+        assert!(diagnostic.lines().any(|line| line.contains(&format!("snapshot '{snapshot}' (source tx=")) && line.ends_with(" created")), "{diagnostic}");
+        assert!(!diagnostic.contains("panicked"), "{diagnostic}");
     }
 }
 
