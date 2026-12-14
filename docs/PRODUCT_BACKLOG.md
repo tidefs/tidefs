@@ -4903,10 +4903,11 @@ retained snapshot, offline scrub refused it while the same-named snapshot on
 the child filesystem still passed. The member image and exported labels stayed
 unchanged. Scrub does not attempt repair.
 
-**Taken — snajpagent 1c37, exact Pool identity in offline snapshot scrub JSON.**
-Identify the opened Pool in `snapshot scrub --devices --json` results. Check
-same-name exported Pools and distinguish scan failures from refusals before
-inspection. Keep live scrub and snapshot mutations unchanged.
+**Offline snapshot scrub JSON identifies the opened Pool.** On Linux,
+`snapshot scrub --devices --json` returned distinct UUIDs for two exported
+Pools with the same name and snapshot selector. Reports of damage include
+the UUID; a missing-snapshot refusal omits it. The scans did not change the
+member images. Live scrub and text output are unchanged.
 
 **Taken — snajpagent 326b, exact Pool identity in live snapshot scrub JSON.**
 Bind live filesystem and volume snapshot scrub reports to the admitted
