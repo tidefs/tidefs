@@ -812,6 +812,13 @@ sync while the write is still held; export and reopen verify the write,
 the neighboring blocks, and the FUSE file. The
 `plan-committed-leaf-deep-overlap --mirror` mode covers one committed leaf.
 
+To count guarded root reads, run `plan-wide-committed-leaf-overlap` and
+`plan-wide-committed-leaf-five-level-shared-overlap` with `--mirror
+--short-peer-map --guarded-root-reads 2` on the baseline and change the
+expected count to `1` on the candidate. The fixture counts the exact
+committed root on either member from the injected fault to WRITE
+completion, before the actor starts readback or FLUSH.
+
 For a three-level map, `plan-wide-committed-leaf-cross-outer-serial` and
 `plan-wide-committed-leaf-cross-outer-overlap` hold the second leaf of a
 256 KiB edit across the 64 GiB boundary.

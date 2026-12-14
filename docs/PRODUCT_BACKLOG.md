@@ -14934,11 +14934,12 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
-**Taken — read the shared map prefix once on guarded mounted write recapture (snajpagent).**
-After a short peer leaf read rejects a detached two-leaf edit, recapture
-both paths from the current root under the owner. Read their common
-ancestors once; keep digest checks, admission and publication unchanged.
-Count exact member reads through write completion on mounted Linux ublk.
+**Guarded mounted two-leaf edit recapture reads the shared map prefix once.**
+After a short peer leaf invalidated detached preparation on Linux, the
+fallback read the committed root once instead of twice before WRITE
+completion, in both flat and five-level maps. The split-branch fallback
+still recovered exactly; the healthy detached path still overlapped FUSE
+fsync. Write admission and durable publication are unchanged.
 
 **Mounted and standalone ublk share the full bounded two-leaf edit walk.**
 On Linux, FUSE synced while the second leaf of a mounted 256 KiB overwrite
