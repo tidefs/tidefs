@@ -3679,11 +3679,12 @@ stale records produce label-only recovery evidence. Idle exported Pools
 still report checked compositions without changing member bytes. Explicit
 import and recovery retain their existing claim rules.
 
-**Taken — snajpagent 065d, bounded reads of local import records.**
-Reject non-regular and oversized import records under the existing directory
-lock without rewriting them. Read and lock the same admitted predecessor.
-Verify bounded refusal through offline Pool status on Linux, and keep the
-claim and recovery rules for valid records unchanged.
+**Local import record reads refuse malformed files without waiting on a FIFO.**
+On Linux, offline `pool status` previously waited on a FIFO while holding the
+import-directory lock. It now refuses the FIFO, a file larger than 256 bytes,
+or a symlink without changing the record or member bytes. Takeover locks the
+same predecessor descriptor it read. Idle status and valid carrier recovery
+still pass.
 
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
