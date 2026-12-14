@@ -4061,6 +4061,7 @@ dependencies = [
  "tidefs-cluster",
  "tidefs-dataset-lifecycle",
  "tidefs-durability-layout",
+ "tidefs-intent-log",
  "tidefs-local-filesystem",
  "tidefs-local-object-store",
  "tidefs-membership-epoch",

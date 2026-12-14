@@ -45,6 +45,7 @@ tidefs-durability-layout = { workspace = true }
 tempfile = { workspace = true }
 tidefs-block-volume-adapter-daemon = { workspace = true }
 tidefs-dataset-lifecycle = { workspace = true }
+tidefs-intent-log = { workspace = true }
 tidefs-pool-runtime = { workspace = true }
 tidefs-posix-filesystem-adapter-daemon = { workspace = true, features = ["cluster"] }
 tidefs-vfs-rpc = { workspace = true }

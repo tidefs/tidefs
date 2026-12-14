@@ -645,6 +645,102 @@ fn cluster_pool_import_binds_request_guid_to_members() {
 
 
 #[test]
+fn cluster_pool_import_reports_observed_replay_count() {
+    use std::fs::OpenOptions;
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use tidefs_intent_log::{IntentLogFrame, IntentLogRecord, IntentLogWriter};
+    use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
+    use tidefs_pool_scan::PoolLabelReader;
+
+    let pool_guid = [0xC3; 16];
+    let mut writer = IntentLogWriter::new(4096);
+    for (txg, seq) in [(1, 1), (2, 2)] {
+        let frame = IntentLogFrame::new(
+            IntentLogRecord::Write {
+                ino: 1,
+                offset: 0,
+                length: 0,
+                data_hash: [0; 32],
+            },
+            txg,
+            seq,
+        );
+        assert!(writer.append_frame(&frame).unwrap().is_none());
+    }
+    let segment = writer.finish().unwrap().unwrap();
+
+    for (read_only, expected_count) in [(true, 0), (false, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let member = make_test_device(dir.path(), "member", TEST_DEVICE_BYTES);
+        PoolCreator::create_pool(
+            std::slice::from_ref(&member),
+            &PoolCreateConfig {
+                pool_name: "rpc-import-replay-count".into(),
+                pool_guid: Some(pool_guid),
+                redundancy: RedundancyPolicy::replicated(1),
+                encryption_key: None,
+                clustered: true,
+            },
+        )
+        .unwrap();
+        let label = PoolLabelReader::read_label(&member).unwrap().unwrap();
+        assert_eq!(label.commit_group, 1);
+        // Change only the intent-log extent in the fixture's VRBT v1 block.
+        // Userspace recovers epoch 1 independently from the commit records.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&member)
+            .unwrap();
+        let vrbt_offset = label.system_area_pointer + 3 * 4096;
+        let data_offset = TEST_DEVICE_BYTES / 2;
+        let mut vrbt = [0; 88];
+        file.seek(SeekFrom::Start(vrbt_offset)).unwrap();
+        file.read_exact(&mut vrbt).unwrap();
+        let initial = tidefs_pool_import::decode_vrbt(&vrbt).expect("initial committed-root block");
+        assert_eq!(initial.intent_log_tail, 0);
+        vrbt[40..48].copy_from_slice(&data_offset.to_le_bytes());
+        vrbt[48..56].copy_from_slice(&(segment.len() as u64).to_le_bytes());
+        let hash = blake3::hash(&vrbt[..56]);
+        vrbt[56..].copy_from_slice(hash.as_bytes());
+        file.seek(SeekFrom::Start(data_offset)).unwrap();
+        file.write_all(&segment).unwrap();
+        file.seek(SeekFrom::Start(vrbt_offset)).unwrap();
+        file.write_all(&vrbt).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+
+        let node_id = 1;
+        let server = TestServer::spawn_with_import_dir(
+            node_id,
+            vec![dir.path().join("store")],
+            Some(dir.path().join("locks")),
+        );
+        let mut client = Transport::new(node_id);
+        let session = connect_client(&mut client, node_id, server.addr());
+        let response = send_import_request(
+            &mut client,
+            session,
+            &ClusterPoolImportRequest {
+                request_id: 1,
+                pool_guid,
+                target_node_id: node_id,
+                device_paths: vec![member.to_str().unwrap().to_owned()],
+                read_only,
+            },
+        );
+        assert!(response.success, "{response:?}");
+        assert_eq!(response.committed_root_epoch, Some(1));
+        assert_eq!(
+            response.intent_log_replayed,
+            Some(expected_count),
+            "import replay count did not match the observed records (read_only={read_only})",
+        );
+    }
+}
+
+
+#[test]
 fn cluster_pool_create_import_and_restart_reimport() {
     check_cluster_pool_restart_order([1, 2]);
 }
