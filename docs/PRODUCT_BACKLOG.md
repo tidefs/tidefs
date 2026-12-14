@@ -6094,6 +6094,11 @@ nonzero owner reply with a report body now returns a protocol error instead
 of printing a reuse receipt. Text and JSON preserve typed owner refusals
 and successful exact receipts. Scrub findings on failure are unchanged.
 
+**Taken — snajpagent 1c37, explicit import reuse of a directly mounted Linux filesystem.**
+Check the captured primary mount before confirming explicit mountpoint reuse
+for a local owner started directly on a filesystem. Name-only reuse and
+teardown stay unchanged.
+
 **Explicit Linux Pool import reuse checks for a covered parent.**
 A bind mount over a parent directory previously let `pool import --mountpoint`
 confirm a root path that no longer reached TideFS. Linux QA verified refusal
