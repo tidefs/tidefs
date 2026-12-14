@@ -181,6 +181,7 @@ def run(cli, scratch, mode):
 
         start('fault', fault_env)
         with path.open('r+b', buffering=0) as f:
+            before = os.fstat(f.fileno())
             arm.touch()
             try:
                 try:
@@ -191,6 +192,8 @@ def run(cli, scratch, mode):
                     raise AssertionError('shrink accepted an unreadable predecessor')
             finally:
                 arm.unlink()
+            after = os.fstat(f.fileno())
+            assert (after.st_mtime_ns, after.st_ctime_ns) == (before.st_mtime_ns, before.st_ctime_ns)
             verify(data, 64)
             os.fdatasync(f.fileno())
         stop()
@@ -271,10 +274,17 @@ def run(cli, scratch, mode):
         print('same-size truncates released the reservations and kept the bytes after SIGKILL and reopen',
               flush=True)
 
-    def same_size_times():
-        cases = (('fd', 2 * PAGE, True), ('path', 2 * PAGE, True),
-                 ('empty-fd', 0, True), ('open-trunc', 0, True),
-                 ('fd-unreserved', 2 * PAGE, False), ('open-trunc-unreserved', 0, False))
+    def truncate_times(change_size=False):
+        # (operation, old EOF in pages, new EOF in pages, reserve the suffix)
+        cases = (
+            (('fd-shrink', 2, 1, True), ('path-shrink', 2, 1, True),
+             ('fd-grow', 2, 3, True), ('path-grow', 2, 3, True),
+             ('open-trunc', 2, 0, True), ('buffered-shrink', 2, 1, False),
+             ('buffered-grow', 2, 3, False)) if change_size else
+            (('fd', 2, 2, True), ('path', 2, 2, True),
+             ('empty-fd', 0, 0, True), ('open-trunc', 0, 0, True),
+             ('fd-unreserved', 2, 2, False), ('open-trunc-unreserved', 0, 0, False))
+        )
 
         def metadata(st):
             return st.st_size, st.st_blocks, st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns
@@ -282,7 +292,8 @@ def run(cli, scratch, mode):
         start('truncate-times')
         expected = {}
         failures = []
-        for label, size, reserve in cases:
+        for label, old_pages, new_pages, reserve in cases:
+            size, new_size = old_pages * PAGE, new_pages * PAGE
             path = mount / label
             data = hashlib.shake_256(label.encode()).digest(size)
             with path.open('x+b', buffering=0) as f:
@@ -292,19 +303,27 @@ def run(cli, scratch, mode):
                     assert fallocate(fd, KEEP_SIZE, 4 * PAGE, 6 * PAGE) == 0, ctypes.get_errno()
                 os.utime(fd, ns=(1_000_000_000, 1_000_000_000))
                 os.fsync(fd)
+                if label.startswith('buffered'):
+                    patch = b'previously accepted overwrite'
+                    assert os.pwrite(fd, patch, 0) == len(patch)
+                    data = patch + data[len(patch):]
+                    # The prior write also updates mtime. Do not compare two
+                    # operations at the same tick of the carrier's clock.
+                    time.sleep(.025)
                 before = metadata(os.fstat(fd))
-                if label == 'path':
-                    os.truncate(path, size)
+                if label.startswith('path'):
+                    os.truncate(path, new_size)
                 elif label.startswith('open-trunc'):
                     os.close(os.open(path, os.O_WRONLY | os.O_TRUNC))
                 else:
-                    os.ftruncate(fd, size)
+                    os.ftruncate(fd, new_size)
                 after = metadata(os.fstat(fd))
-                assert after[:3] == (size, size // 512, before[2]), (label, before, after)
+                blocks = before[1] if new_size > size else new_size // 512
+                assert after[:3] == (new_size, blocks, before[2]), (label, before, after)
                 if after[3] <= before[3] or after[4] <= before[4]:
                     failures.append((label, before[3:], after[3:]))
                 os.fsync(fd)
-                expected[path] = (after, data)
+                expected[path] = (after, data[:new_size].ljust(new_size, b'\x00'))
         assert not failures, failures
         sync_dir()
         stop()
@@ -313,7 +332,7 @@ def run(cli, scratch, mode):
             assert metadata(path.stat()) == after, path.name
             assert path.read_bytes() == data, path.name
         stop()
-        print('same-size truncation advanced mtime and ctime without changing atime', flush=True)
+        print('truncation advanced mtime and ctime without changing atime', flush=True)
 
     def tail_fault():
         so, arm, hit = (row / key for key in ('fail-tail.so', 'arm', 'hit'))
@@ -528,7 +547,8 @@ def run(cli, scratch, mode):
         if mode is not None:
             {'allocate-eio': allocate_fault, 'allocation-times': allocation_times,
              'punch': punch_reservations, 'punch-eio': punch_fault,
-             'shrink': shrink_reservations, 'same-size': same_size_truncate, 'same-size-times': same_size_times,
+             'shrink': shrink_reservations, 'same-size': same_size_truncate,
+             'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
              'hole-copy-eio': partial_hole_copy, 'unlinked-hole-copy': unlinked_hole_copy,
              'unlinked-dest-hole-copy': lambda: unlinked_hole_copy(unlink_destination=True)}[mode]()
             return
@@ -622,6 +642,8 @@ if __name__ == '__main__':
                       help='check reservation release on a same-size truncate or empty O_TRUNC')
     mode.add_argument('--same-size-times', dest='mode', action='store_const', const='same-size-times',
                       help='check timestamps from same-size truncate and empty O_TRUNC')
+    mode.add_argument('--resize-times', dest='mode', action='store_const', const='resize-times',
+                      help='check timestamps from truncate growth, shrink, and nonempty O_TRUNC')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',

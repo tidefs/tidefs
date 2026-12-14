@@ -23211,6 +23211,24 @@ mod tests {
     }
 
     #[test]
+    fn setattr_resize_keeps_explicit_times() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (attr, fh) = engine.create(root, b"resize-times", 0o644, O_RDWR, &ctx()).unwrap();
+        let mut set = SetAttr::new();
+        set.valid = FATTR_SIZE | FATTR_ATIME | FATTR_MTIME | FATTR_CTIME;
+        set.size = 8192;
+        set.atime_ns = 1_000_000_000;
+        set.mtime_ns = 2_000_000_000;
+        set.ctime_ns = 3_000_000_000;
+        let updated = engine.setattr(attr.inode_id, &set, Some(&fh), &ctx()).unwrap();
+        assert_eq!(updated.posix.size, set.size);
+        assert_eq!(updated.posix.atime_ns, set.atime_ns);
+        assert_eq!(updated.posix.mtime_ns, set.mtime_ns);
+        assert_eq!(updated.posix.ctime_ns, set.ctime_ns);
+    }
+
+    #[test]
     fn setattr_ctime_advances_on_mtime_change() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
