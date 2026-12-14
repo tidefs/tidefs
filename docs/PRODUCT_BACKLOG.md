@@ -4891,6 +4891,11 @@ and explicit members reported the root hold alongside qualified child holds.
 Unmount hid a child row, remount restored it, and releasing the last hold
 removed the row.
 
+**Taken — snajpagent 326b, name the primary child in live hold inventory.**
+`snapshot holds POOL` must qualify every named-filesystem row, even when
+that filesystem was mounted first. Keep root rows bare, matching exported
+inventory, and leave hold changes and single-snapshot lookup unchanged.
+
 **Offline snapshot hold changes require exclusive Pool ownership.** With
 explicit devices, `snapshot hold` and `snapshot release` authenticate the
 exported filesystem before writable recovery and keep the admitted members
