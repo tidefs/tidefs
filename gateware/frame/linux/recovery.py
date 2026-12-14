@@ -227,6 +227,17 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         errors.seek(0)
                         require(b'missing card drain' in errors.read(), 'unexpected handback refusal')
                     break
+                if cut and CUT in data and paired:
+                    # No D is sent. The launcher must reap the failed owner
+                    # and must not report a successful Pool export.
+                    kill_owner(broker)
+                    require(broker.wait(timeout=120) != 0, 'killed paired owner returned cleanly')
+                    actual = [json.loads(line) for line in os.pread(reports.fileno(), 4096, 0).splitlines()]
+                    require(actual == [dict(event='admitted', block=sessions[0], file=sessions[1])],
+                            'unexpected paired receipt after owner loss')
+                    stop(vm)
+                    stop(model)
+                    break
                 if cut and CUT in data:
                     for child, _, _, _ in owners:
                         kill_owner(child)

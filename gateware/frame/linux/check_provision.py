@@ -18,7 +18,7 @@ from pathlib import Path
 from uuid import UUID
 
 from boot import stop
-from manager import REPORT, ROOT, binding, enroll, receive, resume
+from manager import REPORT, ROOT, binding, enroll, load_history, receive, resume
 from tap import open_tap
 from recovery import approve, launch_config, run_guest
 from storage import command, manager, member_state, provision, refused, require
@@ -368,7 +368,77 @@ def recover_bridge(kernel, initrd, card, peer, live, members, raw):
     print('PASSED verified block successor read the write whose stable replies were lost')
 
 
-def shared_pool(kernel, initrd, card, peer, cli, work):
+def paired_recovery(kernel, initrd, card, peer, live, raw, member):
+    run_guest(kernel, initrd, card, peer, live, 'recovery-write', 1, None,
+              cut=True, board_map=raw, configured=True, paired=True)
+    for selection, _, history, _ in live:
+        with history.open('rb') as state:
+            last, _, busy = load_history(state.fileno(), binding(selection))
+            require(last == 1 and busy, 'worker loss did not leave both histories busy')
+    retired = [(dict(selection, retired_session=1), key, history, None)
+               for selection, key, history, _ in live]
+
+    def without_board(attachments, *, probe=False, fence=b'R', reason=None):
+        def state():
+            return [entry[2].read_bytes() for entry in attachments], member_state(member)
+        before = state()
+        with ExitStack() as stack:
+            master, slave = pty.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            links = []
+            for _ in attachments:
+                card_frame, owner_frame = socket.socketpair(type=socket.SOCK_SEQPACKET)
+                stack.enter_context(card_frame)
+                links.append(stack.enter_context(owner_frame))
+            args, fds = launch_config(stack, peer, os.ttyname(slave), raw, attachments, links, paired=True)
+            if probe:
+                args.insert(-1, '--probe-paired-root')
+            result = sp.run(args, input=fence, capture_output=True, pass_fds=fds, timeout=120)
+            require(not select.select([master], [], [], 0)[0], 'probe or refusal sent a board command')
+            if reason is not None:
+                require(result.returncode != 0 and not result.stdout and reason in result.stderr,
+                        f'unexpected paired recovery refusal: {result.stderr!r}')
+            else:
+                require(result.returncode == 0, f'paired root probe failed: {result.stderr!r}')
+        require(state() == before, 'probe or refusal changed paired histories or Pool media')
+        if reason is None:
+            candidate = json.loads(result.stdout)
+            require(candidate['event'] == 'recovery_candidate', 'wrong paired root report')
+            return ROOT.pack(candidate['generation'], bytes.fromhex(candidate['digest']))
+
+    without_board(live, reason=b'SUME launcher stopped (ValueError)')
+    without_board(retired, probe=True, fence=b'', reason=b'explicit platform fence')
+    token = without_board(retired, probe=True)
+    approved = [(selection, key, history, token) for selection, key, history, _ in retired]
+    without_board([approved[0], live[1]], reason=b'both exact recorded sessions')
+    generation, digest = ROOT.unpack(token)
+    wrong = ROOT.pack(generation, bytes([digest[0] ^ 1]) + digest[1:])
+    incorrect = [(selection, key, history, wrong) for selection, key, history, _ in retired]
+    without_board([approved[0], incorrect[1]], reason=b'one approved root')
+    without_board(incorrect, reason=b'SUME launcher stopped (ValueError)')
+    selection, key, history, _ = approved[0]
+    without_board([(dict(selection, retired_session=0), key, history, token), approved[1]],
+                  reason=b'SUME launcher stopped (ValueError)')
+    # Model interruption between the two durable writes without altering
+    # the real cut histories. The clean side can still be enrolled at zero.
+    selection, key, _, _ = live[0]
+    mixed = history.with_name('before-first-paired-grant')
+    enroll(mixed, selection, 0)
+    mixed_retired = [(dict(selection, retired_session=0), key, mixed, None), retired[1]]
+    require(without_board(mixed_retired, probe=True) == token, 'mixed histories selected a different root')
+    print('PASSED paired recovery refusals and read-only probe, including a clean/busy history split', flush=True)
+    run_guest(kernel, initrd, card, peer, approved, 'paired-read', 2,
+              b'PASSED Linux read both datasets after the shared Pool was reopened',
+              board_map=raw, configured=True, paired=True)
+    for selection, _, history, _ in live:
+        with history.open('rb') as state:
+            last, floor, busy = load_history(state.fileno(), binding(selection))
+            require(last == 2 and floor >= generation and not busy, 'paired recovery did not close both histories')
+    print('PASSED paired successors read both synced datasets after a real owner loss')
+
+
+def shared_pool(kernel, initrd, card, peer, cli, work, recover=False):
     file, root, member = provision(cli, work, True)
     volume = command(cli, member, root, 'volume', 'create', 'cardfs/disk', '--size', '128KiB')
     block = dict(file, name='disk', dataset=list(UUID(volume['id']).bytes), card=[2, 0, 0, 0, 0, 1],
@@ -377,6 +447,9 @@ def shared_pool(kernel, initrd, card, peer, cli, work):
     for selection, _, history, _ in live:
         enroll(history, selection, 0)
     raw = json.dumps(mapping(live)).encode()
+    if recover:
+        paired_recovery(kernel, initrd, card, peer, live, raw, member)
+        return
     for wrong in (0, 1):
         selection, key, _, _ = live[wrong]
         wrong_id = list(selection['dataset'])
@@ -419,8 +492,8 @@ def run(kernel, initrd, card, peer, cli, mode=None):
         require(len(packet_fds) == len(set(packet_fds)) == 7 and min(packet_fds) >= 3,
                 'expected seven distinct fixture sockets')
     with tempfile.TemporaryDirectory() as work:
-        if mode == '--shared-pool':
-            shared_pool(kernel, initrd, card, peer, cli, Path(work))
+        if mode in ('--shared-pool', '--recover-paired'):
+            shared_pool(kernel, initrd, card, peer, cli, Path(work), recover=mode == '--recover-paired')
             return
         live, members = [], []
         mirrors = mode in ('--mirrors', '--rebuild-mirrors')
