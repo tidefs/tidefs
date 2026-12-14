@@ -74,6 +74,7 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
     if config.pool_name != target.pool {
         return Err("member devices do not belong to the requested Pool".into());
     }
+    let meta = super::super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let stop = Arc::new(AtomicBool::new(false));
     let _signal = install_signal_shutdown_thread("block guest", Arc::clone(&stop))?;
     // The local backend owns all I/O in this process and lends no reusable
@@ -86,7 +87,6 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
         &target.pool,
     )
     .map_err(|e| format!("import Pool: {e}"))?;
-    let meta = super::super::offline_pool::metadata_dir("block", "guest", &config.pool_uuid);
     let options = StoreOptions::default();
     let mut withhold_export = false;
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
