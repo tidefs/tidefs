@@ -203,6 +203,24 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux wrote both snapshot sources'
     exit 0 ;;
+*\ tidefs-paired-snapshot-mixed\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    [ "$( $bb cat /sys/block/vda/size )" = 256 ]
+    [ "$( $bb cat /sys/block/vda/ro )" = 1 ]
+    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+    $bb cmp /expected /observed
+    # Publish a sibling root while the snapshot is still attached.
+    echo changed >/mnt/recovered
+    $bb sync /mnt/recovered
+    $bb sync /mnt
+    $bb blockdev --flushbufs /dev/vda
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+    $bb cmp /expected /observed
+    if $bb dd if=/dev/zero of=/dev/vda bs=4096 seek=1 count=1; then exit 1; fi
+    finish_pair
+    echo 'PASSED Linux kept the block snapshot immutable across a live filesystem commit'
+    exit 0 ;;
 *\ tidefs-paired-read\ *|*\ tidefs-packet-read\ *|*\ tidefs-bridge-read\ *|*\ tidefs-recovery-read\ *|*\ tidefs-snapshot-read\ *|*\ tidefs-mirror-read\ *)
     # Deliberately request a writable mount. The snapshot owner enforces
     # read-only access even if a guest did not ask for it.

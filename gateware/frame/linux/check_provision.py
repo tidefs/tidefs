@@ -438,7 +438,66 @@ def paired_recovery(kernel, initrd, card, peer, live, raw, member):
     print('PASSED paired successors read both synced datasets after a real owner loss')
 
 
-def shared_pool(kernel, initrd, card, peer, cli, work, recover=False):
+def paired_refused(peer, raw, selected, member, expected):
+    before = [entry[2].read_bytes() for entry in selected], member_state(member)
+    with ExitStack() as stack:
+        master, slave = pty.openpty()
+        stack.callback(os.close, master)
+        stack.callback(os.close, slave)
+        ends = [socket.socketpair(type=socket.SOCK_SEQPACKET) for _ in selected]
+        for pair in ends:
+            for sock in pair:
+                stack.enter_context(sock)
+        args, fds = launch_config(stack, peer, os.ttyname(slave), raw, selected,
+                                  [pair[0] for pair in ends], paired=True)
+        result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=120)
+        require(result.returncode != 0 and not result.stdout and
+                expected in result.stderr, f'wrong paired selection outcome: {result.stderr!r}')
+        require(not select.select([master], [], [], 0)[0], 'pair refusal sent a board command')
+    require(before == ([entry[2].read_bytes() for entry in selected], member_state(member)),
+            'pair refusal activated the Pool or changed a history')
+
+
+def paired_snapshots(kernel, initrd, card, peer, cli, live, raw, member):
+    run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
+              b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True, paired=True)
+    snapshots = []
+    root = live[1][1]
+    for selection, key, history, _ in live:
+        name = selection['name'] + '@retained'
+        target = selection['pool_name'] + '/' + name
+        env = dict(os.environ, TMPDIR=str(member.parent), TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=root.hex())
+        sp.run([cli, 'snapshot', 'create', target, '--devices', member], env=env,
+               stdin=sp.DEVNULL, check=True, timeout=120)
+        identity = command(cli, member, root, 'snapshot', 'get', target, 'identity.guid')
+        snapshot_id = list(UUID(identity['value']).bytes)
+        require(identity['ok'] and snapshot_id != selection['dataset'], 'snapshot is not distinct')
+        kind, = selection['export']
+        exported = {kind: dict(selection['export'][kind], read_only=True)}
+        snapshot = dict(selection, name=name, dataset=snapshot_id, export=exported)
+        snapshot_history = history.with_suffix('.snapshot')
+        enroll(snapshot_history, snapshot, 0)
+        snapshots.append((snapshot, key, snapshot_history, None))
+    command(cli, member, root, 'volume', 'resize', 'cardfs/disk', '--size', '136KiB')
+    for lane, (selection, key, history, _) in enumerate(snapshots):
+        wrong = dict(selection, dataset=live[lane][0]['dataset'])
+        mismatch = history.with_suffix('.wrong')
+        enroll(mismatch, wrong, 0)
+        selected = snapshots.copy()
+        selected[lane] = (wrong, key, mismatch, None)
+        paired_refused(peer, raw, selected, member, b'wrong dataset identity')
+    print('PASSED neither paired snapshot could be substituted by its source', flush=True)
+    run_guest(kernel, initrd, card, peer, [snapshots[0], live[1]], 'paired-snapshot-mixed', (1, 2),
+              b'PASSED Linux kept the block snapshot immutable across a live filesystem commit',
+              board_map=raw, configured=True, paired=True)
+    before = member_state(member)
+    run_guest(kernel, initrd, card, peer, snapshots, 'snapshot-read', (2, 1),
+              b'PASSED Linux read both immutable snapshots', board_map=raw, configured=True, paired=True)
+    require(before == member_state(member), 'two read-only snapshots modified the Pool')
+    print('PASSED two immutable exports on one read-only Pool without altering media')
+
+
+def shared_pool(kernel, initrd, card, peer, cli, work, mode):
     file, root, member = provision(cli, work, True)
     volume = command(cli, member, root, 'volume', 'create', 'cardfs/disk', '--size', '128KiB')
     block = dict(file, name='disk', dataset=list(UUID(volume['id']).bytes), card=[2, 0, 0, 0, 0, 1],
@@ -447,7 +506,10 @@ def shared_pool(kernel, initrd, card, peer, cli, work, recover=False):
     for selection, _, history, _ in live:
         enroll(history, selection, 0)
     raw = json.dumps(mapping(live)).encode()
-    if recover:
+    if mode == '--paired-snapshots':
+        paired_snapshots(kernel, initrd, card, peer, cli, live, raw, member)
+        return
+    if mode == '--recover-paired':
         paired_recovery(kernel, initrd, card, peer, live, raw, member)
         return
     for wrong in (0, 1):
@@ -459,23 +521,7 @@ def shared_pool(kernel, initrd, card, peer, cli, work, recover=False):
         enroll(wrong_history, wrong_selection, 0)
         selected = live.copy()
         selected[wrong] = (wrong_selection, key, wrong_history, None)
-        before = [entry[2].read_bytes() for entry in selected], member_state(member)
-        with ExitStack() as stack:
-            master, slave = pty.openpty()
-            stack.callback(os.close, master)
-            stack.callback(os.close, slave)
-            ends = [socket.socketpair(type=socket.SOCK_SEQPACKET) for _ in selected]
-            for pair in ends:
-                for sock in pair:
-                    stack.enter_context(sock)
-            args, fds = launch_config(stack, peer, os.ttyname(slave), raw, selected,
-                                      [pair[0] for pair in ends], paired=True)
-            result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=120)
-            require(result.returncode != 0 and not result.stdout and
-                    b'wrong dataset identity' in result.stderr, 'wrong paired selection outcome')
-            require(not select.select([master], [], [], 0)[0], 'pair refusal sent a board command')
-        require(before == ([entry[2].read_bytes() for entry in selected], member_state(member)),
-                'pair refusal activated the Pool or changed a history')
+        paired_refused(peer, raw, selected, member, b'wrong dataset identity')
     print('PASSED each wrong paired dataset refused without activating the Pool', flush=True)
     run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
               b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True, paired=True)
@@ -492,8 +538,8 @@ def run(kernel, initrd, card, peer, cli, mode=None):
         require(len(packet_fds) == len(set(packet_fds)) == 7 and min(packet_fds) >= 3,
                 'expected seven distinct fixture sockets')
     with tempfile.TemporaryDirectory() as work:
-        if mode in ('--shared-pool', '--recover-paired'):
-            shared_pool(kernel, initrd, card, peer, cli, Path(work), recover=mode == '--recover-paired')
+        if mode in ('--shared-pool', '--recover-paired', '--paired-snapshots'):
+            shared_pool(kernel, initrd, card, peer, cli, Path(work), mode)
             return
         live, members = [], []
         mirrors = mode in ('--mirrors', '--rebuild-mirrors')
