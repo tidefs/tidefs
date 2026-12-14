@@ -861,10 +861,8 @@ pub(crate) fn report_inventory(
             json: json || list_pools,
             args: args.clone(),
         };
-        let result =
-            manifest_socket_endpoint(&manifest, &route).and_then(|path| match UnixStream::connect(
-                &path,
-            ) {
+        let result = manifest_socket_endpoint(&manifest, &route).and_then(|path| {
+            match try_connect_owner_socket(&path) {
                 Ok(stream) => {
                     exchange_live_owner_request(stream, &live_owner_request(&route)?).map(Some)
                 }
@@ -876,11 +874,18 @@ pub(crate) fn report_inventory(
                 {
                     Ok(None)
                 }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    Err(LiveOwnerRequestError::Unavailable(format!(
+                        "connect {}: live owner connection queue is full; retry inventory",
+                        path.display()
+                    )))
+                }
                 Err(err) => Err(LiveOwnerRequestError::Unavailable(format!(
                     "connect {}: {err}",
                     path.display()
                 ))),
-            });
+            }
+        });
         let response = match result {
             Ok(Some(response)) => response,
             Ok(None) => continue,
@@ -1025,7 +1030,7 @@ fn launched_owner_ready_at(
     let request = || {
         let manifest = read_manifest(&owner_manifest_path(root, &uuid))?;
         let path = manifest_socket_endpoint(&manifest, &route)?;
-        let stream = connect_startup_socket(&path)
+        let stream = try_connect_owner_socket(&path)
             .map_err(|err| LiveOwnerRequestError::Unavailable(err.to_string()))?;
         exchange_live_owner_request(
             StartupSocket { stream, deadline },
@@ -1055,7 +1060,7 @@ fn launched_owner_ready_at(
 }
 
 #[cfg(target_os = "linux")]
-fn connect_startup_socket(path: &Path) -> io::Result<UnixStream> {
+fn try_connect_owner_socket(path: &Path) -> io::Result<UnixStream> {
     use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
     use rustix::net::{connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
@@ -1066,15 +1071,15 @@ fn connect_startup_socket(path: &Path) -> io::Result<UnixStream> {
         SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
         None,
     )?;
-    // A full listener queue is not ready. Let the launcher retry and check
-    // the child and deadline rather than blocking here for an accept.
+    // Let the caller handle a full listener queue, but keep the connected
+    // stream's blocking read and write semantics.
     connect(&socket, &address)?;
     fcntl_setfl(&socket, fcntl_getfl(&socket)? & !OFlags::NONBLOCK)?;
     Ok(UnixStream::from(socket))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn connect_startup_socket(path: &Path) -> io::Result<UnixStream> {
+fn try_connect_owner_socket(path: &Path) -> io::Result<UnixStream> {
     UnixStream::connect(path)
 }
 

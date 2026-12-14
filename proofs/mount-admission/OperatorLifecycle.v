@@ -696,6 +696,23 @@ Qed.
 
 Print Assumptions pool_list_requires_matching_live_identity.
 
+(* A full owner queue is not an absent endpoint or a verified inventory row.
+   Keep earlier rows, record the error, and continue the inventory. *)
+Inductive inventory_connection := InventoryAbsent | InventoryBusy | InventoryConnected.
+
+Definition inventory_connection_step (connection : inventory_connection) (rows errors : nat) :=
+  match connection with
+  | InventoryAbsent => (rows, errors, false)
+  | InventoryBusy => (rows, S errors, false)
+  | InventoryConnected => (rows, errors, true)
+  end.
+
+Theorem busy_inventory_connection_preserves_rows_and_records_error rows errors :
+  inventory_connection_step InventoryBusy rows errors = (rows, S errors, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions busy_inventory_connection_preserves_rows_and_records_error.
+
 (* Reporting live status uses the same reply identity gate, plus the
    requested projection. A malformed human projection supplies no facts. *)
 Definition live_pool_status_facts success expected reply projection :=
