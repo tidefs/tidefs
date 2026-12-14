@@ -4281,9 +4281,38 @@ fn offline_pool_properties_read_a_block_only_catalog() {
     assert!(String::from_utf8_lossy(&rows).contains("members.present"));
     assert_eq!(digest(), before);
 
-    // The same Pool with a selected filesystem still needs the proper key.
-    success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
-        .arg(&pool.member).output().unwrap());
+    let set = |assignment| {
+        let mut command = ctl();
+        command
+            .args(["pool", "set", &pool.name, assignment, "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let catalog = || {
+        json(ctl()
+            .args(["dataset", "list", "--pool", &pool.name, "--devices"])
+            .arg(&pool.member))
+    };
+    let original_catalog = catalog();
+    let modified = pool.member.metadata().unwrap().modified().unwrap();
+    let refused = set("perf.write-workers=-").env_remove(KEY).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(digest(), before, "missing key changed a member");
+    success(set("perf.write-workers=-").output().unwrap());
+    assert_eq!(digest(), before, "clearing a missing override wrote the member");
+    assert_eq!(pool.member.metadata().unwrap().modified().unwrap(), modified);
+    assert_eq!(catalog(), original_catalog, "no-op changed the catalog");
+    assert_eq!(json(&mut get("perf.write-workers"))["source"], "default");
+
+    // A real change still bootstraps the filesystem and needs the proper key.
+    success(set("perf.write-workers=2").output().unwrap());
+    let configured = json(get("perf.write-workers").env(KEY, "42".repeat(32)));
+    assert_eq!(configured["value"], 2, "{configured}");
+    assert_eq!(configured["source"], "local", "{configured}");
+    let rows = catalog();
+    let rows = rows["items"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["name"] == volume), "{rows:?}");
+    assert!(rows.iter().any(|row| row["type"] == "filesystem"), "{rows:?}");
     let before = digest();
     let missing_key = get("members.present").output().unwrap();
     assert_eq!(missing_key.status.code(), Some(1), "{missing_key:?}");
