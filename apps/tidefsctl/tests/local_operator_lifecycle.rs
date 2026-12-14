@@ -20277,6 +20277,40 @@ fn strict_exported_inspection_refuses_an_unused_opened_member() {
 }
 
 #[test]
+fn integrity_check_without_inputs_keeps_the_refusal_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let name = format!("cli-integrity-absent-{}", work.path().file_name().unwrap().to_str().unwrap());
+    let request = || {
+        let mut cmd = ctl();
+        cmd.args(["pool", "integrity-check", &name]);
+        cmd
+    };
+    let out = request().arg("--json").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let refusal: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(refusal["pool_name"], name, "{refusal}");
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert_eq!(refusal["offline_inputs_required"], true, "{refusal}");
+    assert_eq!(refusal["owner_required"], true, "{refusal}");
+    assert!(refusal.get("pass").is_none(), "{refusal}");
+    let text = request().output().unwrap();
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("has no reachable live owner") && stderr.contains("use --devices"), "{stderr}");
+
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let out = request().arg("--json").stdout(Stdio::from(full)).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(&name), "{stderr}");
+    assert!(stderr.contains(refusal["error"].as_str().unwrap()), "{stderr}");
+    assert!(stderr.contains(refusal["recovery"].as_str().unwrap()), "{stderr}");
+    assert!(stderr.contains("failed to write JSON refusal to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+}
+
+#[test]
 fn integrity_check_refuses_any_parsed_limit_before_discovery() {
     let work = tempfile::tempdir().unwrap();
     let missing = work.path().join("not-a-device");
