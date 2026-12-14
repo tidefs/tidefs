@@ -174,6 +174,16 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_check_text_output_failure_preserves_report.
 
+(* JSON findings are retained after validation, including a failed scan's
+   verdict. Report delivery is not the scan outcome. *)
+Theorem live_scrub_json_output_failure_preserves_report {Report : Type}
+    (report : Report) owner_exit written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery report owner_exit written flushed = (1, Some report).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_scrub_json_output_failure_preserves_report.
+
 (* Reusing the live owner does not create or release Pool custody. A
    failed receipt still identifies the existing owner or its refusal. *)
 Inductive LiveImportReuseOutcome (Owner Reason : Type) :=

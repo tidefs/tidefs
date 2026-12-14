@@ -771,17 +771,18 @@ fn exit_owner_error(
     process::exit(if exit_code == 0 { 1 } else { exit_code });
 }
 
+fn write_live_report_json(value: &serde_json::Value) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{value:#}").and_then(|()| stdout.flush())
+}
+
 fn write_live_report_json_or_exit(
     route: &LivePoolRoute<'_>,
     value: &serde_json::Value,
     report: &str,
     outcome: Option<&str>,
 ) {
-    let result = {
-        let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{value:#}").and_then(|()| stdout.flush())
-    };
-    if let Err(error) = result {
+    if let Err(error) = write_live_report_json(value) {
         let command = route.command;
         let operation = route.operation;
         eprintln!("tidefsctl {command} {operation}: failed to write live {report} JSON to stdout: {error}");
@@ -790,6 +791,17 @@ fn write_live_report_json_or_exit(
         }
         process::exit(1);
     }
+}
+
+fn deliver_live_scrub_json(route: &LivePoolRoute<'_>, report: &serde_json::Value, exit_code: i32) -> i32 {
+    if let Err(error) = write_live_report_json(report) {
+        let mut stderr = io::stderr().lock();
+        let command = route.command;
+        let _ = writeln!(stderr, "tidefsctl {command} scrub: failed to write live scrub JSON to stdout: {error}");
+        let _ = writeln!(stderr, "{report}");
+        return 1;
+    }
+    exit_code
 }
 
 fn write_live_pool_lifecycle_json_or_exit(
@@ -1533,8 +1545,7 @@ fn print_live_owner_response(
     let volume_scrub_json = route.json && (route.command, route.operation) == ("volume", "scrub");
     if volume_scrub_json && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
         let report = parse_live_volume_scrub_report(&response.body, route, exit_code == 0)?;
-        write_live_report_json_or_exit(route, &report, "scrub", None);
-        return Ok(exit_code);
+        return Ok(deliver_live_scrub_json(route, &report, exit_code));
     }
     let pool_scrub_json = route.json && (route.command, route.operation) == ("pool", "scrub");
     if route.json && matches!((route.command, route.operation), ("pool" | "snapshot", "scrub"))
@@ -1587,8 +1598,7 @@ fn print_live_owner_response(
                 return Err(malformed("live Pool scrub verdict did not match the exit status"));
             }
         }
-        write_live_report_json_or_exit(route, &value, "scrub", None);
-        return Ok(exit_code);
+        return Ok(deliver_live_scrub_json(route, &value, exit_code));
     }
     let pool_import_or_export = matches!((route.command, route.operation), ("pool", "import" | "export"));
     if pool_import_or_export {
