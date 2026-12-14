@@ -50873,6 +50873,11 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
+**Taken — session 6952, clustered FUSE grant return with pre-vote.**
+Recheck handback after leader loss, an interrupted recall or release
+reply, and holder death. Compare the exact journal history and successor
+readback on the surviving pair. Leave the signed `syncfs` work separate.
+
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
 refusal. Both baseline trials failed before attaching. On OpenRaft
