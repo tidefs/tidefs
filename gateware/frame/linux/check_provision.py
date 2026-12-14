@@ -495,6 +495,19 @@ def paired_snapshots(kernel, initrd, card, peer, cli, live, raw, member):
               b'PASSED Linux read both immutable snapshots', board_map=raw, configured=True, paired=True)
     require(before == member_state(member), 'two read-only snapshots modified the Pool')
     print('PASSED two immutable exports on one read-only Pool without altering media')
+    run_guest(kernel, initrd, card, peer, [live[0], snapshots[1]], 'paired-file-snapshot', (2, 2),
+              b'PASSED Linux synced the block device while the filesystem snapshot stayed immutable',
+              board_map=raw, configured=True, paired=True)
+    command(cli, member, root, 'filesystem', 'set', 'cardfs/parent', 'access.readonly=on')
+    selection, key, history, _ = live[1]
+    exported = {'Filesystem': dict(selection['export']['Filesystem'], read_only=True)}
+    read_only = dict(selection, export=exported)
+    read_only_history = history.with_suffix('.read-only')
+    enroll(read_only_history, read_only, 0)
+    run_guest(kernel, initrd, card, peer, [live[0], (read_only, key, read_only_history, None)],
+              'paired-file-live-ro', (3, 1),
+              b'PASSED Linux reopened the committed block data and the live read-only filesystem',
+              board_map=raw, configured=True, paired=True)
 
 
 def shared_pool(kernel, initrd, card, peer, cli, work, mode):

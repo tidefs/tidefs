@@ -221,6 +221,31 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux kept the block snapshot immutable across a live filesystem commit'
     exit 0 ;;
+*\ tidefs-paired-file-snapshot\ *|*\ tidefs-paired-file-live-ro\ *)
+    # Request a writable FUSE mount; the server must enforce immutability.
+    $bb mount -t virtiofs "$tag" /mnt
+    [ "$( $bb cat /sys/block/vda/ro )" = 0 ]
+    $bb dd if=/dev/zero of=/zero bs=4096 count=1
+    if $bb grep -qw tidefs-paired-file-snapshot /proc/cmdline; then
+        $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+        $bb cmp /expected /mnt/recovered
+        $bb dd if=/zero of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        if (echo changed >/mnt/recovered) 2>/write-error; then exit 1; fi
+        $bb grep -F 'Read-only file system' /write-error
+        $bb sync /mnt
+        $bb cmp /expected /mnt/recovered
+        finish_pair
+        echo 'PASSED Linux synced the block device while the filesystem snapshot stayed immutable'
+    else
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+        $bb cmp /zero /observed
+        [ "$( $bb cat /mnt/recovered )" = changed ]
+        if (echo corrupt >/mnt/recovered) 2>/write-error; then exit 1; fi
+        $bb grep -F 'Read-only file system' /write-error
+        finish_pair
+        echo 'PASSED Linux reopened the committed block data and the live read-only filesystem'
+    fi
+    exit 0 ;;
 *\ tidefs-paired-read\ *|*\ tidefs-packet-read\ *|*\ tidefs-bridge-read\ *|*\ tidefs-recovery-read\ *|*\ tidefs-snapshot-read\ *|*\ tidefs-mirror-read\ *)
     # Deliberately request a writable mount. The snapshot owner enforces
     # read-only access even if a guest did not ask for it.
