@@ -5104,10 +5104,14 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, exact live reply identity for `pool status`.**
-Require a successful live status reply to identify the selected Pool before
-reporting its facts. Keep the existing human and JSON views and the separate
-offline path.
+**Live `pool status` confirms the selected Pool identity.**
+In a Linux socket fixture, the old command accepted another Pool's status and
+classified it as live. The command now rejects successful replies with a
+mismatched name or UUID before reporting status facts. A real headless owner
+still reports its exact UUID in named and aggregate JSON, and human status
+still honors `--units raw`. After export the explicit member reports `EXPORTED`.
+The newer CLI refuses bare human replies from older owners because those
+replies do not carry structured identity; update both ends for human status.
 
 **`pool list` checks the live reply before reporting a cached Pool identity.**
 With isolated Unix sockets, the old CLI listed Pools whose replies supplied
