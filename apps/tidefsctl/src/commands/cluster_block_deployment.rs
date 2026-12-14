@@ -1426,6 +1426,14 @@ impl Validated {
     }
 }
 
+fn write_learner_response(response: std::fmt::Arguments<'_>, what: &str, recovery: &str) -> io::Result<()> {
+    use std::io::Write;
+    let mut out = io::stdout().lock();
+    writeln!(out, "{response}").and_then(|()| out.flush()).map_err(|error| io::Error::other(format!(
+        "{response}; could not deliver {what} to stdout: {error}; {recovery}"
+    )))
+}
+
 pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32> {
     use crate::commands::{authz::require_local_only, quorum_holder::route};
     use tidefs_pool_log::write_rpc::LearnerAdmission;
@@ -1453,7 +1461,11 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 .block_on(route(&client, 1, async |slot| client.admit_block_learner(slot, seal, &candidate, &cert).await));
             Ok(match result {
                 Ok((slot, LearnerAdmission::Admitted(index))) => {
-                    println!("learner admitted: slot=4 admission={index} voter={slot}; not a vote or readiness confirmation");
+                    write_learner_response(
+                        format_args!("learner admitted: slot=4 admission={index} voter={slot}; not a vote or readiness confirmation"),
+                        "learner admission",
+                        "restore stdout and retry the exact candidate",
+                    )?;
                     0
                 }
                 Ok((_, LearnerAdmission::Occupied)) => {
@@ -1472,8 +1484,12 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 .block_on(route(&client, 1, async |slot| client.confirm_block_learner(slot, seal, hold).await));
             Ok(match result {
                 Ok((slot, Some(view))) => {
-                    println!("learner ready: slot=4 hold={} admission={} term={} applied={} root={} voter={slot}; observation only",
-                        view.hold, view.admission, view.term, view.index, blake3::Hash::from_bytes(view.root));
+                    write_learner_response(
+                        format_args!("learner ready: slot=4 hold={} admission={} term={} applied={} root={} voter={slot}; observation only",
+                            view.hold, view.admission, view.term, view.index, blake3::Hash::from_bytes(view.root)),
+                        "learner readiness",
+                        "restore stdout and confirm the exact hold again before preparing replacement",
+                    )?;
                     0
                 }
                 Ok((_, None)) => {

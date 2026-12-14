@@ -270,6 +270,34 @@ Proof.
   apply Nat.eqb_eq in A, N, P. now subst.
 Qed.
 
+(* The applied slot binds the exact consensus identity to its first index.
+   Admission output and readiness observations do not change this binding. *)
+Definition learner_receipt (admitted : consensus_identity * nat) (candidate : consensus_identity) :=
+  if learner_start (Some (fst admitted)) (Some candidate) then Some (snd admitted) else None.
+
+Definition learner_output {A : Type} (delivered : bool) (s : selection) (response : A) :=
+  (s, (if delivered then 0 else 1, response)).
+
+Theorem failed_learner_output_preserves_exact_admission identity index active candidate :
+  let s := Selection Original (Some active) in
+  learner_output false s index = (s, (1, index)) /\
+  learner_receipt (identity, index) identity = Some index /\
+  (learner_receipt (identity, index) candidate = Some index -> candidate = identity).
+Proof.
+  simpl. split; [reflexivity|]. split.
+  - unfold learner_receipt, learner_start. simpl. now rewrite !Nat.eqb_refl.
+  - unfold learner_receipt. simpl fst. destruct (learner_start _ _) eqn:E; [|discriminate].
+    intros _. now apply learner_reopen_requires_exact_admitted_consensus in E; inversion E.
+Qed.
+
+Theorem failed_learner_readiness_reports_exact_frontier frontier :
+  learner_output false (Selection Original (Some (hold_index frontier))) frontier =
+  (Selection Original (Some (hold_index frontier)), (1, frontier)).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_learner_output_preserves_exact_admission.
+Print Assumptions failed_learner_readiness_reports_exact_frontier.
+
 Theorem old_two_including_retired_cannot_confirm active :
   ~ can_serve (Selection Replaced active) One (fun s => s = One \/ s = Three).
 Proof.
