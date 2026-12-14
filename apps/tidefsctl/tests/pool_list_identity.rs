@@ -463,6 +463,36 @@ fn live_dataset_set_checks_pool_target_and_typed_assignment() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_dataset_rename_preserves_receipt_when_stdout_fails() {
+    for kind in ["filesystem", "volume"] {
+        let receipt = format!("{kind} 'old' renamed to 'new' in imported pool 'exact'");
+        let args = [kind, "rename", "exact/old", "exact/new"];
+        for full_stdout in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetRename,
+                LivePoolAdminOutput::Human, LivePoolAdminResponse::ok_text(receipt.clone()));
+            let mut command = inventory_command(root.path(), &args, false);
+            if full_stdout {
+                let full = fs::File::options().write(true).open("/dev/full").unwrap();
+                command.stdout(Stdio::from(full));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            if full_stdout {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{stderr}");
+                assert!(stderr.contains("failed to write live rename receipt to stdout:"), "{stderr}");
+                assert!(stderr.contains(&receipt) && !stderr.contains("panicked"), "{stderr}");
+            } else {
+                assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+                assert_eq!(output.stdout, format!("{receipt}\n").into_bytes());
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_filesystem_destroy_checks_exact_pool_and_detached_filesystem() {
     let run = |response| {
         let root = tempfile::tempdir().unwrap();

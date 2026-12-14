@@ -5311,6 +5311,55 @@ fn offline_dataset_rename_refuses_invalid_destinations_without_member_writes() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_rename_survives_failed_receipt_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-rename-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let pool_name = pool.name.clone();
+    let read = |kind: &str, leaf: &str| {
+        ctl().args([kind, "get", &format!("{pool_name}/{leaf}"), "identity.guid", "--json"])
+            .output().unwrap()
+    };
+    let guid = |kind: &str, leaf: &str| -> Value {
+        serde_json::from_slice::<Value>(&success(read(kind, leaf))).unwrap()["value"].clone()
+    };
+    let mut ids = Vec::new();
+    for (kind, old, new) in [("filesystem", "old-fs", "new-fs"), ("volume", "old-vol", "new-vol")] {
+        let source = format!("{pool_name}/{old}");
+        let target = format!("{pool_name}/{new}");
+        let mut create = ctl();
+        create.args([kind, "create", &source]);
+        if kind == "filesystem" {
+            create.arg("--no-mount");
+        } else {
+            create.args(["--size", "1MiB"]);
+        }
+        let created = json(&mut create);
+        assert!(created["id"].is_string(), "{created}");
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args([kind, "rename", &source, &target])
+            .stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live rename receipt to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("{kind} '{old}' renamed to '{new}' in imported pool '{pool_name}'")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert_eq!(guid(kind, new), created["id"]);
+        assert!(!read(kind, old).status.success());
+        ids.push((kind, old, new, created["id"].clone()));
+    }
+    pool.export();
+    pool.mount_again(&[]);
+    for (kind, old, new, id) in ids {
+        assert_eq!(guid(kind, new), id);
+        assert!(!read(kind, old).status.success());
+    }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_dataset_rename_requires_a_filesystem_destination_parent() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-rename-parent");
