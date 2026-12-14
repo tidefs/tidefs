@@ -813,6 +813,34 @@ no-fault workload with the prior build, with unchanged admission
 limits, and report how many calls stayed inline. A measured change in
 the worker fraction does not by itself establish a throughput gain.
 
+### Retain a small manifest on the pinned direct-read worker path
+
+At `tidefs/tidefs@eb172a132`, a mounted direct read fetches and verifies
+its manifest receipt and bytes before selecting payloads. A positioned
+read trace shows the same manifest frame fetched throughout a batch of
+aligned requests on one open file. The trace is not a timing baseline.
+
+Keep one verified manifest of at most 16 KiB on each existing charged
+open view. The open view still owns the file identity and raw source.
+A new raw pin must match the exact indexed manifest and receipt locations
+from the observation that filled the cache. A change to either location
+forces a fresh observation. The worker validates the manifest window
+and all requested payload receipts and checksums as before. The cache
+holds no chunk bytes and grants no placement or mutation authority.
+
+Charge retained capacity to the dataset's existing `InodeState` budget.
+Budget refusal and large manifests keep the ordinary fetch path. A
+withdrawn view cannot serve new requests; a worker that already owns it
+keeps the charge until it releases the view. A revalidated mutable reply
+still uses the current guarded inode if its view was withdrawn. The cache
+can delay detection of a physical fault in an unchanged manifest until a
+fresh read, eviction, or scrub. It does not change scrub reads.
+
+Require a mounted repeat-read check that observes less member I/O with
+exact replies. Check removal of stale metadata after an overwrite. Use
+the established no-fault mixed workload to measure the effect on the
+carrier. Do not trade unread payload corruption for a benchmark gain.
+
 ### Report fixed direct-read dispatch by Pool
 
 For a valid Linux fixed-view direct request, count one disposition near

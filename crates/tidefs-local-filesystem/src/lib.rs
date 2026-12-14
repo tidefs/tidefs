@@ -2638,7 +2638,49 @@ pub type LocalFileSystem = PoolDatasetOwner;
 struct OpenFileRead {
     file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
+    manifest: Mutex<Option<CachedDirectManifest>>,
+    charge: OpenFileReadCharge,
+}
+
+struct CachedDirectManifest {
+    stamp: tidefs_local_object_store::pool::DetachedMetadataStamp,
+    bytes: Vec<u8>,
     _charge: OpenFileReadCharge,
+}
+
+impl OpenFileRead {
+    const MAX_CACHED_MANIFEST_BYTES: usize = 16 * 1024;
+
+    fn with_direct_manifest<T>(
+        &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
+        use_bytes: impl FnOnce(&[u8]) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        {
+            let mut slot = self.manifest.lock().unwrap();
+            if let Some(entry) = slot.as_ref().filter(|entry| reader.metadata_matches(key, &entry.stamp)) {
+                return use_bytes(&entry.bytes);
+            }
+            *slot = None;
+        }
+        let Some((bytes, stamp)) = reader.observe_metadata(key, Self::MAX_CACHED_MANIFEST_BYTES)? else {
+            return Ok(None);
+        };
+        let projected = use_bytes(&bytes)?;
+        if let Some(stamp) = stamp.filter(|_| projected.is_some()) {
+            let credit = &self.charge.credit;
+            let governor = &self.charge.governor;
+            // The slot and its inline stamp are part of the view charge.
+            if let Ok(credit) = governor.admit_for_partition(
+                credit.partition.expect("open read credit is dataset-scoped"),
+                credit.category, bytes.capacity() as u64,
+            ) {
+                *self.manifest.lock().unwrap() = Some(CachedDirectManifest {
+                    stamp, bytes, _charge: OpenFileReadCharge { governor: governor.clone(), credit },
+                });
+            }
+        }
+        Ok(projected)
+    }
 }
 
 struct OpenFileReadCharge {
@@ -3149,7 +3191,8 @@ impl SharedPoolDatasetOwner {
             dataset: self.dataset,
             bindings: [Some(binding), None],
             read: Arc::new(OpenFileRead {
-                file, source: Arc::new(source), _charge: OpenFileReadCharge { governor, credit },
+                file, source: Arc::new(source), manifest: Mutex::default(),
+                charge: OpenFileReadCharge { governor, credit },
             }),
         });
     }
@@ -3236,7 +3279,7 @@ impl SharedPoolDatasetOwner {
         Some(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
-                let read = MemberReadPlan::prepare_detached(reader, keyspace, view.file, offset, len)
+                let read = MemberReadPlan::prepare_for_open(reader, keyspace, &view, offset, len)
                     .and_then(|plan| match plan {
                         Some(plan) => plan.read(None),
                         None => Ok(None),
@@ -23290,10 +23333,19 @@ mod orphan_index_integration_tests {
         let (budget, dataset) = child.read_cache_budget();
         let used = || budget.partition_used(dataset, tidefs_cache_core::BudgetCategory::InodeState);
         let before = used();
-        let weight = held._charge.credit.size;
+        let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(child.dataset));
+        for _ in 0..2 {
+            let plan = MemberReadPlan::prepare_for_open(
+                held.source.pin().unwrap(), keyspace, &held, span as u64, span,
+            ).unwrap().unwrap();
+            assert_eq!(plan.read(None).unwrap().unwrap(), replacement);
+        }
+        let cached = held.manifest.lock().unwrap().as_ref().unwrap().bytes.capacity() as u64;
+        let weight = held.charge.credit.size;
+        assert_eq!(used(), before + cached);
         child.discard_open_read(4);
         assert!(read(edited, 4).is_none());
-        assert_eq!(used(), before);
+        assert_eq!(used(), before + cached);
         drop(held);
         assert_eq!(used(), before - weight);
     }

@@ -130,6 +130,39 @@ this workload. It does not establish a throughput gain or Ceph parity.
 The held-overwrite regression, four focused filesystem tests, Clippy,
 and the Rocq check of `CachedWholeFileRead.v` also passed.
 
+### Count member reads after manifest retention
+
+Run `pinned-manifest.py TIDEFSCTL SCRATCH` in the same private mount
+namespace. Use `tidefs/tidefs@12137ea6e` as the baseline and pass its
+worker syscall count to the candidate with `--reference COUNT`. The
+script measures 64 aligned reads on one fixed read-only descriptor
+after the first read. Pool status confirms every measured request
+used a worker and none filled the payload cache. All replies must
+match the fixture bytes.
+
+On Linux 6.8.0-147, the baseline made 704 worker read syscalls and the
+candidate made 512. The 192 avoided calls cover manifest metadata;
+payload reads still use exact receipts. A separate writable held-read
+case verified the current dirty overwrite, and the same descriptor
+could use the worker after sync. Four focused filesystem tests, four
+object-store tests, Clippy, and the Rocq check also passed.
+
+The `mixed-reads.py` sweep on the same host used the before, after,
+after, before order. Every mixed batch had 256 verified worker reads
+and 256 measured owner cache hits. Each table entry is a median of
+four batches.
+
+| Build | Mixed rounds/s | Buffered p95 | Large read p95 |
+|---|---:|---:|---:|
+| TideFS baseline | 183.5 | 0.451 ms | 6.202 ms |
+| TideFS retained manifest | 265.0 | 0.284 ms | 3.827 ms |
+| OpenZFS 2.2.2, baseline turns | 442.5 | 0.101 ms | 2.480 ms |
+| OpenZFS 2.2.2, candidate turns | 529.5 | 0.086 ms | 1.860 ms |
+
+Throughput improved in this run. The OpenZFS control also sped up and
+served its second mixed pass from ARC, so the results do not isolate
+the full throughput change or compare matched storage bypass.
+
 ## Overlap across mounted datasets
 
 The fixture first commits exact content and exports normally. After a cold

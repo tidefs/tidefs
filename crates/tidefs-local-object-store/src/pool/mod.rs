@@ -2326,6 +2326,14 @@ pub struct DetachedMemberRead {
     lease: crate::store::RawReadLease,
 }
 
+/// Exact indexed copies that backed a checked detached metadata read.
+pub struct DetachedMetadataStamp {
+    source: std::sync::Weak<DetachedMemberSource>,
+    key: ObjectKey,
+    payload: ObjectLocation,
+    receipt: ObjectLocation,
+}
+
 impl DetachedMemberSource {
     /// Heap capacity of the source's owned path, not its shared owner state.
     #[must_use]
@@ -2370,6 +2378,14 @@ impl DetachedMemberRead {
 
     /// Read a bounded manifest by its exact current singleton receipt.
     pub fn read_metadata(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
+        Ok(self.observe_metadata(key, 0)?.map(|(bytes, _)| bytes))
+    }
+
+    /// Read and verify metadata. Retain its exact indexed copies only if
+    /// they still name the same records after the read and fit the bound.
+    pub fn observe_metadata(
+        &self, key: ObjectKey, retain_max: usize,
+    ) -> Result<Option<(Vec<u8>, Option<DetachedMetadataStamp>)>> {
         let Some(plan) = self.select(key)? else { return Ok(None); };
         if plan.payload.stored_len() > 1024 * 1024 {
             return Ok(None);
@@ -2379,7 +2395,27 @@ impl DetachedMemberRead {
         };
         let PreparedReadReceipt::Observed(receipt) = &plan.receipt else { unreachable!("strict selection") };
         verify_detached_payload(&bytes, receipt)?;
-        Ok(Some(bytes))
+        let stamp = if retain_max != 0 && bytes.capacity() <= retain_max {
+            self.metadata_locations(key).and_then(|(payload, copy)| {
+                (plan.payload.is_at(payload) && plan.copy.is_at(copy)).then(|| DetachedMetadataStamp {
+                    source: Arc::downgrade(&self.source), key, payload, receipt: copy,
+                })
+            })
+        } else {
+            None
+        };
+        Ok(Some((bytes, stamp)))
+    }
+
+    /// Check both indexed copies while this read still holds its raw pin.
+    #[must_use]
+    pub fn metadata_matches(&self, key: ObjectKey, stamp: &DetachedMetadataStamp) -> bool {
+        key == stamp.key && stamp.source.as_ptr() == Arc::as_ptr(&self.source)
+            && self.metadata_locations(key) == Some((stamp.payload, stamp.receipt))
+    }
+
+    fn metadata_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
+        self.source.raw.receipt_pair(key, placement_receipt_object_key(key))
     }
 
     /// Use the same lease for the requested chunks and their exact receipts.
@@ -36700,6 +36736,42 @@ mod tests {
         assert!(plan.read(None).is_none());
         let plan = pool.prepare_member_reads_with_metadata(&[], &receipt).unwrap().unwrap();
         assert_eq!(plan.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+    }
+
+    #[test]
+    fn detached_metadata_stamp_requires_the_same_source_and_indexed_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "metadata-stamp", 8 << 20);
+        let mut pool = Pool::create(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"manifest");
+        pool.put_with_receipt(IoClass::Data, key, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let reader = source.pin().unwrap();
+        let (bytes, stamp) = reader.observe_metadata(key, 1024).unwrap().unwrap();
+        let stamp = stamp.unwrap();
+        assert_eq!(bytes, b"predecessor");
+        assert!(reader.metadata_matches(key, &stamp));
+        for (payload, receipt) in [(true, false), (false, true)] {
+            let mut different = DetachedMetadataStamp {
+                source: Arc::downgrade(&source), key, payload: stamp.payload, receipt: stamp.receipt,
+            };
+            different.payload.record_offset += u64::from(payload);
+            different.receipt.record_offset += u64::from(receipt);
+            assert!(!reader.metadata_matches(key, &different));
+        }
+        assert!(reader.observe_metadata(key, 1).unwrap().unwrap().1.is_none());
+        drop(reader);
+        let other = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        assert!(!other.pin().unwrap().metadata_matches(key, &stamp));
+
+        pool.put_with_receipt(IoClass::Data, key, b"replacement").unwrap();
+        pool.sync_all().unwrap();
+        let reader = source.pin().unwrap();
+        assert!(!reader.metadata_matches(key, &stamp));
+        let (bytes, replacement) = reader.observe_metadata(key, 1024).unwrap().unwrap();
+        assert_eq!(bytes, b"replacement");
+        assert!(reader.metadata_matches(key, &replacement.unwrap()));
     }
 
     #[test]

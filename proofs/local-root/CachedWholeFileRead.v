@@ -1727,6 +1727,23 @@ Proof. reflexivity. Qed.
 Print Assumptions dirty_read_cannot_refresh.
 Print Assumptions clean_refresh_uses_live_view.
 
+(* The current view and held pin are mandatory. Either indexed copy can
+   independently disqualify retained metadata. *)
+Definition accepts_manifest_cache (view pin manifest receipt : bool) : bool :=
+  view && pin && manifest && receipt.
+Theorem manifest_cache_refuses_changed_receipt view pin manifest :
+  accepts_manifest_cache view pin manifest false = false.
+Proof. unfold accepts_manifest_cache; now destruct (view && pin && manifest). Qed.
+Theorem manifest_cache_refuses_changed_payload view pin receipt :
+  accepts_manifest_cache view pin false receipt = false.
+Proof. now destruct view, pin. Qed.
+Theorem manifest_cache_refuses_withdrawn_view pin manifest receipt :
+  accepts_manifest_cache false pin manifest receipt = false.
+Proof. reflexivity. Qed.
+Print Assumptions manifest_cache_refuses_changed_receipt.
+Print Assumptions manifest_cache_refuses_changed_payload.
+Print Assumptions manifest_cache_refuses_withdrawn_view.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

@@ -1919,6 +1919,35 @@ impl MemberReadPlan {
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
+        Self::prepare_detached_with(reader, keyspace, file, offset, len, |reader, key, clipped| {
+            let Some(bytes) = reader.read_metadata(key)? else { return Ok(None); };
+            decode_detached_manifest_window(file, &bytes, offset, clipped)
+        })
+    }
+
+    pub(super) fn prepare_for_open(
+        reader: tidefs_local_object_store::pool::DetachedMemberRead,
+        keyspace: FilesystemObjectKeyspace,
+        view: &super::OpenFileRead,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Self>> {
+        Self::prepare_detached_with(reader, keyspace, view.file, offset, len, |reader, key, clipped| {
+            view.with_direct_manifest(reader, key, |bytes| {
+                decode_detached_manifest_window(view.file, bytes, offset, clipped)
+            })
+        })
+    }
+
+    fn prepare_detached_with(
+        reader: tidefs_local_object_store::pool::DetachedMemberRead,
+        keyspace: FilesystemObjectKeyspace,
+        file: FileContentIdentity,
+        offset: u64,
+        len: usize,
+        load: impl FnOnce(&tidefs_local_object_store::pool::DetachedMemberRead, ObjectKey, usize)
+            -> Result<Option<ContentManifestObject>>,
+    ) -> Result<Option<Self>> {
         let clipped = file.size.saturating_sub(offset).min(len as u64) as usize;
         let short = len == Self::MIN_DETACHED_BYTES;
         // A shorter reply can still require two full payload reads. Keep
@@ -1928,10 +1957,7 @@ impl MemberReadPlan {
             return Ok(None);
         }
         let key = keyspace.scope(content_object_key_for_version(file.inode, file.data_version));
-        let Some(bytes) = reader.read_metadata(key)? else {
-            return Ok(None);
-        };
-        let Some(manifest) = decode_detached_manifest_window(file, &bytes, offset, clipped)? else {
+        let Some(manifest) = load(&reader, key, clipped)? else {
             return Ok(None);
         };
         // A short request reads at most two payload rows, regardless of alignment.
