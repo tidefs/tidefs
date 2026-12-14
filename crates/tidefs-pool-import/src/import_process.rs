@@ -86,8 +86,13 @@ impl ImportProcess {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn authenticates(&self, pid: Pid) -> io::Result<bool> {
-        Ok(self.pid == pid && !self.is_stale(&Scope::current()?)?)
+    pub(super) fn authenticates(&self, pid: Pid, scope_read: impl FnOnce()) -> io::Result<bool> {
+        if self.pid != pid {
+            return Ok(false);
+        }
+        let current = Scope::current()?;
+        scope_read();
+        Ok(!self.is_stale(&current)?)
     }
 
     pub(super) fn is_stale(&self, current: &Scope) -> io::Result<bool> {

@@ -24,20 +24,31 @@ pub(super) struct Row {
     peer: Pid,
     receive: u64,
     admitted: u64,
+    custody: Option<[u64; 5]>,
 }
 
 impl Row {
-    pub(super) fn new(peer: Pid, work: Work, receive: u64, admitted: u64) -> Self {
+    pub(super) fn new(
+        peer: Pid,
+        work: Work,
+        receive: u64,
+        admitted: u64,
+        custody: Option<[u64; 5]>,
+    ) -> Self {
         Self {
             work,
             peer,
             receive,
             admitted,
+            custody,
         }
     }
 }
 
-pub(super) struct Trace(File);
+pub(super) struct Trace {
+    file: File,
+    admission: bool,
+}
 
 impl Trace {
     pub(super) fn open() -> io::Result<Option<Self>> {
@@ -48,9 +59,16 @@ impl Trace {
                     .write(true)
                     .mode(0o600)
                     .open(path)
-                    .map(Self)
+                    .map(|file| Self {
+                        file,
+                        admission: std::env::var_os("TIDEFS_COMPACT_QA_ADMISSION_TRACE").is_some(),
+                    })
             })
             .transpose()
+    }
+
+    pub(super) fn admission_marks(&self) -> Option<[u64; 5]> {
+        self.admission.then_some([0; 5])
     }
 
     pub(super) fn record(&mut self, row: Row, worker: [u64; 2], response: u64, status: u8) {
@@ -69,15 +87,21 @@ impl Trace {
             response,
             status.into(),
         ];
-        let mut bytes = [0; 128];
+        let mut bytes = [0; 168];
         bytes[..16].copy_from_slice(&t.identity.pool);
         bytes[16..32].copy_from_slice(&t.identity.member);
         for (out, value) in bytes[32..].chunks_exact_mut(8).zip(fields) {
             out.copy_from_slice(&value.to_le_bytes());
         }
+        for (out, value) in bytes[128..]
+            .chunks_exact_mut(8)
+            .zip(row.custody.unwrap_or_default())
+        {
+            out.copy_from_slice(&value.to_le_bytes());
+        }
         // Record after the response. A killed service may leave a missing
         // row; the harness must reject an incomplete join, never infer it.
-        if let Err(error) = self.0.write_all(&bytes) {
+        if let Err(error) = self.file.write_all(&bytes) {
             eprintln!("compact WRITE broker trace: {error}");
         }
     }

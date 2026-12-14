@@ -47,7 +47,10 @@ impl Credit {
     fn release(&mut self, grains: usize) { self.jobs -= 1; self.grains -= grains; }
 }
 
-fn custody(locks: &Path, pid: Pid, ticket: Ticket, supplied: &File) -> io::Result<File> {
+fn custody(
+    locks: &Path, pid: Pid, ticket: Ticket, supplied: &File,
+    mut observe: impl FnMut(usize),
+) -> io::Result<File> {
     let path = locks.join(hex_uuid(&ticket.identity.pool));
     let current = File::open(&path)?;
     let original = supplied.metadata()?;
@@ -62,11 +65,18 @@ fn custody(locks: &Path, pid: Pid, ticket: Ticket, supplied: &File) -> io::Resul
     if !after.is_file() || (after.dev(), after.ino()) != (exact.dev(), exact.ino()) {
         return Err(invalid("arena worker import record was replaced"));
     }
+    observe(1);
     let mut record = String::new();
     (&current).take(257).read_to_string(&mut record)?;
-    if record.len() > 256 || !ImportProcess::decode(record.trim())?.authenticates(pid)? {
+    if record.len() > 256 {
         return Err(invalid("arena worker peer is not the import owner"));
     }
+    let owner = ImportProcess::decode(record.trim())?;
+    observe(2);
+    if !owner.authenticates(pid, || observe(3))? {
+        return Err(invalid("arena worker peer is not the import owner"));
+    }
+    observe(4);
     Ok(current)
 }
 
@@ -209,7 +219,14 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             let receive_at = super::timing::now_if(trace.is_some());
             let Ok((work, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
             let pool = work.first.identity.pool;
-            let Ok(custody) = custody(locks, arrival.pid, work.first, &record) else { continue; };
+            #[cfg(feature = "compact-arena-qa")]
+            let mut custody_marks = trace.as_ref().and_then(|trace| trace.admission_marks());
+            #[cfg(feature = "compact-arena-qa")]
+            if let Some(marks) = &mut custody_marks { marks[0] = super::timing::now_if(true); }
+            let Ok(custody) = custody(locks, arrival.pid, work.first, &record, |_stage| {
+                #[cfg(feature = "compact-arena-qa")]
+                if let Some(marks) = &mut custody_marks { marks[_stage] = super::timing::now_if(true); }
+            }) else { continue; };
             let grains = work.grains();
             if !host.fits(grains, active.len(), extra)
                 || !per_pool_use.get(&pool).is_none_or(|used| used.fits(grains, per_pool, extra))
@@ -219,7 +236,7 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
                 let _sent = reply(arrival.socket, 2, 0);
                 #[cfg(feature = "compact-arena-qa")]
                 if let Some(trace) = &mut trace {
-                    trace.record(super::timing::Row::new(arrival.pid, work, receive_at, 0), [0; 2], response, if _sent { 2 } else { 0 });
+                    trace.record(super::timing::Row::new(arrival.pid, work, receive_at, 0, custody_marks), [0; 2], response, if _sent { 2 } else { 0 });
                 }
                 continue;
             }
@@ -228,7 +245,7 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             per_pool_use.entry(pool).or_default().charge(grains);
             active[slot] = Some(Active { socket: arrival.socket, pool, grains,
                 #[cfg(feature = "compact-arena-qa")]
-                timing: trace.as_ref().map(|_| super::timing::Row::new(arrival.pid, work, receive_at, super::timing::now_if(true))),
+                timing: trace.as_ref().map(|_| super::timing::Row::new(arrival.pid, work, receive_at, super::timing::now_if(true), custody_marks)),
             });
             issue.try_send((slot, Job { work, member, _custody: custody, body,
                 #[cfg(feature = "compact-arena-qa")]
