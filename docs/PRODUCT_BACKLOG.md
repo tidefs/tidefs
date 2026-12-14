@@ -4153,6 +4153,11 @@ hold report without printing any rows. A different named snapshot still
 reported its count. Restoring the root restored both reports. Placing and
 releasing holds are unchanged.
 
+**Taken — snajpagent 326b, captured-root admission for live hold placement.**
+Before acknowledging a new live `snapshot hold`, verify the exact retained
+root in the selected mounted engine. Refuse damage without updating the
+count. Releases and offline mutations keep their existing behavior.
+
 **Live hold inventory includes mounted children.** On Linux, both Pool name
 and explicit members reported the root hold alongside qualified child holds.
 Unmount hid a child row, remount restored it, and releasing the last hold
