@@ -29004,9 +29004,11 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
-**Taken — use dataset-scoped node RAM for local FUSE snapshots.**
-Test two independently claimed snapshot mounts sharing a configured
-host slot without weakening exact export reads or whole-Pool exclusion.
+**Verified experimentally — share host RAM across local FUSE snapshots.**
+The [matched Linux FUSE runs](../validation/mounted-ram-admission/README.md#share-one-slot-across-two-read-only-snapshot-exports)
+confirmed two dataset cells in one slot. Both snapshots read exact bytes;
+a whole-Pool contender still bypassed retention. The runtime remains
+experimental; performance is unqualified.
 
 **Local Linux FUSE snapshot exports share the host RAM budget.**
 With one configured 40 MiB slot, the old snapshot export left the slot

@@ -143,6 +143,38 @@ reopens the live dataset and verifies that it contains the later data,
 not the snapshot bytes. Use `--snapshot-ram control` with the old binary
 to reproduce the unaccounted snapshot mount.
 
+### Share one slot across two read-only snapshot exports
+
+Use the runner from `experiment/fuse-snapshot-cell` at
+`tidefs/tidefs@7a6911afd`. Run `--snapshot-ram whole-control` with
+`tidefs/tidefs@cb933266b` and `--snapshot-ram cell` with the experiment.
+Give each run a fresh private `/run` and disposable ext4 scratch space.
+
+On Linux `6.8.0-147-generic`, the stock build let the first snapshot
+reserve the whole 40 MiB slot. The second snapshot read without retention.
+The candidate let two snapshots from separate Pools reserve one 128 KiB
+cell each in the same slot. Unmounting the second returned its cell and
+left the first reserved. A third, ordinary Pool owner bypassed retention
+while the snapshots were mounted. All live and snapshot reads were exact;
+cold read-only imports returned the later live bytes, not the snapshot bytes.
+
+The candidate shares the existing Pool/dataset lock with managed peer
+readers. The root-only lock tests verified duplicate rejection and slot
+release; the two FUSE exports used distinct identities. This covers the
+mounted clean-cache governor, not process memory or the kernel page cache.
+Cache-core tests and the `MountedRamSlots.v` checks passed. No performance
+or cluster-wide accounting claim is made.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `84daa7ed26ccbe3c9184d9df5cc3af4bb15ef9bc1556b7e4a52e8877544814a5` |
+| Candidate CLI | `46b4aad2e2846df0fe073d2270211cca2a091dc5ea1ce70e2a2b4ed11d027603` |
+| Fixture | `27a743962ef499dbd1082a0bf346f6981e88f88378b6556d1a7f2c0474b8bfe1` |
+| Control console | `bf64654bfdf76eb1af60e13ce4208969dc4fdade89b2504f3f811c7b92eb8de1` |
+| Candidate console | `4e6ba104d7114c36d13d02082928ed3cec4b7186869fb11530a4238bc9557664` |
+
+### Measure retained read windows
+
 Use `--read-window control` on the build before partial read retention
 and `--read-window reuse` on the new build. The test scans 16 pages of
 a 2 MiB file and reads a different 4 KiB page twice. Only the second
