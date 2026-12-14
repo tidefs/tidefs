@@ -380,7 +380,9 @@ uses the same deadline; withdrawal also wakes waiting FLUSHes.
 A Store-classified transfer error may trigger one fresh checkpoint plan
 before that deadline, only if the owner remains unfenced. The original
 unstaged edit gets one admission after checkpoint success, not after a
-transfer failure.
+transfer failure. The ordinary local foreground retirement pass can
+also replan once after the same class of error, while still unfenced
+and before staging the edit. The idle and clustered rules are separate.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both

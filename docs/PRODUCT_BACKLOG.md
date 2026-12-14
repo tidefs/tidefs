@@ -2943,11 +2943,12 @@ control also passed. Run `validation/power-cut/run.py` with
 This test does not qualify mirror retirement, physical power loss or the
 OpenZFS timing gate.
 
-**Taken — retry a local foreground retirement transfer before editing (snajpagent).**
-An unfenced read-side transfer error during the ordinary pre-write
-retirement pass can fail a local standalone ublk edit that has not
-staged anything. Compare one historical receipt fault and a repeated
-fault; leave idle, mounted and clustered policy unchanged.
+**An unfenced foreground retirement transfer can retry before a local ublk edit.**
+At the first pre-write retirement scan on a 16 MiB singleton, one
+historical receipt error caused the Linux baseline to return EIO. The
+candidate replanned once and synced the original write. Two failures
+still returned EIO and reopened the exact predecessor. Idle, mounted
+and clustered retry rules are unchanged.
 
 **A transient receipt read no longer stops standalone idle retirement.**
 The old ordinary named ublk owner stopped the background worker after one

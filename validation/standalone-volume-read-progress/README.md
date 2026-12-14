@@ -528,6 +528,19 @@ candidate write must sync without a caller retry. Use `exhaust` on the
 candidate to fail both attempts: the write must return EIO without
 selecting an inventory, and reopen must show the exact predecessor.
 
+## Retry the foreground retirement pass before staging a write
+
+Instrument disposable sources with `instrument-leaf-wake.py SOURCE
+foreground-transfer`. This disables only the periodic idle worker for
+these runs so it cannot consume the fault. On a 16 MiB named singleton,
+run `--foreground-history-fault refuse` on the baseline, and `resume`
+and `exhaust` on the candidate. A single historical receipt-header EIO
+must stop the baseline without selecting an inventory. It must let the
+candidate replan, select and sync the original write without a caller
+retry. The `exhaust` run injects the same error again and requires EIO
+with the selector unchanged. Check the acknowledged bytes, adjacent
+hole and unrelated volume after clean reopen.
+
 ## Give the reserved checkpoint priority over a clean FLUSH
 
 Instrument with `instrument-leaf-wake.py SOURCE deadline`. Run with
