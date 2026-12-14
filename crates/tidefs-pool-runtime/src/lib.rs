@@ -27,6 +27,7 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
+    IngestStartupRootIdentity,
     MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
     PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair, PreparedMirrorPayloadRead,
     RawCanonicalSelection, RawReceiptIdentity,
@@ -692,6 +693,7 @@ pub struct PoolRuntime {
     pending_payload: Arc<PendingPayload>,
     canonical_root_len: u64,
     raw_canonical_selection: Option<RawCanonicalSelection>,
+    ingest_startup_root: Option<IngestStartupRootIdentity>,
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
 }
 
@@ -706,7 +708,13 @@ impl PoolRuntime {
     /// Open the canonical composition carried by `pool`, or an unpublished
     /// empty composition for a genuinely fresh Pool.
     pub fn open(pool: Pool) -> Result<Self> {
-        let (root_bytes, pending_selection) = pool.read_canonical_root_for_open()?;
+        let (root_bytes, pending_selection, ingest_startup_root) = if pool.is_ingest_startup_inspection() {
+            let (bytes, identity) = pool.read_ingest_startup_root()?;
+            (Some(bytes), None, Some(identity))
+        } else {
+            let (bytes, pending) = pool.read_canonical_root_for_open()?;
+            (bytes, pending, None)
+        };
         let root =
             match root_bytes {
                 Some(bytes) => decode_pool_root(&bytes)?,
@@ -729,8 +737,8 @@ impl PoolRuntime {
         {
             return Err(PoolRuntimeError::InvalidFilesystem("offline rebake requires a settled local composition"));
         }
-        if pool.is_ingest_startup_inspection() && (pending_selection.is_some() || root.generation == 0
-            || root.pack_directory.is_some() || root.replicated_volume.is_some())
+        if ingest_startup_root.is_some() && (root.generation == 0 || root.pack_directory.is_some()
+            || root.replicated_volume.is_some())
         {
             return Err(PoolRuntimeError::InvalidFilesystem("ingest startup requires a settled local composition"));
         }
@@ -760,7 +768,8 @@ impl PoolRuntime {
         let mut runtime = Self {
             committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.clone()))),
             canonical_root_len,
-            raw_canonical_selection: pool.raw_canonical_selection(),
+            raw_canonical_selection: if ingest_startup_root.is_none() { pool.raw_canonical_selection() } else { None },
+            ingest_startup_root,
             pool,
             root,
             pending_metadata: None,
@@ -786,6 +795,12 @@ impl PoolRuntime {
                 runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
         }
         Ok(runtime)
+    }
+
+    /// Identity of the typed root verified by this closed startup owner.
+    /// This is a startup observation, not an authorization to write.
+    pub fn ingest_startup_root_identity(&self) -> Option<IngestStartupRootIdentity> {
+        self.ingest_startup_root
     }
 
     /// Open a labelled Pool directly from operator-selected devices without

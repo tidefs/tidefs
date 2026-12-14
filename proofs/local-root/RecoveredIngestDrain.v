@@ -156,6 +156,37 @@ Record open_authority := OpenAuthority { owner : nat; root_birth : nat }.
 Definition same_authority a b :=
   (owner a =? owner b) && (root_birth a =? root_birth b).
 
+(* Startup returns the typed bytes and the exact pair checked by the
+   same read. A later inventory lookup cannot change that identity. *)
+Module ReadSelectedRoot.
+Record pair := Pair { payload_birth : nat; receipt_birth : nat; receipt_digest : nat }.
+Section Read.
+Context {Bytes : Type}.
+Definition read_selected (selected : pair) (read_pair : pair -> option Bytes) :=
+  match read_pair selected with
+  | Some bytes => Some (bytes, selected)
+  | None => None
+  end.
+
+Theorem typed_bytes_and_identity_share_one_selection selected read_pair bytes identity :
+  read_selected selected read_pair = Some (bytes, identity) ->
+  identity = selected /\ read_pair selected = Some bytes.
+Proof. unfold read_selected. destruct (read_pair selected); intros [= <- <-]; auto. Qed.
+
+Theorem equal_bytes_do_not_substitute_a_later_birth selected newer read_pair (bytes : Bytes) :
+  payload_birth newer <> payload_birth selected ->
+  read_pair selected = Some bytes -> read_pair newer = Some bytes ->
+  read_selected selected read_pair <> Some (bytes, newer).
+Proof.
+  intros Different _ _.
+  intro Result. apply typed_bytes_and_identity_share_one_selection in Result as [E _].
+  now apply Different; rewrite E.
+Qed.
+End Read.
+Print Assumptions typed_bytes_and_identity_share_one_selection.
+Print Assumptions equal_bytes_do_not_substitute_a_later_birth.
+End ReadSelectedRoot.
+
 Inductive startup := Unfunded | Funded (remaining : nat).
 Inductive startup_work := PoolDeletion | VolumeReclaim | NewWriter.
 

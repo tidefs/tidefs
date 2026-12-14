@@ -764,6 +764,14 @@ pub struct RawCanonicalSelection {
     selection_digest: [u8; 32],
 }
 
+/// Local evidence from one closed startup read. It is not a serving selection
+/// or a durable descriptor, and cannot be passed to the staging APIs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IngestStartupRootIdentity {
+    records: RawReceiptIdentity,
+    selection_digest: [u8; 32],
+}
+
 /// The exact predecessor receipt checked before a protected staging seal.
 pub struct SealedReplacementDependencies {
     pub predecessor: PlacementReceipt,
@@ -13613,31 +13621,46 @@ impl Pool {
         Ok(())
     }
 
+    /// Read the closed singleton's composition bytes and exact frame identities
+    /// together. This observation does not authorize staging or mutation.
+    pub fn read_ingest_startup_root(&self) -> Result<(Vec<u8>, IngestStartupRootIdentity)> {
+        let unavailable = || StoreError::InvalidOptions {
+            reason: "ingest startup requires one exact settled canonical root",
+        };
+        if !self.ingest_startup_inspection || !self.has_single_raw_checkpoint_inventory()
+            || !self.devices[0].is_online_direct_member()
+            || self.raw_singleton_has_subject_handoff(Self::canonical_root_key())
+        {
+            return Err(unavailable());
+        }
+        let store = self.raw_primary_store();
+        let key = Self::canonical_root_key();
+        let (payload, receipt_location) = store.ingest_startup_locations(key)?;
+        store.verify_raw_receipt_selector()?;
+        let receipt = decode_strict_receipt(&store.read_raw_replacement_receipt_once(receipt_location)?, key)?;
+        if !self.raw_replacement_predecessor_matches_roster(&receipt) {
+            return Err(unavailable());
+        }
+        let bytes = store.read_raw_plain_frame_once(payload)?.ok_or_else(unavailable)?;
+        verify_detached_payload(&bytes, &receipt)?;
+        let selection = IngestStartupRootIdentity {
+            records: RawReceiptIdentity {
+                member: self.device_guids[0], topology: self.placement_epoch, payload, receipt: receipt_location,
+            },
+            selection_digest: store.raw_replacement_selection_digest().ok_or_else(unavailable)?,
+        };
+        Ok((bytes, selection))
+    }
+
     /// Cold composition read. An incomplete ordinary raw roster decision is
     /// the only exception to strict current selection. Reopen never uses an
     /// arbitrary receipt from the append history or chooses by generation alone.
     pub fn read_canonical_root_for_open(&self) -> Result<(Option<Vec<u8>>, Option<PendingCanonicalRootSelection>)> {
-        let key = Self::canonical_root_key();
         if self.ingest_startup_inspection {
-            let unavailable = || StoreError::InvalidOptions {
-                reason: "ingest startup requires one exact settled canonical root",
-            };
-            if !self.has_single_raw_checkpoint_inventory() || !self.devices[0].is_online_direct_member()
-                || self.raw_singleton_has_subject_handoff(key)
-            {
-                return Err(unavailable());
-            }
-            let store = self.raw_primary_store();
-            let (root, receipt) = store.ingest_startup_locations(key)?;
-            store.verify_raw_receipt_selector()?;
-            let receipt = decode_strict_receipt(&store.read_raw_replacement_receipt_once(receipt)?, key)?;
-            if !self.raw_replacement_predecessor_matches_roster(&receipt) {
-                return Err(unavailable());
-            }
-            let bytes = store.read_raw_plain_frame_once(root)?.ok_or_else(unavailable)?;
-            verify_detached_payload(&bytes, &receipt)?;
+            let (bytes, _) = self.read_ingest_startup_root()?;
             return Ok((Some(bytes), None));
         }
+        let key = Self::canonical_root_key();
         let indices = self.class_map.get(IoClass::Data);
         let failure = match self.get_with_current_receipt(IoClass::Data, key) {
             Ok(value) => return Ok((value.map(|(bytes, _)| bytes), None)),
