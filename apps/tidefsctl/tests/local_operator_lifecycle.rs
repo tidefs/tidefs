@@ -14238,6 +14238,36 @@ fn offline_integrity_selects_an_exact_filesystem_without_a_default_root() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
+fn offline_integrity_reports_distinct_uuids_for_same_name_pools() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "integrity-identity");
+    let second = work.path().join("second.img");
+    File::create(&second).unwrap().set_len(64 << 20).unwrap();
+    let mut previous_uuid = None;
+    for member in [&first.member, &second] {
+        let created = json(ctl()
+            .args(["pool", "create", &first.name, "--no-mount", "--file-devices", "--devices"])
+            .arg(member));
+        let uuid = created["pool_guid"].as_str().unwrap();
+        assert_ne!(previous_uuid.as_deref(), Some(uuid));
+        json(ctl().args(["filesystem", "create", &first.name, "--devices"]).arg(member));
+
+        let mut check = ctl();
+        check.args(["pool", "integrity-check", &first.name, "--devices"]).arg(member);
+        let text = String::from_utf8(success(check.output().unwrap())).unwrap();
+        let report = json(&mut check);
+        assert_eq!(report["pass"], true, "{report}");
+        assert_eq!(report["pool"], first.name);
+        assert_eq!(report["pool_name"], first.name);
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert!(text.contains(&format!("  pool uuid:     {uuid}\n")), "{text}");
+        assert!(!Path::new("/run/tidefs/import").join(uuid.replace('-', "")).exists());
+        previous_uuid = Some(uuid.to_owned());
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
 fn offline_integrity_refuses_a_name_changed_after_discovery() {
     use rustix::fs::{flock, FlockOperation};
     use std::os::unix::fs::{symlink, FileExt};
@@ -14372,6 +14402,7 @@ fn offline_integrity_refuses_a_name_changed_after_discovery() {
     );
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["pass"], false, "{report}");
+    assert!(report.get("pool_uuid").is_none(), "{report}");
     assert!(report.get("verifier").is_none(), "{report}");
     assert!(
         report["error"].as_str().unwrap().contains(&format!(
