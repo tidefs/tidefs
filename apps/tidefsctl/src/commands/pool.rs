@@ -988,14 +988,6 @@ fn handle_pool_create(
         }
     };
 
-    if encrypt_pool && !json {
-        let env_path = encryption_envelope.as_deref().expect("checked envelope path");
-        println!("  encryption envelope: {}", env_path.display());
-        println!(
-            "  encryption key fingerprint: {}",
-            outcome.encryption_key_fingerprint.as_deref().unwrap_or("none")
-        );
-    }
     let owner = match automatic_mount.as_mut() {
         None => None,
         Some(mount) => {
@@ -1037,8 +1029,12 @@ fn handle_pool_create(
     };
 
     // --- report ---
-    if json {
-        let pool_guid = hex_guid(&outcome.pool_guid);
+    let pool_guid = hex_guid(&outcome.pool_guid);
+    let text_encryption = (encrypt_pool && !json).then(|| (
+        encryption_envelope.as_deref().expect("checked envelope path"),
+        outcome.encryption_key_fingerprint.as_deref().unwrap_or("none"),
+    ));
+    let delivered = if json {
         let json_out = serde_json::json!({
             "pool_name": outcome.pool_name,
             "pool_guid": pool_guid,
@@ -1050,40 +1046,46 @@ fn handle_pool_create(
             "committed_root_epoch": outcome.committed_root.epoch_number,
             "commit_group_id": outcome.committed_root.root.commit_group_id.0,
         });
-        let delivered = serde_json::to_string_pretty(&json_out)
-            .map_err(io::Error::other)
-            .and_then(|report| {
-                let mut stdout = io::stdout().lock();
-                writeln!(stdout, "{report}").and_then(|()| stdout.flush())
-            });
-        if let Err(error) = delivered {
-            let mut stderr = io::stderr().lock();
-            let _ = writeln!(
-                stderr,
-                "tidefsctl pool create: Pool '{}' ({pool_guid}) was created; state: {state}",
-                outcome.pool_name.escape_debug(),
-            );
-            if let Some((pid, path)) = &owner {
-                let _ = writeln!(stderr, "  mountpoint: {path:?}; owner PID: {pid}");
-            }
-            let _ = writeln!(stderr, "tidefsctl pool create: failed to write JSON receipt to stdout: {error}");
-            process::exit(1);
-        }
+        try_write_pool_stdout(|stdout| {
+            serde_json::to_writer_pretty(&mut *stdout, &json_out)?;
+            writeln!(stdout)
+        })
     } else {
-        println!("pool created: {}", outcome.pool_name);
-        println!("  pool GUID:       {}", hex_guid(&outcome.pool_guid));
-        println!("  device count:    {}", outcome.device_count);
-        println!("  redundancy:      {}", outcome.redundancy);
-        println!("  state:           {state}");
-        if let Some((pid, path)) = owner {
-            println!("  mountpoint:      {}", path.display());
-            println!("  owner PID:       {pid}");
-        }
-        println!("  epoch:           {}", outcome.committed_root.epoch_number);
-        println!(
-            "  commit group:    {}",
-            outcome.committed_root.root.commit_group_id.0
+        try_write_pool_stdout(|stdout| {
+            if let Some((path, fingerprint)) = text_encryption {
+                writeln!(stdout, "  encryption envelope: {}", path.display())?;
+                writeln!(stdout, "  encryption key fingerprint: {fingerprint}")?;
+            }
+            writeln!(stdout, "pool created: {}", outcome.pool_name)?;
+            writeln!(stdout, "  pool GUID:       {pool_guid}")?;
+            writeln!(stdout, "  device count:    {}", outcome.device_count)?;
+            writeln!(stdout, "  redundancy:      {}", outcome.redundancy)?;
+            writeln!(stdout, "  state:           {state}")?;
+            if let Some((pid, path)) = &owner {
+                writeln!(stdout, "  mountpoint:      {}", path.display())?;
+                writeln!(stdout, "  owner PID:       {pid}")?;
+            }
+            writeln!(stdout, "  epoch:           {}", outcome.committed_root.epoch_number)?;
+            writeln!(stdout, "  commit group:    {}", outcome.committed_root.root.commit_group_id.0)
+        })
+    };
+    if let Err(error) = delivered {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(
+            stderr,
+            "tidefsctl pool create: Pool '{}' ({pool_guid}) was created; state: {state}",
+            outcome.pool_name.escape_debug(),
         );
+        if let Some((pid, path)) = &owner {
+            let _ = writeln!(stderr, "  mountpoint: {path:?}; owner PID: {pid}");
+        }
+        if let Some((path, fingerprint)) = text_encryption {
+            let _ = writeln!(stderr, "  encryption envelope: {path:?}");
+            let _ = writeln!(stderr, "  encryption key fingerprint: {fingerprint}");
+        }
+        let format = if json { "JSON" } else { "text" };
+        let _ = writeln!(stderr, "tidefsctl pool create: failed to write {format} receipt to stdout: {error}");
+        process::exit(1);
     }
 }
 
