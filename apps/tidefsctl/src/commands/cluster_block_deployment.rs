@@ -941,6 +941,14 @@ impl Validated {
             .map_err(|e| configuration_error("selected holder certificate", e))
     }
 
+    fn check_live_frame_source(&self, enrollment: &Enrollment, name: &str) -> io::Result<()> {
+        let server_name = ServerName::try_from(name).map_err(io::Error::other)?;
+        self.servers
+            .verify_server_cert(&enrollment.holder.leaf, &[], &server_name, &[], UnixTime::now())
+            .map(|_| ())
+            .map_err(|e| configuration_error(&format!("frame source certificate for {name}"), e))
+    }
+
     fn holder_identity(&self, enrollment: &Enrollment, private_key: &Path) -> io::Result<HolderIdentity> {
         self.check_live_holder(enrollment)?;
         self.holder_key(enrollment, private_key)
@@ -993,10 +1001,12 @@ impl Validated {
         local: &str,
         private_key: &Path,
         remote: &str,
+        remote_name: &str,
     ) -> io::Result<(HolderIdentity, Scope)> {
         let (local, remote) = self.reader_rows(local, remote)?;
         let local = self.holder_identity(local, private_key)?;
         self.check_live_holder(remote)?;
+        self.check_live_frame_source(remote, remote_name)?;
         Ok((local, remote.holder.scope))
     }
 
@@ -1058,12 +1068,14 @@ impl HolderArgs {
     pub(in crate::commands) fn prepare_reader(
         self,
         source: &str,
+        source_name: &str,
     ) -> io::Result<(crate::commands::quorum_holder::Owner, PathBuf, Scope)> {
         let deployment = validate(&self.identity.deployment)?;
         let (id, source) = deployment.reader_pair(
             &self.identity.holder,
             &self.identity.private_key,
             source,
+            source_name,
         )?;
         Ok((deployment.owner(id, self.state_dir)?, self.socket, source))
     }

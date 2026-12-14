@@ -149,9 +149,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         })?;
     }
     check_address(config.source_address)?;
-    rustls::pki_types::ServerName::try_from(config.source_name.as_str())
-        .map_err(io::Error::other)?;
-    let (owner, socket, source) = args.holder.prepare_reader(&config.source)?;
+    let (owner, socket, source) = args.holder.prepare_reader(&config.source, &config.source_name)?;
     let gids = paired_gids(config.local_gid, config.source_gid)?;
     let identity = owner.rdma_identity()?;
     // Reject a known-incompatible host before binding a socket or ordering a

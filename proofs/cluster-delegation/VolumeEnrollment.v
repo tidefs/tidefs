@@ -596,6 +596,21 @@ Theorem client_only_sink_can_pair_with_valid_source :
   source_with_purpose false true true true Current Current = VoterAndSource.
 Proof. reflexivity. Qed.
 
+(* Reader startup verifies the sealed source leaf for the configured peer
+   name before opening local state or asking quorum for a grant. *)
+Definition named_reader rows domain services reader source key current server_auth name_matches :=
+  if current && server_auth && name_matches then
+    reader_projection rows domain services reader source key
+  else None.
+
+Theorem wrong_source_name_refuses_before_reader_admission rows domain services reader source key current server_auth :
+  named_reader rows domain services reader source key current server_auth false = None.
+Proof. now destruct current, server_auth. Qed.
+
+Theorem current_named_source_preserves_grant_gate rows domain services reader source key :
+  writer_may_serve (named_reader rows domain services reader source key true true true) false = false.
+Proof. apply reader_projection_needs_a_committed_grant. Qed.
+
 Inductive source_state_directory := StatePresent | StateMissing | StateInvalid.
 
 (* Checking the source's local state never edits the applied reservation view. *)
