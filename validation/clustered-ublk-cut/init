@@ -2049,6 +2049,20 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         if [ -n "${peer_disk:-}" ]; then
             while [ "$action" != PEER-DISK-DONE ]; do
                 case "$action" in
+                    TIMED-PEER-REPEAT|TIMED-PEER-ALTERNATE)
+                        case "$action" in
+                            TIMED-PEER-REPEAT) schedule=repeat;;
+                            TIMED-PEER-ALTERNATE) schedule=alternate;;
+                        esac
+                        before=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                        echo "CUT-PEER-CPU-BEFORE $(busybox head -n 1 /proc/stat)"
+                        consumer "peer-disk-$schedule" "/dev/$peer_device" || { cat /holder.log; fail 'timed direct reads not exact'; }
+                        echo "CUT-PEER-CPU-AFTER $(busybox head -n 1 /proc/stat)"
+                        after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                        kill -0 "$pid" && [ "$(cat "/sys/class/block/$peer_device/diskseq")" = "$diskseq" ] || fail 'timed read changed attachment'
+                        echo "CUT-$action $((after-before))"
+                        IFS= read -r action </dev/ttyS0 || fail 'missing timed disk command'
+                        continue;;
                     PEER-DISK-RAM|PEER-DISK-LAST|PEER-DISK-EVICT) block=2;;
                     PEER-DISK-FIRST|PEER-DISK-REFILLED) block=1;;
                     PEER-DISK-DAMAGED)

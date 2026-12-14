@@ -199,6 +199,39 @@ static int time_direct_reads(const char *disk, unsigned long blocks, unsigned sa
     putchar('\n');
     return fflush(stdout) == EOF;
 }
+/* Start after a verified read of block two. Both schedules end there. */
+static int time_peer_disk(const char *disk, int alternate) {
+    enum { SAMPLES = 32 };
+    unsigned char want[2][BLOCK];
+    _Alignas(BLOCK) unsigned char page[BLOCK];
+    uint64_t ns[SAMPLES];
+    for (unsigned i = 0; i < 2; i++) {
+        pattern(FIRST + i);
+        memcpy(want[i], expected, BLOCK);
+    }
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open timed peer disk reader", FIRST);
+    const uint64_t batch_start = monotonic_ns();
+    for (unsigned i = 0; i < SAMPLES; i++) {
+        const unsigned part = alternate ? i % 2 : 1;
+        const uint64_t block = FIRST + part;
+        const uint64_t start = monotonic_ns();
+        ssize_t read = pread(fd, page, sizeof(page), (off_t)(block * BLOCK));
+        ns[i] = monotonic_ns() - start;
+        if (read != BLOCK) fail("timed peer disk read", block);
+        if (memcmp(page, want[part], BLOCK)) {
+            errno = EILSEQ;
+            fail("timed peer disk readback differs", block);
+        }
+    }
+    const uint64_t elapsed = monotonic_ns() - batch_start;
+    if (close(fd)) fail("close timed peer disk reader", FIRST);
+    printf("CUT-PEER-TIMES %llu", (unsigned long long)elapsed);
+    for (unsigned i = 0; i < SAMPLES; i++) printf(" %llu", (unsigned long long)ns[i]);
+    putchar('\n');
+    return fflush(stdout) == EOF;
+}
+
 static void refuse_direct_read(int fd, uint64_t block) {
     _Alignas(BLOCK) unsigned char page[BLOCK];
     memset(page, 0x55, sizeof(page));
@@ -517,6 +550,8 @@ int main(int argc, char **argv) {
         if (close(fd)) fail("close local pack volume", 0);
         return 0;
     }
+    if (argc == 3 && (!strcmp(argv[1], "peer-disk-repeat") || !strcmp(argv[1], "peer-disk-alternate")))
+        return time_peer_disk(argv[2], !strcmp(argv[1], "peer-disk-alternate"));
     if (argc == 3 && !strcmp(argv[1], "write-zeroout"))
         return zeroout(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "read-zeroout"))

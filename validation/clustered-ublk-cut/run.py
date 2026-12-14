@@ -1098,6 +1098,42 @@ class Lab:
         return any(text in line for line in self.lines.get(slot, ()))
 
 
+def time_peer_disk(lab, votes):
+    opts = lab.opts
+    commands = lab.vm[6].stdin
+    order = ('repeat', 'alternate') if opts.peer_disk_timing == 'repeat-first' else ('alternate', 'repeat')
+    for batch in range(1, 4):
+        for schedule in order:
+            start = len(lab.lines[6])
+            rx, traffic, dials = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+            command = f'TIMED-PEER-{schedule.upper()}'
+            commands.write(f'{command}\n'.encode())
+            commands.flush()
+            marker = f'CUT-{command} '
+            lab.wait(marker, lambda: any(line.startswith(marker) for line in lab.lines[6][start:]), 120)
+            rows = lab.lines[6][start:]
+            [sectors] = [int(line.split()[1]) for line in rows if line.startswith(marker)]
+            [timings] = [list(map(int, line.split()[1:])) for line in rows if line.startswith('CUT-PEER-TIMES ')]
+            [cpu_before] = [list(map(int, line.split()[2:10])) for line in rows if line.startswith('CUT-PEER-CPU-BEFORE ')]
+            [cpu_after] = [list(map(int, line.split()[2:10])) for line in rows if line.startswith('CUT-PEER-CPU-AFTER ')]
+            delta = [after - before for before, after in zip(cpu_before, cpu_after)]
+            elapsed, *ns = timings
+            require(len(ns) == 32 and min(ns) > 0 and elapsed >= sum(ns) and sum(delta) > 0,
+                    'invalid measured batch')
+            demands = lab.frame_connects - dials
+            votes_rx = sum(lab.traffic[s, 6] - traffic[s, 6] for s in votes)
+            expected_sectors = 512 if schedule == 'alternate' and opts.peer_disk == 'disk' else 0
+            expected_demands = 64 if schedule == 'alternate' and opts.peer_disk == 'control' else 0
+            require(sectors == expected_sectors and demands == expected_demands and
+                    (lab.roce != rx) == bool(expected_demands) and votes_rx > 0,
+                    f'{schedule}: wrong route sectors={sectors} demands={demands} voters={votes_rx}')
+            # Nearest rank p95 is the 31st of 32 pread latencies; batch rate
+            # includes per-request byte checks but not transport of the report.
+            print(f'PEER-DISK-TIMING {batch} {schedule} p95_ms={sorted(ns)[30] / 1e6:.6f} '
+                  f'ops_s={32e9 / elapsed:.6f} sectors={sectors} demands={demands} '
+                  f'voter_rx={votes_rx} steal_pct={100 * delta[7] / sum(delta):.6f}', flush=True)
+
+
 def minority_write(lab, votes, leader, elected):
     lab.spawn(4, 'write-minority')
     lab.wait('exact guard on the live writer', lambda: lab.has(4, 'CUT-MINORITY-WRITE-ARM'), 90)
@@ -3260,6 +3296,8 @@ def run(opts, tmp, expiry_window):
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
             if opts.peer_disk:
+                if opts.peer_disk_timing:
+                    time_peer_disk(lab, votes)
                 blocked = opts.peer_disk in ('project-full', 'group-full', 'wrong-owner', 'node-full', 'node-absent')
                 for name, fetch in (('RAM', blocked),
                                     ('FIRST', blocked or opts.peer_disk == 'control'),
@@ -3884,6 +3922,8 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
+    parser.add_argument('--peer-disk-timing', choices=['repeat-first', 'alternate-first'],
+                        help='time three matched direct-read batches per route on a live peer disk')
     parser.add_argument('--tier-quota-modules', type=Path,
                         help='uncompressed matching quota_tree.ko and quota_v2.ko if modular')
     parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'isolated', 'project-full', 'group-full', 'wrong-owner', 'node-full', 'node-room', 'node-absent', 'node-drain'],
@@ -4163,6 +4203,8 @@ def main():
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
                 '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
+    require(not opts.peer_disk_timing or opts.peer_disk in ('control', 'disk'),
+            '--peer-disk-timing requires --peer-disk control or disk')
     if opts.peer_disk:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and not opts.read_window_order and
