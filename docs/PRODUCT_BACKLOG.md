@@ -4131,10 +4131,12 @@ return an `already_owned` receipt. Explicit-device reuse now checks the label
 on the handle it measures. The replacement is refused without disturbing
 the running owner or changing the file. An intact copy still works.
 
-**Taken — snajpagent bb61, verify the Pool name on reopened members before live dispatch.**
-Reject a reopened label with a different name even when its UUID and member
-identity still match. Use the existing explicit-device live admission path;
-leave name-only routing and the retained foreground check unchanged.
+**Explicit-device requests check the reopened Pool name before live dispatch.**
+Linux tests verify that `pool import` and `pool status` refuse a reopened
+label with a different Pool name even when its UUID and member identity
+match. The refusal returns no owner receipt, and leaves the running owner,
+claim, and member images unchanged. An intact copy still identifies the same
+owner. Name-only routing and retained foreground admission are unchanged.
 
 **Explicit dataset commands check reopened member identity before live dispatch.**
 On Linux, replacing a selected path with a same-size blank file after discovery
