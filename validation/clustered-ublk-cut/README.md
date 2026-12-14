@@ -1449,6 +1449,49 @@ whether the stalls came from the guest, voter, or RPC transport. The
 writer handoff and all four read grant returns passed in every run; warm
 reads and recall sent no peer payload. No runtime was promoted.
 
+### Observe the warm sibling stall
+
+A slow solo window showed that concurrent stream traffic is not required
+for the stall. Use the same CLI from `tidefs/tidefs@1ed31d31a` and runner
+`tidefs/tidefs@700b220c6` (`experiment/clustered-stream-stalls`). Add
+`--stream-sibling-diagnostics` to both arms of the paced test above.
+
+A sleeping thread samples wake lateness on the guest's monotonic clock
+every 10 ms. The private switch independently times one-shot read flows
+from TCP SYN to TLS ClientHello, then from ClientHello to the first
+observed FIN or RST. It samples the whole commanded batch, including any
+load warmup. During control overlap, both readers use the same one-shot
+protocol, so the switch counts both. Switch timings include both ends
+and switch scheduling. They do not measure a voter handler in isolation,
+prove successful authorization, or align packets to individual reads.
+
+| Arm (execution order) | Solo read p95 (ms) | Overlap read p95 (ms) | Overlap MiB/s | Maximum wake lateness (ms) | Log SHA-256 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 — control | 50.244 | 48.926 | 3.126 | 8.089 | `9613ee47e018f23021b12e6249fef2618edfc44ab1b528cb164c1787c4d83d67` |
+| 1 — stream | 45.108 | 47.393 | 2.965 | 24.150 | `31f78213c98b6cba77be7108e3d6ed3bf8ce20991be5ca2f9ca7b208a3fdf74f` |
+| 2 — stream | 44.386 | 469.746 | 0.843 | 364.261 | `a762cbd3d0c6cfecca69230e719a108b5acba790e1b2332f2e7bc4bb90bc9e71` |
+| 2 — control | 39.981 | 44.663 | 3.526 | 2.442 | `9ac6bd8a90623e905862d460abfbfcd96e86e7ff234f3317c49fef80e970351b` |
+| 3 — control | 38.581 | 44.638 | 3.300 | 3.113 | `fa58e385cabd909da227b6ec4b3d98a0d0bd3fcdd5aa65c6d45b6d5f0364ef74` |
+| 3 — stream | 45.128 | 45.706 | 3.454 | 3.903 | `316f8e361d2459f2c9164f9bc4e2d481fb2555c1324f83bc2f6636ef8cc0c3c0` |
+
+Read timings are medians of three batches per kind in each run. Pair 2's
+stream run missed the paced load coverage check in all three overlap
+windows. Its slowest overlap window completed 180 of 543 scheduled load
+reads, with 709 ms sibling p95 and 236 ms maximum guest wake lateness.
+The final solo window had a 575 ms sibling p95, 364 ms maximum wake
+lateness, and 273 of 1,494 wake slots without a sample. Its 256 one-shot
+flows had SYN-to-ClientHello and ClientHello-to-close p95 of 36.75 and
+47.26 ms, respectively. In the two earlier solo windows in the same run,
+read p95 was 43–44 ms, wake lateness stayed below 5 ms, and the two flow
+phases had p95 at most 2.24 and 4.14 ms.
+
+All six runs completed exact reads and passed recall and writer handoff.
+The simultaneous delays show that timing the cache route alone cannot
+attribute the tail. These observations do not distinguish vCPU runnable
+wait from an in-guest stall or show that the voter caused the delay. The
+instrumented runs are not a performance qualification. No production
+runtime or admission changed.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from
