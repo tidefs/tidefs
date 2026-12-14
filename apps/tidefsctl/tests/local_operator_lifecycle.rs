@@ -10362,6 +10362,56 @@ impl Drop for TestTmpfs<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn automatic_child_mount_refuses_a_covered_parent_before_create() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "covered-auto-child");
+    let ancestor = work.path().join("ancestor");
+    pool.mount = ancestor.join("root");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let root_file = pool.mount.join("file");
+    fs::write(&root_file, b"TideFS contents").unwrap();
+    File::open(&root_file).unwrap().sync_all().unwrap();
+    let target = format!("{}/child", pool.name);
+    let child = pool.mount.join("child");
+    let create = || {
+        let mut command = ctl();
+        command.args(["filesystem", "create", &target]);
+        command
+    };
+
+    let cover = TestTmpfs::mount(&ancestor, "1m");
+    fs::create_dir(&pool.mount).unwrap();
+    fs::write(&root_file, b"host contents").unwrap();
+    let refusal = create().arg("--json").output().unwrap();
+    // Uncover even on regression: export can then retire the captured mounts.
+    let touched_cover = child.exists();
+    if touched_cover {
+        // The old implementation may have attached a child to tmpfs.
+        let _ = Command::new("umount").arg(&child).output();
+    }
+    assert_eq!(fs::read(&root_file).unwrap(), b"host contents");
+    drop(cover);
+    assert_eq!(refusal.status.code(), Some(1), "automatic child create used a covered parent: {refusal:?}");
+    assert!(refusal.stderr.is_empty(), "{refusal:?}");
+    let report: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert!(report["error"].as_str().unwrap().contains("parent filesystem 'root' is no longer mounted"), "{report}");
+    assert!(!touched_cover && !child.exists(), "refused create touched a mount directory");
+    let catalog = json(ctl().args(["filesystem", "list", "--pool", &pool.name]));
+    assert!(catalog["items"].as_array().unwrap().iter().all(|row| row["name"] != target), "{catalog}");
+    assert_eq!(fs::read(&root_file).unwrap(), b"TideFS contents");
+
+    let created = json(&mut create());
+    assert_eq!(created["mountpoint"], serde_json::json!(&child), "{created}");
+    fs::write(child.join("payload"), b"new child").unwrap();
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(child.join("payload")).unwrap(), b"new child");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_an_unmanaged_child_is_present() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "export-submount");
