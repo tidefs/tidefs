@@ -507,6 +507,16 @@ static int check_last_peer_cell(const char *path, short expected) {
 
 int main(int argc, char **argv) {
     long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;
+    if (argc == 3 && (!strcmp(argv[1], "local-pack-write") || !strcmp(argv[1], "local-pack-read"))) {
+        int write_local = !strcmp(argv[1], "local-pack-write");
+        int fd = open(argv[2], (write_local ? O_RDWR : O_RDONLY) | O_DIRECT | O_CLOEXEC);
+        if (fd < 0) fail("open local pack volume", 0);
+        pattern(0);
+        direct_block(fd, 0, write_local, expected);
+        if (write_local && fsync(fd)) fail("sync local pack seed", 0);
+        if (close(fd)) fail("close local pack volume", 0);
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "write-zeroout"))
         return zeroout(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "read-zeroout"))

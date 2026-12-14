@@ -945,6 +945,67 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         baseline_p=$(tier-quota /dev/vdb 21) || fail 'project baseline'
         baseline_g=$(tier-quota --group /dev/vdb 24601) || fail 'group baseline'
         echo "CUT-PEER-DISK-QUOTA-BASELINE $baseline_p $baseline_g"
+        if [ "$peer_disk" != node-absent ]; then
+            busybox mount -t tmpfs -o mode=0755 tmpfs /run || fail 'shared host policy tmpfs'
+            mkdir -p /run/tidefs/import
+            pool_pages=32
+            [ "$peer_disk" != node-full ] || pool_pages=16
+            tidefsctl pool cache-pack-pages "$pool_pages" --initialize || fail 'initialize node pages'
+        fi
+        case "$peer_disk" in
+            node-full|node-room)
+                mkdir /pack
+                mount -t ext4 -o prjquota,grpquota /dev/vdc /pack || fail 'mount separate local pack filesystem'
+                mkdir -m 700 /pack/private
+                member=08080808080808080808080808080808
+                tier-directory /pack/private 22 "$other_pool" "$other_dataset" || fail 'enroll local pack directory'
+                tier-quota /dev/vdc 22 40 && tier-quota --group /dev/vdc 24601 40 || fail 'local pack quotas'
+                tidefsctl pool create "$other_pool" --canonical-member "$member" --file-devices \
+                    --member-bytes 16777216 --devices /state/local.member || fail 'create independent local member'
+                tidefsctl volume create "$other_pool/$other_dataset" --size 16384 --canonical-member "$member" \
+                    --devices /state/local.member || fail 'create independent local volume'
+                local_attach() {
+                    exec tidefsctl block attach "$other_pool/$other_dataset" --canonical-member "$member" \
+                        --devices /state/local.member --queue-depth 8 "$@"
+                }
+                local_ready() {
+                    i=0
+                    until grep -Fq 'tidefs ublk carrier: serving ' /local.log; do
+                        if ! kill -0 "$local_pid" || [ "$i" = 200 ]; then cat /local.log; fail 'local ublk not ready'; fi
+                        i=$((i+1)); sleep .1
+                    done
+                    local_disk=$(busybox sed -n 's/^tidefs ublk carrier: serving //p' /local.log)
+                    [ -b "$local_disk" ] || fail 'missing local ublk'
+                }
+                local_attach >/local.log 2>&1 &
+                local_pid=$!
+                local_ready
+                consumer local-pack-write "$local_disk" || fail 'seed local ublk'
+                kill -TERM "$local_pid" && wait "$local_pid" || { cat /local.log; fail 'stop local seed'; }
+                i=0
+                until [ ! -e "/sys/class/block/${local_disk##*/}" ]; do
+                    [ "$i" -lt 100 ] || fail 'seed device did not drain'
+                    i=$((i+1)); sleep .05
+                done
+                local_attach --pack-follow --pack-copy-dir /pack/private --pack-bytes 12288 \
+                    --pack-quota-identity 22:24601 --pack-quota-max-kib 40:40 \
+                    --require-pack-quota-owner --require-pack-node-custody >/local.log 2>&1 &
+                local_pid=$!
+                local_ready
+                i=0
+                until [ "$(tier-quota /dev/vdc 22)" = '40 20480' ] && ls /pack/private/*.tpack >/dev/null 2>&1; do
+                    if ! kill -0 "$local_pid" || [ "$i" = 250 ]; then cat /local.log; fail 'no charged verified-size local pack'; fi
+                    i=$((i+1)); sleep .1
+                done
+                # The local carrier must hold the range on the same host policy.
+                policy_inode=$(busybox stat -c '%i' /run/tidefs/cache-pack-pages)
+                node_ranges() {
+                    busybox awk -v inode="$policy_inode" '$2 == "OFDLCK" && $4 == "WRITE" && $6 ~ (":" inode "$") {print $7 ":" $8}' /proc/locks | busybox sort
+                }
+                [ "$(node_ranges)" = '0:2' ] || fail 'local pack does not hold three node pages'
+                consumer local-pack-read "$local_disk" || fail 'local read through live pack'
+                echo CUT-LOCAL-PACK-EXACT;;
+        esac
     fi
     socket=/state/private/block.sock
     if { [ "$service_reissue" = 1 ] || [ "$consensus_reissue" = 1 ] || [ "$promoted_reissue_probe" = 1 ]; } && [ "$mode" = probe ]; then
@@ -1487,7 +1548,16 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         i=$((i+1))
         sleep 0.1
     done
-    if ! { [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ]; }; then
+    peer_device=ublkb0
+    case "${peer_disk:-}" in
+        node-full|node-room)
+            for sysfs in /sys/class/block/ublkb*; do
+                if [ "${sysfs##*/}" != "${local_disk##*/}" ] && [ "$(cat "$sysfs/size")" = 131072 ]; then
+                    peer_device=${sysfs##*/}
+                fi
+            done;;
+    esac
+    if ! { [ -b "/dev/$peer_device" ] && [ "$(cat "/sys/class/block/$peer_device/size")" = 131072 ]; }; then
         cat /holder.log
         fail 'wrong Linux disk size'
     fi
@@ -1893,16 +1963,16 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         poweroff -f
     fi
     if [ "$mode" = read-warm-minority ]; then
-        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
+        [ "$(cat /sys/class/block/$peer_device/ro)" = 1 ] || fail 'reader is not read-only'
         if [ -n "${read_window_order:-}" ]; then
-            sys=/sys/class/block/ublkb0
+            sys=/sys/class/block/$peer_device
             diskseq=$(cat "$sys/diskseq") || fail 'read window disk identity'
-            consumer direct-sweep /dev/ublkb0 "$count" || fail 'prime exact warm data blocks'
+            consumer direct-sweep /dev/$peer_device "$count" || fail 'prime exact warm data blocks'
             echo "CUT-WINDOW-ARM $(cat "$sys/queue/max_sectors_kb")"
             for kind in $read_window_order; do
                 IFS= read -r action </dev/ttyS0 && [ "$action" = "WINDOW-$kind" ] || fail 'missing read window command'
                 read -r ios merged sectors rest < "$sys/stat" || fail 'read disk counters before window'
-                consumer "window-$kind" /dev/ublkb0 "$count" || fail 'exact direct read window'
+                consumer "window-$kind" /dev/$peer_device "$count" || fail 'exact direct read window'
                 read -r end_ios merged end_sectors rest < "$sys/stat" || fail 'read disk counters after window'
                 kill -0 "$pid" && [ "$(cat "$sys/diskseq")" = "$diskseq" ] || fail 'read window changed device'
                 echo "CUT-WINDOW-DONE $kind $((end_ios - ios)) $((end_sectors - sectors))"
@@ -1920,12 +1990,12 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             echo "CUT-HOST-RAM $outcome"
         fi
         case "$host_ram:${long_fragments:-}" in
-            fuse-*|bind-slot:*|peer-*|initialize-guard:*|free:1) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
+            fuse-*|bind-slot:*|peer-*|initialize-guard:*|free:1) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/$peer_device;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
         if [ -n "${peer_disk:-}" ]; then
-            read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0
-            diskseq=$(cat /sys/class/block/ublkb0/diskseq)
+            read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/$peer_device
+            diskseq=$(cat /sys/class/block/$peer_device/diskseq)
             case "$peer_disk" in
                 project-full|group-full)
                     grep -Fq 'cluster frame disk: bypassed: Disk quota exceeded' /holder.log ||
@@ -1933,12 +2003,17 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 wrong-owner)
                     grep -Fq 'cluster frame disk: bypassed: auxiliary pack quota owner mismatch' /holder.log ||
                         { cat /holder.log; fail 'wrong owner did not bypass'; };;
-                disk|disk-only|isolated)
+                node-full)
+                    grep -Fq 'no available range in the node pack custody budget' /holder.log || { cat /holder.log; fail 'missing node limit refusal'; }
+                    [ "$(node_ranges)" = '0:2' ] || fail 'refused peer changed node charge';;
+                node-absent)
+                    grep -Fq 'auxiliary pack node custody policy required' /holder.log || { cat /holder.log; fail 'missing policy did not bypass'; };;
+                disk|disk-only|isolated|node-room)
                     grep -Fxq 'cluster frame disk: admitted' /holder.log || { cat /holder.log; fail 'no disk tier'; };;
             esac
             p=$(tier-quota /dev/vdb 21) && g=$(tier-quota --group /dev/vdb 24601) || fail 'live quota charges'
             case "$peer_disk" in
-                disk|disk-only)
+                disk|disk-only|node-room)
                     [ "$p" = '72 73728' ] && [ "$g" = '144 81920' ] || fail "wrong charged tier: $p $g";;
                 isolated)
                     q=$(tier-quota /dev/vdb 22) || fail 'neighbor project charge'
@@ -1947,6 +2022,11 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 *) [ "$p" = "$baseline_p" ] && [ "$g" = "$baseline_g" ] || fail "bypass changed disk charge: $p $g";;
             esac
             echo "CUT-PEER-DISK-QUOTA-LIVE $p $g"
+            if [ "$peer_disk" = node-room ]; then
+                [ "$(node_ranges)" = "$(printf '0:2\n3:18')" ] || fail 'missing two disjoint node ranges'
+                if tidefsctl pool cache-pack-pages 16 >/resize.log 2>&1; then fail 'live node limit resized'; fi
+                echo 'CUT-NODE-DISK-RANGES 0:2 3:18'
+            fi
         fi
         if [ "$host_ram" = peer-last ]; then
             consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer RAM cell'
@@ -1988,12 +2068,26 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                     *) fail 'invalid disk route test command';;
                 esac
                 before=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
-                consumer direct-one /dev/ublkb0 "$block" || { cat /holder.log; fail 'device-backed read bytes'; }
+                consumer direct-one /dev/$peer_device "$block" || { cat /holder.log; fail 'device-backed read bytes'; }
                 after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
-                kill -0 "$pid" && [ "$(cat /sys/class/block/ublkb0/diskseq)" = "$diskseq" ] || fail 'cache route changed attachment'
+                kill -0 "$pid" && [ "$(cat /sys/class/block/$peer_device/diskseq)" = "$diskseq" ] || fail 'cache route changed attachment'
                 echo "CUT-$action $((after-before))"
                 IFS= read -r action </dev/ttyS0 || fail 'missing disk route test command'
             done
+            case "$peer_disk" in
+                node-full|node-room)
+                    consumer local-pack-read "$local_disk" || fail 'independent local read changed'
+                    kill -TERM "$local_pid" && wait "$local_pid" || { cat /local.log; fail 'local pack did not drain'; }
+                    grep -Eq 'auxiliary pack reads=[1-9][0-9]*' /local.log || { cat /local.log; fail 'local reads did not use pack'; }
+                    [ "$(tier-quota /dev/vdc 22)" = '40 8192' ] || fail 'local pack disk charge not returned'
+                    if [ "$peer_disk" = node-room ]; then
+                        [ "$(node_ranges)" = '3:18' ] || fail 'peer lost node charge when local pack drained'
+                        if tidefsctl pool cache-pack-pages 16 >/resize.log 2>&1; then fail 'peer range did not guard policy'; fi
+                    else
+                        [ -z "$(node_ranges)" ] || fail 'refused peer retained node pages'
+                    fi
+                    echo CUT-LOCAL-PACK-DRAINED;;
+            esac
             echo 'CUT-PEER-DISK-DONE'
         elif [ "$action" = PROBE-ONE-FRAME ]; then
             for probe in 1 2 3; do
@@ -2160,7 +2254,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             echo 'CUT-HOST-POLICY-RESTORED'
         elif [ -n "${long_fragments:-}${read_window_order:-}${peer_disk:-}" ]; then
             busybox dmesg -n 3 || fail 'set console log level'
-            consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'minority exact cache probe did not return Linux EIO'
+            consumer direct-refuse-eio "/dev/$peer_device" "$count" || fail 'minority exact cache probe did not return Linux EIO'
             busybox dmesg -n 4 || fail 'restore console log level'
         else
             consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }

@@ -651,6 +651,8 @@ class Lab:
                 disks.append(self.opts.out / f'pool-{slot}.raw')
             if slot == 6 and self.opts.peer_disk:
                 disks.append(self.opts.out / 'tier-6.raw')
+                if self.opts.peer_disk in ('node-full', 'node-room'):
+                    disks.append(self.opts.out / 'pack-6.raw')
             for i, path in enumerate(disks):
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
                 args += ['-drive', f'if=none,id=d{i},file={path},format=raw,cache=none',
@@ -3258,7 +3260,7 @@ def run(opts, tmp, expiry_window):
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
             if opts.peer_disk:
-                blocked = opts.peer_disk in ('project-full', 'group-full', 'wrong-owner')
+                blocked = opts.peer_disk in ('project-full', 'group-full', 'wrong-owner', 'node-full', 'node-absent')
                 for name, fetch in (('RAM', blocked),
                                     ('FIRST', blocked or opts.peer_disk == 'control'),
                                     ('LAST', blocked or opts.peer_disk == 'control'),
@@ -3275,12 +3277,15 @@ def run(opts, tmp, expiry_window):
                     require(any(lab.traffic[s, 6] > control[s, 6] for s in votes), 'missing voter reply')
                     [row] = [line for line in lab.lines[6] if line.startswith(marker + ' ')]
                     sectors = int(row.split()[1])
-                    disk_read = not blocked and opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk in ('disk-only', 'isolated'))
+                    disk_read = not blocked and opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk in ('disk-only', 'isolated', 'node-room'))
                     require(sectors == (16 if disk_read else 0), f'{name}: unexpected tier reads {sectors}')
                     print(f'DISK-ROUTE {name} sectors={sectors} demands={lab.frame_connects - dials}', flush=True)
                 commands.write(b'PEER-DISK-DONE\n')
                 commands.flush()
                 lab.wait('all successful tier probes complete', lambda: lab.has(6, 'CUT-PEER-DISK-DONE'), 60)
+                if opts.peer_disk in ('node-full', 'node-room'):
+                    require(lab.has(6, 'CUT-LOCAL-PACK-EXACT') and lab.has(6, 'CUT-LOCAL-PACK-DRAINED'),
+                            'no local pack reads or drain across peer admission')
             elif opts.peer_resident_bytes:
                 require(lab.has(6, 'CUT-EXACT direct-sweep 32') and lab.frame_connects == 32,
                         'each cold block must fetch its single nonzero frame')
@@ -3868,7 +3873,7 @@ def main():
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
     parser.add_argument('--tier-quota-modules', type=Path,
                         help='uncompressed matching quota_tree.ko and quota_v2.ko if modular')
-    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'isolated', 'project-full', 'group-full', 'wrong-owner'],
+    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'isolated', 'project-full', 'group-full', 'wrong-owner', 'node-full', 'node-room', 'node-absent'],
                         help='test an independent virtio ext4 tier after a peer RAM miss')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
@@ -4298,7 +4303,7 @@ def main():
     # Account for guest state, retained trial members and staging.
     member_images = (3 + 2 * int(opts.block_learner or opts.block_replace) +
                      int(opts.member_rebuild or opts.rebuild_promoted_member or opts.rebuild_after_expiry))
-    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128 + (64 if opts.peer_disk else 0)) << 20) + 10 * opts.cli.stat().st_size
+    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128 + (128 if opts.peer_disk else 0)) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)
     opts.out.mkdir(mode=0o700)
@@ -4351,11 +4356,15 @@ def main():
                 with pool_disk.open('xb') as f:
                     f.truncate(opts.member_mib << 20)
         if opts.peer_disk:
-            tier = opts.out / 'tier-6.raw'
-            with tier.open('xb') as f:
-                f.truncate(64 << 20)
-            quiet('mkfs.ext4', '-q', '-F', '-b', '4096', '-O', 'quota,project',
-                  '-E', 'quotatype=prjquota:grpquota', tier)
+            images = ['tier-6.raw']
+            if opts.peer_disk in ('node-full', 'node-room'):
+                images.append('pack-6.raw')
+            for name in images:
+                tier = opts.out / name
+                with tier.open('xb') as f:
+                    f.truncate(64 << 20)
+                quiet('mkfs.ext4', '-q', '-F', '-b', '4096', '-O', 'quota,project',
+                      '-E', 'quotatype=prjquota:grpquota', tier)
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
         expiry_window = stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
