@@ -2319,18 +2319,21 @@ pub fn linux_member_range(
 }
 
 /// Block dependencies of an open loop device and its verified sysfs node.
-/// For a regular image, include the hosting filesystem's external journal or log.
+/// For a regular image, include the hosting filesystem's log and mount policy.
 #[cfg(target_os = "linux")]
 fn linux_loop_pack_dependencies(
     file: &fs::File,
     node: &Path,
-) -> std::io::Result<(u64, Option<PathBuf>)> {
+) -> std::io::Result<(u64, named_pack_graph::FilesystemBacking)> {
     use rustix::fs::{open, Mode, OFlags};
     use std::{ffi::OsStr, io::Error, os::fd::AsRawFd, os::unix::ffi::OsStrExt};
 
     let info = linux_loop_status(file)?;
     if info.rdevice != 0 {
-        return Ok((info.rdevice, None));
+        return Ok((
+            info.rdevice,
+            named_pack_graph::FilesystemBacking::default(),
+        ));
     }
     if rustix::fs::major(info.device) == 0 {
         return Err(Error::other("loop backing has no block device identity"));
@@ -2357,8 +2360,8 @@ fn linux_loop_pack_dependencies(
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    let journal = linux_pack_external_log_block_node(&readable)?;
-    Ok((info.device, journal))
+    let filesystem = linux_pack_filesystem_backing(&readable)?;
+    Ok((info.device, filesystem))
 }
 
 // Linux UAPI loop_info64. Only the leading identity and offset are used.
@@ -2450,14 +2453,14 @@ fn linux_btrfs_block_nodes(
     Ok(Some(nodes))
 }
 
-/// Verify the mounted ext4 or XFS filesystem of this file or directory and
-/// find its external journal or log, if any. Refuse other filesystems: their
-/// `st_dev` alone does not establish a complete roster. Direct Btrfs is
+/// Observe the mounted ext4 or XFS filesystem of this file or directory,
+/// including its log and ext4 barrier policy source. Other filesystems
+/// cannot be verified from `st_dev` alone. Direct Btrfs is
 /// probed separately. The caller must keep the block graph stable.
 #[cfg(target_os = "linux")]
-fn linux_pack_external_log_block_node(
+fn linux_pack_filesystem_backing(
     file: impl std::os::fd::AsFd,
-) -> std::io::Result<Option<PathBuf>> {
+) -> std::io::Result<named_pack_graph::FilesystemBacking> {
     const EXT4_SUPER_MAGIC: u32 = 0xef53;
     const XFS_SUPER_MAGIC: u32 = 0x58465342;
     let kind = rustix::fs::fstatfs(&file)?.f_type as u32;
@@ -2466,15 +2469,33 @@ fn linux_pack_external_log_block_node(
             "cannot verify pack backing filesystem dependencies",
         ));
     }
+    let ext4_options = if kind == EXT4_SUPER_MAGIC {
+        // ext4 reports the effective policy here, even when it came from
+        // on-disk defaults and does not appear in mountinfo. Resolve the
+        // kernel name from the held filesystem, not the user's mount path.
+        let dev = rustix::fs::fstat(&file)?.st_dev;
+        let disk = named_pack_graph::block_path(dev)
+            .ok_or_else(|| std::io::Error::other("ext4 pack backing has no block identity"))?
+            .canonicalize()?;
+        let name = disk
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("ext4 pack backing has no kernel name"))?;
+        Some(Path::new("/proc/fs/ext4").join(name).join("options"))
+    } else {
+        None
+    };
     let require_log = kind == XFS_SUPER_MAGIC;
     if require_log && !xfs_has_external_log(&file)? {
-        return Ok(None);
+        return Ok(named_pack_graph::FilesystemBacking::default());
     }
     let observed = linux_mounted_other_block_node(file)?;
     if include!("named_pack_external_log_required.inc") {
         return Err(std::io::Error::other("XFS external log device was not observed"));
     }
-    Ok(observed)
+    Ok(named_pack_graph::FilesystemBacking {
+        external_log: observed,
+        ext4_options,
+    })
 }
 
 #[cfg(target_os = "linux")]

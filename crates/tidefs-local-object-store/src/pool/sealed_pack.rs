@@ -18,6 +18,7 @@ const CUSTODY: &str = ".selected";
 pub(super) struct Directory {
     path: PathBuf,
     dir: File,
+    backing: LinuxPackBacking,
 }
 
 /// A held directory before Pool admission. Opening it does not lock the
@@ -286,7 +287,8 @@ impl Directory {
             Mode::empty(), ResolveFlags::NO_SYMLINKS).map(File::from)
     }
 
-    fn admit(NamedPackDirectoryCandidate { path, dir, .. }: NamedPackDirectoryCandidate, write: bool) -> Result<Self> {
+    fn admit(candidate: NamedPackDirectoryCandidate, write: bool) -> Result<Self> {
+        let NamedPackDirectoryCandidate { path, dir, backing } = candidate;
         let err = |error| pack_io(&path, error);
         let meta = dir.metadata().map_err(err)?;
         let kind = fs::fstatfs(&dir).map_err(|error| err(error.into()))?.f_type as u32;
@@ -298,7 +300,7 @@ impl Directory {
         let lock = if write { FlockOperation::NonBlockingLockExclusive }
             else { FlockOperation::NonBlockingLockShared };
         fs::flock(&dir, lock).map_err(|error| err(error.into()))?;
-        Ok(Self { path, dir })
+        Ok(Self { path, dir, backing })
     }
 
     fn verify_path(&self) -> Result<()> {
@@ -309,7 +311,7 @@ impl Directory {
         if !private(&current) || (current.dev(), current.ino()) != (locked.dev(), locked.ino()) {
             return Err(err(io::Error::other("configured path no longer names the locked pack directory")));
         }
-        Ok(())
+        self.backing.verify_write_barriers().map_err(err)
     }
 
     fn custody(&self, create: bool) -> io::Result<File> {

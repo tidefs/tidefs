@@ -1,28 +1,39 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded observation of the block graph below a held pack directory.
 
-use super::{
-    linux_btrfs_block_nodes, linux_loop_pack_dependencies, linux_pack_external_log_block_node,
-};
+use super::{linux_btrfs_block_nodes, linux_loop_pack_dependencies, linux_pack_filesystem_backing};
 use rustix::fs::{major, minor, open, Mode, OFlags};
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io,
+    io::{self, Read},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
 };
 
+#[derive(Debug)]
 pub struct LinuxPackBacking {
     dependencies: HashSet<PathBuf>,
+    ext4_mount_options: HashSet<PathBuf>,
+}
+
+/// The verified filesystem hosting a directory or a loop image. A loop
+/// backed directly by a block device has no extra filesystem observations.
+#[derive(Default)]
+pub(super) struct FilesystemBacking {
+    pub(super) external_log: Option<PathBuf>,
+    pub(super) ext4_options: Option<PathBuf>,
 }
 
 impl LinuxPackBacking {
     /// The operator must keep the mount and block graph stable. Unknown
     /// filesystems and incomplete walks cannot certify independence.
     pub fn inspect(dir: &File) -> io::Result<Self> {
+        let mut ext4_mount_options = HashSet::new();
+        let dependencies = block_dependencies(dir, &mut ext4_mount_options)?;
         Ok(Self {
-            dependencies: block_dependencies(dir)?,
+            dependencies,
+            ext4_mount_options,
         })
     }
 
@@ -55,20 +66,46 @@ impl LinuxPackBacking {
                 "pack directory depends on a volatile RAM block device",
             ));
         }
+        self.verify_write_barriers()
+    }
+
+    /// Check the current policy on each ext4 filesystem in the held graph.
+    /// A remount between maintenance turns need not change its inode or disk.
+    pub fn verify_write_barriers(&self) -> io::Result<()> {
+        const OPTIONS_LIMIT: u64 = 4096;
+        let mut options = Vec::new();
+        for path in &self.ext4_mount_options {
+            options.clear();
+            File::open(path)?
+                .take(OPTIONS_LIMIT + 1)
+                .read_to_end(&mut options)?;
+            if options.len() as u64 > OPTIONS_LIMIT || !include!("named_pack_ext4_barriers_on.inc")
+            {
+                return Err(io::Error::other(
+                    "ext4 pack backing requires write barriers",
+                ));
+            }
+        }
         Ok(())
     }
 }
 
-fn block_dependencies(dir: &File) -> io::Result<HashSet<PathBuf>> {
+fn block_dependencies(
+    dir: &File,
+    ext4_mount_options: &mut HashSet<PathBuf>,
+) -> io::Result<HashSet<PathBuf>> {
     const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
     let nodes = match linux_btrfs_block_nodes(dir, GRAPH_EDGES)? {
         Some(nodes) => nodes,
         None => {
-            let journal = linux_pack_external_log_block_node(dir)?;
+            let filesystem = linux_pack_filesystem_backing(dir)?;
+            ext4_mount_options.extend(filesystem.ext4_options);
             let data = block_path(dir.metadata()?.dev())
                 .ok_or_else(|| io::Error::other("pack filesystem has no block device identity"))?
                 .canonicalize()?;
-            std::iter::once(data).chain(journal).collect()
+            std::iter::once(data)
+                .chain(filesystem.external_log)
+                .collect()
         }
     };
     let mut remaining = include!("named_pack_graph_charge_roots.inc")
@@ -97,7 +134,9 @@ fn block_dependencies(dir: &File) -> io::Result<HashSet<PathBuf>> {
             if backing.join("loop").try_exists()? {
                 // An anonymous backing filesystem may still depend on this
                 // attachment. Do not treat an unknown edge as a leaf.
-                let (source, journal) = loop_pack_dependencies(&backing)?;
+                let (source, filesystem) = loop_pack_dependencies(&backing)?;
+                ext4_mount_options.extend(filesystem.ext4_options);
+                let journal = filesystem.external_log;
                 let (source, journal) = include!("named_pack_loop_source.inc")
                     .ok_or_else(|| io::Error::other("loop backing has no block device identity"))?;
                 follow(source)?;
@@ -110,13 +149,13 @@ fn block_dependencies(dir: &File) -> io::Result<HashSet<PathBuf>> {
     Ok(dependencies)
 }
 
-fn block_path(dev: u64) -> Option<PathBuf> {
+pub(super) fn block_path(dev: u64) -> Option<PathBuf> {
     let device_major = major(dev);
     (device_major != 0)
         .then(|| PathBuf::from(format!("/sys/dev/block/{device_major}:{}", minor(dev))))
 }
 
-fn loop_pack_dependencies(node: &Path) -> io::Result<(u64, Option<PathBuf>)> {
+fn loop_pack_dependencies(node: &Path) -> io::Result<(u64, FilesystemBacking)> {
     let name = node
         .file_name()
         .ok_or_else(|| io::Error::other("loop device has no name"))?;

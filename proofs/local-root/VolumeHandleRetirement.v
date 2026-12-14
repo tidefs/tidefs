@@ -885,6 +885,28 @@ Redirect "named-pack-ram-dependency" Eval vm_compute in
 })"%string.
 Print Assumptions admitted_pack_roster_excludes_disallowed_nodes.
 
+(* Kernel observations contain the effective option, not just differences
+   from filesystem defaults. Each held ext4 filesystem in the backing walk
+   supplies one observation; a failed read cannot produce one. The operator
+   keeps the observed mount policy stable during each custody operation. *)
+Definition pack_ext4_barriers_on (options : list string) : bool :=
+  existsb (String.eqb "barrier") options.
+
+Theorem admitted_pack_ext4_mount_reports_barrier {Mount : Type}
+    (options : Mount -> list string) (mounts : list Mount) :
+  forallb (fun mount => pack_ext4_barriers_on (options mount)) mounts = true ->
+  forall mount, In mount mounts -> In "barrier"%string (options mount).
+Proof.
+  intros accepted mount member.
+  apply forallb_forall with (x := mount) in accepted; [|exact member].
+  apply existsb_exists in accepted as [option [present equal]].
+  apply String.eqb_eq in equal. now subst option.
+Qed.
+
+Redirect "named-pack-ext4-barriers-on" Eval vm_compute in
+  "options.split(|&byte| byte == b'\n').any(|line| line == b""barrier"")"%string.
+Print Assumptions admitted_pack_ext4_mount_reports_barrier.
+
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.
 
