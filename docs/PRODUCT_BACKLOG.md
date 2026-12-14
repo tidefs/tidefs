@@ -7953,6 +7953,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, report failure to deliver the planned block recall receipt.**
+After quorum marks the exact grant for recall, the CLI panics if stdout
+rejects the receipt. Report the marked grant without implying return or
+fencing. Verify the successor still waits for the old writer's drain.
+
 **Fixed — writer-ticket cancellation reports a failed receipt write.**
 In the [installed Linux recovery check](../validation/clustered-ublk-cut/README.md#recover-an-abandoned-writer-ticket),
 the old CLI panicked when `/dev/full` rejected the receipt after quorum
