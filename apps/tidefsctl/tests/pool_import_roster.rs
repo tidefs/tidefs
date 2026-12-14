@@ -2172,11 +2172,12 @@ fn limit_child_file_size(command: &mut Command, bytes: libc::rlim_t) {
 }
 
 #[test]
-#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
 fn offline_destroy_reports_unconfirmed_partial_label_publication() {
     use tidefs_types_pool_label_core::PoolState;
 
     let work = tempfile::tempdir().unwrap();
+    let library = import_claim_unlink_fault(work.path());
     // Both cuts leave nonzero bytes after the short write.
     for (name, zero, prefix) in [
         ("partial-tombstone", false, 320),
@@ -2227,15 +2228,18 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
         };
         let before = labels();
         let write_limit = (backup + prefix) as libc::rlim_t;
-        let run_interrupted = |json| {
+        let run_interrupted = |json, fail_release| {
             let mut command = destroy(zero);
             if json {
                 command.arg("--json");
             }
+            if fail_release {
+                command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+            }
             limit_child_file_size(&mut command, write_limit);
             command.output().unwrap()
         };
-        let interrupted = run_interrupted(true);
+        let interrupted = run_interrupted(true, false);
         assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
         assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
         let after = labels();
@@ -2276,12 +2280,33 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
             "{report}"
         );
 
-        let text = run_interrupted(false);
+        assert!(report.get("claim_release_error").is_none(), "{report}");
+
+        let dual = run_interrupted(true, true);
+        assert_eq!(dual.status.code(), Some(1), "{dual:?}");
+        assert!(dual.stderr.is_empty(), "{dual:?}");
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+        fs::remove_file(&claim).unwrap();
+        let mut dual_report: serde_json::Value = serde_json::from_slice(&dual.stdout).unwrap();
+        assert!(
+            dual_report.as_object_mut().unwrap().remove("claim_release_error")
+                .and_then(|error| error.as_str().map(|message| message.contains("release import lock")))
+                .unwrap_or(false),
+            "expected a release error alongside unconfirmed destroy publication: {dual:?}"
+        );
+        assert!(dual_report["recovery"].as_str().unwrap().contains("inspect the local import claim"), "{dual_report}");
+        dual_report["recovery"] = report["recovery"].clone();
+        assert_eq!(dual_report, report);
+
+        let text = run_interrupted(false, true);
         assert_eq!(text.status.code(), Some(1), "{text:?}");
         assert!(text.stdout.is_empty(), "{text:?}");
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+        fs::remove_file(&claim).unwrap();
         let error = String::from_utf8_lossy(&text.stderr);
         assert!(
-            error.contains("members may have changed") && error.contains("File too large"),
+            error.contains("members may have changed") && error.contains("File too large")
+                && error.contains("release import lock") && error.contains("inspect the local import claim"),
             "{error}"
         );
         assert_eq!(labels(), after);
