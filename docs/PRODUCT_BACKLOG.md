@@ -3686,6 +3686,11 @@ or a symlink without changing the record or member bytes. Takeover locks the
 same predecessor descriptor it read. Idle status and valid carrier recovery
 still pass.
 
+**Taken — snajpagent 065d, exact import record release.**
+Recheck the acquired record identity under the directory lock before
+removing it. Preserve replacements and report refusal. Check the real
+exported-Pool inspection path and existing carrier release controls.
+
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
 copy instead of the selected `ACTIVE` copy. Diagnostics now group verified
