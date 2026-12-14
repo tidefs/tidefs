@@ -10707,6 +10707,83 @@ mod tests {
     }
 
     #[test]
+    fn live_snapshot_destroy_reports_selection_and_fences_after_pin_sync_failure() {
+        let (engine, dir) = temp_fs();
+        {
+            let mut fs = engine.fs.borrow_mut();
+            fs.create_file("/payload", 0o644).unwrap();
+            fs.write_file("/payload", 0, b"old!").unwrap();
+            fs.sync_all().unwrap();
+            fs.create_snapshot("old").unwrap();
+            fs.write_file("/payload", 0, b"keep").unwrap();
+            fs.sync_all().unwrap();
+            fs.create_snapshot("keep").unwrap();
+            fs.write_file("/payload", 0, b"live").unwrap();
+            fs.sync_all().unwrap();
+
+            let store = fs.store.pool_mut().raw_primary_store_mut();
+            store.pin_snapshot_extent("old", ReclaimObjectKey([0xa5; 32]));
+            store.sync_all().unwrap();
+        }
+        crate::persistence::inject_nth_sync_failure_after_boundary(
+            crate::FilesystemCommitBoundary::RootCommitSynced,
+            1,
+        );
+        let mut destroy = LivePoolAdminRequest::new(LivePoolAdminCommand::SnapshotDestroy, "tank");
+        destroy
+            .args
+            .0
+            .insert("target".into(), LivePoolAdminArg::String("root@old".into()));
+        let reply = live_admin_response_to_assertion_json(
+            engine.handle_live_pool_admin_request(&destroy).unwrap(),
+        );
+        assert_eq!(reply["exit_code"], 1, "{reply}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(
+            error.contains("injected filesystem sync failure"),
+            "{error}"
+        );
+        assert!(
+            error.contains("was deleted"),
+            "selected deletion not reported: {error}"
+        );
+        assert!(
+            error.contains("root@old") && error.contains("reopen the filesystem"),
+            "{error}"
+        );
+        assert!(engine.fs.borrow().mutation_requires_reopen());
+
+        let mut create = LivePoolAdminRequest::new(LivePoolAdminCommand::SnapshotCreate, "tank");
+        create.args.0.insert(
+            "target".into(),
+            LivePoolAdminArg::String("root@blocked".into()),
+        );
+        assert_eq!(
+            engine.handle_live_pool_admin_request(&create).unwrap_err(),
+            Errno::EIO
+        );
+        drop(engine);
+
+        let mut reopened = PoolDatasetOwner::open(dir.path()).unwrap();
+        reopened.ensure_snapshot_authority_consistent().unwrap();
+        assert_eq!(
+            reopened
+                .list_snapshots()
+                .into_iter()
+                .map(|s| s.name)
+                .collect::<Vec<_>>(),
+            ["keep"]
+        );
+        assert_eq!(
+            reopened
+                .extract_snapshot_file_from_open_pool("keep", "/payload")
+                .unwrap(),
+            b"keep"
+        );
+        assert_eq!(reopened.read_file("/payload").unwrap(), b"live");
+    }
+
+    #[test]
     fn live_prune_reports_single_selected_deletion_after_pin_sync_failure() {
         let (engine, dir) = temp_fs();
         {
