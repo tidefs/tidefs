@@ -383,13 +383,25 @@ impl PoolExportCompletion {
             }
             mounts.check_export_mounts()?;
             // Serialize export and attachment even when there is no primary FUSE session.
-            if let Err(error) = mounts.unmount_all(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT)) {
-                return combine_completion_results(mounts.close_result(), Err(error));
-            }
-            if let Some(primary) = &mounts.primary_mount {
-                if let Err(error) = primary.unmount(false) {
-                    return combine_completion_results(mounts.close_result(), Err(error));
-                }
+            let before = mounts.mounts.len();
+            let result = mounts.unmount_all(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))
+                .and_then(|()| match &mounts.primary_mount {
+                    Some(primary) => primary.unmount(false),
+                    None => Ok(()),
+                });
+            if let Err(error) = result {
+                // Count registry entries retired by this attempt, not clean
+                // closes. A failed close remains part of the diagnostic.
+                let retired = before - mounts.mounts.len();
+                let refusal = combine_completion_results(mounts.close_result(), Err(error));
+                return if retired == 0 {
+                    refusal
+                } else {
+                    let noun = if retired == 1 { "mount" } else { "mounts" };
+                    refusal.map_err(|error| format!(
+                        "{error}; this export already removed {retired} filesystem {noun} from the owner's registry; shutdown was not requested",
+                    ))
+                };
             }
             self.accept_shutdown(shutdown);
             return Ok(());

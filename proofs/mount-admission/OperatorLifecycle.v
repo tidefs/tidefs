@@ -112,6 +112,16 @@ Theorem busy_or_replaced_carrier_is_preserved carrier :
   carrier <> Ready -> unmount_carrier true carrier = (true, carrier).
 Proof. now destruct carrier. Qed.
 
+(* Closing a prefix does not grant shutdown when a later mount refuses. *)
+Definition export_drain_refusal (before remaining : nat) :=
+  (before - remaining, false).
+
+Theorem export_drain_refusal_reports_retired_prefix_without_shutdown retired remaining :
+  export_drain_refusal (retired + remaining) remaining = (retired, false).
+Proof. unfold export_drain_refusal. now rewrite Nat.add_sub. Qed.
+
+Print Assumptions export_drain_refusal_reports_retired_prefix_without_shutdown.
+
 (* The root belongs to the pool even when there is no root carrier. Mounting
    and unmounting it don't close the pool or the logical root engine. *)
 Inductive RootSession := Detached | Attached.
