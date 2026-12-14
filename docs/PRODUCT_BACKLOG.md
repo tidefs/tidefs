@@ -5449,10 +5449,12 @@ generation, and root digest on stderr. Fresh reads recovered the captured
 snapshot and the original volume bytes after rollback. Ordinary and live
 snapshot paths are unchanged.
 
-**Taken — snajpagent ba0690, preserve canonical dataset creation receipts when stdout fails.**
-When a verified filesystem or volume creation receipt cannot be delivered,
-report the created dataset and selected root on stderr. Leave ordinary and
-live creation unchanged.
+**Canonical dataset creation preserves the verified root when stdout fails.**
+On Linux, undeliverable filesystem JSON and volume text receipts exited 1
+and named the dataset, member, generation, and digest on stderr. A fresh
+read found the created datasets, including the requested volume capacity.
+Duplicate retries left the member image unchanged. Ordinary and live
+creation are unchanged.
 
 **Canonical Pool descriptor repair reports JSON failures.** A wrong root
 digest, busy member, damaged data, or interrupted rotation returns an error

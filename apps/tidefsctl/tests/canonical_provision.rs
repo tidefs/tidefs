@@ -796,6 +796,54 @@ fn status_distinguishes_relocation_from_rebinding_a_frame_key() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn canonical_dataset_creation_keeps_the_verified_root_on_stdout_failure() {
+    use std::process::Stdio;
+    use tidefs_local_member::{LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    let identity = MemberIdentity { pool: [0xaa; 16], member: [0xbb; 16] };
+    drop(LocalPool::create_new(&path, identity, 2 * LABEL_AREA_BYTES + 40 * 4096).unwrap());
+    let flags = ["--devices", "member", "--canonical-member", MEMBER];
+    let status = || report(cli(dir.path(), &[&["pool", "status", POOL, "--json"][..], &flags].concat()));
+    let mut before = status();
+    for (kind, id, extra) in [
+        ("filesystem", "cc".repeat(16), &["--json"][..]),
+        ("volume", "dd".repeat(16), &["--size", "8192"][..]),
+    ] {
+        let target = format!("{POOL}/{id}");
+        let args = [kind, "create", &target];
+        let full = fs::File::options().write(true).open("/dev/full").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .current_dir(dir.path()).args(args).args(flags).args(extra)
+            .stdout(Stdio::from(full)).output().unwrap();
+        let after = status();
+        let row = after["datasets"].as_array().unwrap().iter()
+            .find(|row| row["dataset_id"] == id).unwrap();
+        assert_eq!(row["type"], kind, "{row}");
+        if kind == "volume" {
+            assert_eq!(row["volume_capacity_bytes"], 8192, "{row}");
+        }
+        assert!(after["generation"].as_u64().unwrap() > before["generation"].as_u64().unwrap());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("Created canonical {kind} {target} on member {MEMBER}")), "{stderr}");
+        assert!(stderr.contains(&format!("generation {}", after["generation"])), "{stderr}");
+        assert!(stderr.contains(after["root_digest"].as_str().unwrap()), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+        if kind == "volume" {
+            assert!(stderr.contains("capacity=8192 bytes"), "{stderr}");
+        }
+        let settled = fs::read(&path).unwrap();
+        let retry = cli(dir.path(), &[&args, &flags[..], extra].concat());
+        assert_eq!(retry.status.code(), Some(1), "{retry:?}");
+        assert_eq!(fs::read(&path).unwrap(), settled);
+        before = after;
+    }
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn offline_dataset_creation_checks_admission_before_takeover() {
     use tidefs_local_member::{
         DatasetId, MemberIdentity, MemberReader, ReadOnlyNamespace, LABEL_AREA_BYTES,
