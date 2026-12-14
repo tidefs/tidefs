@@ -144,10 +144,21 @@ Section ExplicitLivePoolRequest.
   Theorem explicit_live_pool_request_matches_opened_member geometry selected opened :
     accepts_opened_member geometry selected (Some opened) = true -> selected = opened.
   Proof. unfold accepts_opened_member. rewrite andb_true_iff. intros [_ H]. now apply equal_exact. Qed.
+
+  (* Selected-label checks do not authorize attach on their own. The same
+     reopened-member gate runs before live routing and standalone recovery. *)
+  Definition admits_explicit_block_attach selected_ok geometry selected opened :=
+    selected_ok && accepts_opened_member geometry selected opened.
+
+  Theorem blank_opened_member_denies_block_attach selected_ok geometry selected :
+    admits_explicit_block_attach selected_ok geometry selected None = false.
+  Proof. unfold admits_explicit_block_attach.
+    rewrite blank_opened_member_refuses_live_pool_request. apply andb_false_r. Qed.
 End ExplicitLivePoolRequest.
 
 Print Assumptions blank_opened_member_refuses_live_pool_request.
 Print Assumptions explicit_live_pool_request_matches_opened_member.
+Print Assumptions blank_opened_member_denies_block_attach.
 
 (* Offline inspection consumes the selected opened roster, but does not
    have the serving carrier's authority to read a split receipt ceiling. *)

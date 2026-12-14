@@ -762,9 +762,10 @@ fn handle_attach(
             .and_then(|()| tidefs_pool_import::verify_selected_pool_states(selected))
             .and_then(|()| tidefs_pool_import::verify_selected_pool_lifecycle(selected))
             .map_err(|error| error.to_string())?;
-        // The live owner uses its own handles. Check the requester's ranges
-        // and capacities here, before routing or starting standalone recovery.
-        tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
+        // The live owner uses its own handles. Reopen the requester's paths
+        // and bind their labels to the selected roster before routing or
+        // starting standalone recovery.
+        tidefs_pool_import::verify_live_selected_members(config, selected)
             .map_err(|error| error.to_string())?;
         Ok(())
     };
