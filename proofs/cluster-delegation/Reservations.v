@@ -75,7 +75,7 @@ Definition tier_project (disk : bool) (rs : list tier_row) :=
   map (fun '(r, (ram, flash)) => (r, if disk then flash else ram)) rs.
 Inductive tier_event := TierIssue (ram disk : bool) (r : row)
   | TierRecall (who g : nat) | TierReturn (who g : nat) | TierLoss.
-Definition tier_project_event disk e := match e with
+Definition tier_project_event (disk : bool) e := match e with
   | TierIssue ram flash r => Charge (if disk then flash else ram) r
   | TierRecall who g => Calling who g
   | TierReturn who g => Released who g
@@ -106,7 +106,7 @@ Proof.
     tier_project tier (fold_left (tier_step ram disk) es rs) =
     fold_left (cache_step (if tier then disk else ram)) (map (tier_project_event tier) es)
       (tier_project tier rs)) as H.
-  { induction es; simpl; intros; [reflexivity|now rewrite IHes, tier_step_projects]. }
+  { intro events; induction events as [|e events IH]; simpl; intros; [reflexivity|now rewrite IH, tier_step_projects]. }
   cbn zeta. split; rewrite H; apply cache_history_bounded.
 Qed.
 
