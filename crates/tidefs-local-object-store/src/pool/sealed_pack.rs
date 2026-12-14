@@ -561,6 +561,30 @@ fn read_contiguous_allocations(
     Ok(bytes)
 }
 
+#[cfg(test)]
+mod gather_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn gathered_bytes_require_every_digest_and_the_complete_extent() {
+        let mut file = tempfile::tempfile().unwrap();
+        let a = vec![0x31; PAGE as usize];
+        let b = vec![0x62; PAGE as usize];
+        for page in [&b, &a, &b] {
+            file.write_all(page).unwrap();
+        }
+        let path = Path::new("pack");
+        let mut selected = [(1, *blake3::hash(&a).as_bytes()), (1, *blake3::hash(&b).as_bytes())];
+        let exact = read_contiguous_allocations(path, &file, 1, &selected).unwrap();
+        assert_eq!(exact, [a, b].concat());
+        selected[1].1[0] ^= 1;
+        assert!(read_contiguous_allocations(path, &file, 1, &selected).is_err());
+        assert!(read_contiguous_allocations(path, &file, 2, &selected).is_err());
+        assert!(read_contiguous_allocations(path, &file, 63, &selected).is_err());
+    }
+}
+
 fn private(meta: &std::fs::Metadata) -> bool {
     meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
 }

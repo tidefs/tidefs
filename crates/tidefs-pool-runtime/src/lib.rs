@@ -9338,6 +9338,27 @@ mod tests {
         ));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gather_rejects_pack_gaps_duplicates_and_mixed_bindings() {
+        let key = ObjectKey::from_bytes32([1; 32]);
+        let mut first = volume_ranges::Span::dense(ImmutableObjectRef { object_key: key, digest: [1; 32] });
+        first.pack_page = Some(2);
+        first.object_blocks = 2;
+        first.count = 1;
+        first.offset = 1;
+        let mut second = first;
+        second.start = 2;
+        second.reference.digest = [2; 32];
+        second.pack_page = Some(4);
+        assert_eq!(contiguous_pack_range(&[first, second]), Some((key, 2)));
+        for page in [None, Some(2), Some(3), Some(5)] {
+            assert_eq!(contiguous_pack_range(&[first, volume_ranges::Span { pack_page: page, ..second }]), None);
+        }
+        second.reference.object_key = ObjectKey::from_bytes32([2; 32]);
+        assert_eq!(contiguous_pack_range(&[first, second]), None);
+    }
+
     #[test]
     fn fragmented_volume_read_loads_each_exact_reference_once_and_preserves_holes() {
         use volume_ranges::{BLOCK, Span};
