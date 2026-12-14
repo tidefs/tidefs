@@ -12929,10 +12929,11 @@ after radix growth, then shrink, regrowth and snapshot rollback) and
 checks the abstract refusal, dependency selection, and boundary reads. This
 does not cover online resize, clustered resize, or sustained allocation reuse.
 
-**Taken — snajpagent 841f, remove the named ublk startup log race in QA.**
-The geometry runner can fail before attach when its first readiness probe
-reads the log before the child opens it. Remove that race in the geometry
-and busy-detach runners without weakening readiness or cleanup checks.
+The named ublk geometry and busy-detach runners create the readiness log
+before starting the child. The geometry runner previously failed when its
+first poll beat the child's log redirection. Both updated runners passed on
+Linux `7.0.0-44-generic` with the same CLI. They still require the serving
+message, a live child and the expected device identity and capacity.
 
 The geometry fixture now follows the mapped-tail contract instead of
 expecting the shrink to silently remove mapped blocks. On Linux
