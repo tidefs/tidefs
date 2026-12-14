@@ -999,8 +999,7 @@ lost. The follower reached the cut between root copies. After quorum
 returned, the holder failed the first `CHECK` before reporting a
 successful sync and exact readback. The serial log did not identify
 which operation failed. Two runs with added consumer diagnostics timed
-out at initial quorum, before the holder started. The combined split
-replay and lost-reply case remains unverified on this build.
+out at initial quorum, before the holder started.
 
 The consumer now logs syscall errors and distinguishes them from short
 reads, payload mismatches, and inode mismatches. A regular-file control
@@ -1008,11 +1007,26 @@ passed, and separate injected `fsync` and `pread` errors produced the
 expected diagnostics without reporting a successful check. These local
 checks validate the diagnostics, not clustered recovery.
 
+A trial with the same CLI and cuts passed after the fixture waited for
+voter 3's enrollment listener before starting voter 2. A local QEMU
+monitor was enabled for timeout diagnostics but was not used. After the
+seventh reply was lost, the original descriptor synced through voters
+2 and 3. That pair returned the grant without voter 1. Cold recovery
+changed only the missing root sector, and all seven committed overwrites
+through index 9 survived on all three original members.
+
+Two other staggered trials, with one and two vCPUs per guest, started
+voter 2 first. Both stopped before quorum with no serial output from
+voter 3. The passing run does not explain those boot stalls or the
+earlier first-check failure. The default fixture and its replay checks
+are unchanged.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
 | Split replay log | `700e20450aae822c93330b38fa96c986065374c5de09484fdd58df6850a48427` |
 | Split replay with lost reply, failed first `CHECK` | `fc5328b08a52835f6518a336534eef161671c5e39c3fa031dff44a69b9742db6` |
+| Split replay with lost reply, passed after staggered boot | `d6b927f242d661ba76102a901924a85c7d56adeae601d3f9339ce61aa12735bf` |
 
 #### Combined clustered FUSE build
 
