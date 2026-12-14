@@ -28166,6 +28166,10 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, read the header and tail of an admitted chunk together.**
+Try one bounded positioned transfer for a detached Linux payload frame.
+Keep the checked current wire format, exact receipts, and split-read fallback.
+
 **Pinned direct-read workers retain one small verified manifest per view.**
 The worker checks the indexed manifest and receipt on each reuse. The
 [fixed-mount check](../validation/local-read-progress/README.md#count-member-reads-after-manifest-retention)
