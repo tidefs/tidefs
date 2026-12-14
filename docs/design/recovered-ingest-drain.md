@@ -785,8 +785,11 @@ Closed Runtime inspection now tests this binding with a fixture-only
 envelope around the typed composition. Pool first authenticates the
 selected root and receipt. Runtime then checks the envelope's Pool,
 member, topology, semantic generation, and enclosing record births. It
-uses the encoded hold, landing range and exact terminal-record reference,
-not caller inputs. It checks that the landing has two aligned slots outside
+uses the encoded hold, landing range, predecessor inventory identity and
+exact terminal-record reference, not caller inputs. The inventory identity
+is the existing member-scoped span selector seal, which binds the selected
+descriptor and its inventory. A different selection cannot pass on matching
+geometry alone. The closed reader checks for two aligned slots outside
 the hold, append window, inventory metadata and every retained frame. The
 check walks the already recovered history in memory, then rereads the fixed
 selectors once for both ranges. This admits only a closed predecessor

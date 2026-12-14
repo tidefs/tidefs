@@ -21856,10 +21856,10 @@ selected predecessor. The model distinguishes an unused landing, the
 exact installed pair and a conflict. The Runtime and Store still need
 to implement the installed-pair check on the retained member.
 
-**Taken — snajpagent: bind an unused ingest landing to its exact inventory.**
-Make the closed Runtime assignment name the settled predecessor inventory.
-Check that a different inventory identity cannot pass on geometry alone.
-Do not admit an installed successor or grant writes in this slice.
+**An unused ingest landing requires the assigned predecessor inventory.**
+Linux file and loop tests refused a previously valid inventory identity
+with the current hold and landing geometry intact. The correct identity
+reopened without a write. Installed successor recovery remains unimplemented.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

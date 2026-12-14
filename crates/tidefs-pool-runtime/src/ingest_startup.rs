@@ -246,8 +246,9 @@ mod tests {
         let write_head = |pool: &mut Pool, stream, base, width, rows: &[MappingRow]| {
             write_dependency(pool, terminal_key(dataset, stream), &terminal(stream, base, width, rows)).0
         };
-        let publish_with_landing = |pool: &mut Pool, wrong_birth: bool, range: std::ops::Range<u64>,
-                                    landing: std::ops::Range<u64>, stream: u64, head: MappingRow| {
+        let publish_with_assignment = |pool: &mut Pool, wrong_birth: bool, range: std::ops::Range<u64>,
+                                       landing: std::ops::Range<u64>, inventory: [u8; 32],
+                                       stream: u64, head: MappingRow| {
             let next = pool.raw_member_next_records()[&member];
             let mut encoded = INSPECTION_MAGIC.to_vec();
             encoded.extend_from_slice(&pool_id);
@@ -256,6 +257,7 @@ mod tests {
                 range.start, range.end, landing.start, landing.end] {
                 encoded.extend_from_slice(&value.to_le_bytes());
             }
+            encoded.extend_from_slice(&inventory);
             encoded.extend_from_slice(dataset.as_bytes());
             for value in [stream, head.1, head.2, head.3] {
                 encoded.extend_from_slice(&value.to_le_bytes());
@@ -266,12 +268,11 @@ mod tests {
             assert_eq!(root.sequence, next);
             pool.sync_all().unwrap();
         };
-        let publish = |pool: &mut Pool, wrong_birth, range, stream, head| {
-            publish_with_landing(pool, wrong_birth, range, landing.clone(), stream, head);
-        };
         let bad_hold = "must match the installed hold";
         let head = write_head(&mut owner.pool, 1, base, head_bytes, &[first, second]);
-        publish(&mut owner.pool, false, hold.clone(), 1, head);
+        let inventory_identity = |pool: &Pool| pool.raw_primary_store().ingest_inventory_identity_for_test().unwrap();
+        let earlier_inventory = inventory_identity(&owner.pool);
+        publish_with_assignment(&mut owner.pool, false, hold.clone(), landing.clone(), earlier_inventory, 1, head);
         let before = image();
         let unheld = inspect();
         unheld.verify_ingest_startup_workspace(hold.clone()).unwrap();
@@ -280,6 +281,11 @@ mod tests {
         assert_eq!(image(), before);
 
         owner.pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone(), Some(landing.clone())).unwrap();
+        let inventory = inventory_identity(&owner.pool);
+        assert_ne!(earlier_inventory, inventory);
+        let publish = |pool: &mut Pool, wrong_birth, range, stream, head| {
+            publish_with_assignment(pool, wrong_birth, range, landing.clone(), inventory, stream, head);
+        };
         let bad_envelope = Some("invalid closed ingest inspection envelope");
         let bad_head = Some("invalid closed ingest terminal record");
         let bad_dependency = Some("exact receipted dependency");
@@ -346,12 +352,23 @@ mod tests {
             (retained..retained + 8192, not_excluded),
             (active..active + 8192, not_excluded),
         ] {
-            publish_with_landing(&mut owner.pool, false, hold.clone(), invalid, 24, bound_head);
+            publish_with_assignment(&mut owner.pool, false, hold.clone(), invalid, inventory, 24, bound_head);
             let before = image();
             let Err(error) = open_closed() else { panic!("accepted an invalid landing range"); };
             assert!(error.to_string().contains(reason), "{error}");
             assert_eq!(image(), before);
         }
+        // The authenticated root and terminal stay valid. Only the named
+        // inventory differs; the hold and the empty landing have not moved.
+        publish_with_assignment(&mut owner.pool, false, hold.clone(), landing.clone(), earlier_inventory, 24, bound_head);
+        let before = image();
+        let Err(error) = open_closed() else { panic!("accepted the former inventory identity"); };
+        assert!(error.to_string().contains("assigned predecessor inventory"), "{error}");
+        assert_eq!(image(), before);
+        publish(&mut owner.pool, false, hold.clone(), 24, bound_head);
+        let before = image();
+        assert!(open_closed().unwrap().ingest_startup_root_identity().is_some());
+        assert_eq!(image(), before);
         let predecessor = write_head(&mut owner.pool, 22, base, head_bytes, &[first, second]);
         publish(&mut owner.pool, false, hold.clone(), 22, predecessor);
         let selected = open_closed().unwrap().ingest_startup_root_identity().unwrap();
