@@ -1248,8 +1248,13 @@ fn handle_pool_import(
             "operation": "import",
             "pid": pid,
             "already_owned": false,
+            "read_only": read_only,
         })),
-        Ok((pid, path)) => println!("pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}", path.as_deref().map_or_else(|| "not mounted".into(), |path| path.display().to_string())),
+        Ok((pid, path)) => println!(
+            "pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}\n  import mode: {}",
+            path.as_deref().map_or_else(|| "not mounted".into(), |path| path.display().to_string()),
+            if read_only { "read-only" } else { "read-write" },
+        ),
         Err(error) => exit_pool_import_error(&pool_name, json, &error),
     }
 }

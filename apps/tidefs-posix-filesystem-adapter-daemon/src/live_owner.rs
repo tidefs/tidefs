@@ -4129,14 +4129,16 @@ fn already_owned(
         "mountpoint": (!no_mount && !manifest.mountpoint.is_empty()).then_some(&manifest.mountpoint),
         "operation": "import",
         "already_owned": true,
+        "read_only": manifest.read_only,
     });
     if request.output.wants_json() {
         LivePoolAdminResponse::ok_machine_json(value.to_string())
     } else {
         LivePoolAdminResponse::ok_text(format!(
-            "pool already imported: {}\n  owner:      {} (pid {})\n  mountpoint: {}",
+            "pool already imported: {}\n  owner:      {} (pid {})\n  mountpoint: {}\n  import mode: {}",
             manifest.pool_name, manifest.owner_kind, manifest.pid,
-            if no_mount || manifest.mountpoint.is_empty() { "not mounted" } else { &manifest.mountpoint }
+            if no_mount || manifest.mountpoint.is_empty() { "not mounted" } else { &manifest.mountpoint },
+            if manifest.read_only { "read-only" } else { "read-write" },
         ))
     }
 }

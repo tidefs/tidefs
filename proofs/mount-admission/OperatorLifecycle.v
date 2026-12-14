@@ -37,6 +37,22 @@ Theorem unmounted_import_needs_live_owner_and_no_mount owner mounted :
   owner_ready WithoutMount owner mounted = true -> owner = true /\ mounted = false.
 Proof. now destruct owner, mounted. Qed.
 
+(* An import receipt describes the owner's configured mode, not the current
+   health or write availability of its mount. A repeat request does not
+   change the existing owner's mode. *)
+Definition import_receipt_read_only (requested_read_only : bool)
+    (existing_read_only : option bool) :=
+  match existing_read_only with
+  | None => requested_read_only
+  | Some read_only => read_only
+  end.
+
+Theorem reused_import_receipt_reports_owner_mode requested existing :
+  import_receipt_read_only requested (Some existing) = existing.
+Proof. reflexivity. Qed.
+
+Print Assumptions reused_import_receipt_reports_owner_mode.
+
 Inductive FilesystemCarrier := Missing | Replaced | Busy | Ready.
 
 (* Normal unmount removes one verified carrier, never the imported owner.
