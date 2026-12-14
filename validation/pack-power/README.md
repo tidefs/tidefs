@@ -817,6 +817,45 @@ changed. This test does not qualify performance.
 | NBD write console | `81714d080aea9c6e3788fde71e87cc07a4f86310a486dfc7d947f01c94050fa7` |
 | NBD cold console | `51e2243f687399f30780088dab35b466f5597cbc8b567264dec7618af3d4740e` |
 
+## Refuse backing on Linux iSCSI
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL iscsi-backing`
+on disposable x86-64 Linux/KVM. The runner needs the iSCSI TCP initiator and
+SCSI disk modules for `KERNEL`, `tgtd`, `tgtadm`, `iscsid`, and `iscsiadm`.
+Set `ISCSI_TOOLS` if the four tools are outside `PATH`, and add libraries
+from extracted packages to `LD_LIBRARY_PATH` if needed. The guest has no NIC;
+the target and initiator communicate on guest loopback only.
+
+The fixture serves the original ublk disk through a loopback iSCSI target
+and mounts ext4 on the initiator's SCSI disk. The stock CLI returned an
+unknown result while configuring a pack directory on that mount. Linux
+reported the SCSI disk under an iSCSI session but showed no block slave
+pointing to the serving ublk disk.
+
+On December 14, 2026, the fixed release build passed on Linux
+`7.0.0-44-generic`. Runtime `tidefs/tidefs@cc41b9b1f` rejects that session
+ancestry in the completed block graph; fixture `tidefs/tidefs@3de02676f`
+checks the mounted path and a bind alias before selection. The original
+descriptor kept diskseq 12 while moving a pack onto independent storage,
+reading the moved bytes and a separate guard, and syncing a new write. The
+runner killed QEMU with the descriptor open. A separate boot matched the
+complete 64 MiB volume and 64 MiB snapshot and refused the stale attachment
+instance. Plain placement, sibling ublk, NBD and stacked-device controls
+passed with the same binary. No on-disk format or write ordering changed.
+
+The checked `VolumeHandleRetirement.admitted_pack_roster_excludes_opaque_frontends`
+rule requires a complete enumerated graph and faithful, stable kernel paths.
+It does not identify a target's storage or prove unrelated transport paths.
+This test does not qualify performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock CLI | `c6e8c4942cad92e2fe19ff27427d9e19ff7636bc60f6584478d0c6680899018e` |
+| Stock write console | `99715c1715850143f2e32656f34b6acbb7c407eff366480d7408752bf541e201` |
+| Fixed release CLI | `41de4c0496e6c4bcae7b56f773b50ba37cac2ff920190dad8a3c30dfbc14d6f2` |
+| Fixed write console | `0751d1e7e6371ae64445f52b0c18a3656eb192935ad77ed408b48c97ccf0f9d3` |
+| Fixed cold console | `95bf1d4418bc91fb0638b6cb7182761d340d4f3940a36e11ec94ce5a40a44ab3` |
+
 ## Refuse an unidentified loop source
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`
