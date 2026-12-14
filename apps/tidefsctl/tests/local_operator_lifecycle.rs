@@ -826,6 +826,54 @@ fn foreground_import_refuses_short_members_before_claiming_the_pool() {
 }
 
 #[test]
+#[ignore = "requires Linux FUSE, strace and writable TideFS runtime directories"]
+fn foreground_import_checks_key_before_claiming_the_pool() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-key");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(&uuid);
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    for (key, diagnostic) in [(None, "missing root authentication key"), (Some("not-a-key"), "invalid root authentication key")] {
+        for read_only in [None, Some("--read-only")] {
+            let trace_path = work.path().join("claim.trace");
+            let mut command = Command::new("timeout");
+            command.args(["--kill-after=2s", "8s", "strace", "--kill-on-exit", "-f", "-P"])
+                .arg(lock_dir).arg("-P").arg(&claim).args(["-e", "trace=%file", "-o"]).arg(&trace_path)
+                .arg(env!("CARGO_BIN_EXE_tidefsctl")).args(["pool", "import", &pool.name, "--foreground", "--no-mount"])
+                .args(read_only).arg("--devices").arg(&pool.member);
+            match key {
+                Some(key) => { command.env(KEY, key); }
+                None => { command.env_remove(KEY); }
+            }
+            let output = command.output().unwrap();
+            let trace = fs::read_to_string(trace_path).unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{output:?}; trace: {trace}");
+            assert!(error.contains(diagnostic) && !error.contains("not-a-key"), "{output:?}");
+            assert!(!trace.contains("/run/tidefs/import"), "touched import custody: {output:?}; trace: {trace}");
+            assert!(!runtime.exists() && !claim.exists(), "{output:?}; trace: {trace}");
+            assert_eq!(digest(), before);
+        }
+    }
+
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--mountpoint"]).arg(&pool.mount)
+        .arg("--devices").arg(&pool.member));
+    assert_eq!(imported["pool_uuid"], uuid);
+    pool.export();
+    let before = digest();
+    let wrong = ctl().args(["pool", "import", &pool.name, "--foreground", "--read-only", "--no-mount", "--devices"])
+        .arg(&pool.member).env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("root authentication code does not validate root commit"), "{wrong:?}");
+    assert!(!claim.exists());
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn foreground_import_checks_mountpoint_bytes_before_member_discovery() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
