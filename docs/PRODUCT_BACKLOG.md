@@ -5456,9 +5456,11 @@ JSON now reports `created: false` and distinguishes that new file from an
 existing path the command refused to replace. The original error is retained,
 and neither failure removes the envelope path.
 
-**Taken — snajpagent bb61, preserve ordinary encrypted Pool envelope failures when JSON delivery fails.**
-Retain the original error and distinguish a refused publication from an
-unconfirmed new envelope on stderr. Member initialization must not start.
+**Encrypted Pool creation preserves the envelope outcome when JSON delivery fails.**
+On Linux, `pool create --json` redirected to `/dev/full` exited with status 1
+and reported the original publication error on stderr. It distinguished an
+existing envelope the command refused to replace from a new, incomplete file
+that the operator should inspect. Both cases left the member unchanged.
 
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
