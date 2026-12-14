@@ -6477,6 +6477,11 @@ The CLI treats a report with a nonzero export exit code as a protocol error
 in text and JSON. Typed refusals keep their diagnostics and exit codes.
 A real headless owner still exports and returns its completion receipt.
 
+**Taken — snajpagent bb61, keep live Pool import and export error details diagnostic.**
+When a live owner refuses import or export, the JSON reply must not publish
+reuse or shutdown facts from its error details. Preserve typed diagnostics
+and leave successful receipts unchanged.
+
 **Linux name-only preflight reports a full owner queue without waiting.**
 Device status, device removal, Pool integrity and cluster status now report a
 full queue rather than waiting or treating the owner as absent. The existing
