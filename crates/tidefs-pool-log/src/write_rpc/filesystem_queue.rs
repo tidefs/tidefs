@@ -24,6 +24,23 @@ const BEFORE_EDIT_WAIT: ElectionWait = ElectionWait {
     limit: Duration::from_millis(4_500),
 };
 
+/// A failed sync identifies the phase that produced the original I/O error.
+#[derive(Debug)]
+pub enum FilesystemSyncError {
+    /// The saved edit did not complete confirmation.
+    ConfirmEdit(io::Error),
+    /// The final observation did not confirm a fresh majority.
+    Barrier(io::Error),
+}
+
+impl From<FilesystemSyncError> for io::Error {
+    fn from(error: FilesystemSyncError) -> Self {
+        match error {
+            FilesystemSyncError::ConfirmEdit(error) | FilesystemSyncError::Barrier(error) => error,
+        }
+    }
+}
+
 struct SweepFailure {
     error: io::Error,
     closures: u8,
@@ -286,7 +303,7 @@ impl FilesystemQueue<'_> {
     /// ambiguous earlier edit, but it does not allocate an operation ID.
     /// Report a definitive refusal before the independent barrier: even if
     /// that barrier fails, the rejected edit is no longer pending.
-    pub async fn sync(&mut self, on_refused: impl FnOnce()) -> io::Result<()> {
+    pub async fn sync(&mut self, on_refused: impl FnOnce()) -> Result<(), FilesystemSyncError> {
         let start = Instant::now();
         if self.pending.is_some() {
             let reply = self
@@ -294,14 +311,19 @@ impl FilesystemQueue<'_> {
                     q.check_writer()?;
                     q.edit_once(None).await
                 })
-                .await?;
-            if self.accept_pending(reply)? == WriteStatus::NoSpace {
+                .await
+                .map_err(FilesystemSyncError::ConfirmEdit)?;
+            let status = self
+                .accept_pending(reply)
+                .map_err(FilesystemSyncError::ConfirmEdit)?;
+            if status == WriteStatus::NoSpace {
                 on_refused();
             }
         }
         self.observe_through_election(start, FilesystemObservation::Barrier, false)
             .await
             .map(|_| ())
+            .map_err(FilesystemSyncError::Barrier)
     }
 
     /// Retry a retained read only through a likely leader loss. Metadata

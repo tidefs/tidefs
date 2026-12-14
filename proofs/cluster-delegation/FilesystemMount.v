@@ -337,6 +337,21 @@ Definition pending_sync live exact receipt barrier :=
   directory_sync live Pending exact (barrier_ok 3 receipt)
     (barrier_ok (4 - sweeps receipt) barrier).
 
+Inductive sync_failure := PendingEditFailure | BarrierFailure.
+
+(* Label the error where it occurred. A failed receipt cannot be confused
+   with failure at the final barrier, even if both have the same errno. *)
+Definition sync_failure_phase (pending confirmed majority : bool) : option sync_failure :=
+  if pending && negb confirmed then Some PendingEditFailure
+  else if majority then None else Some BarrierFailure.
+
+Theorem sync_failure_labels pending confirmed majority :
+  (sync_failure_phase pending confirmed majority = Some PendingEditFailure <->
+   pending = true /\ confirmed = false) /\
+  (sync_failure_phase pending confirmed majority = Some BarrierFailure <->
+   (pending = false \/ confirmed = true) /\ majority = false).
+Proof. destruct pending, confirmed, majority; simpl; intuition discriminate. Qed.
+
 Theorem pending_sync_bounded live exact receipt barrier :
   pending_sync live exact receipt barrier = true ->
   live = true /\ exact = true /\ final_answer receipt = true /\

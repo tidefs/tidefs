@@ -28,7 +28,7 @@ set -- "$@" split_verification_exact no_second_selected_read
 set -- "$@" edit_digest_matches_separate_walks failed_suffix_discards_both
 set -- "$@" resize_requires_fresh_inode resize_skip_exact changed_length_needs_resize
 set -- "$@" filesystem_repeat_gap
-set -- "$@" sync_recheck_bounded sync_recheck_needs_pair sync_recheck_never_resolves_edit pending_sync_bounded
+set -- "$@" sync_recheck_bounded sync_recheck_needs_pair sync_recheck_never_resolves_edit pending_sync_bounded sync_failure_labels
 set -- "$@" pending_mount_sync_exact mount_sync_refuses_minority
 set -- "$@" projected_suffix_cost cold_suffix_admission_exact admitted_suffix_funds_every_batch
 set -- "$@" renewal_selection_exact renewal_not_additive renewal_suffix_cost \

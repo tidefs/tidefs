@@ -17,7 +17,7 @@ use std::{
 use tidefs_cache_core::PeerReadReservation;
 use tidefs_canonical_frame::namespace_wire::{valid_name, MAX_NAME_BYTES};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
-use tidefs_pool_log::write_rpc::{FilesystemQueue, FilesystemResult};
+use tidefs_pool_log::write_rpc::{FilesystemQueue, FilesystemResult, FilesystemSyncError};
 use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
 const ROOT: u64 = ROOT_INODE_ID.get();
 const TTL: Duration = Duration::ZERO;
@@ -26,13 +26,7 @@ fn file_inode(node: u64) -> Option<Nz> {
     Nz::new(node).filter(|n| n.get() != ROOT)
 }
 
-fn observation_failure(
-    subject: &str,
-    operation: &str,
-    error: io::ErrorKind,
-    route: Option<(u64, io::ErrorKind)>,
-) -> String {
-    let mut line = format!("first {subject} observation EIO during {operation} ({error:?})");
+fn routed_failure(mut line: String, route: Option<(u64, io::ErrorKind)>) -> String {
     if let Some((slot, kind)) = route {
         use std::fmt::Write;
         let _ = write!(line, "; first failed route: voter {slot} ({kind:?})");
@@ -153,10 +147,11 @@ impl Adapter<'_, '_> {
             .block_on(self.queue.mounted_inode(inode))
             .map_err(|error| {
                 self.report.first_inode_failure.get_or_insert_with(|| {
-                    observation_failure(
-                        "inode",
-                        operation,
-                        error.kind(),
+                    routed_failure(
+                        format!(
+                            "first inode observation EIO during {operation} ({:?})",
+                            error.kind()
+                        ),
                         self.queue.first_failed_route(),
                     )
                 });
@@ -173,10 +168,8 @@ impl Adapter<'_, '_> {
     fn remember_directory_failure(&mut self, operation: &str, error: io::ErrorKind) {
         // Keep only the first failure. The CLI reports it after the session stops.
         self.report.first_directory_failure.get_or_insert_with(|| {
-            observation_failure(
-                "directory",
-                operation,
-                error,
+            routed_failure(
+                format!("first directory observation EIO during {operation} ({error:?})"),
                 self.queue.first_failed_route(),
             )
         });
@@ -580,27 +573,44 @@ impl Filesystem for Adapter<'_, '_> {
         if self.handles.get(&fh).map(|p| p.0) != Some(node) {
             return reply.error(libc::EBADF);
         }
-        self.sync_queue(reply);
+        self.sync_queue("FSYNC", reply);
     }
     fn fsyncdir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
         if node != ROOT || !self.directories.handles.contains_key(&fh) {
             return reply.error(libc::EBADF);
         }
-        self.sync_queue(reply);
+        self.sync_queue("FSYNCDIR", reply);
     }
     fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
-        self.sync_queue(reply);
+        self.sync_queue("SYNCFS", reply);
     }
 }
 
 impl Adapter<'_, '_> {
-    fn sync_queue(&mut self, reply: ReplyEmpty) {
+    fn sync_queue(&mut self, operation: &str, reply: ReplyEmpty) {
         // A fenced mount cannot start another edit. A refusal here belongs
         // to that pending edit, never to a later request or a plain barrier.
         let sync = self.queue.sync(|| self.report.writes_need_remount = false);
         match self.runtime.block_on(sync) {
             Ok(()) => reply.ok(),
-            Err(_) => reply.error(libc::EIO),
+            Err(error) => {
+                self.report.first_sync_failure.get_or_insert_with(|| {
+                    let (phase, error) = match error {
+                        FilesystemSyncError::ConfirmEdit(error) => {
+                            ("pending edit confirmation", error)
+                        }
+                        FilesystemSyncError::Barrier(error) => ("quorum barrier", error),
+                    };
+                    routed_failure(
+                        format!(
+                            "first sync EIO during {operation} ({phase}: {:?})",
+                            error.kind()
+                        ),
+                        self.queue.first_failed_route(),
+                    )
+                });
+                reply.error(libc::EIO);
+            }
         }
     }
 }
@@ -611,6 +621,7 @@ pub struct QuorumMountReport {
     pub first_write_failure: Option<String>,
     pub first_directory_failure: Option<String>,
     pub first_inode_failure: Option<String>,
+    pub first_sync_failure: Option<String>,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
     // FSYNC cannot publish a missed i_size change. Keep the fence unless
     // exact retry proves the pending edit never changed the file.

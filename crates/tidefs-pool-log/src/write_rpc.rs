@@ -23,7 +23,7 @@ pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 use tidefs_delegation_rpc::authority::{pairing, ReadPair};
 mod block_witness;
 mod filesystem_queue;
-pub use filesystem_queue::FilesystemQueue;
+pub use filesystem_queue::{FilesystemQueue, FilesystemSyncError};
 mod filesystem_read;
 pub use filesystem_read::{FilesystemObservation, FilesystemResult};
 mod filesystem_rename;
