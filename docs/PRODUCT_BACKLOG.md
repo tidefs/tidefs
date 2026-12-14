@@ -54850,10 +54850,6 @@ the standalone probe's loopback setup, the copied pair elected and
 reported that grant on three exact replays of the denied attempt. The
 original live status failure remains open.
 
-**Taken — session 6952, distinguish clustered filesystem cold-pair commit stalls.**
-Inspect the two stopped runs and reopen copies of their original pairs
-without changing membership or election settings.
-
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
 refusal. Both baseline trials failed before attaching. On OpenRaft
@@ -54863,6 +54859,11 @@ voter still cannot attach a mount. When only one voter stayed up through
 cleanup, the command reported the setup error and an unconfirmed return.
 After restart, the two followers still named the unused grant and refused
 a replacement without changing the members.
+
+Two separate [cold-pair startups](../validation/clustered-filesystem/README.md#reopen-a-cold-pair-that-elected-but-did-not-commit)
+stalled before mounting. Both voters stored the new term's blank entry
+but did not record its commit. Exact copies reopened without the old
+leader and committed a newer term. The original stall remains unexplained.
 
 **Clustered FUSE setup failure returns the unused grant.** Linux
 rejected a mount backed by a non-FUSE character device. The previously

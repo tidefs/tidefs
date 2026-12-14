@@ -111,6 +111,27 @@ fixture defaults changed.
 | Fresh startup controls (identical output) | `e551229ac9941990d6d5baf85ac9719dfce2ce81068964aafe23c84d6c9f69bb` |
 | Reopen of the stalled startup journals | `5cdb67fcbf528ce08148d329865899c2d09837f71ba3973e4d4b3889ba0db851` |
 
+#### Reopen a cold pair that elected but did not commit
+
+Two capacity-test runs stalled before any FUSE mount. Both cold
+followers had a committed vote for voter 2 in term 2 and stored the
+term-2 blank entry at index 2. Both still recorded term 1, index 1 as
+the commit position when stopped. Neither reported a fresh majority.
+The pair had elected and stored the new entry, but had not recorded it
+as committed. This differs from a commit followed by a readiness stall.
+
+Exact copies of each pair's enrolled members and journals reopened
+without voter 1 or bootstrap. Both pairs committed term 3 at index 3
+and reported a fresh majority using the same CLI as the failed runs.
+The startup-trace CLI also passed on separate copies. All reopens
+preserved the prior journal entries and member bytes. The saved inputs
+did not reproduce the stall, and the original cause remains open.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| First stopped pair, same CLI | `4499e4293551e8984021196f5c5e3141063f44a009e03c0f43cd9e8afaf4aa30` |
+| Second stopped pair, same CLI | `99c11bf2ad13401c6ae33b4696ccbe38b322c0e5a5bbd022459e9e9477070ccf` |
+
 ### Voter restart with unavailable stderr
 
 Run `voter.py --mounted --overwrite --voter-stderr full-pipe` or use
