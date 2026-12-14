@@ -5449,6 +5449,14 @@ impl Pool {
                     return Err(mismatch());
                 }
             }
+            let evidence = LocalObjectStore::read_open_destroy_evidence(
+                file, &member.path, size - pool_label::POOL_LABEL_SIZE as u64,
+            )?;
+            if evidence != Some((decoded.pool_guid, decoded.device_guid, [0; 32])) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "ingest startup requires a matching raw member with a clear destroy witness",
+                });
+            }
         }
         let mut properties = properties;
         if mode.has_read_only_namespace() {

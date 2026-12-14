@@ -728,10 +728,25 @@ Theorem closed_inspection_requires_local_custody_without_label_io state retained
   state = ImportHeld /\ retained = true /\ exported = true /\ step state IssueLabelIo = None.
 Proof. destruct state; simpl; try discriminate. rewrite andb_true_iff. intuition. Qed.
 
+(* An intact exported label pair can coexist with an unfinished destroy.
+   Only a clear witness on the same member permits replay for inspection. *)
+Inductive destroy_evidence := Clear | PendingOrUnreadable.
+
+Definition may_replay_for_inspection state retained exported evidence :=
+  match evidence with
+  | Clear => admit_closed_inspection state retained exported
+  | PendingOrUnreadable => false
+  end.
+
+Theorem unfinished_destroy_refuses_inspection_replay state retained exported :
+  may_replay_for_inspection state retained exported PendingOrUnreadable = false.
+Proof. reflexivity. Qed.
+
 Print Assumptions label_io_requires_both_claims.
 Print Assumptions import_release_requires_member_release.
 Print Assumptions no_claim_release_while_label_io_is_in_flight.
 Print Assumptions closed_inspection_requires_local_custody_without_label_io.
+Print Assumptions unfinished_destroy_refuses_inspection_replay.
 End GuardCustody.
 
 (* Exact identities stand for authenticated references, not generations
