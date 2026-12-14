@@ -3253,6 +3253,63 @@ fn live_snapshot_get_requires_the_captured_filesystem_root() {
     assert_eq!(success(restored), healthy);
 }
 
+#[test]
+fn offline_snapshot_holds_require_a_readable_captured_root() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "holds-captured-root");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("runtime"), std::slice::from_ref(&pool.member), &pool.name,
+        PoolRedundancyPolicy::replicated(1), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    fs.create_snapshot("saved").unwrap();
+    fs.hold_snapshot("saved").unwrap();
+    fs.create_snapshot("other").unwrap();
+    let runtime = fs.pool_runtime();
+    let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
+    let captured = runtime.load_snapshot_root(id).unwrap().source_reference;
+    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(&captured));
+    let bytes = runtime.load_root_reference(captured).unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let holds = |name| {
+        let mut command = ctl();
+        command.args(["snapshot", "holds", &pool.name]);
+        command.args(name).arg("--devices").arg(&pool.member).output().unwrap()
+    };
+    let saved = b"snapshot hold 'saved' kind=snapshot holds=1\n";
+    assert_eq!(success(holds(None)), saved);
+    assert_eq!(success(holds(Some("saved"))), saved);
+    let other = success(holds(Some("other")));
+    let offset = record_payload_offset(&pool.member, &captured.object_key.as_bytes32(), &bytes);
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[bytes[0] ^ 1], offset).unwrap();
+    raw.sync_all().unwrap();
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let refused = [holds(None), holds(Some("saved")), holds(Some("other"))];
+    let after = digest();
+    raw.write_all_at(&bytes[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(before, after, "offline hold inspection changed the damaged member");
+    for output in refused {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("read-only filesystem open failed"), "{output:?}");
+        assert!(error.contains("referenced immutable object is missing"), "{output:?}");
+    }
+    assert_eq!(success(holds(None)), saved);
+    assert_eq!(success(holds(Some("other"))), other);
+}
+
 fn record_payload_offset(member: &Path, key: &[u8; 32], payload: &[u8]) -> u64 {
     use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
 
