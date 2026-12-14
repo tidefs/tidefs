@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tidefs_cache_core::PeerReadReservation;
 use tidefs_canonical_frame::namespace_wire::{valid_name, MAX_NAME_BYTES};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tidefs_pool_log::write_rpc::{FilesystemQueue, FilesystemResult};
@@ -25,9 +26,46 @@ fn file_inode(node: u64) -> Option<Nz> {
     Nz::new(node).filter(|n| n.get() != ROOT)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RangeKey {
+    root: [u8; 32],
+    inode: Nz,
+    offset: u64,
+    size: u32,
+}
+
+#[derive(Default)]
+struct ReadRangeCell {
+    // Drop the bytes before releasing their reservation.
+    entry: Option<(RangeKey, Vec<u8>)>,
+    reservation: Option<PeerReadReservation>,
+}
+
+impl ReadRangeCell {
+    fn clear(&mut self) {
+        self.entry = None;
+        self.reservation = None;
+    }
+
+    fn store(&mut self, pool: [u8; 16], dataset: [u8; 16], key: RangeKey, bytes: Vec<u8>) {
+        if bytes.is_empty() || bytes.capacity() > tidefs_canonical_frame::MAX_PAYLOAD {
+            return;
+        }
+        if self.reservation.is_none() {
+            let admission = PeerReadReservation::on_host(pool, dataset);
+            if admission.status() != "reserved" {
+                return;
+            }
+            self.reservation = Some(admission);
+        }
+        self.entry = Some((key, bytes));
+    }
+}
+
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     report: &'q mut QuorumMountReport,
+    read_cell: ReadRangeCell,
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
@@ -70,22 +108,39 @@ impl Adapter<'_, '_> {
             FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
         }
     }
-    fn read_file(
-        &mut self,
-        node: u64,
-        offset: u64,
-        size: u32,
-    ) -> Result<(NamedFile, Vec<u8>), i32> {
-        let inode = file_inode(node).ok_or(libc::ENOENT)?;
+    fn read_file(&mut self, inode: Nz, offset: u64, size: u32, reply: ReplyData) {
         let size = size.min(tidefs_canonical_frame::MAX_PAYLOAD as u32);
-        match self
-            .runtime
-            .block_on(self.queue.read_range(inode, offset, size))
-            .map_err(|_| libc::EIO)?
-        {
-            FilesystemResult::File(file, bytes) => Ok((file, bytes)),
-            FilesystemResult::Absent => Err(libc::ENOENT),
-            FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
+        let (pool, dataset, root) = self.queue.mounted_cache_key();
+        let key = RangeKey { root, inode, offset, size };
+        if let Some((prior, bytes)) = &self.read_cell.entry {
+            if *prior == key {
+                // An unavailable or damaged quorum is an error, not a local hit.
+                let mut reply = Some(reply);
+                let sent = self.runtime.block_on(self.queue.confirm_cached_range(root, || {
+                    reply.take().unwrap().data(bytes);
+                }));
+                if sent.is_ok() {
+                    self.report.range_cache_hits = self.report.range_cache_hits.saturating_add(1);
+                    self.report.range_cache_bytes = self.report.range_cache_bytes.saturating_add(bytes.len() as u64);
+                } else {
+                    self.read_cell.clear();
+                    if let Some(reply) = reply {
+                        reply.error(libc::EIO);
+                    }
+                }
+                return;
+            }
+            if prior.root != root {
+                self.read_cell.clear();
+            }
+        }
+        match self.runtime.block_on(self.queue.read_range(inode, offset, size)) {
+            Ok(FilesystemResult::File(_, bytes)) => {
+                reply.data(&bytes);
+                self.read_cell.store(pool, dataset, key, bytes);
+            }
+            Ok(FilesystemResult::Absent) => reply.error(libc::ENOENT),
+            _ => reply.error(libc::EIO),
         }
     }
     fn confirmed_inode(&mut self, node: u64) -> Result<NamedFile, i32> {
@@ -310,10 +365,10 @@ impl Filesystem for Adapter<'_, '_> {
         let Ok(at) = u64::try_from(offset) else {
             return reply.error(libc::EINVAL);
         };
-        match self.read_file(node, at, size) {
-            Ok((_, bytes)) => reply.data(&bytes),
-            Err(e) => reply.error(e),
-        }
+        let Some(inode) = file_inode(node) else {
+            return reply.error(libc::ENOENT);
+        };
+        self.read_file(inode, at, size, reply);
     }
     fn write(
         &mut self,
@@ -539,6 +594,8 @@ impl Adapter<'_, '_> {
 pub struct QuorumMountReport {
     pub first_write_failure: Option<String>,
     pub first_directory_failure: Option<String>,
+    pub range_cache_hits: u64,
+    pub range_cache_bytes: u64,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
     // FSYNC cannot publish a missed i_size change. Keep the fence unless
     // exact retry proves the pending edit never changed the file.
@@ -568,6 +625,7 @@ pub fn run_quorum_mount(
     let adapter = Adapter {
         queue,
         report,
+        read_cell: ReadRangeCell::default(),
         runtime,
         owner: (
             rustix::process::geteuid().as_raw(),

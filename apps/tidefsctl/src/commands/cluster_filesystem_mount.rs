@@ -101,6 +101,10 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 }
             });
             let returned = rt.block_on(queue.finish_unmounted(return_grant));
+            if report.range_cache_hits != 0 {
+                cluster_message(format_args!("cluster filesystem-mount: range cache hits={} bytes={}",
+                    report.range_cache_hits, report.range_cache_bytes));
+            }
             for message in [
                 report.first_write_failure.as_deref(),
                 size_warning,

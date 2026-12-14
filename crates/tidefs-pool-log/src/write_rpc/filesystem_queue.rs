@@ -158,6 +158,30 @@ impl Client {
 }
 
 impl FilesystemQueue<'_> {
+    /// Identity of the attached writer and its current logical view. The
+    /// digest names bytes, not authority to return them.
+    pub fn mounted_cache_key(&self) -> ([u8; 16], [u8; 16], [u8; 32]) {
+        (self.offer.scope.pool, self.offer.scope.dataset, self.root)
+    }
+
+    /// Confirm the same logical root through the ordinary full-graph voter
+    /// barrier and run the publication callback with the writer gate held.
+    pub async fn confirm_cached_range<T>(
+        &mut self,
+        expected: [u8; 32],
+        publish: impl FnOnce() -> T,
+    ) -> io::Result<T> {
+        if self.root != expected {
+            return Err(denied());
+        }
+        if !matches!(self.observe_through_election(
+            Instant::now(), FilesystemObservation::Barrier, true,
+        ).await?, FilesystemResult::Absent) {
+            return Err(denied());
+        }
+        self.pin.publish_writer_observation(publish).map_err(|_| denied())
+    }
+
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
