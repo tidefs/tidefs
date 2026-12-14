@@ -104,7 +104,7 @@ def timed(target, clients, workload="sync"):
                         if not keep_open and output is not None:
                             os.close(output)
                     if step >= 0:
-                        rows.append((done - before, written - write_begin, synced - written,
+                        rows.append((done - before, written - write_begin, 0 if workload == "dirty-close" else synced - written,
                                      0 if keep_open else done - synced))
                 return rows, done
         finally:
@@ -134,9 +134,18 @@ def arena_use(member):
     page = pread(member, (1 << 20) + at * FRAME, FRAME)
     assert page[64:70] == bytes((1, 0, 2, 0, 0, 0))
     rows = int.from_bytes(page[70:72], "little")
-    assert 2 <= rows <= GRANULES
+    assert rows == GRANULES
+    usage = [0, 0, 0]
+    for grain in range(rows):
+        at = 128 + grain * 48
+        assert word(page, at) == grain
+        state = word(page, at + 8)
+        assert state in (0, 1, 2)
+        usage[state] += GRAIN
+    free, live, retired = usage
+    assert live == len(FILES) * GRAIN
     return dict(generation=word(copies[0], 40), capacity_bytes=GRANULES * GRAIN,
-                allocated_bytes=rows * GRAIN, free_bytes=(GRANULES - rows) * GRAIN)
+                live_bytes=live, retired_bytes=retired, free_bytes=free)
 
 
 def zfs_use(name):
@@ -275,6 +284,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         after = disk_stat()
         if arena:
             final_use = arena_use(member)
+            assert initial_use["retired_bytes"] == 0
+            assert initial_use["free_bytes"] == (GRANULES - len(FILES)) * GRAIN
             row["publications_with_warmup"] = final_use["generation"] - initial_use["generation"]
             assert row["publications_with_warmup"] >= clients * (WARM + STEPS)
         elif zfs_created:
