@@ -270,6 +270,37 @@ Print Assumptions equal_content_at_another_birth_refuses.
 Print Assumptions retry_requires_the_same_excluded_range.
 End BindFrozenAssignment.
 
+Module DependencyReadBudget.
+Record credit := Credit { requests : nat; bytes : nat }.
+Definition add a b := Credit (requests a + requests b) (bytes a + bytes b).
+Definition price := fold_right add (Credit 0 0).
+
+Definition precharge costs budget :=
+  let total := price costs in
+  if (requests total <=? requests budget) && (bytes total <=? bytes budget)
+  then Some (Credit (requests budget - requests total) (bytes budget - bytes total))
+  else None.
+
+Theorem admitted_batch_accounts_for_both_coordinates costs budget remaining :
+  precharge costs budget = Some remaining -> add (price costs) remaining = budget.
+Proof.
+  unfold precharge. generalize (price costs). intros [r b]. destruct budget as [rr bb].
+  cbn. destruct (r <=? rr) eqn:R, (b <=? bb) eqn:B; try discriminate.
+  intro H. inversion H; subst. apply Nat.leb_le in R, B. unfold add; cbn. f_equal; lia.
+Qed.
+
+Theorem short_batch_reads_no_dependency costs budget :
+  requests budget < requests (price costs) \/ bytes budget < bytes (price costs) ->
+  precharge costs budget = None.
+Proof.
+  intros [R|B]; unfold precharge; [apply Nat.leb_gt in R|apply Nat.leb_gt in B];
+    now rewrite R || rewrite B, andb_false_r.
+Qed.
+
+Print Assumptions admitted_batch_accounts_for_both_coordinates.
+Print Assumptions short_batch_reads_no_dependency.
+End DependencyReadBudget.
+
 Inductive startup := Unfunded | Funded (remaining : nat).
 Inductive startup_work := PoolDeletion | VolumeReclaim | NewWriter.
 

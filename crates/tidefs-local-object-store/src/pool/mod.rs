@@ -13665,34 +13665,66 @@ impl Pool {
         Ok((bytes, selection))
     }
 
-    /// Authenticate one dependency on the closed startup member. This does
-    /// not attest that the dependency belongs to the selected root's closure.
-    pub fn verify_ingest_startup_dependency(&self, expected: &IngestDependencyIdentity) -> Result<()> {
+    /// Authenticate a nonempty, key-ordered batch on the closed startup member.
+    /// Charge all bounded frame reads before issuing any, including on an I/O
+    /// error. This does not attest that the batch is the selected root's closure.
+    pub fn verify_ingest_startup_dependencies(
+        &self, expected: &[IngestDependencyIdentity], budget: &mut ReplacementReadCredit,
+    ) -> Result<()> {
+        const MAX_DEPENDENCIES: usize = 64;
         let invalid = || StoreError::InvalidOptions {
             reason: "ingest startup requires an exact receipted dependency",
         };
-        if !self.ingest_startup_inspection || expected.pool != self.pool_guid {
-            return Err(invalid());
-        }
-        let birth = self.raw_receipt_identity(IoClass::Data, expected.key).ok_or_else(invalid)?;
-        if birth.member != expected.member || birth.topology != expected.topology
-            || birth.payload.sequence != expected.payload_birth || birth.receipt.sequence != expected.receipt_birth
-            || !birth.fits_replacement_reader()
+        if !self.ingest_startup_inspection || !self.has_single_raw_checkpoint_inventory()
+            || !self.devices[0].is_online_direct_member()
+            || !(1..=MAX_DEPENDENCIES).contains(&expected.len())
+            || !expected.windows(2).all(|pair| pair[0].key < pair[1].key)
+            || self.pending_deletions.values().any(|entry| {
+                expected.binary_search_by_key(&entry.receipt.object_key, |dep| dep.key).is_ok()
+            })
         {
             return Err(invalid());
         }
-
         let store = self.raw_primary_store();
-        let wire = store.read_raw_plain_frame_once(birth.receipt)?.ok_or_else(invalid)?;
-        if digest32(&wire) != expected.receipt_digest {
-            return Err(invalid());
+        let mut remaining = *budget;
+        let mut planned = Vec::with_capacity(expected.len());
+        for dep in expected {
+            if dep.pool != self.pool_guid || dep.key == Self::canonical_root_key()
+                || crate::is_pool_placement_scan_internal_key(dep.key)
+            {
+                return Err(invalid());
+            }
+            let birth = self.raw_receipt_identity_at(dep.key).ok_or_else(invalid)?;
+            if birth.member != dep.member || birth.topology != dep.topology
+                || birth.payload.sequence != dep.payload_birth || birth.receipt.sequence != dep.receipt_birth
+                || !birth.fits_replacement_reader()
+            {
+                return Err(invalid());
+            }
+            for frame in [birth.receipt, birth.payload] {
+                let (reads, bytes) = store.raw_frame_read_bound(frame);
+                if !remaining.charge(ReplacementReadCredit { reads, bytes }) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "ingest startup dependency read budget is too small",
+                    });
+                }
+            }
+            planned.push(birth);
         }
-        let receipt = decode_strict_receipt(&wire, expected.key)?;
-        if !self.raw_replacement_predecessor_matches_roster(&receipt) {
-            return Err(invalid());
+        *budget = remaining;
+        for (dep, birth) in expected.iter().zip(planned) {
+            let wire = store.read_raw_plain_frame_once(birth.receipt)?.ok_or_else(invalid)?;
+            if digest32(&wire) != dep.receipt_digest {
+                return Err(invalid());
+            }
+            let receipt = decode_strict_receipt(&wire, dep.key)?;
+            if !self.raw_replacement_predecessor_matches_roster(&receipt) {
+                return Err(invalid());
+            }
+            let payload = store.read_raw_plain_frame_once(birth.payload)?.ok_or_else(invalid)?;
+            verify_detached_payload(&payload, &receipt)?;
         }
-        let payload = store.read_raw_plain_frame_once(birth.payload)?.ok_or_else(invalid)?;
-        verify_detached_payload(&payload, &receipt)
+        Ok(())
     }
 
     /// Cold composition read. An incomplete ordinary raw roster decision is
