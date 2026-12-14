@@ -1223,6 +1223,32 @@ existing rule that SEND needs matching READY after a posted receive.
 This does not explain why the route was briefly unreachable on an uncut
 boot or qualify signed rejoin, physical RDMA, or a permanent route outage.
 
+#### Observe route setup without cutting traffic
+
+Add `--rxe-route-trace` to a plain or minority RXE restart with
+`--switch-trace`. You can also use it with the forced route cut above. The source and reader guest consoles each record
+`resolve_rdma`, `modify_qp`, and `query_qp` with result codes. `modify_qp`
+logs the requested state; `query_qp` logs the reported state when `rc=0`.
+State 1 is INIT, 2 is RTR (ready to receive), and 3 is RTS (ready to send).
+Guest timestamps order events within a guest, not across the two guests.
+Use the switch trace to compare the frame control stream and RXE traffic.
+
+The probes require an x86-64 kernel with tracefs kretprobes and the named
+verbs and RDMA resolver functions. Probe registration failures fail the
+run; use both consoles even on a failed read. The observer doesn't change
+routes, retry the read, or record payload bytes. In the forced route cut,
+it runs in a separate tracefs instance from the route-restore trigger.
+
+On stock Linux `7.0.0-44-generic`, the forced cut recorded resolver and
+RTR errors of `-101` (`ENETUNREACH`), a successful query showing INIT,
+then successful RTR and RTS on the retry. The ordinary two-block control
+recorded successful setup on both guests without an INIT recheck. Both
+runs verified exact data and grant return. For the uncut signed repeat,
+use the same signed CLI and guest kernel as the failing run and add
+`--rxe-route-trace --blocks 128 --member-mib 1536 --switch-trace NEW_FILE`.
+Keep the source and reader consoles and switch trace from the same run.
+The stock controls don't diagnose the uncut signed failure.
+
 ### Independent signed block-witness recovery checks
 
 The disconnected signed install of `tidefs/tidefs@3c40c2e7` passed both

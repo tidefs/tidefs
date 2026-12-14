@@ -61,6 +61,7 @@ source=0
 successor_probe=0
 test_expiry=
 rx_route_cut=0
+rxe_route_trace=0
 rxe_mapped_gid=0
 source_pipe_full=0
 seed_cut=payload
@@ -70,6 +71,7 @@ for word in $(cat /proc/cmdline); do
         tfs_test_expiry=*) test_expiry=${word#*=};;
         tfs_source=*) source=${word#*=};;
         tfs_rx_route_cut=1) rx_route_cut=1;;
+        tfs_rxe_route_trace=1) rxe_route_trace=1;;
         tfs_rxe_mapped_gid=1) rxe_mapped_gid=1;;
         tfs_source_pipe_full=1) source_pipe_full=1;;
         tfs_seed_cut=*) seed_cut=${word#*=};;
@@ -176,11 +178,30 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     info=$(ibv_devinfo -d rxe0) || fail 'open RXE provider'
     printf '%s\n' "$info" | grep PORT_ACTIVE || fail 'RXE provider inactive'
     printf 'CUT-RXE-GID %s %s\n' "$slot" "$gid"
+    trace=/sys/kernel/tracing
+    if [ "$rxe_route_trace" = 1 ] || [ "$rx_route_cut" = 1 ]; then
+        mount -t tracefs tracefs "$trace" || fail 'mount RXE route tracer'
+    fi
+    if [ "$rxe_route_trace" = 1 ]; then
+        # Use a separate instance so observation cannot consume the event
+        # that restores the forced route. qp_state is the first ib_qp_attr field.
+        observe=$trace/instances/rxe-setup
+        mkdir "$observe" || fail 'create RXE setup trace instance'
+        printf '%s\n' \
+            'r:rxe_setup/resolve_rdma rdma_addr_find_l2_eth_by_grh rc=$retval:s32' \
+            'r:rxe_setup/modify_qp ib_modify_qp_with_udata state=+0($arg2):s32 rc=$retval:s32' \
+            'r:rxe_setup/query_qp ib_query_qp state=+0($arg2):s32 rc=$retval:s32' \
+            >>"$trace/kprobe_events" || fail 'register RXE setup probes'
+        echo global >"$observe/trace_clock" || fail 'set RXE setup trace clock'
+        echo 1 >"$observe/events/rxe_setup/enable" || fail 'enable RXE setup probes'
+        echo 'CUT-RXE-SETUP-TRACE'
+        # Stream to the existing guest console so early carrier failure
+        # keeps the trace even when the host tears down the guest.
+        busybox cat "$observe/trace_pipe" &
+    fi
     if [ "$rx_route_cut" = 1 ]; then
         # IPv4 control and Raft stay connected. Restore this one IPv6 route
         # after the actual RDMA resolver has rejected the first setup.
-        trace=/sys/kernel/tracing
-        mount -t tracefs tracefs "$trace" || fail 'mount RXE route tracer'
         printf 'r:route/resolve_rdma rdma_addr_find_l2_eth_by_grh rc=$retval:s32\n' >>"$trace/kprobe_events" || fail 'trace RXE route result'
         printf 'rc < 0\n' >"$trace/events/route/resolve_rdma/filter" || fail 'filter RXE route error'
         echo 1 >"$trace/events/route/resolve_rdma/enable" || fail 'enable RXE route trace'

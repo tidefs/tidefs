@@ -699,6 +699,7 @@ class Lab:
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}'
                     + (' tfs_rx_route_cut=1' if self.opts.first_rx_route_cut and mode == 'read-minority' else '')
+                    + (' tfs_rxe_route_trace=1' if self.opts.rxe_route_trace and mode in ('source', 'read', 'read-minority') else '')
                     + (' tfs_rxe_mapped_gid=1' if self.opts.rxe_mapped_gid else '')
                     + (' tfs_source_pipe_full=1' if self.opts.source_pipe_full and mode == 'source' else '')
                     + (f' tfs_seed_cut={self.opts.seed_install_interrupt}' if mode in ('seed-interrupt', 'seed-resume') else '')
@@ -4535,6 +4536,8 @@ def main():
                         help='deny a concurrent same-dataset peer cache, then reuse the allowance after return')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
     parser.add_argument('--accel', choices=['kvm', 'tcg'], default='kvm')
+    parser.add_argument('--rxe-route-trace', action='store_true',
+                        help='trace RXE resolver and queue setup in reader and source consoles')
     parser.add_argument('--first-rx-route-cut', action='store_true',
                         help='restore the reader IPv6 route after the first real RDMA route error')
     parser.add_argument('--switch-trace', type=Path, metavar='NEW_FILE',
@@ -4676,6 +4679,11 @@ def main():
     require(not opts.warm_witness_route_cut or (opts.minority_read and opts.blocks == 2 and
             opts.switch_trace and not opts.source_raft_split),
             '--warm-witness-route-cut requires --minority-read --blocks 2 --switch-trace without a source Raft cut')
+    if opts.rxe_route_trace:
+        require(opts.rxe_root and opts.switch_trace and
+                not any(value is True and name not in ('rxe_route_trace', 'minority_read', 'first_rx_route_cut')
+                        for name, value in vars(opts).items()),
+                '--rxe-route-trace requires a plain RXE restart or --first-rx-route-cut, and --switch-trace')
     require(not opts.first_rx_route_cut or (opts.minority_read and opts.blocks == 2 and opts.switch_trace and
             not (opts.source_raft_split or opts.warm_witness_route_cut)),
             '--first-rx-route-cut requires --minority-read --blocks 2 --switch-trace without another route cut')

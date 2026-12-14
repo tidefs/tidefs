@@ -8194,11 +8194,19 @@ count this failure as the earlier pre-TLS reset or the planned pair
 cut. Release signing, separate physical failure domains, and sustained
 performance remain unqualified.
 
-**Taken — session nine, attribute the signed cold RXE route failure.**
-Add a passive Linux fixture trace of the route resolver and queue
-transitions on the reader and source. Test it against a known route
-failure before repeating the uncut signed case. Do not change retry or
-posting rules without the provider evidence.
+**Open — session nine, attribute the signed cold RXE route failure.**
+The [passive RXE setup trace](../validation/clustered-ublk-cut/README.md#observe-route-setup-without-cutting-traffic)
+records the resolver result, requested queue transitions, and the queried
+state on both the reader and source. Stock Linux controls captured the
+forced `ENETUNREACH`, confirmation of INIT, and successful retry; the
+ordinary run recorded clean setup and exact I/O. Both returned their grants.
+The trace did not change retry or posting rules. Use it with the uncut
+128-block run on the signed kernel; the earlier failure is still unattributed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed development CLI used for the controls | `1f5e47f9bba598e5da8a04e5fd49deed13e338fcc4aa79a8386e7e7a82f8f53f` |
+| Forced-route and ordinary consoles and switch traces | `038fcce57dd0119d3550cc730d611fabf3463b221a2ff4be7daa886e2e720e53` |
 
 Use the [signed `tidefs/tidefs@a00ba7722` run](../validation/clustered-filesystem/README.md#signed-repeat-with-the-combined-cli)
 as a common recovery reference, not a release pass. Where a row names a
