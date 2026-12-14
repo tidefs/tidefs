@@ -3079,12 +3079,14 @@ impl PoolRuntime {
         })
     }
 
-    /// Check the selected volume for destroy without beginning a mutation.
+    /// Validate the volume, catalog removal and reclaim candidates without
+    /// beginning a mutation. The writer rechecks them after recovery.
     pub fn check_volume_destroy(&self, path: &str) -> Result<()> {
-        self.volume_destroy_target(path).map(|_| ())
+        let (reference, next) = self.plan_volume_destroy(path)?;
+        self.prepare_volume_release(reference, &next).map(drop)
     }
 
-    fn volume_destroy_target(&self, path: &str) -> Result<(DatasetId, DatasetRootRef)> {
+    fn plan_volume_destroy(&self, path: &str) -> Result<(DatasetRootRef, CanonicalPoolRoot)> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume destroy",
@@ -3106,22 +3108,22 @@ impl PoolRuntime {
             .dataset_roots
             .get(&dataset_id)
             .ok_or(PoolRuntimeError::MissingRoot(dataset_id))?;
-        Ok((dataset_id, released_reference))
+        let mut next = self.root.clone();
+        Arc::make_mut(&mut next.catalog).destroy(path)?;
+        next.dataset_roots.remove(&dataset_id);
+        next.generation = next_generation(next.generation)?;
+        Ok((released_reference, next))
     }
 
     /// Atomically remove one volume's catalog entry and typed root, then hand
     /// its unreachable immutable graph to Pool deletion.
     pub fn destroy_volume(&mut self, path: &str) -> Result<VolumeDestroyResult> {
         self.ensure_publishable()?;
-        let (dataset_id, released_reference) = self.volume_destroy_target(path)?;
-        let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).destroy(path)?;
-        next.dataset_roots.remove(&dataset_id);
-        next.generation = next_generation(next.generation)?;
+        let (released_reference, next) = self.plan_volume_destroy(path)?;
         let candidate_objects = self.publish_volume_release(released_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeDestroyResult {
-            dataset_id,
+            dataset_id: released_reference.dataset_id,
             reclaim,
         })
     }

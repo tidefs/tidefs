@@ -63,6 +63,20 @@ Proof.
   unfold admits_volume_snapshot_delete. rewrite !andb_true_iff, !Nat.leb_le. tauto.
 Qed.
 
+(* Ordinary volume removal adds a catalog admission check before the same
+   reclaim plan. Either refusal prevents opening the offline writer. *)
+Definition admits_offline_volume_destroy catalog_valid graph_valid candidates limit :=
+  catalog_valid && admits_volume_snapshot_delete graph_valid candidates limit.
+
+Theorem offline_volume_destroy_requires_valid_catalog_and_reclaim
+    catalog graph count limit :
+  admits_offline_volume_destroy catalog graph count limit = true ->
+  catalog = true /\ graph = true /\ count <= limit.
+Proof.
+  unfold admits_offline_volume_destroy, admits_volume_snapshot_delete.
+  rewrite !andb_true_iff, Nat.leb_le. tauto.
+Qed.
+
 (* One source filesystem keyspace, held by its exclusive Pool writer. The
    occupancy predicate is true if any transaction key it would write is
    already present (including a receipt or a partial preparation). This
