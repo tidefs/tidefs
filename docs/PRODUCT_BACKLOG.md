@@ -1170,6 +1170,15 @@ evidence that it used combined file preparation.
      widths on the same roster. Verify receipt targets and unchanged common
      placement after export and cold import. After a supported replacement,
      check the same rule against the new roster, not the old member IDs.
+   - **Pool creation and catalog:** [reserve the root policy](design/mixed-dataset-recovery.md#reserve-the-root-policy-without-creating-a-filesystem)
+     before returning from `--no-mount`. Use [one placement lookup](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#place-a-volume-before-the-first-filesystem)
+     for offline and live creates and clones. Keep the namespace parent
+     check separate. In the [volume-first regression](../validation/local-volume-snapshot-identity/README.md#use-a-volume-and-clone-before-the-first-filesystem)
+     on `9c9f76917`, `copy` worked before root creation, `root/copy` only
+     afterwards. Both modes recovered distinct bytes through ublk. Extend
+     the test at cutover: start mirrored, activate a one-copy root, verify
+     old and new clone receipts after a cut. Recheck a stale admission
+     across an equal-layout override and a mount without an override.
    - **CLI and live owner:** implement the [create and query contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#create-and-inspect-the-same-dataset-online-and-offline)
      with one catalog decision. Create the scratch filesystem offline and
      the mirrored volume online, then exchange routes on fresh members.
@@ -1188,11 +1197,6 @@ evidence that it used combined file preparation.
      for create, edit and clone. Replace the two-step live and offline
      property setters with one Pool owner operation. Refuse before taking
      a mutable candidate. Never discard an existing transaction to do so.
-     **Taken — session six:** specify the placement source for top-level
-     creates and clones before a Pool has a root filesystem. Preserve the
-     [volume-first regression](../validation/local-volume-snapshot-identity/README.md#use-a-volume-and-clone-before-the-first-filesystem):
-     `copy` worked before root creation, `root/copy` only afterwards.
-     Standalone and mounted ublk recovered distinct data in both orders.
      The [direct
      create matrix](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)
      published `replicated=2` on a singleton for both kinds, with one

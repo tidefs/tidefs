@@ -208,3 +208,80 @@ Proof. repeat split; reflexivity. Qed.
 Print Assumptions scan_exact.
 Print Assumptions map_cannot_recover_intent.
 End PlacementIntent.
+
+Module RootPlacement.
+Import ListNotations.
+
+(* One verified definition for the reserved ID in one Pool. Deferred has
+   neither a catalog path nor a semantic root; Live has the exact pair.
+   An invalid selection never enters this machine. A ticket is only the
+   source of a copy, not permission to publish at a particular name. *)
+Record binding := Bind { revision : nat; layout : nat }.
+Inductive state := Deferred (b : binding) | Live (b : binding).
+Inductive path := Top | UnderRoot.
+Definition source p s :=
+  match s, p with
+  | Deferred _, UnderRoot => None
+  | Deferred b, Top | Live b, _ => Some b
+  end.
+
+(* Only selected transitions. Keep covers unrelated work and a refusal
+   known not to have selected anything. Fresh counts explicit activation
+   as well as a completed policy change. No rollback of confirmed history. *)
+Inductive event := Keep | Activate | Fresh (value : nat).
+Definition advance s e :=
+  match s, e with
+  | _, Keep => Some s
+  | Deferred b, Activate => Some (Live b)
+  | Live _, Activate => None
+  | Deferred b, Fresh v | Live b, Fresh v => Some (Live (Bind (S (revision b)) v))
+  end.
+Fixpoint run s events :=
+  match events with
+  | [] => Some s
+  | e :: rest => match advance s e with Some t => run t rest | None => None end
+  end.
+Definition changes e := match e with Fresh _ => true | _ => false end.
+
+Lemma one p s b e t :
+  source p s = Some b -> advance s e = Some t ->
+  exists c, source p t = Some c /\
+    (if changes e then revision c = S (revision b) else c = b).
+Proof.
+  destruct p, s, e; cbn; intros H E; try discriminate;
+    inversion H; inversion E; subst; eexists; split; reflexivity.
+Qed.
+
+(* No intervening mount or sibling write alone invalidates a successful
+   source lookup. Even a change back to the same layout does. *)
+Theorem recheck_exact p s b events t :
+  source p s = Some b -> run s events = Some t ->
+  (source p t = Some b <-> filter changes events = []).
+Proof.
+  assert (H : forall start ticket, source p start = Some ticket ->
+      run start events = Some t ->
+      exists final, source p t = Some final /\
+        revision final = revision ticket + length (filter changes events) /\
+        (filter changes events = [] -> final = ticket)).
+  { induction events as [|e es IH]; intros start ticket A R; cbn in R.
+    - inversion R; subst. exists ticket. cbn. auto with arith.
+    - destruct (advance start e) as [next|] eqn:E; try discriminate.
+      destruct (one _ _ _ _ _ A E) as [c [B C]].
+      destruct (IH next c B R) as [d [D [L K]]].
+      exists d. split; [exact D|]. cbn [filter].
+      destruct (changes e); cbn in *.
+      + split; [lia|discriminate].
+      + subst c. auto. }
+  intros A R. destruct (H s b A R) as [d [D [L K]]].
+  rewrite D. split.
+  - intro E. inversion E; subst. apply length_zero_iff_nil. lia.
+  - intro E. now rewrite (K E).
+Qed.
+
+Example no_synthetic_parent b :
+  source Top (Deferred b) = Some b /\ source UnderRoot (Deferred b) = None /\
+  source UnderRoot (Live b) = Some b.
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions recheck_exact.
+End RootPlacement.

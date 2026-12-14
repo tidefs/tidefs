@@ -36,8 +36,9 @@ Print Assumptions clone_change_needs_the_admitted_target.
 
 (* Proposed placement check in addition to the current identity gate.
    None is a failed resolution, not an omitted request. Some p names an
-   authenticated decision scoped to its parent, including its revision.
-   A top-level clone resolves the root dataset, not a missing parent. *)
+   authenticated decision scoped to its policy source and revision.
+   A top-level clone uses the reserved root ID even before its filesystem
+   exists. A nested clone still needs a real destination parent. *)
 Module DestinationPlacement.
 Definition approve (admitted current : option nat) :=
   match admitted, current with

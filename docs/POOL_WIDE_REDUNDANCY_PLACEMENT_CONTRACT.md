@@ -109,16 +109,16 @@ that can combine into an unintended layout. Distinguish:
   can rank legal choices only. Workers, cache space, queue depth, and a
   planner's current performance are not durability properties.
 
-At creation, take an explicit value or **copy** the nearest configured
-ancestor's effective value. For the root, use the create request or the
-explicitly reported default of one copy. Persist the resolved value and its
+At creation, take an explicit value or **copy** the parent's binding. Set
+the [root binding](#place-a-volume-before-the-first-filesystem) at Pool
+creation, even with `--no-mount`. Persist the resolved value and its
 origin with the dataset, not just an instruction to walk today's parent
 paths. Use the same rule for offline and live creation. Changing a parent,
 renaming, remounting or moving a writer never silently changes existing
 children. A malformed or unresolved policy is an error, not a default.
 The ordinary property resolver may discard inherited entries on serialization;
-use a materialized value for this field. Pool creation can seed the root;
-remove the independent Pool data-policy override at cutover.
+use a materialized value for this field. Remove the independent Pool
+data-policy override at cutover.
 
 `PoolRuntime` binds the selected catalog entry, Pool identity, `DatasetId`,
 policy revision, predecessor, topology epoch and writer incarnation at
@@ -145,7 +145,7 @@ the volume. Do not infer a remote guarantee from two local disks.
 | Request | Owner decision |
 | --- | --- |
 | Explicit value | Parse the layout with the common layout parser. Check supported geometry, scope and feasibility. Refuse an unsupported value even when an ancestor supplies a legal default. |
-| Property omitted | Resolve once under the selected parent. For a top-level child use the root dataset's binding. Preserve the exact catalog path: `tank/x` and `tank/root/x` are distinct. Store the source ID and source revision with a copied value. |
+| Property omitted | For a top-level child copy the reserved root ID's binding. For a nested child require its actual filesystem parent. Store the source ID and revision with the copy. A first root filesystem uses the previously selected root binding. |
 | Empty, `-`, duplicate, conflicting or unknown value | Reject before reserving space. Neither a property clear nor an unrecognized request means omission. Do not allow generic `set` or inheritance reset to bypass the protected transition. |
 | Parent removed, recreated or changed during admission | Check the parent ID, revision and target vacancy again at selection. Refuse a stale request rather than creating under the replacement's policy. |
 
@@ -174,6 +174,59 @@ missing disk can leave `replicated=2` active but degraded. Without current
 coverage evidence report unknown, not healthy. A successful read from one
 replica says nothing about the other. If the binding itself cannot be
 authenticated, fail the query rather than reporting an inferred policy.
+
+#### Place a volume before the first filesystem
+
+**A top-level volume needs no root filesystem.** On `9c9f76917` the
+[Linux volume-first test](../validation/local-volume-snapshot-identity/README.md#use-a-volume-and-clone-before-the-first-filesystem)
+synced a volume, took a snapshot and wrote a clone without a filesystem
+key. The catalog contained exactly those three objects. `tank/copy`
+worked. `tank/root/copy` needed a filesystem at `root`. Both names
+worked after root creation and exposed different bytes on reopen.
+Requiring a mounted filesystem for placement would break standalone ublk.
+
+At that revision [offline create](../apps/tidefsctl/src/commands/dataset.rs) and
+[clone preparation](../crates/tidefs-pool-runtime/src/lib.rs) return no
+parent ID for a bare name. [Live create](../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs)
+checks a filesystem named `root` even for a bare name. Keep the original
+path. Resolve two questions in the same catalog operation:
+
+| Destination | Required namespace parent | Source when placement is omitted |
+| --- | --- | --- |
+| `tank/copy` | None | Reserved root ID, even before its filesystem exists |
+| `tank/root/copy` | Active canonical filesystem at `root` | Same reserved ID |
+| `tank/projects/copy` | Active filesystem at `projects` | That dataset's ID, never its current ancestor |
+
+Use the same checks for a filesystem, a volume or a clone. An explicit
+layout cannot make a missing parent legal. A snapshot belongs to its
+source lineage, not this path lookup. Keep separate checks for snapshot
+identity, shared data coverage and target vacancy.
+
+**At cutover**, use the [reserved root definition](design/mixed-dataset-recovery.md#reserve-the-root-policy-without-creating-a-filesystem)
+in the selected catalog. Treat `pool create --redundancy` as the initial
+request for that ID only. Validate it or record the reported default of
+one copy on omission. Show the value, revision and deferred status at
+creation and on authenticated Pool inspection. Do not list a phantom
+filesystem, infer a disk count from the roster or charge a volume write
+against the root's current width. Each child has its own binding from birth.
+
+On first writable mount or explicit filesystem creation with no override,
+keep that revision. An explicit root layout on first filesystem creation
+selects a fresh revision, even for equal bytes. A later policy change
+uses the [ordinary transition](#change-policy-without-rewriting-history).
+Neither changes existing children. For example, seed two copies, create
+`tank/copy`, then explicitly create the root with one copy. A new clone
+at `tank/root/copy` gets one copy for private writes. The old clone still
+needs two. A shared page must meet both obligations.
+
+Recheck the source ID and revision under the writer before publication.
+[RootPlacement.recheck_exact](../proofs/local-root/NamedDatasetIdentity.v)
+shows that a successful source lookup still matches exactly when no fresh
+revision intervened. Merely activating the same binding preserves a
+top-level lookup. Changing away and back invalidates it. The model assumes
+verified, non-reverting selections and unbounded revisions. Refuse on
+overflow. A match does **not** authorize reuse of a predecessor, quote,
+target vacancy or writer fence from before recovery.
 
 #### Reject a placement string without a binding
 
@@ -327,8 +380,12 @@ Check only rows the decision uses. Never treat a failed lookup as omission.
 | Edit | Target row, before decoding | Requested keys including clears, and the proposed serialized row |
 | Clone volume | Destination parent, not the snapshot as a policy source | No local override. Keep the independent snapshot and lineage checks. |
 
-For a top-level child use the selected root dataset. Initial Pool creation
-has no such parent. Reuse the checked decision only within that borrow.
+Before cutover, scan `root` for a bare child if the row exists. A verified
+catalog with no such row, or a verified fresh Pool, permits the existing
+top-level operation without a parent row to scan. An unreadable catalog
+does not. Never apply this exception to a nested name. At cutover require
+the [root binding](#place-a-volume-before-the-first-filesystem) even in
+an empty Pool. Reuse the checked decision only within that borrow.
 An offline reopen or a released borrow requires another check, including
 the identities on which admission depended. Do not copy the catalog to
 reject a request. The scan costs one pass over the bounded input bytes,
@@ -360,18 +417,18 @@ succeeded. With `replicated=2` on the parent and `single` on the Pool,
 the new ublk page appeared on only one member image.
 
 In [PoolRuntime::prepare_volume_clone](../crates/tidefs-pool-runtime/src/lib.rs),
-use the ordinary create decision for the destination parent. For a top-level
-name use the root dataset. Before typed placement ships, [scan the original
-parent row](#reject-a-placement-string-without-a-binding). Refuse any
-reserved field, even one that agrees with the Pool. Do this at read-only
-admission and again after writable recovery, before writing dependencies.
+use the ordinary create decision for the destination. Before typed placement
+ships, [check the original row when present](#refuse-before-borrowing-a-mutable-catalog).
+Refuse any reserved field, even one that agrees with the Pool. Check at
+read-only admission and again after writable recovery, before writing dependencies.
 The live owner makes the same check in its single catalog transaction.
 
-At cutover, retain the authenticated parent ID and policy revision with
-the exact snapshot reference in `VolumeCloneAdmission`. Compare all three
-at publication. Refuse a changed revision even if the width stayed the
-same. An unrelated sibling edit need not invalidate this decision. Copy
-the resolved value and origin into the new clone's binding alongside its
+At cutover, retain the [placement source](#place-a-volume-before-the-first-filesystem)
+ID and revision alongside the namespace parent check and exact snapshot
+reference in `VolumeCloneAdmission`. Recheck all of them at publication.
+Refuse a changed revision even if the width stayed the same. An unrelated
+sibling edit need not invalidate this decision. Copy the resolved value
+and origin into the new clone's binding alongside its
 ID and lineage. Check [shared bytes](#keep-shared-bytes-protected-after-promotion-or-rollback)
 against that binding before selection. Never follow a later parent edit.
 

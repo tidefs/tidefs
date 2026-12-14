@@ -54,6 +54,58 @@ refuse before exposing a mount or block device. Do not retry a failed parse
 as a uniform Pool. Preserve supported uniform operations through the same
 new path. No second decoder or persistent compatibility switch.
 
+### Reserve the root policy without creating a filesystem
+
+`pool create --no-mount` must leave enough information to [create a volume
+first](../POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#place-a-volume-before-the-first-filesystem).
+Putting the initial layout in a label would give scan and relabel a second
+policy authority. Waiting for the first filesystem would lose the request
+across export. Instead, select one definition for `ROOT_DATASET_ID` in the
+first common catalog, before reporting Pool creation complete. Bind the
+Pool GUID, reserved ID, revision, layout and origin. Use the same policy
+encoding and selector as for later catalog changes.
+
+Check one of two encodings in the shared catalog and typed-root join:
+
+| State | Required evidence for the reserved ID |
+| --- | --- |
+| Deferred | The catalog explicitly reserves this definition. No `root` path, row using the ID, or typed root for it. No filesystem key needed to create an unencrypted block-only Pool. |
+| Live | The reservation is gone. Exactly one filesystem row at `root` uses this ID and names its active definition. Its typed root agrees. |
+
+Reject a missing definition, both encodings together, a mismatched root
+or a return from live to deferred. Keep historical revisions distinct
+from an active reservation. A deferred definition cannot satisfy a path
+lookup, hold file data or authorize a mount. Only the Pool initializer
+may start without a selected catalog. In [PoolRuntime::open](../../crates/tidefs-pool-runtime/src/lib.rs)
+do not turn missing selection on initialized media into generation zero.
+After interruption, establish the exact selection and finish the required
+barriers or leave the Pool unavailable. Never supply a default on recovery.
+
+Use the [filesystem owner's](../../crates/tidefs-local-filesystem/src/lib.rs)
+existing checks for raw root slots, writable access and authentication of
+named filesystems. In one publication consume the reservation, bind the
+root policy and add the row and its first signed root. Read-only import
+cannot perform this step. On an uncertain result reopen under the normal
+selection rules. Never construct a filesystem from a policy alone.
+
+The extra cost is a bounded definition and reservation at Pool creation
+and, for an otherwise unpublished Pool, a common publication with its
+barriers. A mounted create can select the live form directly. Pin the
+definition once per selected view. Activation changes no child binding
+and must not require rewriting child payloads. Measure cold creation,
+activation and reopen as the catalog grows. Separate existing catalog
+encoding and filesystem authentication costs from placement lookup.
+Reject a design that walks all children for each new volume, opens a
+remote filesystem to obtain a default or consults the parent on each I/O.
+
+Cut before and after the first selector, then during activation with a
+synced standalone clone. Check the exact source revision and private
+receipts after recovery. Test a torn selection, a missing reservation,
+a `root` row with a different ID and an explicit layout equal to the old
+one. An existing child must retain its birth decision in every recovered
+view that contains it. While deferred, refuse `root/copy` but allow
+`projects/copy` under a verified named filesystem at `projects`.
+
 ### Discover the common decision without choosing a data layout
 
 At `dd33a0697`, both the [userspace label decoder](../../crates/tidefs-types-pool-label-core/src/label_wire.rs)

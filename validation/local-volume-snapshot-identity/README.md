@@ -41,9 +41,10 @@ Export and reopen. Check all four non-root IDs, snapshot properties, the
 guard file and both pages of each ublk view. Only the first clone should
 have the changed page. The second page should still read as zeros.
 
-Both modes and the default identity case passed on Linux `7.0.0-44-generic`
-with a block-enabled development build of `tidefs/tidefs@b484b22e4`
-(CLI SHA-256 `aba8865be1e1e3a521109be9208e354cbcec1283decd88fa88dcf5af079ab691`).
+Both modes, the default identity case and `--equal-payload-scrub` passed
+on Linux `7.0.0-44-generic` with a block-enabled development build of
+`tidefs/tidefs@9c9f76917`
+(CLI SHA-256 `7b5f027a13606d31b25c0ef5d68fc15a605763244650c7ba220d46781ee37d18`).
 This checks names, identity and content through clean reopen. The Pool
 chose the mirror width. It does not test per-dataset placement or cuts.
 
