@@ -4949,9 +4949,10 @@ holds` authentication error. Offline `holds`, `get`, and `scrub` now report
 both failures and withhold success output if either step fails. A clean
 retry succeeded for all three commands without changing the member image.
 
-**Taken — snajpagent 326b, check offline snapshot holds stdout completion.**
-`snapshot holds --devices` must report a failed write or flush without
-panicking. Keep the report format, inspection, and live routing unchanged.
+**Offline snapshot holds reports stdout failures without panicking.** Linux
+verified Pool-wide, bare-name, and qualified hold reports with a full stdout
+destination. The command returns status 1, releases the claim, and leaves
+the member unchanged. Successful output and live routing are unchanged.
 
 **Exported hold inventory includes named filesystems.** Linux reported
 qualified child holds both with and without a root filesystem. Wrong keys
