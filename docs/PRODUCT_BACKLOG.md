@@ -3567,10 +3567,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, report live Pool export JSON output failures.**
-Check stdout after a verified live export receipt or refusal. On output
-failure, report whether the owner completed or refused export. Leave
-text output and offline export unchanged.
+**Live Pool export preserves its outcome when JSON output fails.**
+If stdout cannot deliver the report, `pool export --json` exits with an
+error and reports the Pool identity and verified completion or original
+refusal on stderr. Linux QA verified that an output failure did not undo
+export or stop an owner that had refused it. Text output and offline export
+are unchanged.
 
 **Live Linux Pool export reports partial filesystem drain.**
 If an export removes mounts from the owner's registry before a later
