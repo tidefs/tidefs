@@ -194,3 +194,21 @@ Proof.
   - now apply Nat.eqb_eq in S.
   - now apply recovered_return_requires_drain.
 Qed.
+
+(* Stdout is a delivery step after quorum confirmation, not a second
+   mutation. If delivery fails, the same saved permit still addresses the
+   exact historical return and does not change any grant row. *)
+Definition deliver_return (receipt : nat) (stdout_ok : bool) :=
+  if stdout_ok then (true, receipt) else (false, receipt).
+
+Theorem failed_output_can_replay_exact_return cap hist p who serial_of i :
+  (exists earlier, lookup (key p) (cache cap hist) = Some (earlier, i)) ->
+  deliver_return i false = (false, i) /\
+  replay_effect cap hist p who serial_of true = (Some i, WriterWait.NoEffect) /\
+  In (Returned (key p) i) hist.
+Proof.
+  intros [earlier E]. unfold replay_effect. rewrite E. repeat split.
+  exact (proj2 (ack_requires_exact_release _ _ _ _ E)).
+Qed.
+
+Print Assumptions failed_output_can_replay_exact_return.

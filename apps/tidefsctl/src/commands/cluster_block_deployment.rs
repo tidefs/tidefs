@@ -1304,6 +1304,7 @@ pub(in crate::commands::cluster) fn retire_holder(args: RetireHolderArgs) -> io:
 #[cfg(feature = "block-volume")]
 pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
     use crate::commands::quorum_holder::route;
+    use std::io::Write;
 
     let _local = crate::commands::authz::require_local_only("cluster volume-recover-return");
     let deploy = validate(&args.identity.deployment)?;
@@ -1341,10 +1342,16 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
     let holder = canonical_hex(scope.holder);
     match result {
         Ok((slot, index)) => {
-            println!(
+            let receipt = format!(
                 "return confirmed: holder {holder} incarnation {} grant {} committed at index {index} (voter {slot})",
                 scope.incarnation, args.grant,
             );
+            let mut out = io::stdout().lock();
+            writeln!(out, "{receipt}")
+                .and_then(|()| out.flush())
+                .map_err(|error| io::Error::other(format!(
+                    "{receipt}; could not deliver return receipt to stdout: {error}; retry with the same saved checkpoint"
+                )))?;
             Ok(true)
         }
         Err(e) => {
