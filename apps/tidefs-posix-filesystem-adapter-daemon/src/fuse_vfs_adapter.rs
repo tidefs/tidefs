@@ -4164,6 +4164,14 @@ impl FuseVfsAdapter {
         }
     }
 
+    fn suppress_directory_request_atime(&self, _flags: i32) -> bool {
+        #[cfg(target_os = "linux")]
+        if !self.guest_transport {
+            return _flags & libc::O_NOATIME != 0;
+        }
+        false
+    }
+
     pub fn notifier_cell(&self) -> Arc<Mutex<Option<fuser::Notifier>>> {
         Arc::clone(&self.notifier)
     }
@@ -8674,12 +8682,15 @@ impl FuseVfsAdapter {
         ctx: &RequestCtx,
         ino: u64,
         entries: impl Iterator<Item = &'a DirEntry>,
+        suppress_atime: bool,
     ) {
         self.dentry_invalidations
             .lock()
             .unwrap()
             .observe_directory_entries(ino, entries);
-        self.maybe_update_dir_read_atime(ctx, ino);
+        if !suppress_atime {
+            self.maybe_update_dir_read_atime(ctx, ino);
+        }
     }
 
     fn prepare_plain_directory_page(
@@ -9314,6 +9325,7 @@ impl FuseVfsAdapter {
         ino: u64,
         fh: u64,
         offset: u64,
+        suppress_atime: bool,
         mut reply: ReplyDirectoryPlus,
     ) {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
@@ -9340,7 +9352,7 @@ impl FuseVfsAdapter {
             Ok(entries) => entries,
             Err(errno) => return reply.reply_errno(errno),
         };
-        self.finish_readdirplus_reply(ctx, ino, &entries, reply);
+        self.finish_readdirplus_reply(ctx, ino, &entries, suppress_atime, reply);
     }
 
     fn pack_readdirplus(
@@ -9388,6 +9400,7 @@ impl FuseVfsAdapter {
         ctx: &RequestCtx,
         ino: u64,
         entries: &[DirEntry],
+        suppress_atime: bool,
         reply: ReplyDirectoryPlus,
     ) {
         if let Err(error) = reply.try_ok() {
@@ -9406,7 +9419,7 @@ impl FuseVfsAdapter {
                 }
             }
         }
-        self.observe_directory_page(ctx, ino, entries.iter());
+        self.observe_directory_page(ctx, ino, entries.iter(), suppress_atime);
     }
 
     fn record_dentry_child_mutation(&self, parent: u64, name: &[u8]) {
@@ -10458,12 +10471,13 @@ impl Filesystem for FuseVfsAdapter {
         }
     }
 
-    fn readdir(
+    fn readdir_with_flags(
         &mut self,
         req: &Request<'_>,
         ino: u64,
         fh: u64,
         offset: i64,
+        flags: i32,
         reply: ReplyDirectory,
     ) {
         if offset < 0 {
@@ -10492,7 +10506,9 @@ impl Filesystem for FuseVfsAdapter {
             Ok(page) => page,
             Err(errno) => return reply.reply_errno(errno),
         };
-        self.maybe_update_dir_read_atime(&ctx, ino);
+        if !self.suppress_directory_request_atime(flags) {
+            self.maybe_update_dir_read_atime(&ctx, ino);
+        }
         // Plain READDIR installs no dentry/lookup references. Neither the
         // worker nor the inline fallback needs the engine or handle again.
         match page {
@@ -10505,12 +10521,13 @@ impl Filesystem for FuseVfsAdapter {
         }
     }
 
-    fn readdirplus(
+    fn readdirplus_with_flags(
         &mut self,
         req: &Request<'_>,
         ino: u64,
         fh: u64,
         offset: i64,
+        flags: i32,
         reply: ReplyDirectoryPlus,
     ) {
         if offset < 0 {
@@ -10534,7 +10551,14 @@ impl Filesystem for FuseVfsAdapter {
             offset as u64,
             0, // size_hint not exposed by fuser::Request; P5-02 uses 0
         );
-        self.reply_readdirplus(&ctx, ino, fh, offset as u64, reply);
+        self.reply_readdirplus(
+            &ctx,
+            ino,
+            fh,
+            offset as u64,
+            self.suppress_directory_request_atime(flags),
+            reply,
+        );
     }
 
     fn releasedir(&mut self, req: &Request<'_>, ino: u64, fh: u64, _flags: i32, reply: ReplyEmpty) {
@@ -12086,7 +12110,7 @@ mod tests {
             Ok(pairs.iter().find(|(_, attr)| attr.inode_id == id).unwrap().1)
         }).expect("pack full directory page");
         assert_eq!(emitted, entries.len());
-        fixture.adapter.finish_readdirplus_reply(&ctx, root.get(), &entries, reply);
+        fixture.adapter.finish_readdirplus_reply(&ctx, root.get(), &entries, false, reply);
         assert!(fixture.adapter.dispatch_forget(enumerated_ino, 1));
         fixture
             .adapter
@@ -31590,6 +31614,7 @@ mod tests {
                         &ctx,
                         dir.inode_id.get(),
                         &entries[..emitted],
+                        false,
                         reply,
                     );
                 }

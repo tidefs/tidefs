@@ -775,6 +775,19 @@ pub trait Filesystem {
         reply.error(ENOSYS);
     }
 
+    /// Read a directory with the current file status flags from this request.
+    fn readdir_with_flags(
+        &mut self,
+        req: &Request<'_>,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        _flags: i32,
+        reply: ReplyDirectory,
+    ) {
+        self.readdir(req, ino, fh, offset, reply);
+    }
+
     /// Read directory.
     /// Send a buffer filled using buffer.fill(), with size not exceeding the
     /// requested size. Send an empty buffer on end of stream. fh will contain the
@@ -790,6 +803,19 @@ pub trait Filesystem {
     ) {
         debug!("[Not Implemented] readdirplus(ino: {ino:#x?}, fh: {fh}, offset: {offset})");
         reply.error(ENOSYS);
+    }
+
+    /// Read a directory with attributes and the current file status flags.
+    fn readdirplus_with_flags(
+        &mut self,
+        req: &Request<'_>,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        _flags: i32,
+        reply: ReplyDirectoryPlus,
+    ) {
+        self.readdirplus(req, ino, fh, offset, reply);
     }
 
     /// Release an open directory.

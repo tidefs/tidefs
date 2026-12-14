@@ -93,6 +93,32 @@ Proof. apply no_directory_atime. Qed.
 Print Assumptions writeback_directory_relatime_updates_when_due.
 Print Assumptions writeback_directory_relatime_preserves_suppressed.
 
+(* READDIR and READDIRPLUS use the current request flag, not the flag at
+   OPENDIR. The flag affects only the timestamp, not the entries. *)
+Definition directory_request_result (local_linux current_noatime writable nodir : bool)
+    p now t (entries : list nat) :=
+  (entries,
+   if local_linux && current_noatime then t
+   else read_time writable nodir true p now t).
+
+Theorem noatime_directory_request_preserves_entries_and_times writable nodir p now t entries :
+  directory_request_result true true writable nodir p now t entries = (entries, t).
+Proof. reflexivity. Qed.
+
+Theorem clearing_directory_noatime_restores_read_policy writable nodir p now t entries :
+  directory_request_result true false writable nodir p now t entries =
+  (entries, read_time writable nodir true p now t).
+Proof. reflexivity. Qed.
+
+Theorem directory_request_flag_does_not_change_other_carriers noatime writable nodir p now t entries :
+  directory_request_result false noatime writable nodir p now t entries =
+  directory_request_result false false writable nodir p now t entries.
+Proof. reflexivity. Qed.
+
+Print Assumptions noatime_directory_request_preserves_entries_and_times.
+Print Assumptions clearing_directory_noatime_restores_read_policy.
+Print Assumptions directory_request_flag_does_not_change_other_carriers.
+
 Definition write_time (now : Z) t := Times (access t) now now.
 Definition rename_time (now : Z) t := Times (access t) (modify t) now.
 Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->

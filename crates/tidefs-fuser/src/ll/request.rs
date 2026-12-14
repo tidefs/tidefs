@@ -1072,6 +1072,12 @@ mod op {
         pub fn file_handle(&self) -> FileHandle {
             FileHandle(self.arg.fh)
         }
+        pub fn flags(&self) -> i32 {
+            #[cfg(not(feature = "abi-7-9"))]
+            return 0;
+            #[cfg(feature = "abi-7-9")]
+            self.arg.flags
+        }
         pub fn offset(&self) -> i64 {
             self.arg.offset
         }
@@ -1508,6 +1514,9 @@ mod op {
         /// The value set by the [Open] method. See [FileHandle].
         pub fn file_handle(&self) -> FileHandle {
             FileHandle(self.arg.fh)
+        }
+        pub fn flags(&self) -> i32 {
+            self.arg.flags
         }
         pub fn offset(&self) -> i64 {
             self.arg.offset

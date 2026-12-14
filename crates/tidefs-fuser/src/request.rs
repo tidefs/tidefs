@@ -795,11 +795,12 @@ impl<'a> Request<'a> {
                     .opendir(self, self.request.nodeid().into(), x.flags(), self.reply());
             }
             ll::Operation::ReadDir(x) => {
-                se.filesystem.readdir(
+                se.filesystem.readdir_with_flags(
                     self,
                     self.request.nodeid().into(),
                     x.file_handle().into(),
                     x.offset(),
+                    x.flags(),
                     ReplyDirectory::new(
                         self.request.unique().into(),
                         self.ch.clone(),
@@ -1000,11 +1001,12 @@ impl<'a> Request<'a> {
             }
             #[cfg(feature = "abi-7-21")]
             ll::Operation::ReadDirPlus(x) => {
-                se.filesystem.readdirplus(
+                se.filesystem.readdirplus_with_flags(
                     self,
                     self.request.nodeid().into(),
                     x.file_handle().into(),
                     x.offset(),
+                    x.flags(),
                     ReplyDirectoryPlus::new(
                         self.request.unique().into(),
                         self.ch.clone(),
