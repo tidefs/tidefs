@@ -13910,6 +13910,71 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_volume_clone_changes_survive_failed_receipt_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-clone-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let source = format!("{}/source", pool.name);
+    let snapshot = format!("{source}@base");
+    let kept = format!("{}/kept", pool.name);
+    let removed = format!("{}/removed", pool.name);
+    let source_destroy = || ctl().args(["snapshot", "destroy", &snapshot]).output().unwrap();
+    let get = |volume: &str, property: &str| {
+        ctl().args(["volume", "get", volume, property, "--json"]).output().unwrap()
+    };
+    let property = |volume: &str, name: &str| -> Value {
+        serde_json::from_slice::<Value>(&success(get(volume, name))).unwrap()["value"].clone()
+    };
+    let fail_delivery = |operation: &str, volume: &str| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let mut command = ctl();
+        command.args(["snapshot", "clone", operation, volume]);
+        if operation == "create" {
+            command.arg(&snapshot);
+        }
+        let output = command.stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("failed to write live clone-{operation} receipt to stdout:")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        stderr
+    };
+
+    json(ctl().args(["volume", "create", &source, "--size", "4MiB"]));
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+    let report = fail_delivery("create", &kept);
+    assert!(report.lines().any(|line| line.starts_with("volume clone 'kept' source_snapshot='source@base'")
+        && line.contains("promoted=false") && line.ends_with(" created")), "{report}");
+    assert_eq!(property(&kept, "space.capacity"), 4 << 20);
+    let id = property(&kept, "identity.guid");
+    assert!(id.is_string() && id != property(&source, "identity.guid"), "{id}");
+    let refused = source_destroy();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("lineage"), "{refused:?}");
+
+    let normal = ctl().args(["snapshot", "clone", "create", &removed, &snapshot]).output().unwrap();
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    assert!(String::from_utf8(success(normal)).unwrap().contains("volume clone 'removed'"));
+    let report = fail_delivery("delete", &removed);
+    assert!(report.lines().any(|line| line.starts_with("volume clone 'removed'") && line.ends_with(" logically destroyed")), "{report}");
+    assert!(report.lines().any(|line| line.starts_with("reclaim authority=pool-delete") && line.contains("secure_erasure=false")), "{report}");
+    assert!(!get(&removed, "identity.guid").status.success());
+
+    let report = fail_delivery("promote", &kept);
+    assert!(report.lines().any(|line| line.starts_with("volume clone 'kept'")
+        && line.contains("promoted=true") && line.ends_with(" promoted")), "{report}");
+    success(source_destroy());
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(property(&kept, "identity.guid"), id);
+    assert_eq!(property(&kept, "space.capacity"), 4 << 20);
+    assert!(!get(&removed, "identity.guid").status.success());
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_volume_clone_requires_a_filesystem_destination_parent() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-clone-parent");
