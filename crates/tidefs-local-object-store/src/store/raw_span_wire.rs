@@ -17,6 +17,9 @@ pub(crate) fn data_append_credit(capacity: u64, remaining: u64) -> u64 {
 const POINTER_LEN: usize = 40;
 const SELECTOR_MAGIC: &[u8; 8] = b"TFRAWSEL";
 pub(crate) const DESCRIPTOR_MAGIC: &[u8; 8] = b"TFRAWDES";
+pub(crate) const INGEST_RECLAIM_MAGIC: &[u8; 8] = b"TFRAWRCM";
+pub(crate) const INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP: &str =
+    "selected ingest reclaim requires guarded startup";
 const DIGEST_LEN: usize = 32;
 pub(crate) const SELECTOR_LEN: usize = 8 + 8 + POINTER_LEN + DIGEST_LEN;
 pub(crate) const MAX_CHECKPOINT_BYTES: usize = 32 * 1024 * 1024;
@@ -255,8 +258,14 @@ impl Chain {
             .descriptor_offset()?
             .ok_or("unexpected raw span descriptor")?;
         let first = self.generation == self.selection.generation;
-        if &bytes[..8] != DESCRIPTOR_MAGIC
-            || !valid_digest(self.id, bytes)
+        let reclaim = if &bytes[..8] == DESCRIPTOR_MAGIC {
+            false
+        } else if &bytes[..8] == INGEST_RECLAIM_MAGIC {
+            true
+        } else {
+            return Err("invalid selected raw span descriptor");
+        };
+        if !valid_digest(self.id, bytes)
             || bytes[DESCRIPTOR_BODY_LEN..] != self.tip.digest
             || number(&bytes[8..16]) != self.generation
         {
@@ -269,6 +278,11 @@ impl Chain {
         let checkpoint_digest = &bytes[80..DESCRIPTOR_BODY_LEN];
         if first && self.split_predecessor.is_some_and(|p| p.tip != previous) {
             return Err("raw span selector predecessor disagrees with descriptor");
+        }
+        // Both ordinary carriers stop before reading the inventory or
+        // acting on either selector. Never retry the older choice.
+        if reclaim {
+            return Err(INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP);
         }
         if checkpoint_len != 0 {
             let metadata_end = inventory_end(at, checkpoint_len)
