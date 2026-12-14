@@ -1400,7 +1400,9 @@ fn print_live_owner_response(
         println!("{value:#}");
         return Ok(exit_code);
     }
-    if route.json && matches!((route.command, route.operation), ("device", "offline" | "online")) {
+    let device_state_json = route.json
+        && matches!((route.command, route.operation), ("device", "offline" | "online"));
+    if device_state_json {
         if exit_code == 0 {
             let value = parse_live_device_state_receipt(&response.body, route)?;
             println!("{value:#}");
@@ -1736,6 +1738,8 @@ fn print_live_owner_response(
                 detail.map(|detail| live_typed_error_detail(detail, route,
                     "live filesystem mount or unmount error did not contain a valid diagnostic for the requested command",
                 )).transpose()?
+            } else if device_state_json {
+                detail.map(|detail| live_device_state_error_detail(detail, route, &message)).transpose()?
             } else {
                 detail
             };
@@ -2711,13 +2715,7 @@ fn parse_live_device_state_receipt(
     if !reply_confirms_pool(&value, route) {
         return Err(malformed("live device state receipt did not confirm the requested Pool name and UUID"));
     }
-    let expected_member = match route.args.0.get("device_guid") {
-        Some(LivePoolAdminArg::String(guid)) => parse_hex_uuid(guid),
-        _ => None,
-    };
-    if expected_member.is_none()
-        || value["device_guid"].as_str().and_then(parse_hex_uuid) != expected_member
-    {
+    if exact_live_device_state_member(&value, route).is_none() {
         return Err(malformed("live device state receipt did not confirm the requested member GUID"));
     }
     let state_matches = matches!(
@@ -2730,6 +2728,40 @@ fn parse_live_device_state_receipt(
         return Err(malformed("live device state receipt did not confirm the requested transition"));
     }
     Ok(value)
+}
+
+fn exact_live_device_state_member(value: &serde_json::Value, route: &LivePoolRoute<'_>) -> Option<[u8; 16]> {
+    let Some(LivePoolAdminArg::String(guid)) = route.args.0.get("device_guid") else {
+        return None;
+    };
+    let expected = parse_hex_uuid(guid)?;
+    (value["device_guid"].as_str().and_then(parse_hex_uuid) == Some(expected)).then_some(expected)
+}
+
+fn live_device_state_error_detail(
+    detail: serde_json::Value,
+    route: &LivePoolRoute<'_>,
+    message: &str,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    if detail.get("status").is_none() {
+        return live_typed_error_detail(detail, route,
+            "live device state error did not contain a valid diagnostic for the requested command",
+        );
+    }
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    if !reply_confirms_pool(&detail, route) {
+        return Err(malformed("live device state refusal did not confirm the requested Pool name and UUID"));
+    }
+    let Some(member) = exact_live_device_state_member(&detail, route) else {
+        return Err(malformed("live device state refusal did not confirm the requested member GUID"));
+    };
+    if detail["status"].as_str() != Some("refused") || detail["operation"].as_str() != Some(route.operation) {
+        return Err(malformed("live device state refusal did not confirm a refusal of the requested operation"));
+    }
+    Ok(serde_json::json!({
+        "status": "refused", "operation": route.operation, "device_guid": hex_uuid(&member),
+        "message": message,
+    }))
 }
 
 fn validate_live_device_removal_report(

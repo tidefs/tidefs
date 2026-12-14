@@ -1465,6 +1465,22 @@ Qed.
 
 Print Assumptions live_device_state_receipt_requires_exact_pool_member_and_transition.
 
+Definition live_device_state_refusal expected reply member reported_member operation reported_operation refused :=
+  lists_pool true expected reply && Nat.eqb member reported_member &&
+  Nat.eqb operation reported_operation && refused.
+
+Theorem live_device_state_refusal_requires_exact_pool_member_and_operation
+    expected reply member reported_member operation reported_operation refused :
+  live_device_state_refusal expected reply member reported_member operation reported_operation refused = true ->
+  reply = Some expected /\ member = reported_member /\ operation = reported_operation /\ refused = true.
+Proof.
+  unfold live_device_state_refusal. rewrite !andb_true_iff, !Nat.eqb_eq.
+  intros [[[Pool Member] Operation] Refused].
+  apply pool_list_requires_matching_live_identity in Pool. tauto.
+Qed.
+
+Print Assumptions live_device_state_refusal_requires_exact_pool_member_and_operation.
+
 (* A filesystem carrier receipt is published only on success. Its shape
    includes an allowed access mode and matching path for a mount. *)
 Definition live_filesystem_carrier_receipt success expected reply dataset reported_dataset

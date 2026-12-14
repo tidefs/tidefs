@@ -4429,6 +4429,8 @@ impl SharedPoolDatasetOwner {
                         message.clone(),
                         json!({
                             "status": "refused",
+                            "pool_name": fs.store.pool().config().name,
+                            "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
                             "operation": operation,
                             "device_guid": guid_hex,
                             "message": message,
