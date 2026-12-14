@@ -959,6 +959,162 @@ fn check_faulted_dataset_create(fault_env: &str, marker: &str, diagnostic: &str)
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_filesystem_destroy_selector_failure_preserves_the_predecessor() {
+    check_faulted_filesystem_destroy(false);
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_filesystem_destroy_confirms_deletion_when_export_fails() {
+    check_faulted_filesystem_destroy(true);
+}
+
+fn check_faulted_filesystem_destroy(fail_export: bool) {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let name = format!(
+        "cli-{}-fs-destroy",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let created = json(
+        ctl()
+            .args(["pool", "create", &name, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    let target = format!("{name}/victim");
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::replicated(2);
+    let key = RootAuthenticationKey::from_bytes32([0x42; 32]);
+    let open = || {
+        PoolRuntime::open_block_devices_read_only(work.path(), &members, &name, policy, &options)
+            .unwrap()
+    };
+    for (dataset, payload) in [
+        ("victim", b"victim data".as_slice()),
+        ("sibling", b"sibling data".as_slice()),
+    ] {
+        json(
+            ctl()
+                .args([
+                    "filesystem",
+                    "create",
+                    &format!("{name}/{dataset}"),
+                    "--devices",
+                ])
+                .args(&members),
+        );
+        let writer =
+            PoolRuntime::open_block_devices(work.path(), &members, &name, policy, &options)
+                .unwrap();
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            writer.into_pool(),
+            dataset,
+            options.clone(),
+            Default::default(),
+            key,
+            RecoveryPolicy::default(),
+        )
+        .unwrap();
+        fs.create_file("/payload", 0o644).unwrap();
+        fs.write_file("/payload", 0, payload).unwrap();
+        fs.sync_all().unwrap();
+        fs.close_mounted().unwrap();
+    }
+    let (victim, victim_root, sibling, sibling_root) = {
+        let opened = open();
+        let victim = opened.dataset_catalog().lookup("victim").unwrap();
+        let sibling = opened.dataset_catalog().lookup("sibling").unwrap();
+        (
+            victim,
+            *opened.dataset_root(victim).unwrap(),
+            sibling,
+            *opened.dataset_root(sibling).unwrap(),
+        )
+    };
+
+    let fault = compile_selector_fault(work.path());
+    let mut destroy = ctl();
+    destroy
+        .args(["filesystem", "destroy", &target, "--json", "--devices"])
+        .args(&members)
+        .env("LD_PRELOAD", fault);
+    let (marker, diagnostic) = if fail_export {
+        destroy.env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1]);
+        (
+            "injected mirrored export label EIO",
+            "destroy committed but Pool export failed",
+        )
+    } else {
+        destroy.env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[0]);
+        (
+            "injected mirrored rollback selector EIO",
+            "Pool not cleanly exported; reopen",
+        )
+    };
+    let failure = destroy.output().unwrap();
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(
+        String::from_utf8_lossy(&failure.stderr).contains(marker),
+        "{failure:?}"
+    );
+    let report: Value = serde_json::from_slice(&failure.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["command"], "filesystem destroy", "{report}");
+    assert!(report.get("destroyed_entries").is_none(), "{report}");
+    assert!(
+        report["error"].as_str().unwrap().contains(diagnostic),
+        "{report}"
+    );
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
+    assert!(
+        matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "{probe:?}"
+    );
+
+    let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    let labels = scan["devices"].as_array().unwrap();
+    assert_eq!(labels.len(), 2);
+    assert!(
+        labels.iter().all(|member| member["pool_state"] == "ACTIVE"),
+        "{scan}"
+    );
+    let reopened = open();
+    if fail_export {
+        assert!(!reopened.dataset_catalog().contains("victim"));
+        assert!(reopened.dataset_root(victim).is_none());
+    } else {
+        assert_eq!(reopened.dataset_catalog().lookup("victim").unwrap(), victim);
+        assert_eq!(reopened.dataset_root(victim), Some(&victim_root));
+    }
+    assert_eq!(
+        reopened.dataset_catalog().lookup("sibling").unwrap(),
+        sibling
+    );
+    assert_eq!(reopened.dataset_root(sibling), Some(&sibling_root));
+    let sibling_fs = LocalFileSystem::open_mounted_on_pool(
+        reopened.into_pool(),
+        "sibling",
+        options,
+        Default::default(),
+        key,
+        RecoveryPolicy::ReadOnly,
+    )
+    .unwrap();
+    assert_eq!(sibling_fs.read_file("/payload").unwrap(), b"sibling data");
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_filesystem_set_export_label_failure_releases_the_claim_after_commit() {
     use tidefs_dataset_properties::{PropertyKey, PropertyValue};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
