@@ -5353,10 +5353,11 @@ exit status. Existing filesystem and volume report formats are unchanged.
 Linux FUSE checks accepted reports for the root, a named filesystem, and a
 volume. Text output, typed refusals, and exported scans are unchanged.
 
-**Taken — snajpagent 326b, same-name Pool snapshot test readiness.**
-Fix the Linux fixture that queries an ambiguous Pool name while starting the
-second owner. Reach the existing exact-member and name-only snapshot routing
-assertions without changing product code.
+**The Linux same-name Pool snapshot test waits for the intended mount.**
+Name-only status could race the second owner's startup and fail before the
+snapshot commands ran. The fixture now waits for each owner's UUID and reads
+its distinct mounted data. The Linux test reached and passed both exact-member
+routing and name-only refusal checks. Product behavior is unchanged.
 
 **Exported Pools can scrub retained volume snapshots.** Linux QA verified two
 snapshots on an exported mirror. After damage to a single copy of a payload
