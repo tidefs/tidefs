@@ -13018,6 +13018,23 @@ impl LocalObjectStore {
         self.verify_raw_receipt_selector()
     }
 
+    pub(crate) fn verify_ingest_workspace_hold(&self, range: std::ops::Range<u64>) -> Result<()> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "ingest workspace must match the installed hold in a settled raw checkpoint",
+        };
+        let span = self.raw_span.filter(|span| span.held_workspace().as_ref() == Some(&range))
+            .ok_or_else(invalid)?;
+        if self.raw_span_transition_uncertain || self.prepublication_tail_verification_deferred
+            || !self.raw_selectors_need_no_barrier_work()
+        {
+            return Err(invalid());
+        }
+        // Recovery already checked this hold against the window, metadata,
+        // and inventory rows. Recheck selection without walking history again.
+        span.verify_workspace_selectors(&self.current_file, &self.root)?;
+        self.verify_raw_receipt_selector()
+    }
+
     fn selected_consecutive_raw_canonical_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
         let chosen = self.raw_receipt_selection?.receipt()?;
         let receipt = self.location_of(crate::pool::canonical_root_receipt_key())?;

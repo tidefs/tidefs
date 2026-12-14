@@ -159,6 +159,23 @@ Qed.
 
 Print Assumptions successor_carries_hold_and_avoids_it.
 
+Definition matches_installed_hold settled (installed : option span) (proposed : span) :=
+  match installed with
+  | Some held => settled && (start held =? start proposed) && (width held =? width proposed)
+  | None => false
+  end.
+
+Theorem inspection_requires_the_exact_settled_hold settled installed proposed :
+  matches_installed_hold settled installed proposed = true ->
+  installed = Some proposed /\ settled = true.
+Proof.
+  destruct installed as [held|]; simpl; try discriminate.
+  rewrite !andb_true_iff, !Nat.eqb_eq. intros [[H S] W]. split; [|exact H].
+  destruct held, proposed; simpl in *; congruence.
+Qed.
+
+Print Assumptions inspection_requires_the_exact_settled_hold.
+
 Theorem staging_cannot_write_into_the_return bytes unheld scratch returning protected at_byte :
   funds_reclaim bytes unheld scratch returning protected = true ->
   start scratch <= at_byte < start scratch + width scratch ->

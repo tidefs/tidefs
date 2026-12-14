@@ -70,7 +70,7 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
         return Err(invalid());
     }
     dependencies.dedup();
-    pool.verify_ingest_startup_workspace(start..end)?;
+    pool.verify_ingest_startup_hold(start..end)?;
     // The descriptor does not get to set its own verification budget.
     let mut budget = DEPENDENCY_READ_CREDIT;
     pool.verify_ingest_startup_dependencies(&dependencies, &mut budget)?;
