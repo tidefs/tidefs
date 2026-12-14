@@ -19324,6 +19324,10 @@ empty but did not treat the Metadata handoff as retired. An unrelated
 absent key passed the check; writable reopen finished the handoff and
 the subject then passed. Strict reads and cleanup are unchanged.
 
+**Taken — snajpagent: trace selection of ingest completion from an excluded range.**
+Check receipt and root reachability under the current raw singleton
+reader before choosing a first completion representation.
+
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen
 consumed a sector offered for checkpoint staging. A retry workspace must
