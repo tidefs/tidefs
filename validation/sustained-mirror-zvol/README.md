@@ -2001,10 +2001,14 @@ A separate KVM run with the candidate and packaged Linux `7.3.8` on
 acknowledgments in the concurrent arm. Cuts before inventory selection
 and after the first member synced the selector also recovered the
 acknowledged prefix and retained snapshot and clone data. These arms
-were not timing runs. A separate raw-member test stopped while locating
-the page to damage, before corruption or file sync. It gives no result
-for damage refusal on the candidate. Neither candidate test used a signed
-candidate install.
+were not timing runs. A focused test on a complete raw mirror flipped
+one byte in a selected reclaim page before syncing a dirty file. File
+sync returned the same error as a strict queue read. After byte
+restoration, a cold read-only open recovered the prior Pool generation,
+filesystem root, reclaim index, exact queue, and original file bytes.
+The first attempt stopped before corruption because it asked the mirror
+for a singleton-only selection ID. Neither test used a signed candidate
+install.
 
 | Build | Source | CLI SHA-256 |
 | --- | --- | --- |
@@ -2023,3 +2027,4 @@ candidate install.
 | Before inventory selection | `14e48d39caecda90828cf5beb0309a1ba04ce008636ef85043993086ab43e13a` |
 | After first member synced its selector | `00862f6ee12ec6d651c7906bec98bba89c2b6e8bf62833372e5539450397cd62` |
 | Rocq and `rocqchk` | `f9c0777ad1575bf80f7106be4a7231b18428be0424ca9ce5897acc5100f81529` |
+| Corrected mirror damage test | `c23fdfea9d248ebbed68e01e580a3d4a9a6ddd4729126da797e3cb751ad68e4f` |
