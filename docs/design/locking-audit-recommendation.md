@@ -537,6 +537,46 @@ and 52.580 s integrated run. Retain the file, inventory, FLUSH and cold
 checks. Monitor total time separately: this cannot remove the file sync
 work [measured with fixed read counts](../../validation/local-volume-snapshot-identity/README.md#hold-the-number-of-reads-constant).
 
+### Wake a blocked reader when the file owner offers a plan
+
+[One owner acquisition still missed the stall target](../../validation/local-volume-snapshot-identity/README.md#recheck-the-plan-between-file-operations).
+In a diagnostic build of `1d83e9a2b`, count new offers from the first
+slot check until the reader acquires the owner. In `mirror-busy` 35 of
+53 waits of at least 100 ms overlapped a new offer. These waits took
+20.392 s of 28.214 s. For the 32 that saw a parked plan, the last offer
+arrived 110–418 ms after the check. A brief spin cannot reliably bridge
+that gap. An offer may expire before the reader runs. These times are
+not predicted savings.
+
+**Wait for either event, once.** Keep one waiter alongside the one plan
+per import. Runtime can register a matching clean reader under the slot
+lock, release that lock and try the mounted owner without blocking. If
+busy, sleep only while still armed and parked. The condition wait releases
+the slot lock. Signal under that same lock on a new offer or **after**
+unlocking the mounted owner. Remember a signal that precedes the wait.
+Retire the registration on every exit. A wake is not admission. Recheck
+the live offer, request and pins. On no offer, contention or timeout,
+use the normal owner path. Never wait again on that request. Leave the
+checkpoint cutoff and verification unchanged.
+
+[FileTurnRead](../../proofs/local-root/DirtyVolumeMap.v) checks the early
+signal and closed-offer cases. Scheduling and mutex progress remain host
+assumptions. Bound the extra wait at 500 ms even if notification fails.
+Use a condition variable and one state word, not a thread or queue.
+The uncontended owner pays a flag check on release. Many contenders can
+share a hot cache line, but only one can register. No extra pins, retained
+payload, placement decision or recovery state. A cold read need not wait
+for an offer.
+
+Test both orders, release without an offer, a withdrawn offer, and a
+second contender. Reject if a reader can use stale permission or miss
+an available offer while the writer holds the owner through the test.
+Repeat `mirror-busy` with the same file, inventory, FLUSH and cold checks.
+Require less than 33.941 s in late calls of at least 100 ms. If that still
+fails, revisit the file operation's owner scope rather than extending the
+wait. Report total cost separately. This cannot establish equal-durability
+OpenZFS performance.
+
 ### Standalone FLUSH: do not join an unfinished pack
 
 The ready slot bounds one leader and one follower. At owner admission

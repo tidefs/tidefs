@@ -1940,7 +1940,36 @@ Proof.
     unfold take; destruct (clean && left && right), path, receipts, whole;
     simpl; split; try reflexivity; intros id H; inversion H; reflexivity.
 Qed.
+(* The owner may release or offer while the reader is still trying
+   the mutex. Serialize registration and signalling with the plan slot.
+   Do not recycle a signalled registration until its reader retires it. *)
+Inductive waiter := Idle | Armed | Signalled.
+Definition register w := match w with Idle => (Armed, true) | _ => (w, false) end.
+Definition signal w := match w with Armed => Signalled | _ => w end.
+Definition sleep w s :=
+  match w, s with Armed, Parked _ => true | _, _ => false end.
+
+Theorem signal_before_sleep w s :
+  sleep (signal w) s = false /\ signal (signal w) = signal w /\
+  (w <> Idle -> register (signal w) = (Signalled, false)).
+Proof. destruct w; simpl; intuition congruence. Qed.
+
+(* One opportunity to sleep. Even after an early or spurious wake, the
+   reader needs a live matching offer. Otherwise it must take the owner. *)
+Definition retry s clean left right :=
+  match s with Offered _ => Some (take s clean left right) | _ => None end.
+Theorem wake_needs_live_offer s clean left right g :
+  retry (close s) clean left right = None /\
+  (retry s clean left right = Some (Reading g true) ->
+   s = Offered g /\ clean = true /\ left = true /\ right = true).
+Proof.
+  destruct s; split; try reflexivity; simpl; try discriminate.
+  destruct (clean && left && right) eqn:E; [|discriminate].
+  rewrite !andb_true_iff in E. intros H. inversion H. subst. tauto.
+Qed.
 End FileTurnRead.
+Print Assumptions FileTurnRead.signal_before_sleep.
+Print Assumptions FileTurnRead.wake_needs_live_offer.
 Print Assumptions FileTurnRead.direct_pinned_only_after_recheck.
 Print Assumptions FileTurnRead.direct_never_reoffers.
 Print Assumptions FileTurnRead.admitted_at_selected_graph.
