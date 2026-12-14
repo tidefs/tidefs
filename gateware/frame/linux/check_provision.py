@@ -18,7 +18,7 @@ from pathlib import Path
 from uuid import UUID
 
 from boot import stop
-from manager import REPORT, ROOT, binding, enroll, load_history, receive, resume
+from manager import REPORT, ROOT, binding, enroll, load_history, receive, resume, start_manager
 from tap import open_tap
 from recovery import approve, launch_config, run_guest
 from storage import command, manager, member_state, provision, refused, require
@@ -658,12 +658,43 @@ def shared_pool(kernel, initrd, card, peer, cli, work, mode):
     print('PASSED two live datasets on one writable Pool across cold handback')
 
 
+def quorum_selection(selected, floor=1):
+    return dict(pool=list(bytes.fromhex(selected['pool'])), dataset=list(bytes.fromhex(selected['dataset'])),
+                minimum_generation=floor, card=[2, 0, 0, 0, 0, 3], owner=[2, 0, 0, 0, 0, 4], attachment=0x43,
+                export={'QuorumFilesystem': dict(uid=0, gid=0, authority=list(bytes.fromhex(selected['root'])))})
+
+
+def quorum_unused(spec, profile):
+    selected = json.loads(Path(spec).read_bytes())
+    cli = Path(profile) / 'bin/tidefsctl'
+    floor = (1 << 64) - 1
+    selection = quorum_selection(selected, floor)
+    with ExitStack() as stack:
+        history = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'history'
+        enroll(history, selection, 0)
+        before = history.read_bytes()
+        card, local = (stack.enter_context(sock) for sock in socket.socketpair())
+        _, ethernet = (stack.enter_context(sock) for sock in socket.socketpair(type=socket.SOCK_SEQPACKET))
+        errors = stack.enter_context(tempfile.TemporaryFile())
+        child, setup = stack.enter_context(start_manager(
+            cli, history, selection, b'', local, ethernet, errors,
+            ['cluster', 'filesystem-card', *selected['holder_args']]))
+        local.close()
+        card.settimeout(35)
+        require(not card.recv(1), 'manager exposed a regressed grant to the card')
+        require(child.wait(timeout=5) != 0 and not setup.recv(1), 'unexpected handback')
+        errors.seek(0)
+        report = errors.read()
+        require(b'regressed quorum grant' in report and b'unconfirmed' not in report,
+                f'wrong admission outcome: {report!r}')
+        require(history.read_bytes() == before, 'failed pre-admission changed the card history')
+    print('PASSED regressed quorum grant never reached the card and left history unchanged', flush=True)
+
+
 def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     selected = json.loads(Path(spec).read_bytes())
     block, _, _ = provision(cli, work, False)
-    file = dict(pool=list(bytes.fromhex(selected['pool'])), dataset=list(bytes.fromhex(selected['dataset'])),
-                minimum_generation=1, card=[2, 0, 0, 0, 0, 3], owner=[2, 0, 0, 0, 0, 4], attachment=0x43,
-                export={'QuorumFilesystem': dict(uid=0, gid=0, authority=list(bytes.fromhex(selected['root'])))})
+    file = quorum_selection(selected)
     live = [(block, b'', work / 'block.history', None), (file, b'', work / 'file.history', None)]
     for selection, _, history, _ in live:
         enroll(history, selection, 0)
@@ -843,4 +874,7 @@ def run(kernel, initrd, card, peer, cli, mode=None, quorum_spec=None):
 
 
 if __name__ == '__main__':
-    run(*sys.argv[1:])
+    if sys.argv[1:2] == ['--quorum-unused']:
+        quorum_unused(*sys.argv[2:])
+    else:
+        run(*sys.argv[1:])

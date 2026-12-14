@@ -180,6 +180,8 @@ def main():
                    help='boot the LiteX card model with an x86-64 guest and a matched owner/CLI profile')
     p.add_argument('--litex-card-lost-edit', action='store_true',
                    help='withhold an edit reply and check retained card and quorum custody')
+    p.add_argument('--litex-card-unused', action='store_true',
+                   help='reject a grant below the required index and let a new holder take over without a guest boot')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--lost-grant', action='store_true',
@@ -361,14 +363,17 @@ def main():
     if args.virtiofs and (args.mounted or args.reply_cut or args.observe_stream or args.overwrite
                           or args.resize or args.rename_preflight or args.measure_overwrite
                           or args.exhaust_overwrite or args.exhaust_reply_cut or args.reclaim_follower
-                          or not args.guest_kernel or (not args.litex_card and not args.guest_busybox)):
+                          or (not args.litex_card_unused and not args.guest_kernel)
+                          or (not args.litex_card and not args.guest_busybox)):
         p.error('guest validation requires its own scenario with a kernel and matching guest tools')
     if args.litex_card:
         if (waiter or args.mount_refused or os.geteuid() != 0 or int(os.environ.get('SUDO_UID', '0')) <= 0
                 or args.cli != (args.litex_card / 'bin/tidefsctl').resolve(strict=True)):
             p.error('run the card fixture with sudo and the same CLI from the card profile')
-    if args.litex_card_lost_edit and not args.litex_card:
-        p.error('--litex-card-lost-edit requires --litex-card')
+    if (args.litex_card_lost_edit or args.litex_card_unused) and not args.litex_card:
+        p.error('card fault scenarios require --litex-card')
+    if args.litex_card_lost_edit and args.litex_card_unused:
+        p.error('select one card fault scenario')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -1684,13 +1689,18 @@ def main():
                 os.chown(private, uid, gid)
                 if args.litex_card_lost_edit:
                     cutting.set()  # The relay matches edits, not startup/observations.
+                if args.litex_card_unused:
+                    workload = ['python3', '-EsB', carrier.with_name('check_provision.py'),
+                                '--quorum-unused', spec, args.litex_card]
+                else:
+                    workload = [carrier, '--quorum-file', spec, '--wide-ddr', '--profile', args.litex_card,
+                                args.guest_kernel, args.guest_module or 'builtin']
                 with (args.work / 'litex-card.log').open('xb') as log:
                     # Teardown on timeout includes the card, QEMU and owner sessions.
                     sp.run(['unshare', '--mount', '--propagation', 'private', '--pid', '--fork',
                             '--kill-child', '--mount-proc', '--',
                             'setpriv', f'--reuid={uid}', f'--regid={gid}', '--init-groups', '--no-new-privs',
-                            carrier, '--quorum-file', spec, '--wide-ddr', '--profile', args.litex_card,
-                            args.guest_kernel, args.guest_module or 'builtin'],
+                            *workload],
                            stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=900, check=True)
             if args.litex_card_lost_edit:
                 cutting.clear()
@@ -1719,11 +1729,17 @@ def main():
             target, owner, log = start_mount(2)
             mounted.append((target, owner, log))
             patch = b'persisted by the LiteX card'
-            require(os.listdir(target) == ['renamed'] and (target / 'renamed').read_bytes() == patch + DATA[len(patch):],
+            name, expected = ('source', DATA) if args.litex_card_unused else ('renamed', patch + DATA[len(patch):])
+            require(os.listdir(target) == [name] and (target / name).read_bytes() == expected,
                     'successor did not read the exact card update')
             sp.run(['umount', target], timeout=10, check=True)
             require(owner.wait(timeout=25) == 0, f'successor handback: {log.read_text()}')
-            print('cluster LiteX card: Linux synced both devices; successor read the exact voted file', flush=True)
+            if args.litex_card_unused:
+                require(all(not filesystem_decisions(journal(i), committed_only=False) for i in SLOTS),
+                        'unused card grant published a filesystem edit')
+                print('cluster LiteX card: unused grant returned; successor read the original file', flush=True)
+            else:
+                print('cluster LiteX card: Linux synced both devices; successor read the exact voted file', flush=True)
             return
         if args.virtiofs:
             from virtiofs import run as guest
