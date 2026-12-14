@@ -4540,6 +4540,10 @@ Userspace and kernel import reject `--no-mount` combined with `--mountpoint`
 before scanning members or contacting an owner. The Linux tests also
 confirmed that valid headless and mounted userspace imports still work.
 
+**Taken — snajpagent bb61, report missing explicit devices for a Pool import mountpoint.**
+When `pool import --mountpoint` omits `--devices`, report the refusal in the
+requested format without contacting an owner or preparing a mount.
+
 **Background Pool import refuses unused paths before owner reuse.** On
 Linux, a live member plus a blank image used to return `already_owned: true`.
 Import now refuses the blank path in either order without reporting an owner
