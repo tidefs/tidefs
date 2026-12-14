@@ -366,6 +366,17 @@ Qed.
 
 Print Assumptions admitted_segment_table_entry_fits.
 
+(* Within one member table, a repeated ID must agree on every field
+   used to locate the footer; the last row cannot override the first. *)
+Definition same_segment_rows_admitted same_id same_descriptor :=
+  orb (negb same_id) same_descriptor.
+
+Theorem conflicting_same_segment_rows_refuse_table :
+  same_segment_rows_admitted true false = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions conflicting_same_segment_rows_refuse_table.
+
 (* The complete root table must fit the declared and opened extent. An
    individually readable prefix does not validate the enclosing table. *)
 Definition system_root_table_fits device base area start count width :=

@@ -242,6 +242,11 @@ pub enum SegmentScanError {
         count: u32,
         available_bytes: u64,
     },
+    /// Two checked rows on one member disagree for this segment ID.
+    ConflictingSegmentDescriptors {
+        device_path: std::path::PathBuf,
+        segment_id: u64,
+    },
     /// An I/O error occurred.
     Io {
         device_path: std::path::PathBuf,
@@ -285,6 +290,14 @@ impl std::fmt::Display for SegmentScanError {
                 f,
                 "segment table on {} declares {count} entries in {available_bytes} bytes",
                 device_path.display()
+            ),
+            Self::ConflictingSegmentDescriptors {
+                device_path,
+                segment_id,
+            } => write!(
+                f,
+                "conflicting descriptors for segment {segment_id} on {}",
+                device_path.display(),
             ),
             Self::Io { device_path, msg } => {
                 write!(f, "I/O error on {}: {msg}", device_path.display())
@@ -463,7 +476,16 @@ impl SegmentTableReader {
                     msg: format!("read segment table: {e}"),
                 })?;
             if let Some(desc) = parse_segment_entry(&entry, 0) {
-                table.insert(desc);
+                if let Some(previous) = table.get(desc.segment_id) {
+                    if *previous != desc {
+                        return Err(SegmentScanError::ConflictingSegmentDescriptors {
+                            device_path: device_path.to_path_buf(),
+                            segment_id: desc.segment_id,
+                        });
+                    }
+                } else {
+                    table.insert(desc);
+                }
             }
         }
 
