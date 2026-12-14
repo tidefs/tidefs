@@ -8410,6 +8410,12 @@ fn administrative_mirror_member_survives_export_and_returns_online() {
     let devices = json(ctl().args(["device", "status", &pool.name]));
     let guid = devices["members"][0]["device_guid"].as_str().unwrap();
     let survivor = devices["members"][1]["device_guid"].as_str().unwrap();
+    let assert_identity = |report: &Value, pool_name: &str, operation: &str| {
+        assert_eq!(report["pool_name"], pool_name, "{report}");
+        assert_eq!(report["pool_uuid"], devices["pool_uuid"], "{report}");
+        assert_eq!(report["device_guid"], guid, "{report}");
+        assert_eq!(report["operation"], operation, "{report}");
+    };
     let status = |pool_name: &str, health: &str, member_state: &str| {
         let report = json(ctl().args(["pool", "status", pool_name]));
         assert_eq!(report["health"], health);
@@ -8437,6 +8443,7 @@ fn administrative_mirror_member_survives_export_and_returns_online() {
         );
     };
     let result = json(ctl().args(["device", "offline", &pool.name, guid]));
+    assert_identity(&result, &pool.name, "offline");
     assert_eq!(result["operational_state"], "Offline");
     status(&pool.name, "Degraded", "Offline");
     assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
@@ -8453,6 +8460,7 @@ fn administrative_mirror_member_survives_export_and_returns_online() {
     status(&pool.name, "Degraded", "Offline");
     assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
     let result = json(ctl().args(["device", "online", &pool.name, guid]));
+    assert_identity(&result, &pool.name, "online");
     assert_eq!(result["operational_state"], "Online");
     assert!(result["verified_receipts"].as_u64().unwrap() > 0);
     status(&pool.name, "Online", "Online");

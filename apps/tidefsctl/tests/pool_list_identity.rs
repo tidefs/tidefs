@@ -799,6 +799,70 @@ fn pool_status_refuses_a_mismatched_live_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_device_state_json_requires_the_exact_pool_member_and_transition() {
+    const MEMBER: &str = "112233445566778899aabbccddeeff00";
+    const OTHER_MEMBER: &str = "ffffffffffffffffffffffffffffffff";
+    for (operation, command, state) in [
+        ("offline", LivePoolAdminCommand::DeviceOffline, "Offline"),
+        ("online", LivePoolAdminCommand::DeviceOnline, "Online"),
+    ] {
+        let run = |response| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(
+                root.path(), "exact", EXACT, command, LivePoolAdminOutput::MachineJson, response,
+            );
+            let output = run_command(root.path(), &["device", operation, "exact", &MEMBER.to_uppercase()], true);
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            (output, report)
+        };
+        let exact = json!({
+            "pool_name": "exact", "pool_uuid": EXACT, "device_guid": MEMBER,
+            "operation": operation, "operational_state": state, "status": "completed",
+            "topology_generation": 7,
+        });
+        for (field, wrong, reason) in [
+            ("pool_uuid", WRONG_UUID, "requested Pool name and UUID"),
+            ("pool_name", "other", "requested Pool name and UUID"),
+            ("device_guid", OTHER_MEMBER, "requested member GUID"),
+            ("operation", "status", "requested transition"),
+            ("operational_state", "Removed", "requested transition"),
+            ("status", "refused", "requested transition"),
+        ] {
+            let mut receipt = exact.clone();
+            receipt[field] = json!(wrong);
+            let (output, report) = run(LivePoolAdminResponse::ok_machine_json(receipt.to_string()));
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], EXACT, "{report}");
+            assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+            assert!(report.get("operational_state").is_none(), "{report}");
+        }
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(exact.to_string()));
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(report, exact);
+        if operation == "online" {
+            let mut degraded = exact.clone();
+            degraded["operational_state"] = json!("Degraded");
+            let (output, report) = run(LivePoolAdminResponse::ok_machine_json(degraded.to_string()));
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(report, degraded);
+        }
+        let (output, report) = run(LivePoolAdminResponse::command_report_machine_json(1, exact.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains("must carry an error, not a receipt"), "{report}");
+        let (output, report) = run(LivePoolAdminResponse::error_machine_json(
+            1, "member transition refused", r#"{"status":"refused"}"#,
+        ));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report["status"], "refused", "{report}");
+        assert_eq!(report["error"], "member transition refused", "{report}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn device_status_refuses_a_mismatched_live_reply() {
     check_status_identity("device", LivePoolAdminCommand::DeviceStatus);
 }
