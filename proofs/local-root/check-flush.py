@@ -183,11 +183,21 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-graph-charge', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_graph_charge.inc'),
             ('named-pack-graph-charge-roots', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_graph_charge_roots.inc'),
             ('named-pack-loop-source', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_loop_source.inc'),
+            ('named-pack-known-filesystem', 'tidefs-pool-scan/src/named_pack_known_filesystem.inc'),
+            ('named-pack-external-log-required', 'tidefs-pool-scan/src/named_pack_external_log_required.inc'),
+            ('named-pack-ublk-dependency', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_ublk_dependency.inc'),
+            ('named-pack-nbd-dependency', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_nbd_dependency.inc'),
+            ('named-pack-iscsi-dependency', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_iscsi_dependency.inc'),
             ('named-pack-instance', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_instance.inc')):
         emitted = Path(work, rule + '.out').read_text()
-        rendered = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*', emitted)
+        # Rocq prints literal double quotes doubled inside a string.
+        rendered = re.fullmatch(r'\s*= "((?:[^"]|"")+)"(?:%string)?\s*:\s*string\s*', emitted)
         code = here.parents[1] / 'crates' / code_path
-        if not rendered or code.read_text() != header + rendered[1] + '\n':
+        if not rendered:
+            raise SystemExit(f'{rule} did not emit a Rocq string')
+        expression = rendered[1].replace('""', '"')
+        named_header = header.removesuffix('.\n') + f' ({rule}).\n'
+        if code.read_text() not in (header + expression + '\n', named_header + expression + '\n'):
             raise SystemExit(f'{rule} differs from checked rules')
     sole_link = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*',
                              Path(work, 'named-pack-unbound-link.out').read_text())
