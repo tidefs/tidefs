@@ -234,6 +234,13 @@ impl IndexedTransactionManifest {
     }
 }
 
+pub(crate) fn duplicate_manifest_key() -> FileSystemError {
+    FileSystemError::Decode {
+        object: "local filesystem transaction manifest",
+        reason: "duplicate manifest object key",
+    }
+}
+
 pub(crate) fn decode_transaction_manifest(bytes: &[u8]) -> Result<TransactionManifestRecord> {
     Ok(decode_indexed_transaction_manifest(bytes)?.manifest)
 }
@@ -284,10 +291,7 @@ pub(crate) fn decode_indexed_transaction_manifest(
                 slot.insert(position);
             }
             Entry::Occupied(_) => {
-                return Err(FileSystemError::Decode {
-                    object: "local filesystem transaction manifest",
-                    reason: "duplicate manifest object key",
-                })
+                return Err(duplicate_manifest_key())
             }
         }
         let checksum = IntegrityDigest64(decoder.read_u64()?);

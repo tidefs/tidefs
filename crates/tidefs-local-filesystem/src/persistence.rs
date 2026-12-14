@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
 use tidefs_dataset_lifecycle::DatasetId;
@@ -113,7 +114,6 @@ fn get_pool_transaction_metadata(pool: &Pool, key: ObjectKey) -> Result<Option<V
 struct PoolTransactionMetadataBatch<'a> {
     pool: &'a Pool,
     pending: BTreeMap<ObjectKey, Vec<u8>>,
-    prior_pages: Option<&'a VerifiedPages>,
     // These content-derived keys do not change with the proposed transaction
     // number. They still pass through the Pool's strict immutable batch seal.
     extent_pages: BTreeSet<ObjectKey>,
@@ -124,7 +124,6 @@ impl<'a> PoolTransactionMetadataBatch<'a> {
         Self {
             pool,
             pending: BTreeMap::new(),
-            prior_pages: None,
             extent_pages: BTreeSet::new(),
         }
     }
@@ -318,6 +317,48 @@ fn load_authenticated_runtime_manifest(
     ))
 }
 
+// The complete successor key index is the disjoint union of newly checked
+// rows and exact retained ranges. Predecessor positions never escape the turn.
+#[derive(Default)]
+struct SuccessorKeys {
+    changed: HashMap<ObjectKey, usize>,
+    // Old range start -> (old end, successor range start).
+    kept: BTreeMap<usize, (usize, usize)>,
+}
+
+impl SuccessorKeys {
+    fn retained_position(&self, old: usize) -> Option<usize> {
+        let (&start, &(end, new_start)) = self.kept.range(..=old).next_back()?;
+        (old < end).then(|| new_start + (old - start))
+    }
+
+    fn position(&self, prior: &IndexedTransactionManifest, key: ObjectKey) -> Option<usize> {
+        self.changed
+            .get(&key)
+            .copied()
+            .or_else(|| self.retained_position(prior.position(key)?))
+    }
+
+    fn displaced_ranges(&self, rows: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        let mut start = 0;
+        self.kept
+            .iter()
+            .map(move |(&kept, &(end, _))| {
+                let gap = start..kept;
+                start = end;
+                gap
+            })
+            .chain(std::iter::once_with(move || {
+                self.kept.last_key_value().map_or(0, |(_, &(end, _))| end)..rows
+            }))
+    }
+}
+
+struct ValidatedSuccessor {
+    keys: SuccessorKeys,
+    pages: BTreeSet<ObjectKey>,
+}
+
 // Check exactly the bytes to be submitted, not arbitrary pre-existing objects.
 // Pool batch success then proves exact receipt-backed readback of this batch.
 fn validate_staged_runtime_successor(
@@ -326,8 +367,9 @@ fn validate_staged_runtime_successor(
     draft: &EncodedTransaction,
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
-    prior: &IndexedTransactionManifest,
-) -> Result<(IndexedTransactionManifest, BTreeSet<ObjectKey>)> {
+    predecessor: &AuthenticatedPredecessor,
+) -> Result<ValidatedSuccessor> {
+    let prior = &predecessor.manifest;
     let authentication = validate_root_authentication_record(root, root_authentication_key)?;
     if root.manifest_checksum != draft.root.manifest_checksum
         || Some(authentication.manifest_digest)
@@ -369,7 +411,9 @@ fn validate_staged_runtime_successor(
         .ok_or(FileSystemError::CorruptState {
             reason: "staged filesystem transaction manifest is missing",
         })?;
-    let mut page_keys = BTreeSet::new();
+    let mut pages = BTreeSet::new();
+    let mut keys = SuccessorKeys::default();
+    let mut changed_ranges = Vec::new();
     let mut compared = 0;
     let mismatch = || FileSystemError::CorruptState {
         reason: "prepared filesystem transaction manifest differs from the signed bytes",
@@ -383,14 +427,28 @@ fn validate_staged_runtime_successor(
                 .pending
                 .get(&page.key(keyspace))
                 .map(Vec::as_slice)
-                .or_else(|| batch.prior_pages.and_then(|prior| prior.get(page))))
+                .or_else(|| predecessor.pages.get(page)))
         },
         |page, range, bytes| {
             compared = range.end;
+            let rows = manifest_pages::row_range(range.clone());
             if draft.manifest.get(range) != Some(bytes) {
                 return Err(mismatch());
             }
-            page_keys.insert(page.key(keyspace));
+            let key = page.key(keyspace);
+            pages.insert(key);
+            if !batch.pending.contains_key(&key) {
+                let old = predecessor
+                    .pages
+                    .row_range(page)
+                    .filter(|old| old.len() == rows.len())
+                    .ok_or_else(mismatch)?;
+                if rows.start == 0 || keys.kept.insert(old.start, (old.end, rows.start)).is_some() {
+                    return Err(mismatch());
+                }
+            } else {
+                changed_ranges.push(rows);
+            }
             Ok(())
         },
     )?;
@@ -402,8 +460,8 @@ fn validate_staged_runtime_successor(
     if !exact {
         return Err(mismatch());
     }
-    let indexed = decode_indexed_transaction_manifest(&draft.manifest)?;
-    let manifest = indexed.manifest();
+    let manifest = &draft.rows;
+    let inline_rows = (!paged).then_some(0..manifest.entries.len());
     if manifest.transaction_id != root.transaction_id
         || manifest.generation != root.generation
         || manifest.entries.len() as u64 != root.manifest_entry_count
@@ -413,8 +471,19 @@ fn validate_staged_runtime_successor(
         });
     }
 
-    for entry in &manifest.entries {
-        if prior.entry(entry.object_key) == Some(entry) {
+    for position in changed_ranges.into_iter().chain(inline_rows).flatten() {
+        let entry = &manifest.entries[position];
+        let old_position = prior.position(entry.object_key);
+        if old_position.and_then(|old| keys.retained_position(old)).is_some() {
+            return Err(duplicate_manifest_key());
+        }
+        match keys.changed.entry(entry.object_key) {
+            Entry::Vacant(slot) => {
+                slot.insert(position);
+            }
+            Entry::Occupied(_) => return Err(duplicate_manifest_key()),
+        }
+        if old_position.map(|old| &prior.manifest().entries[old]) == Some(entry) {
             continue;
         }
         match entry.role {
@@ -453,7 +522,7 @@ fn validate_staged_runtime_successor(
             }
         }
     }
-    Ok((indexed, page_keys))
+    Ok(ValidatedSuccessor { keys, pages })
 }
 
 #[derive(Debug)]
@@ -659,10 +728,11 @@ fn stage_filesystem_checkpoint<'q>(
     let (
         PreparedFilesystemTransaction {
             signed,
-            manifest,
+            successor_keys,
             writes,
             sealed_metadata,
             page_keys,
+            ..
         },
         entries,
     ) = stage_state_with_pool_at_transaction(
@@ -674,7 +744,7 @@ fn stage_filesystem_checkpoint<'q>(
         chunk_evidence,
         retain_reclaim_evidence,
     )?;
-    let successor_manifest = manifest.ok_or(FileSystemError::CorruptState {
+    let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
     let bytes = encode_root_commit(&signed);
@@ -772,8 +842,8 @@ fn stage_filesystem_checkpoint<'q>(
         // retained snapshot can also protect a page dropped here.
         obsolete.retain(|key| !page_keys.contains(key));
         obsolete.extend(superseded_transaction_metadata(
-            prior.manifest.manifest(),
-            &successor_manifest,
+            &prior.manifest,
+            &successor_keys,
         ));
         if crate::canonical_reclaim_evidence_enabled(runtime.pool()) {
             let prior = runtime.dataset_root(source_dataset_id).ok_or(
@@ -806,8 +876,8 @@ fn stage_filesystem_checkpoint<'q>(
                     let room = NEW_ENTRIES - obsolete.len();
                     rollback_payload_queue(
                         &candidate,
-                        prior.manifest.manifest(),
-                        &successor_manifest,
+                        &prior.manifest,
+                        &successor_keys,
                         room,
                         QUEUE_BYTES,
                     )
@@ -881,38 +951,35 @@ fn stage_filesystem_checkpoint<'q>(
 
 /// Only immutable transaction metadata is admitted here. The consumer must
 /// subtract current and retained snapshot roots again before handing it off.
-fn superseded_transaction_metadata(
-    old: &TransactionManifestRecord,
-    next: &IndexedTransactionManifest,
-) -> Vec<ObjectKey> {
-    old.entries
-        .iter()
-        .filter_map(|entry| match entry.role {
+fn superseded_transaction_metadata<'a>(
+    old: &'a IndexedTransactionManifest,
+    next: &'a SuccessorKeys,
+) -> impl Iterator<Item = ObjectKey> + 'a {
+    let rows = &old.manifest().entries;
+    next.displaced_ranges(rows.len())
+        .flat_map(move |range| &rows[range])
+        .filter_map(move |entry| match entry.role {
             TransactionManifestObjectRole::VersionedContent
             | TransactionManifestObjectRole::VersionedContentChunk => None,
-            _ => next
-                .entry(entry.object_key)
-                .is_none()
-                .then_some(entry.object_key),
+            _ => (!next.changed.contains_key(&entry.object_key)).then_some(entry.object_key),
         })
-        .collect()
 }
 
 /// Only add a complete payload difference that fits this checkpoint. The
 /// consumer still checks all retained roots before retiring any payload.
 fn rollback_payload_queue(
     metadata_only: &BPlusTreeReclaimQueue,
-    old: &TransactionManifestRecord,
-    next: &IndexedTransactionManifest,
+    old: &IndexedTransactionManifest,
+    next: &SuccessorKeys,
     room: usize,
     byte_limit: usize,
 ) -> Option<BPlusTreeReclaimQueue> {
     use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
-    let additions: Vec<_> = old
-        .entries
-        .iter()
+    let rows = &old.manifest().entries;
+    let additions: Vec<_> = next.displaced_ranges(rows.len())
+        .flat_map(|range| &rows[range])
         .filter(|entry| matches!(entry.role, VersionedContent | VersionedContentChunk))
-        .filter(|entry| next.entry(entry.object_key).is_none())
+        .filter(|entry| !next.changed.contains_key(&entry.object_key))
         .map(|entry| crate::ReclaimObjectKey(*entry.object_key.as_bytes()))
         .filter(|key| !metadata_only.contains(key))
         .take(room + 1)
@@ -987,7 +1054,9 @@ struct TransactionMetadataWrites {
 // A cold caller without an authenticated predecessor needs only its signed root.
 struct PreparedFilesystemTransaction {
     signed: RootCommitRecord,
-    manifest: Option<IndexedTransactionManifest>,
+    successor_keys: Option<SuccessorKeys>,
+    #[cfg(test)]
+    manifest_rows: TransactionManifestRecord,
     writes: TransactionMetadataWrites,
     sealed_metadata: Vec<TransactionManifestEntry>,
     page_keys: BTreeSet<ObjectKey>,
@@ -1051,11 +1120,10 @@ fn stage_state_with_pool_at_transaction(
     let mut chunk_evidence = chunk_evidence;
     loop {
         let mut batch = PoolTransactionMetadataBatch::new(pool);
-        batch.prior_pages = prior.map(|prior| &prior.pages);
         // Each candidate transaction owns its own write set. A vacant-key
         // retry discards both the encoded batch and its notes.
         let mut writes = TransactionMetadataWrites::default();
-        let prior_pages = batch.prior_pages;
+        let prior_pages = prior.map(|prior| &prior.pages);
         let draft = persist_transaction_objects_impl(
             &mut batch,
             state,
@@ -1082,7 +1150,7 @@ fn stage_state_with_pool_at_transaction(
             continue;
         }
         let signed = sign_root_commit(&draft.root, root_authentication_key)?;
-        let validated = prior_index
+        let validated = prior
             .map(|prior| {
                 validate_staged_runtime_successor(
                     &batch,
@@ -1094,32 +1162,31 @@ fn stage_state_with_pool_at_transaction(
                 )
             })
             .transpose()?;
-        let (manifest, page_keys) = validated.map_or_else(
-            || (None, BTreeSet::new()),
-            |(manifest, keys)| (Some(manifest), keys),
-        );
-        let sealed_metadata = if retain_reclaim_evidence {
+        let sealed_metadata = if let Some(validated) = validated.as_ref().filter(|_| retain_reclaim_evidence) {
             // Do not seed an inherited edge from its manifest checksum. A
             // receipt for some bytes is not evidence that these exact bytes
             // were staged and validated by this transaction.
-            manifest
-                .iter()
-                .flat_map(|manifest| &manifest.manifest().entries)
-                .filter(|entry| {
-                    batch
-                        .pending
-                        .get(&entry.object_key)
-                        .is_some_and(|bytes| checksum64(bytes) == entry.checksum)
-                })
-                .cloned()
-                .collect()
+            let prior = prior_index.expect("successor validation requires an authenticated predecessor");
+            let mut matching: Vec<_> = batch.pending.iter().filter_map(|(&key, bytes)| {
+                let pos = validated.keys.position(prior, key)?;
+                let entry = &draft.rows.entries[pos];
+                (checksum64(bytes) == entry.checksum).then_some(pos)
+            }).collect();
+            matching.sort_unstable();
+            matching.into_iter().map(|pos| draft.rows.entries[pos].clone()).collect()
         } else {
             Vec::new()
         };
+        let (successor_keys, page_keys) = validated.map_or_else(
+            || (None, BTreeSet::new()),
+            |ValidatedSuccessor { keys, pages }| (Some(keys), pages),
+        );
         return Ok((
             PreparedFilesystemTransaction {
                 signed,
-                manifest,
+                successor_keys,
+                #[cfg(test)]
+                manifest_rows: draft.rows,
                 writes,
                 sealed_metadata,
                 page_keys,
@@ -1587,6 +1654,7 @@ enum ManifestContent<'a> {
 struct EncodedTransaction {
     root: RootCommitRecord,
     manifest: Vec<u8>,
+    rows: TransactionManifestRecord,
 }
 
 fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
@@ -1917,6 +1985,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     Ok(EncodedTransaction {
         root,
         manifest: manifest_bytes,
+        rows: manifest,
     })
 }
 
@@ -2225,12 +2294,11 @@ mod prior_manifest_tests {
             generation: 1,
             entries: rows.to_vec(),
         };
-        let next = TransactionManifestRecord {
-            transaction_id: 2,
-            generation: 2,
-            entries: vec![rows[0].clone()],
+        let old = decode_indexed_transaction_manifest(&encode_transaction_manifest(&old)).unwrap();
+        let next = SuccessorKeys {
+            changed: HashMap::from([(rows[0].object_key, 0)]),
+            kept: BTreeMap::new(),
         };
-        let next = decode_indexed_transaction_manifest(&encode_transaction_manifest(&next)).unwrap();
         let queue = BPlusTreeReclaimQueue::new();
         assert!(rollback_payload_queue(&queue, &old, &next, 1, 64 * 1024).is_none());
         let candidate = rollback_payload_queue(&queue, &old, &next, 2, 64 * 1024).unwrap();
@@ -2422,14 +2490,13 @@ mod prior_manifest_tests {
             generation: 1,
             entries: Vec::new(),
         };
-        let prior =
-            decode_indexed_transaction_manifest(&encode_transaction_manifest(&prior)).unwrap();
-        let (manifest, _) =
-            validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &prior)
-                .unwrap();
-        let key = manifest
-            .manifest()
-            .entries
+        let prior = AuthenticatedPredecessor {
+            manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(&prior)).unwrap(),
+            pages: VerifiedPages::default(),
+        };
+        validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &prior)
+            .unwrap();
+        let key = draft.rows.entries
             .iter()
             .find(|e| e.role == TransactionManifestObjectRole::TransactionInode)
             .unwrap()
@@ -2462,10 +2529,10 @@ mod prior_manifest_tests {
                 generation: 1,
                 entries: vec![manifest_entry(role, key, payload)],
             };
-            let index = decode_indexed_transaction_manifest(&encode_transaction_manifest(
-                &prior_with_different_entry,
-            ))
-            .unwrap();
+            let index = AuthenticatedPredecessor {
+                manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(&prior_with_different_entry)).unwrap(),
+                pages: VerifiedPages::default(),
+            };
             assert!(matches!(
                 validate_staged_runtime_successor(&batch, state.dataset_id(), &draft, &signed, auth, &index),
                 Err(FileSystemError::CorruptState {
@@ -2549,15 +2616,18 @@ mod prior_manifest_tests {
             manifest_entry_count: count + 1,
             root_authentication: Some(root_authentication_record_for_bytes(&superblock, Some(&manifest))),
         };
-        let draft = EncodedTransaction { root, manifest };
+        let draft = EncodedTransaction { root, manifest, rows: record };
         let signed = sign_root_commit(&draft.root, auth).unwrap();
-        let prior = decode_indexed_transaction_manifest(&draft.manifest).unwrap();
+        let prior = AuthenticatedPredecessor {
+            manifest: decode_indexed_transaction_manifest(&draft.manifest).unwrap(),
+            pages: VerifiedPages::default(),
+        };
         let mut batch = PoolTransactionMetadataBatch::new(&pool);
         batch.pending.insert(superblock_key, superblock);
         manifest_pages::write(keyspace, tx, &draft.manifest, None, |key, page| {
             batch.put_transaction_metadata(key, page)
         }).unwrap();
-        let (_, pages) = validate_staged_runtime_successor(
+        let ValidatedSuccessor { pages, .. } = validate_staged_runtime_successor(
             &batch, dataset, &draft, &signed, auth, &prior,
         ).unwrap();
         assert!(pages.len() >= 3);
@@ -2580,6 +2650,60 @@ mod prior_manifest_tests {
         ));
         batch.pending.insert(key, body);
         assert!(validate_staged_runtime_successor(&batch, dataset, &draft, &signed, auth, &prior).is_ok());
+
+        let mut observed = Vec::new();
+        let marker = batch.pending[&keyspace.transaction_manifest(tx)].clone();
+        let selected = manifest_pages::read(marker, tx, Some(count + 1), |p| {
+            Ok(batch.pending.get(&p.key(keyspace)).cloned())
+        }, |page, range| observed.push((page, range))).unwrap();
+        let kept_start = manifest_pages::row_range(observed[1].1.clone()).start;
+        let prior = AuthenticatedPredecessor {
+            manifest: decode_indexed_transaction_manifest(&selected).unwrap(),
+            pages: VerifiedPages::from_authenticated(selected, observed),
+        };
+        let (old_first, old_second) = (&draft.rows.entries[0], &draft.rows.entries[1]);
+        let run = |first: TransactionManifestEntry, second: TransactionManifestEntry| {
+            let mut rows = draft.rows.clone();
+            let tx = rows.transaction_id + 1;
+            rows.transaction_id = tx;
+            rows.entries[0] = first;
+            rows.entries[1] = second;
+            rows.entries.last_mut().unwrap().object_key = keyspace.transaction_superblock(tx);
+            let manifest = encode_transaction_manifest(&rows);
+            let root = RootCommitRecord {
+                slot: root_slot_for_transaction(tx),
+                transaction_id: tx,
+                manifest_checksum: checksum64(&manifest),
+                root_authentication: Some(root_authentication_record_for_bytes(
+                    &batch.pending[&superblock_key], Some(&manifest),
+                )),
+                ..draft.root.clone()
+            };
+            let mut successor = PoolTransactionMetadataBatch::new(&pool);
+            successor.put_transaction_metadata(keyspace.transaction_superblock(tx), &batch.pending[&superblock_key]).unwrap();
+            manifest_pages::write(keyspace, tx, &manifest, Some(&prior.pages), |key, page| {
+                successor.put_transaction_metadata(key, page)
+            }).unwrap();
+            let signed = sign_root_commit(&root, auth).unwrap();
+            let next = EncodedTransaction { root, manifest, rows };
+            validate_staged_runtime_successor(&successor, dataset, &next, &signed, auth, &prior)
+                .map(|validated| (validated.keys, next.manifest))
+        };
+        let retained = &draft.rows.entries[kept_start];
+        let (keys, manifest) = run(old_second.clone(), old_first.clone()).unwrap();
+        assert!(keys.kept.contains_key(&kept_start));
+        assert!(keys.changed.len() < count as usize);
+        assert_eq!(keys.position(&prior.manifest, old_first.object_key), Some(1));
+        let full = decode_indexed_transaction_manifest(&manifest).unwrap();
+        for entry in &draft.rows.entries {
+            assert_eq!(keys.position(&prior.manifest, entry.object_key), full.position(entry.object_key));
+        }
+        assert_eq!(superseded_transaction_metadata(&prior.manifest, &keys).collect::<Vec<_>>(), [superblock_key]);
+        for duplicate in [old_second, retained] {
+            assert!(matches!(run(duplicate.clone(), old_second.clone()), Err(FileSystemError::Decode {
+                reason: "duplicate manifest object key", ..
+            })));
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -2660,12 +2784,13 @@ mod prior_manifest_tests {
         let (prepared, _) = stage(&candidate).unwrap();
         assert!(prepared.writes.inodes.is_empty());
         assert!(prepared.writes.directories.is_empty());
-        let new = prepared.manifest.as_ref().unwrap();
-        assert_eq!(
-            new.content_entries(&data, data_key, keyspace).unwrap(),
-            old_span
-        );
-        assert_eq!(new.entry(empty_key), original.entry(empty_key));
+        let index = prepared.successor_keys.as_ref().unwrap();
+        let new = &prepared.manifest_rows.entries;
+        let data_position = index.position(original, old_span[0].object_key).unwrap();
+        let data_end = index.position(original, data_key).unwrap();
+        assert_eq!(&new[data_position..data_end], old_span);
+        let empty_position = index.position(original, empty_key).unwrap();
+        assert_eq!(new.get(empty_position), original.entry(empty_key));
 
         let frontier = runtime.pool().raw_member_next_records();
         let root = *runtime.dataset_root(id).unwrap();
@@ -4752,18 +4877,16 @@ mod prior_manifest_tests {
             generation: 1,
             entries: Vec::new(),
         };
+        let prior = AuthenticatedPredecessor {
+            manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(&fake_prior)).unwrap(),
+            pages: VerifiedPages::default(),
+        };
         let (staged, objects) = stage_state_with_pool_at_transaction(
             &pool,
             &state,
             TransactionIdentity::VacantRingSuccessor(first),
             auth,
-            Some(&AuthenticatedPredecessor {
-                manifest: decode_indexed_transaction_manifest(&encode_transaction_manifest(
-                    &fake_prior,
-                ))
-                .unwrap(),
-                pages: VerifiedPages::default(),
-            }),
+            Some(&prior),
             None,
             false,
         )
@@ -4789,13 +4912,8 @@ mod prior_manifest_tests {
                 .unwrap()
                 .1
                 .as_slice();
-            assert!(staged
-                .manifest
-                .as_ref()
-                .unwrap()
-                .manifest()
-                .entries
-                .contains(&manifest_entry(role, key, bytes)));
+            let position = staged.successor_keys.as_ref().unwrap().position(&prior.manifest, key).unwrap();
+            assert_eq!(staged.manifest_rows.entries[position], manifest_entry(role, key, bytes));
         }
         assert!(!objects.iter().any(|(key, _)| *key == occupied));
         let root = prepare_vacant_snapshot_transaction(&mut pool, &state, first, auth).unwrap();

@@ -687,6 +687,30 @@ speedup. An ordered root would remove that flat scan only when all readers
 can verify the same layout; it would not remove the required physical page
 observations.
 
+### Derive the successor key set from admitted pages
+
+The flat format can eliminate the second full key index without changing
+what the Pool selects. Within one checkpoint, retain the exact predecessor
+row range for each reused page. The current receipt-backed read and flat
+signed transcript still admit all predecessor pages. The staged successor
+must match its signed bytes, page by page, before using that range. Index
+only rows in newly staged pages, including the first page, or all rows in
+an inline manifest. Reject repeated changed keys and any changed key whose
+old position belongs to a retained range. A moved key may reappear only
+if its old range was displaced. Visit displaced predecessor ranges for
+reclaim; membership in the changed rows protects keys present in both.
+
+The index and its page ranges borrow one authenticated predecessor until
+selection. They are not cached across selection, or installed on a second
+owner. The new key work is proportional to changed page rows and retained
+page references. This still reads and hashes both flat transcripts and
+builds the first index. It does not bound work in a wide directory whose
+change repaginates the rest of the manifest. An inline manifest takes the
+same duplicate and changed metadata checks as before. Keep the existing
+negative mounted test of missing or damaged late pages and compare both
+read passes after the actual owner cut; no product speed claim follows
+from removing the allocation alone.
+
 ### Reject the design on the mounted path
 
 Compare one changed file and parent against full decoding at fixed delta

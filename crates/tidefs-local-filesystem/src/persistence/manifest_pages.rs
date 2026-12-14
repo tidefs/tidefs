@@ -102,6 +102,13 @@ impl VerifiedPages {
             .map(|range| &self.bytes[range.clone()])
     }
 
+    // A non-first page has no header. Its row ordinals refer to the
+    // authenticated predecessor, not to the location in the new manifest.
+    pub(super) fn row_range(&self, key: PageRef) -> Option<Range<usize>> {
+        let range = self.ranges.get(&key)?;
+        (range.start >= LOGICAL_HEADER).then(|| row_range(range.clone()))
+    }
+
     fn matching(&self, chunk: &[u8]) -> Option<PageRef> {
         let first: &[u8; ROW_BYTES] = chunk.get(..ROW_BYTES)?.try_into().ok()?;
         let key = *self.starting_rows.get(first)?;
@@ -190,6 +197,13 @@ fn invalid_marker() -> FileSystemError {
     FileSystemError::CorruptState {
         reason: "invalid filesystem transaction manifest page marker",
     }
+}
+
+// Only called with a range admitted by visit_pages or from its authenticated
+// predecessor. The first span includes the fixed logical header.
+pub(super) fn row_range(bytes: Range<usize>) -> Range<usize> {
+    bytes.start.saturating_sub(LOGICAL_HEADER) / ROW_BYTES
+        ..(bytes.end - LOGICAL_HEADER) / ROW_BYTES
 }
 
 /// Visit the exact bounded spans in stored order, with no copy required.
