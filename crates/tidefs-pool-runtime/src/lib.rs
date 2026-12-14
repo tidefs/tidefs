@@ -2521,6 +2521,7 @@ impl PoolRuntime {
                 "snapshot target already exists",
             ));
         }
+        verify_volume_map_root(&self.pool, &volume.root)?;
         // A fresh catalog publication owns this snapshot identity, not the
         // source and pathname that an earlier snapshot might have used.
         let snapshot_id = self.next_named_dataset_id()?;
@@ -7928,8 +7929,8 @@ fn collect_volume_root_object_keys(
     visit_volume_root_object_keys(pool, root, &mut |key| keys.push(key))
 }
 
-// Reusing a captured map must at least authenticate its entry point. A full
-// walk belongs to scrub, not to ordinary clone or rollback admission.
+// Authenticate the map's entry point before retaining or reusing it. Leave
+// the full walk to scrub.
 fn verify_volume_map_root(pool: &Pool, root: &VolumeRoot) -> Result<()> {
     if let Some(reference) = root.map_root {
         load_volume_map_node(pool, reference, root.geometry.map_level())?;

@@ -15,6 +15,22 @@ Proof. destruct same_filesystem, same_entry, writable; cbn; intuition discrimina
 
 Print Assumptions recovered_bookmark_requires_same_entry_in_same_filesystem.
 
+(* Snapshot creation can retain a sparse source, but a referenced map must
+   authenticate in both the inspected and recovered views. *)
+Definition verified_snapshot_source_map (node : option bool) :=
+  match node with None => true | Some valid => valid end.
+
+Definition can_capture_volume inspected recovered :=
+  verified_snapshot_source_map inspected && verified_snapshot_source_map recovered.
+
+Theorem damaged_source_map_refuses_preflight :
+  verified_snapshot_source_map (Some false) = false.
+Proof. reflexivity. Qed.
+
+Theorem damaged_recovered_source_map_cannot_be_captured inspected :
+  can_capture_volume inspected (Some false) = false.
+Proof. unfold can_capture_volume. simpl. apply andb_false_r. Qed.
+
 (* One source filesystem keyspace, held by its exclusive Pool writer. The
    occupancy predicate is true if any transaction key it would write is
    already present (including a receipt or a partial preparation). This
