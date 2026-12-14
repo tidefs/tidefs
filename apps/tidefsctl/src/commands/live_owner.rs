@@ -2492,6 +2492,19 @@ mod tests {
     }
 
     #[test]
+    fn oversized_request_is_refused_before_sending_bytes() {
+        let request = LivePoolAdminRequest::new(
+            LivePoolAdminCommand::PoolStatus,
+            "x".repeat(MAX_LIVE_POOL_ADMIN_REQUEST_BYTES),
+        );
+        let mut stream = io::Cursor::new(Vec::new());
+        let error = exchange_live_owner_request(&mut stream, &request).unwrap_err();
+        assert!(stream.into_inner().is_empty());
+        assert!(matches!(error, LiveOwnerRequestError::Owner { exit_code: 2, message, .. }
+            if message.contains("request exceeds 1048576 bytes")));
+    }
+
+    #[test]
     fn background_readiness_requires_the_launched_pool_identity() {
         let mountpoint = Path::new("/fixture/mount");
         let uuid = "42424242424242424242424242424242";

@@ -2028,13 +2028,13 @@ fn background_import_reports_persisted_read_only_access() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
-fn headless_owner_requires_a_complete_status_request() {
+fn headless_owner_requires_a_complete_bounded_status_request() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
     use tidefs_vfs_engine::{
         LivePoolAdminCommand, LivePoolAdminOutput, LivePoolAdminRequest, LivePoolAdminResponse,
-        LivePoolAdminResponseBody,
+        LivePoolAdminResponseBody, MAX_LIVE_POOL_ADMIN_REQUEST_BYTES,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -2062,8 +2062,17 @@ fn headless_owner_requires_a_complete_status_request() {
     };
     let incomplete = exchange(&request);
     let complete = exchange(&format!("{request}\n"));
+    let padding = MAX_LIVE_POOL_ADMIN_REQUEST_BYTES - request.len() - 1;
+    let exact = exchange(&format!("{request}{}\n", " ".repeat(padding)));
+    let oversized = exchange(&format!("{request}{}\n", " ".repeat(padding + 1)));
     pool.export();
 
+    assert_eq!(oversized.exit_code, 2, "oversized request returned success");
+    let LivePoolAdminResponseBody::Error { message, .. } = oversized.body else {
+        panic!("expected a malformed request error: {oversized:?}");
+    };
+    assert!(message.contains("request exceeds 1048576 bytes"), "{message}");
+    assert_eq!(exact.exit_code, 0, "{exact:?}");
     assert_eq!(incomplete.exit_code, 2, "{incomplete:?}");
     let LivePoolAdminResponseBody::Error { message, .. } = incomplete.body else {
         panic!("expected a malformed request error: {incomplete:?}");
