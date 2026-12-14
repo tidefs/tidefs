@@ -18752,6 +18752,10 @@ The Linux tests exercised an out-of-budget attribute fault, an in-budget
 and 1 GiB exactly after owner loss; the 150,000-name listing took 147 ms.
 This was a regression check, not an isolated throughput comparison.
 
+**Taken — Pavel Snajdr, mounted READDIRPLUS test build.** Keep the
+first-read assertion while building the Linux test with the daemon's
+unsafe-code lint enabled. No directory behavior or benchmark change.
+
 Wide mounted commits now reuse exact immutable manifest pages from the
 receipt-verified, authenticated predecessor. Page references cannot point
 outside the dataset or to a later transaction. The signed logical manifest
