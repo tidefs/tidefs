@@ -1,5 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #[cfg(target_os = "linux")]
+fn start_writeback(member: &std::fs::File, offset: u64, len: u64) {
+    use std::os::fd::AsRawFd;
+
+    let (Ok(offset), Ok(len)) = (i64::try_from(offset), i64::try_from(len)) else {
+        return;
+    };
+    // SAFETY: the File owns the open descriptor across this call. The
+    // kernel receives only scalar values, with no borrowed user buffers.
+    // This scheduling hint is not a durability or placement result.
+    let _ = unsafe {
+        libc::sync_file_range(member.as_raw_fd(), offset, len, libc::SYNC_FILE_RANGE_WRITE)
+    };
+}
+
+#[cfg(target_os = "linux")]
 fn main() -> Result<(), String> {
     use std::{
         io::{self, Read},
@@ -81,7 +96,9 @@ fn main() -> Result<(), String> {
             let cap = cap.parse::<usize>().map_err(|e| e.to_string())?;
             let (lane, workers) = if cmd == "read" { (Lane::Read, 3) }
                 else { (Lane::Write, if cap == 1 { 2 } else { 3 }) };
-            serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates)
+            let writeback = (lane == Lane::Write && std::env::var_os("TIDEFS_COMPACT_QA_WRITEBACK").is_some())
+                .then_some(start_writeback as fn(&std::fs::File, u64, u64));
+            serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates, writeback)
                 .map_err(|e| e.to_string())?;
         }
         _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or <inline-seed|inline-cold|inline-fold> <path> <locks> <ids> or inline-submit <path> <locks> <ids> <position> <mapping> <byte> or <read|write> <sockets> <locks> <cap> [<gate> ...]".into()),

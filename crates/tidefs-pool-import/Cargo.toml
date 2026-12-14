@@ -16,7 +16,7 @@ dataset mount readiness, and pool activation. Phase 3 of pool import/export.
 """
 
 [features]
-compact-arena-qa = ["rustix/time"]
+compact-arena-qa = ["dep:libc", "rustix/time"]
 
 [[bin]]
 name = "tidefs-compact-qa-media"
@@ -37,6 +37,7 @@ tidefs-checksum-tree = { workspace = true }
 tidefs-binary_schema-checksum = { workspace = true }
 tidefs-intent-log = { workspace = true }
 blake3 = "=1.5.5"
+libc = { version = "0.2", optional = true }
 rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 
 tempfile = { workspace = true }

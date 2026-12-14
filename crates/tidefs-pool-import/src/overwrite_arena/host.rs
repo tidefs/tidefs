@@ -42,7 +42,10 @@ pub(super) fn serve_compact_test_lane(directory: &Path, locks: &Path, gate: &Pat
 }
 
 #[cfg(feature = "compact-arena-qa")]
-pub(super) fn serve_compact_lane(directory: &Path, locks: &Path, lane: Lane, workers: usize, cap: usize, gates: &[(Identity, u64, &Path)]) -> io::Result<()> {
+pub(super) fn serve_compact_lane(
+    directory: &Path, locks: &Path, lane: Lane, workers: usize, cap: usize,
+    gates: &[(Identity, u64, &Path)], writeback: Option<fn(&File, u64, u64)>,
+) -> io::Result<()> {
     let trace = if lane == Lane::Write { timing::Trace::open()? } else { None };
     let paired_read = lane == Lane::Write && std::env::var_os("TIDEFS_COMPACT_QA_PAIR_READ").is_some();
     let scratch_bytes = (1 + usize::from(paired_read)) * GRAIN_BYTES as usize;
@@ -57,7 +60,24 @@ pub(super) fn serve_compact_lane(directory: &Path, locks: &Path, lane: Lane, wor
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
-        io_grain::transfer(lane, work, &member, geometry, body, bytes)
+        io_grain::transfer(lane, work, &member, geometry, body, bytes)?;
+        if let (Lane::Write, Some(start)) = (lane, writeback) {
+            // transfer checked each destination and placed the entire job.
+            let offset = |grain| geometry.data_offset(grain).expect("placed compact grain");
+            let first = offset(work.first.grain);
+            if let Some(second) = work.second {
+                let second = offset(second.grain);
+                if first.abs_diff(second) == GRAIN_BYTES {
+                    start(&member, first.min(second), 2 * GRAIN_BYTES);
+                } else {
+                    start(&member, first, GRAIN_BYTES);
+                    start(&member, second, GRAIN_BYTES);
+                }
+            } else {
+                start(&member, first, GRAIN_BYTES);
+            }
+        }
+        Ok(())
     })
 }
 
