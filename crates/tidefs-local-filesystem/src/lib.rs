@@ -19635,9 +19635,16 @@ impl PoolDatasetOwner {
             }
         } else {
             // The empty derivative index usually has no object to remove.
-            let raw = self.store.pool_mut().raw_primary_store_mut();
-            if raw.contains_key(keyspace.orphan_index()) {
-                let _ = raw.delete(keyspace.orphan_index());
+            let pool = self.store.pool_mut();
+            let key = keyspace.orphan_index();
+            if pool.raw_primary_store().contains_key(key) {
+                if matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Replicated { copies } if copies > 1) {
+                    // Clearing only the primary leaves a live receipt and a
+                    // recovery marker on the other replica.
+                    pool.delete(DeviceIoClass::Data, key)?;
+                } else {
+                    let _ = pool.raw_primary_store_mut().delete(key);
+                }
             }
         }
         // Only clear the intent log after a successful state persist.

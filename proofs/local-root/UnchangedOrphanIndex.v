@@ -48,3 +48,25 @@ Proof. reflexivity. Qed.
 Print Assumptions reuse_preserves_exact_recovery_input.
 Print Assumptions no_quote_or_stale_quote_keeps_the_writer.
 Print Assumptions failed_read_cannot_authorize_reuse.
+
+(* Cleanup comes after filesystem root selection. The mutable orphan marker
+   is not a snapshot dependency. Its replicated receipt still authorizes a
+   current generation until the Pool commits its logical deletion. *)
+Inductive clear_action := KeepMarker | ClearPrimary | DeletePoolReceipt.
+
+Definition clear_marker selected empty marker_present mirrored :=
+  if selected && empty && marker_present
+  then if mirrored : bool then DeletePoolReceipt else ClearPrimary
+  else KeepMarker.
+
+Theorem no_orphan_marker_clear_before_selection empty present mirrored :
+  clear_marker false empty present mirrored = KeepMarker.
+Proof. reflexivity. Qed.
+
+Theorem retained_orphan_marker_cannot_be_cleared selected present mirrored :
+  clear_marker selected false present mirrored = KeepMarker.
+Proof. destruct selected; reflexivity. Qed.
+
+Theorem empty_replicated_orphan_marker_uses_receipt_deletion :
+  clear_marker true true true true = DeletePoolReceipt.
+Proof. reflexivity. Qed.
