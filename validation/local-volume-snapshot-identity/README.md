@@ -493,6 +493,16 @@ volume data and unchanged clone, the exact synced prefix and 884,736
 reserved zero bytes. Neither final selector named an inventory. This is
 a failed reservation spend, not a failed block barrier.
 
+With [guarded publication](../../docs/design/pool-writeback-and-reuse.md#drain-accepted-writes-before-the-inventory-scan),
+`mirror-large` passed on `d4ab43031` in 456 s. All 1,280 writes synced.
+The delayed FLUSH, detach and first export succeeded. The fresh owner
+imported `EXPORTED` and verified all 20 MiB, zero bytes reserved, the new
+256 KiB prefix, the saved clone and the rest of both volumes. Each final
+selector named a 232,779-byte inventory. The optimized Linux CLI SHA-256
+was `f39bf88947b72e8746a45dffee3bfca280221d35d66da02d2d8fd0f7c83605e3`.
+This case holds one dirty export. It does not show progress if more
+writes arrive before the first image drains.
+
 **One busy export.** On optimized `58efbfab6`, all 42,863 direct reads
 returned the new page. The file synced 20,135,936 bytes before `ENOSPC`.
 The delayed block FLUSH and detach failed. Cold import found `ACTIVE`,

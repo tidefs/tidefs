@@ -1606,11 +1606,16 @@ evidence that it used combined file preparation.
      cut total time in late reads of at least 100 ms from 40.979 to
      14.960 s. The full run took 718 s instead of 647 s and late p99
      rose to 14.305 ms. Compare at equal demand before crediting throughput.
-     **Taken — session six, large delayed volume FLUSH:** spend the same
-     20 MiB file grant while holding a 256 KiB direct overwrite through
-     conversion. Require delayed FLUSH, clean export, exact cold bytes and
-     the unchanged clone. Cover mounted writeback, not claim pricing,
-     checkpoint preparation or the small equal-member pressure case.
+     **Beyond the shared barrier:** `d4ab43031` [spent the full 20 MiB](../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
+     with a delayed 256 KiB direct overwrite. FLUSH, clean shutdown and
+     cold verification passed. The protected publisher checks both members
+     without increasing the shared prepare limit.
+     **Taken — session six, mounted writes across the drain limit:** keep
+     the same grant spendable when successive writes on one open volume
+     would exceed the guarded work bound. Check progress before the client
+     FLUSH, the first export and cold file, source and clone bytes. Cover
+     mounted edit admission and writeback, not claim pricing, singleton
+     refill, checkpoint preparation or small equal-member pressure.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
