@@ -6154,12 +6154,15 @@ the exact block witness to a surviving voter before any SEND. The first
 reader pass verified both blocks over RXE and both grants returned. This
 does not close the unexplained signed TLS EOF or source-Raft rejoin gate.
 
-**Open — first warm read after minority recovery.** In a separate
+**Taken — session nine, first warm read after minority recovery.** In a separate
 `--minority-read` control on the same candidate, the first warmed block
 returned `EIO` after voters reported a fresh majority. The switch saw no
 new frame-source connection. One older-build control and a fresh candidate
-run both passed. Identify the holder's fixed-view read witness decision
-before attributing this to the source route or marking recovery qualified.
+run both passed. Diagnose the sink's per-block witness and voter read
+authority on the original Linux descriptor. Require exact warm bytes and
+the hole on the first read after quorum returns, no new peer payload, and
+explicit refusal with one voter. This excludes source Raft rejoin, source
+transport selection, and range-witness experiments.
 
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the
