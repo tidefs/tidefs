@@ -436,6 +436,24 @@ Theorem deployment_generation_publishes_only_validated_inputs root pins checked 
   checked = true /\ deployment_root bundle = root /\ deployment_pins bundle = pins.
 Proof. destruct checked; [intros H; now inversion H|discriminate]. Qed.
 
+(* The path is reported only after publication and parent sync. Delivery
+   failure changes the report, not the bundle that was already named. *)
+Inductive deployment_receipt := NotConfirmed | Reported | OutputFailed.
+Definition report_deployment (named : option deployment_bundle) (synced delivered : bool) :=
+  match named, synced, delivered with
+  | Some _, true, true => Reported
+  | Some _, true, false => OutputFailed
+  | _, _, _ => NotConfirmed
+  end.
+
+Theorem deployment_output_failure_keeps_valid_bundle root pins checked synced :
+  report_deployment (publish_deployment None root pins checked) synced false = OutputFailed ->
+  checked = true /\ synced = true /\
+  publish_deployment None root pins checked = Some (DeploymentBundle root pins).
+Proof. destruct checked, synced; simpl; try discriminate; auto. Qed.
+
+Print Assumptions deployment_output_failure_keeps_valid_bundle.
+
 (* The reader and its source must be distinct read rows of the one validated
    deployment. A private endpoint selects a route, not a domain, voter set,
    source incarnation, or quorum grant. Here a row carries its pin and incarnation. *)

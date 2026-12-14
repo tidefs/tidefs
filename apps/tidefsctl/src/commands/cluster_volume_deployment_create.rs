@@ -9,7 +9,7 @@ use super::{bad, identity, load, Deployment, Endpoint, HolderConfig, Role, Seed,
 use crate::commands::authz::require_local_only;
 use crate::parser::parse_dataset_path;
 use std::{
-    io,
+    io::{self, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
@@ -128,6 +128,12 @@ pub(in crate::commands) fn run(args: Args) -> io::Result<()> {
         load(&stage.join(DEPLOYMENT))?.validate(stage, Validation::NewDeployment)?;
         Ok(())
     })?;
-    println!("{}", args.out.join(DEPLOYMENT).display());
-    Ok(())
+    let deployment = args.out.join(DEPLOYMENT);
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{}", deployment.display())
+        .and_then(|()| stdout.flush())
+        .map_err(|error| io::Error::other(format!(
+            "deployment published at {}; could not deliver deployment path to stdout: {error}; check the existing bundle with cluster volume-voter --check before distributing it",
+            deployment.display(),
+        )))
 }
