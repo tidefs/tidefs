@@ -26,7 +26,7 @@ use tidefs_pool_runtime::{
 };
 #[cfg(feature = "remote-snapshot")]
 use tidefs_transport::{NodeInfo, SessionCloseReason, Transport};
-use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs};
+use tidefs_vfs_engine::{LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminResponseBody};
 
 // ---------------------------------------------------------------------------
 // Snapshot push requests and replies over VSNP
@@ -1406,23 +1406,31 @@ fn handle_get(args: SnapshotGetArgs) {
         );
     };
     let report = |runtime: &PoolRuntime| {
-        snapshot_properties(runtime, &target.target, &property, json, crate::output::units())
+        let response = snapshot_properties(
+            runtime, &target.target, &property, json, crate::output::units(),
+        );
+        match response.body {
+            LivePoolAdminResponseBody::Error { message, .. } => Err(message),
+            _ => Ok(response),
+        }
     };
     let result = inspect_exported_snapshot(
         &target, devices, "get", json, live_args,
         |runtime, options| match snapshot_source_type(&runtime, &target.source)? {
-            DatasetType::Volume => Ok(report(&runtime)),
+            DatasetType::Volume => report(&runtime),
             DatasetType::Filesystem => {
                 let fs = open_exported_snapshot_filesystem(runtime, options, &target, "snapshot get")?;
                 fs.verify_retained_snapshot(snapshot_name_in_target(&target)).map_err(|error| error.to_string())?;
-                Ok(report(fs.pool_runtime()))
+                report(fs.pool_runtime())
             }
             DatasetType::Snapshot => Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
         },
     );
     match result {
         Ok(response) => crate::output::print_property_report(response, json),
-        Err(error) => volume_snapshot_exit("get", error, json),
+        Err(error) => {
+            volume_snapshot_exit("get", exported_snapshot_inspection_error(error), json)
+        }
     }
 }
 
@@ -1454,7 +1462,8 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             "snapshot", "scrub", &target.pool, json, live_args,
         );
     };
-    let inspected = inspect_exported_snapshot(
+    let mut identity = None;
+    let result = inspect_exported_snapshot(
         &target, devices, "scrub", json, live_args,
         |runtime, options| {
             let pool_uuid = runtime.pool().pool_guid();
@@ -1469,13 +1478,15 @@ fn handle_scrub(args: SnapshotScrubArgs) {
                 ),
                 DatasetType::Snapshot => return Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
             };
-            Ok((pool_uuid, scope, result))
+            identity = Some((pool_uuid, scope));
+            result
         },
     );
-    let (identity, result) = match inspected {
-        Ok((pool_uuid, scope, result)) => (Some((pool_uuid, scope)), result),
-        Err(error) => (None, Err(error)),
-    };
+    // Keep diagnostic scope after a scan failure only if claim release succeeded.
+    if !matches!(&result, Ok(_) | Err(tidefs_pool_import::ImportError::Inspection { .. })) {
+        identity = None;
+    }
+    let result = result.map_err(exported_snapshot_inspection_error);
     let selector = if let Some(name) = target.target.strip_prefix("root@") {
         format!("{}@{name}", target.pool)
     } else {
@@ -1550,7 +1561,7 @@ fn inspect_exported_snapshot<T>(
     json: bool,
     live_args: LivePoolAdminArgs,
     inspect: impl FnOnce(PoolRuntime, &StoreOptions) -> Result<T, String>,
-) -> Result<T, String> {
+) -> Result<T, tidefs_pool_import::ImportError> {
     let NamedSnapshotTarget { pool, target, .. } = selector;
     with_exported_snapshot_pool(pool, devices, operation, json, live_args, |opened, options| {
         let runtime = PoolRuntime::open(opened).map_err(|error| error.to_string())?;
@@ -1566,31 +1577,43 @@ fn with_exported_snapshot_pool<T>(
     operation: &str,
     json: bool,
     live_args: LivePoolAdminArgs,
-    inspect: impl FnOnce(tidefs_local_object_store::pool::Pool, &StoreOptions) -> Result<T, String>,
-) -> Result<T, String> {
-    let config = read_snapshot_pool_config(pool, devices)?;
+    inspect: impl FnOnce(Pool, &StoreOptions) -> Result<T, String>,
+) -> Result<T, tidefs_pool_import::ImportError> {
+    use tidefs_pool_import::ImportError;
+
+    let config = read_snapshot_pool_config(pool, devices)
+        .map_err(|msg| ImportError::Inspection { msg })?;
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "snapshot", operation, pool, config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active, json, live_args.clone(),
     );
-    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
+        .map_err(|msg| ImportError::Inspection { msg })?;
     let options = StoreOptions::default();
-    match tidefs_pool_import::with_exported_pool(
+    match tidefs_pool_import::try_with_exported_pool(
         devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid, &metadata_dir, &options,
-        |opened| -> Result<_, String> {
+        |opened| {
             if opened.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
+                return Err(ImportError::Inspection {
+                    msg: "opened member name no longer matches the requested Pool".into(),
+                });
             }
-            inspect(opened, &options)
+            inspect(opened, &options).map_err(|msg| ImportError::Inspection { msg })
         },
     ) {
-        Ok(result) => result,
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+        Err(ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
                 "snapshot", operation, pool, pool_uuid, json, live_args,
             )
         }
-        Err(error) => Err(format!("offline Pool inspection refused: {error}")),
+        result => result,
+    }
+}
+
+fn exported_snapshot_inspection_error(error: tidefs_pool_import::ImportError) -> String {
+    match error {
+        tidefs_pool_import::ImportError::Inspection { msg } => msg,
+        error => format!("offline Pool inspection refused: {error}"),
     }
 }
 
@@ -3023,7 +3046,7 @@ fn handle_holds(args: SnapshotHoldsArgs) {
             let key = super::required_root_authentication_key("snapshot holds")?;
             LocalFileSystem::inspect_named_filesystem_hold(&mut runtime, &target.source, snapshot_name_in_target(&target), key)
                 .map_err(|error| format!("failed to inspect '{}': {error}", target.target))
-        }).unwrap_or_else(|error| volume_snapshot_exit("holds", error, false));
+        }).unwrap_or_else(|error| volume_snapshot_exit("holds", exported_snapshot_inspection_error(error), false));
         println!("{info}");
         return;
     }
@@ -3081,7 +3104,7 @@ fn inspect_exported_snapshot_holds(
         let fs = LocalFileSystem::inspect_read_only_pool(opened, options.clone(), key)
             .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
         read_snapshot_holds(&fs, name)
-    })
+    }).map_err(exported_snapshot_inspection_error)
 }
 
 fn list_exported_filesystem_holds(
