@@ -13522,6 +13522,20 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
     assert_eq!(report["target"], missing_volume, "{report}");
     assert_eq!(report["scope"], "retained-volume-snapshot", "{report}");
     let second_inventory = list_on(&second);
+    let get = |pool: &Pool<'_>, selector: &str, property: &str| {
+        json(ctl().args(["snapshot", "get", selector, property, "--devices"]).arg(&pool.member))
+    };
+    let first_properties = get(&first, &target, "all");
+    assert_eq!(first_properties["pool_name"], pool_name, "{first_properties}");
+    assert_eq!(first_properties["pool_uuid"], first_uuid, "{first_properties}");
+    assert_eq!(first_properties["name"], "root@saved", "{first_properties}");
+    assert!(first_properties["items"].as_array().is_some_and(|rows| !rows.is_empty()));
+    let second_property = get(&second, &target, "snapshot.source_type");
+    assert_eq!(second_property["pool_uuid"], second_uuid, "{second_property}");
+    assert_eq!(second_property["value"], "filesystem", "{second_property}");
+    let volume_property = get(&second, &saved_volume, "space.capacity");
+    assert_eq!(volume_property["pool_uuid"], second_uuid, "{volume_property}");
+    assert_eq!(volume_property["value"], 1 << 20, "{volume_property}");
     assert_ambiguous(create());
     assert_ambiguous(bookmark("create", "anchor").output().unwrap());
     assert_eq!(list_on(&first), first_inventory);

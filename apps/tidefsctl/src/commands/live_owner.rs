@@ -1239,6 +1239,11 @@ fn print_live_owner_response(
                 println!("{value:#}");
                 return Ok(exit_code);
             }
+            ("snapshot", "get") if route.json => {
+                let value = parse_live_snapshot_property_report(&response.body, route)?;
+                println!("{value:#}");
+                return Ok(exit_code);
+            }
             _ => {}
         }
     }
@@ -1684,6 +1689,31 @@ fn parse_live_integrity_report(
         || value["state_source"].as_str() != Some("live-owner")
     {
         return Err(malformed("live integrity report did not confirm a passing live filesystem check"));
+    }
+    Ok(value)
+}
+
+fn parse_live_snapshot_property_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON snapshot property report"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live snapshot property report did not confirm the requested Pool name and UUID"));
+    }
+    let Some(LivePoolAdminArg::String(target)) = route.args.0.get("target") else {
+        return Err(malformed("missing requested snapshot target"));
+    };
+    if value["ok"].as_bool() != Some(true)
+        || value["type"].as_str() != Some("snapshot")
+        || value["operation"].as_str() != Some("get")
+        || value["name"].as_str() != Some(target.as_str())
+    {
+        return Err(malformed("live snapshot property report did not confirm the requested snapshot"));
     }
     Ok(value)
 }
@@ -2853,6 +2883,31 @@ mod tests {
 
         assert_eq!(request.command, LivePoolAdminCommand::PoolScrub);
         assert_eq!(exit_code, 1);
+    }
+
+    #[test]
+    fn snapshot_property_report_refuses_another_pool_or_snapshot() {
+        let route = LivePoolRoute {
+            command: "snapshot",
+            operation: "get",
+            pool: "tank",
+            pool_uuid: Some([0x42; 16]),
+            json: true,
+            args: live_admin_args([("target", LivePoolAdminArg::String("root@saved".into()))]),
+        };
+        let requested_uuid = hex_uuid(&[0x42; 16]);
+        let other_uuid = hex_uuid(&[0x43; 16]);
+        for (uuid, target, diagnostic) in [
+            (&other_uuid, "root@saved", "requested Pool name and UUID"),
+            (&requested_uuid, "child@saved", "requested snapshot"),
+        ] {
+            let reply = LivePoolAdminResponse::ok_machine_json(serde_json::json!({
+                "ok": true, "operation": "get", "type": "snapshot", "name": target,
+                "pool": "tank", "pool_name": "tank", "pool_uuid": uuid, "items": [],
+            }).to_string());
+            assert!(matches!(print_live_owner_response(reply, &route),
+                Err(LiveOwnerRequestError::Owner { message, .. }) if message.contains(diagnostic)));
+        }
     }
 
     #[test]

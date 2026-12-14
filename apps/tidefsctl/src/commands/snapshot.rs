@@ -1406,7 +1406,7 @@ fn handle_get(args: SnapshotGetArgs) {
         );
     };
     let report = |runtime: &PoolRuntime| {
-        snapshot_properties(runtime, &target.pool, &target.target, &property, json, crate::output::units())
+        snapshot_properties(runtime, &target.target, &property, json, crate::output::units())
     };
     let result = inspect_exported_snapshot(
         &target, devices, "get", json, live_args,

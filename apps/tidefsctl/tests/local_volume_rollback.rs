@@ -275,6 +275,9 @@ fn offline_snapshot_properties_use_the_captured_roots_without_writing_members() 
         assert!(missing.get("scope").is_none(), "{missing}");
         let capacity =
             json(get(&volume, "space.capacity").env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX"));
+        let pool_uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        assert_eq!(capacity["pool_name"], pool, "{capacity}");
+        assert_eq!(capacity["pool_uuid"], pool_uuid, "{capacity}");
         assert_eq!(capacity["value"], 4 << 20);
         assert_eq!(capacity["readonly"], true);
         assert_eq!(capacity["source"], "committed-snapshot");
@@ -283,6 +286,8 @@ fn offline_snapshot_properties_use_the_captured_roots_without_writing_members() 
             "filesystem"
         );
         let rows = json(&mut get(&filesystem, "all"));
+        assert_eq!(rows["pool_name"], pool, "{rows}");
+        assert_eq!(rows["pool_uuid"], pool_uuid, "{rows}");
         assert_eq!(rows["name"], "root@saved");
         assert!(
             rows["items"]

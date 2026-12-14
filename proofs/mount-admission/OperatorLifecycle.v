@@ -900,6 +900,20 @@ Qed.
 
 Print Assumptions live_snapshot_scrub_refuses_other_pool.
 
+Definition live_snapshot_property_report expected reply legacy_name (target reported : nat) :=
+  live_pool_scrub_report expected reply legacy_name && Nat.eqb target reported.
+
+Theorem live_snapshot_property_report_requires_selected_pool_and_target
+    expected reply legacy_name target reported :
+  live_snapshot_property_report expected reply legacy_name target reported = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ target = reported.
+Proof.
+  unfold live_snapshot_property_report. rewrite andb_true_iff, Nat.eqb_eq.
+  intros [Pool Target]. apply live_scrub_findings_require_matching_identity in Pool. tauto.
+Qed.
+
+Print Assumptions live_snapshot_property_report_requires_selected_pool_and_target.
+
 (* Exit success alone is not a passing live filesystem integrity report. *)
 Definition live_integrity_evidence success expected reply passing_filesystem_check :=
   lists_pool success expected reply && passing_filesystem_check.

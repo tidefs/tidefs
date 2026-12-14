@@ -115,32 +115,39 @@ impl PropertyRows {
     }
 
     pub fn render(self, pool: &str, object: &str, kind: &str, selector: &str, json: bool, units: ByteUnits) -> LivePoolAdminResponse {
+        if json {
+            return self.render_json(pool, object, kind, selector, None);
+        }
         let mut rows = self.0;
         if selector == "all" {
-            if json {
-                rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-                return LivePoolAdminResponse::ok_machine_json(json!({
-                    "ok": true, "operation": "get", "pool": pool, "name": object, "type": kind,
-                    "items": rows.iter().map(PropertyRow::json).collect::<Vec<_>>(),
-                }).to_string());
-            }
             LivePoolAdminResponse::ok_text(render_property_table(rows, units))
         } else if let Some(row) = rows.pop() {
-            if json {
-                let mut value = row.json();
-                let fields = value.as_object_mut().expect("property row is an object");
-                fields.extend([
-                    ("ok".into(), json!(true)), ("operation".into(), json!("get")),
-                    ("pool".into(), json!(pool)), ("name".into(), json!(object)), ("type".into(), json!(kind)),
-                ]);
-                LivePoolAdminResponse::ok_machine_json(value.to_string())
-            } else {
-                let suffix = if row.readonly { "\naccess:    read-only" } else { "" };
-                LivePoolAdminResponse::ok_text(format!("property:  {}\nvalue:     {}\nsource:    {}{suffix}", row.name, row.display(units), row.source))
-            }
+            let suffix = if row.readonly { "\naccess:    read-only" } else { "" };
+            LivePoolAdminResponse::ok_text(format!("property:  {}\nvalue:     {}\nsource:    {}{suffix}", row.name, row.display(units), row.source))
         } else {
             LivePoolAdminResponse::error(1, format!("{kind} get: unknown property '{selector}'"))
         }
+    }
+
+    fn render_json(mut self, pool: &str, object: &str, kind: &str, selector: &str, pool_uuid: Option<[u8; 16]>) -> LivePoolAdminResponse {
+        let mut value = if selector == "all" {
+            self.0.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            json!({"items": self.0.iter().map(PropertyRow::json).collect::<Vec<_>>()})
+        } else if let Some(row) = self.0.pop() {
+            row.json()
+        } else {
+            return LivePoolAdminResponse::error(1, format!("{kind} get: unknown property '{selector}'"));
+        };
+        let fields = value.as_object_mut().expect("property report is an object");
+        fields.extend([
+            ("ok".into(), json!(true)), ("operation".into(), json!("get")),
+            ("pool".into(), json!(pool)), ("name".into(), json!(object)), ("type".into(), json!(kind)),
+        ]);
+        if let Some(pool_uuid) = pool_uuid {
+            fields.insert("pool_name".into(), json!(pool));
+            fields.insert("pool_uuid".into(), json!(crate::vfs_engine_impl::live_admin_hex_encode(&pool_uuid)));
+        }
+        LivePoolAdminResponse::ok_machine_json(value.to_string())
     }
 }
 
@@ -421,13 +428,12 @@ pub fn snapshot_report(
     target: &str,
     property: &str,
 ) -> LivePoolAdminResponse {
-    snapshot_properties(runtime, &request.pool, target, property, request.output.wants_json(), request.byte_units)
+    snapshot_properties(runtime, target, property, request.output.wants_json(), request.byte_units)
 }
 
 /// Render property rows for an already admitted, committed snapshot.
 pub fn snapshot_properties(
     runtime: &tidefs_pool_runtime::PoolRuntime,
-    pool: &str,
     target: &str,
     property: &str,
     json: bool,
@@ -435,6 +441,7 @@ pub fn snapshot_properties(
 ) -> LivePoolAdminResponse {
     use tidefs_pool_runtime::DatasetRootKind;
     use PropertyType::{Size, String as Text, U64};
+    let pool = &runtime.pool().config().name;
     let rows = (|| -> Result<PropertyRows, String> {
         let (source_path, snapshot) = target.rsplit_once('@').ok_or_else(|| "expected a named snapshot".to_string())?;
         if source_path.is_empty() || source_path.contains('@') || snapshot.is_empty() || snapshot.contains('/') {
@@ -483,7 +490,8 @@ pub fn snapshot_properties(
         Ok(rows)
     })();
     match rows {
-        Ok(rows) => rows.render(pool, target, "snapshot", property, json, units),
+        Ok(rows) if json => rows.render_json(pool, target, "snapshot", property, Some(runtime.pool().pool_guid())),
+        Ok(rows) => rows.render(pool, target, "snapshot", property, false, units),
         Err(error) => LivePoolAdminResponse::error(1, format!("snapshot get: '{target}': {error}")),
     }
 }
