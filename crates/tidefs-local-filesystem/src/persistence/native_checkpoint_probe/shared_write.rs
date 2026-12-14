@@ -87,7 +87,7 @@ impl WriteContract {
 impl PoolDatasetOwner {
     pub fn first_stored_body(&self, inode: InodeId) -> Result<Vec<u8>> {
         let record = self.committed_inode_record(inode)?;
-        let crate::content::ContentLayout::Chunked(layout) =
+        let crate::ContentLayout::Chunked(layout) =
             self.read_committed_content_layout(inode, &record)?
         else {
             return Err(refused("test expected a selected chunked file"));
