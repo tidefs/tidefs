@@ -2752,14 +2752,31 @@ after admission fenced the live mount; the next claim recovered exact
 bytes. The test launcher supplied `tidefsd <poolname>`; it did not
 qualify process supervision or installed binaries.
 
-Verify mounted writes, including an uncertain WRITE terminal reply,
-before comparing full write, fold, sync, and reopen cycles against the
-immediate-tree control and matched OpenZFS. No power-loss test has
-qualified this format. Require exact retained and live bytes, no added
-barrier, and lower metadata I/O over complete cycles. Count checkpoint
-turns in latency and account for lost or refused work. If the design
-saves bytes without improving the measured bottleneck, keep it off
-the runtime path.
+The private writable mount admits one aligned 128 KiB overwrite per
+Pool at a time through the shared WRITE lane. The Pool publisher
+replays the bounded prepared metadata and verifies the new body before
+writing either selecting copy. It does not reread older payloads on
+each overwrite. The mount acknowledges the write only after selection
+and collection. In the Linux test, 24 writes with `fsync` crossed three
+checkpoint folds and retained the exact seed bytes. With one WRITE held
+inside a worker, a disjoint READ on the same mount and a WRITE on a
+second Pool completed.
+
+A witness-only process cut reopened the predecessor. A cut after one
+normal selector write reopened the successor. Corrupting the staged
+body after the worker's success receipt caused `EIO` without changing
+either normal copy. Removing the prepared-body check made that case
+fail. A missing terminal WRITE reply fenced the live owner; a new
+claim recovered the predecessor. These cases do not simulate power
+loss. They do not qualify two-grain mounted writes or mixed writers on
+one Pool.
+
+Compare full write, fold, sync, and reopen cycles against the
+immediate-tree control and matched OpenZFS. Require exact retained and
+live bytes, no added barrier, and lower metadata I/O over complete
+cycles. Count checkpoint turns in latency and account for lost or
+refused work. If the design saves bytes without improving the measured
+bottleneck, keep it off the runtime path.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2792,6 +2809,9 @@ the runtime path.
 | Compact read-only mount and Linux harness | `356d41cc914b403dfcf90f6a579462c022897426` |
 | Mounted Linux run, per-Pool charge control, and regressions | `b9d972c7a1ddab96f5aa937e56eb886146c13d10f3d6251a034d1cb65db09563` |
 | Rocq checkpoint and mounted READ checks | `53a84fa91c301f9a3d5554ff0d8744a3dff1b23e389b1ca8e22d1559ac84e315` |
+| Aligned compact WRITE and Linux recovery harness | `d6ce0cfcc68871d9920805a53192444b4d2383d8` |
+| Mounted Linux cases, prepared-body check control, and regressions | `afb27d3f93c3aa4afa295a8662396435dc66555a3290a9e8ebe4b0c338c7372d` |
+| Rocq checkpoint and mounted WRITE checks | `b41143a9215b0bec7c9871e15722bf31a8ebc2c6b5434851243ca7d07cc2eb7f` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

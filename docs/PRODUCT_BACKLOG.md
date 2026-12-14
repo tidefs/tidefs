@@ -21401,8 +21401,11 @@ against the two-barrier control. Disposable file-image recovery and
 Linux import custody passed, including refusal while an abandoned
 whole write still held the old claim. The read-only Linux mounts shared
 one READ service across Pools and recovered exact bytes after service
-loss. Verify mounted writes and their recovery before comparing
-performance. Include checkpoint costs and the same recovery guarantees.
+loss. The private writable mount passed aligned single-grain writes,
+three checkpoint folds, selector process cuts, and a lost WRITE
+completion. Two-grain mounted writes and mixed writers on one Pool
+remain unqualified. Compare with the same recovery guarantees and
+include checkpoint costs.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
