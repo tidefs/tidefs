@@ -4860,6 +4860,13 @@ The live owner refuses if the root or a child filesystem is mounted, without
 unmounting either. After the last unmount, both forms return the same owner
 with no filesystem mountpoint. Remounting still recovers the written data.
 
+**Taken — snajpagent 065d, retain carrier close failures from secondary FUSE startup.**
+After an ordinary local child or managed root remount starts a FUSE
+session, retain a failed startup join in the same owner inventory as any
+later close failure. Keep the original refusal and preserve clean export
+when no carrier starts, or when unwind closes it successfully. Exercise
+an actual failed carrier before mount identity capture on Linux.
+
 **Live Pool status reports a recorded filesystem close failure.**
 After a real Linux child FUSE abort, repair and export refused but status
 omitted the recorded close failure. Status now reports that error in text
