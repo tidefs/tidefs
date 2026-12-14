@@ -625,6 +625,21 @@ Qed.
 
 Print Assumptions live_pool_status_facts_require_matching_live_identity.
 
+(* Startup needs identity on the reply as well as the child PID, carrier
+   and mountpoint. Matching process attributes do not identify a Pool. *)
+Definition launched_pool_ready success expected reply pid carrier mountpoint :=
+  lists_pool success expected reply && pid && carrier && mountpoint.
+
+Theorem launched_pool_ready_requires_matching_identity success expected reply pid carrier mountpoint :
+  launched_pool_ready success expected reply pid carrier mountpoint = true ->
+  success = true /\ reply = Some expected /\ pid = true /\ carrier = true /\ mountpoint = true.
+Proof.
+  unfold launched_pool_ready. rewrite !andb_true_iff. intros [[[Matches Pid] Carrier] Mountpoint].
+  apply pool_list_requires_matching_live_identity in Matches. tauto.
+Qed.
+
+Print Assumptions launched_pool_ready_requires_matching_identity.
+
 (* After device discovery selects the offline path, a valid key is needed
    to open the filesystem for inspection. Refusal uses the requested format. *)
 Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.

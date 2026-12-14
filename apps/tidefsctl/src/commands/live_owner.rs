@@ -1000,7 +1000,17 @@ pub(crate) fn launched_owner_ready(
     mountpoint: Option<&Path>,
     startup_remaining: Duration,
 ) -> bool {
-    let root = pool_runtime_root();
+    launched_owner_ready_at(&pool_runtime_root(), pool, uuid, pid, mountpoint, startup_remaining)
+}
+
+fn launched_owner_ready_at(
+    root: &Path,
+    pool: &str,
+    uuid: [u8; 16],
+    pid: u32,
+    mountpoint: Option<&Path>,
+    startup_remaining: Duration,
+) -> bool {
     let route = LivePoolRoute {
         command: "pool",
         operation: "status",
@@ -1010,7 +1020,7 @@ pub(crate) fn launched_owner_ready(
         args: LivePoolAdminArgs::default(),
     };
     let request = || {
-        let manifest = read_manifest(&owner_manifest_path(&root, &uuid))?;
+        let manifest = read_manifest(&owner_manifest_path(root, &uuid))?;
         let path = manifest_socket_endpoint(&manifest, &route)?;
         let stream = UnixStream::connect(path)
             .map_err(|err| LiveOwnerRequestError::Unavailable(err.to_string()))?;
@@ -1028,10 +1038,10 @@ pub(crate) fn launched_owner_ready(
     match request() {
         Ok(LivePoolAdminResponse {
             exit_code: 0,
-            body: LivePoolAdminResponseBody::MachineJson(body),
+            body,
             ..
         }) => {
-            let Ok(value) = parse_live_owner_machine_json(&body) else {
+            let Ok(value) = parse_pool_status_reply(&body, &route) else {
                 return false;
             };
             value.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(pid))
