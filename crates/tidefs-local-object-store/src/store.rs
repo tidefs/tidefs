@@ -20332,14 +20332,26 @@ mod block_device_open_tests {
         let mut selected = raw_span_wire::Selector::decode(&i2[0].1, id).unwrap();
         selected.tip.digest.copy_from_slice(&marked[raw_span_wire::DESCRIPTOR_BODY_LEN..]);
         let marked_slots = i2.map(|(offset, _)| (offset, selected.encode(id)));
-        disk.write_all_at(&marked, scratch.start).unwrap();
         let invalid = (i1[1].0, [0; raw_span_wire::SELECTOR_LEN]);
-        for slots in [
-            [i1[0], marked_slots[1]],
-            [marked_slots[0], i1[1]],
-            [marked_slots[0], invalid],
-            marked_slots,
+        // Keep the advertised digest and selector seals intact while
+        // damaging an authenticated byte in the selected descriptor.
+        let mut damaged = marked;
+        damaged[16] ^= 1;
+        // An authenticated older selector of the right generation must
+        // still point to the exact predecessor named by the descriptor.
+        let mut unrelated = raw_span_wire::Selector::decode(&i1[1].1, id).unwrap();
+        unrelated.tip.digest[0] ^= 1;
+        let wrong_parent = (i1[1].0, unrelated.encode(id));
+        let guarded = raw_span_wire::INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP;
+        for (slots, descriptor, expected) in [
+            ([i1[0], marked_slots[1]], marked, guarded),
+            ([marked_slots[0], i1[1]], marked, guarded),
+            ([marked_slots[0], invalid], marked, guarded),
+            (marked_slots, marked, guarded),
+            (marked_slots, damaged, "invalid selected raw span descriptor"),
+            ([marked_slots[0], wrong_parent], marked, "raw span selector predecessor disagrees with descriptor"),
         ] {
+            disk.write_all_at(&descriptor, scratch.start).unwrap();
             for (offset, bytes) in slots {
                 disk.write_all_at(&bytes, offset).unwrap();
             }
@@ -20352,9 +20364,7 @@ mod block_device_open_tests {
                 ),
                 LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id),
             ] {
-                assert!(matches!(opened, Err(StoreError::InvalidOptions {
-                    reason: raw_span_wire::INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP,
-                })));
+                assert!(matches!(opened, Err(StoreError::InvalidOptions { reason }) if reason == expected));
             }
             assert_eq!(read(0..raw_receipt_wire::DATA_START), prefix);
             assert_eq!(read(scratch.clone()), staged);
