@@ -5587,9 +5587,11 @@ stayed usable, and offline status confirmed the same UUID after export. With
 `--no-mount`, the Pool was already exported. Creation refusals, text receipts,
 and canonical creation are unchanged.
 
-**Taken — snajpagent bb61, preserve ordinary Pool creation and automatic mount failure when JSON delivery fails.**
-Retain the created Pool's identity and the mount failure on stderr. Do not
-change startup or recovery custody.
+**Ordinary Pool creation retains the mount failure when JSON delivery fails.**
+On Linux, an injected FUSE mount error followed by unwritable stdout returned
+status 1 with the created Pool's name, UUID, and startup log path on stderr.
+The test reopened the same Pool as exported, with no live owner or import
+claim. The JSON report remains unchanged when delivery succeeds.
 
 **Ordinary Pool creation checks the media type on the open member.**
 Without `--file-devices`, the formatter admits only held block-device
