@@ -4819,10 +4819,11 @@ owner and claim identity, the property value, mounted data, snapshot
 inventory and hold count, and export. The revised test passed three
 consecutive runs. No production behavior changed.
 
-**Taken — snajpagent ba0690, isolate the local replay-key admission test.**
-The direct library test can hit `MemberIoInFlight` in the same process as
-the parallel CLI roster tests. Give the direct test its own executable
-without changing assertions or the production export lock.
+**The local replay-key admission test runs in its own process.** On Linux,
+the test intermittently hit `MemberIoInFlight` during export in the parallel
+CLI roster suite but passed in isolation. The separate test executable keeps
+its import lock descriptors out of the CLI tests' subprocess launches. The
+same assertions and production export checks remain in place.
 
 **Explicit operator routing checks the selected label's committed-root extent.**
 On Linux, `block attach` previously forwarded a validly checksummed label

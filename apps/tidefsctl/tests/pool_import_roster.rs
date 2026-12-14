@@ -2,16 +2,11 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
-use std::io::Read;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
-use tidefs_local_object_store::{pool::AdmittedPoolOpen, LocalObjectStore, StoreOptions};
 use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
-use tidefs_pool_import::{
-    pool_import_owned, pool_import_owned_for_carrier, pool_import_owned_for_filesystem_mount,
-};
 use tidefs_types_pool_label_core::{
     decode_device_layout_v1_bytes, decode_label, encode_label_with_all_extensions,
     seal_label_with_all_extensions, PoolLifecycleKindV1, PoolLifecycleRecordV1,
@@ -21,161 +16,10 @@ use tidefs_types_pool_label_core::{
     POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE,
 };
 
-const CAPACITY: u64 = 32 << 20;
-const NAME: &str = "replay-roster";
-const POOL: [u8; 16] = [77; 16];
-const AMBIGUOUS: &str = "pool topology contains ambiguous placement replay IDs";
+#[path = "support/replay_roster.rs"]
+mod replay_roster;
 
-fn digest(path: &Path) -> blake3::Hash {
-    let mut hash = blake3::Hasher::new();
-    let mut file = File::open(path).unwrap();
-    let mut buffer = [0; 65536];
-    loop {
-        let n = file.read(&mut buffer).unwrap();
-        if n == 0 {
-            return hash.finalize();
-        }
-        hash.update(&buffer[..n]);
-    }
-}
-
-fn fixture(dir: &Path, colliding: bool) -> ([PathBuf; 2], [[u8; 16]; 2]) {
-    let config = PoolCreateConfig {
-        pool_name: NAME.into(),
-        pool_guid: Some(POOL),
-        redundancy: RedundancyPolicy::replicated(1),
-        encryption_key: None,
-        clustered: false,
-    };
-    let members = [0, 1].map(|i| {
-        let path = dir.join(format!("member-{i}"));
-        File::create(&path).unwrap().set_len(CAPACITY).unwrap();
-        path
-    });
-    let first = [38; 16];
-    let mut second = first;
-    second[if colliding { 15 } else { 0 }] ^= 1;
-    let guids = [first, second];
-    // Format each empty Store independently, then install one durable roster.
-    // No production create path needs to admit two colliding GUIDs.
-    for (index, path) in members.iter().enumerate() {
-        let singleton = std::slice::from_ref(path);
-        PoolCreator::create_pool(singleton, &config).unwrap();
-        let mut raw = [0; POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE];
-        File::open(path).unwrap().read_exact(&mut raw).unwrap();
-        let layout = decode_device_layout_v1_bytes(&raw).unwrap().unwrap();
-        let mut label = decode_label(&raw).unwrap();
-        label.device_guid = guids[index];
-        let label = seal_label_with_all_extensions(label, Some(&layout), None, None).unwrap();
-        encode_label_with_all_extensions(&label, Some(&layout), None, None, &mut raw).unwrap();
-        // A label-only creation cut can choose an exact test GUID without
-        // changing an initialized Store header or fabricating its checksum.
-        let file = File::create(path).unwrap();
-        file.set_len(CAPACITY).unwrap();
-        file.write_all_at(&raw, 0).unwrap();
-        file.sync_all().unwrap();
-        let created = PoolCreator::create_pool(singleton, &config).unwrap();
-        assert_eq!(created.device_guids.as_slice(), &guids[index..=index]);
-
-        let file = File::options().read(true).write(true).open(path).unwrap();
-        let mut raw = [0; POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
-            + POOL_LABEL_TOPOLOGY_ROSTER_V1_MIN_WIRE_SIZE
-            + POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE];
-        file.read_exact_at(&mut raw, 0).unwrap();
-        let layout = decode_device_layout_v1_bytes(&raw).unwrap().unwrap();
-        let mut label = decode_label(&raw).unwrap();
-        label.device_index = index as u32;
-        label.device_count = guids.len() as u32;
-        label.topology_generation = 1;
-        let label =
-            seal_label_with_all_extensions(label, Some(&layout), Some(&guids), None).unwrap();
-        encode_label_with_all_extensions(&label, Some(&layout), Some(&guids), None, &mut raw)
-            .unwrap();
-        file.write_all_at(&raw, 0).unwrap();
-        file.write_all_at(&raw, CAPACITY - POOL_LABEL_SIZE as u64)
-            .unwrap();
-        file.sync_all().unwrap();
-    }
-    (members, guids)
-}
-
-#[test]
-fn writable_local_import_uses_one_to_one_replay_keys() {
-    for colliding in [true, false] {
-        let work = tempfile::tempdir().unwrap();
-        let (members, guids) = fixture(work.path(), colliding);
-        let metadata = work.path().join("metadata");
-        fs::create_dir(&metadata).unwrap();
-        let locks = work.path().join("locks");
-        let options = StoreOptions::default();
-        for paths in [members.clone(), [members[1].clone(), members[0].clone()]] {
-            let before = members.each_ref().map(|p| digest(p));
-            let mut mount = pool_import_owned_for_filesystem_mount(&paths, &locks, false, None).unwrap();
-            drop(
-                mount
-                    .open_mounted_pool(&metadata, &options, AdmittedPoolOpen::MountAccessProbe)
-                    .unwrap(),
-            );
-            let result = mount.open_mounted_pool(&metadata, &options, AdmittedPoolOpen::Writable);
-            if colliding {
-                assert!(matches!(result, Err(error) if error.to_string().contains(AMBIGUOUS)));
-                assert_eq!(members.each_ref().map(|p| digest(p)), before);
-            } else {
-                drop(result.unwrap());
-            }
-            mount.export().unwrap();
-
-            let before = members.each_ref().map(|p| digest(p));
-            let mut owner = pool_import_owned_for_carrier(&paths, &locks, POOL, NAME, None).unwrap();
-            drop(
-                owner
-                    .open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::VolumeProbe)
-                    .unwrap(),
-            );
-            let result =
-                owner.open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::Writable);
-            if colliding {
-                assert!(matches!(result, Err(error) if error.to_string().contains(AMBIGUOUS)));
-                assert_eq!(members.each_ref().map(|p| digest(p)), before);
-            } else {
-                drop(result.unwrap());
-                owner.activate_admitted_labels().unwrap();
-            }
-            owner.export().unwrap();
-        }
-        if colliding {
-            let before = members.each_ref().map(|p| digest(p));
-            pool_import_owned(&members, &locks, true, None)
-                .unwrap()
-                .export()
-                .unwrap();
-            let mut owner = pool_import_owned_for_filesystem_mount(&members, &locks, true, None).unwrap();
-            drop(
-                owner
-                    .open_mounted_pool(&metadata, &options, AdmittedPoolOpen::ReadOnly)
-                    .unwrap(),
-            );
-            owner.export().unwrap();
-            for (index, member) in members.iter().enumerate() {
-                LocalObjectStore::open_block_device_read_only_existing(
-                    member,
-                    options.clone(),
-                    POOL,
-                    guids[index],
-                )
-                .unwrap();
-                assert!(LocalObjectStore::open_block_device_read_only_existing(
-                    member,
-                    options.clone(),
-                    POOL,
-                    guids[1 - index],
-                )
-                .is_err());
-            }
-            assert_eq!(members.each_ref().map(|p| digest(p)), before);
-        }
-    }
-}
+use replay_roster::{digest, fixture, AMBIGUOUS, CAPACITY, NAME, POOL};
 
 #[test]
 fn pool_scan_text_keeps_each_identity_on_one_line() {
