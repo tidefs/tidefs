@@ -13158,14 +13158,41 @@ of individual checks, rule out history costs at other sizes, or close the
 matched performance gate. Guest b851 `m3-current-native-rename-history.4pVJ7d`
 evidence: `7c137c059898822529ee1587519cfd3c695d0c2f4373a46c7ddf4d1462f872b5`.
 
-**Taken — session b851, native verification of the selected append as one batch.**
-Test a single fresh read after both normal selectors are confirmed in
-ordinary native VFS graph publication. Bind only the new payload and
-receipt pairs to the exact selected index and scoped graph checks; do not
-retain a verification image across turns. Keep pre-selection verification,
-all barriers, and cold, inherited-object, and prepared-recovery checks.
-Compare the failed native timing row with the same exact installed controls.
-This does not change the manifest layout or the userspace frame cache.
+**Not landed — reread the freshly selected native append as a batch.**
+The offline QA-signed `813e92baf216c807471d9d35a2317422c99439d7`
+package added a fresh lower read after selector confirmation and fed exact
+new frames to native graph verification. It did not reuse inherited frames
+or change the pre-selection checks, format, or barriers. The disconnected
+receiver and all 89 focused VM boots passed, including short EOF growth,
+cross-directory rename, selector failures and cold FUSE handoff. A separate
+post-selection read fault fixture did **not** establish its boundary: the
+syscall did not return the expected `EIO`. Do not count it as a pass.
+
+The unchanged `generic/001` passed all 12 Linux 7.3.8 test boots with 2 CPUs,
+768 MiB, fresh 2 GiB members, `cache=none` and teardown inside the timing.
+
+| Exact QA package | Native seconds (three runs) | Native median | ext4 median |
+| --- | --- | ---: | ---: |
+| `6a1688f5e` control | 94.144, 93.254, 92.676 | 93.254 s | 2.535 s |
+| `813e92baf` candidate | 95.444, 95.607, 95.156 | 95.444 s | 2.587 s |
+
+The candidate was 2.35% slower, at 36.89 times its ext4 reference against
+1.25 times allowed. Every native run recorded 31,121 write and 13,338 flush
+completions; lower reads rose from 4,763 to 83,478. Evicting and rereading
+fresh append bytes exchanged CPU verification for device work. This does
+not justify serving staged bytes, keeping a pre-selection read as proof of
+freshness, or dropping durability barriers. Keep production unchanged;
+bound predecessor and successor graph work, and reduce the *number* of
+full publications through the existing common recovery authority.
+
+Guest b851 evidence: signed archive SHA-256
+`dc4d8dfa2192714bac6a145e12efdad801f6807949eb89a4511c9ac17a9bf719`;
+`m3-native-selected-append-candidate.dZqaSv` carrier checkset
+`1367375dcbaf20ed018e93f23a391cf8ed4449230479eb647cebd0d014ee65d4`;
+`m3-native-selected-append-timing.SgTHjW` timing checkset
+`9bea7617588d23d3800d8983633d8b15da4c32d0261e0df02db30b27330adfbc`;
+`m3-native-selected-append-postfault.LgiU7T` failed fixture checkset
+`598e5461be428a6c728967fb35f9efbf146141e0b78599d80540769e094a99fa`.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
