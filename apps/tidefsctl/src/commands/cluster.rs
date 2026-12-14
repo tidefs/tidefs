@@ -119,6 +119,10 @@ pub enum ClusterCommand {
     #[cfg(target_os = "linux")]
     FilesystemMount(filesystem_mount::Args),
 
+    /// Replay one checkpointed filesystem writer return without reopening the holder
+    #[cfg(target_os = "linux")]
+    FilesystemRecoverReturn(filesystem_mount::RecoverReturnArgs),
+
     /// Attach the quorum-backed canonical filesystem to an authorized virtiofs peer.
     #[cfg(target_os = "linux")]
     FilesystemGuest(filesystem_guest::Args),
@@ -392,6 +396,15 @@ pub fn handle_cluster(cmd: ClusterCommand) {
                 process::exit(1);
             }
         }
+        #[cfg(target_os = "linux")]
+        ClusterCommand::FilesystemRecoverReturn(args) => match filesystem_mount::recover_return(args) {
+            Ok(true) => (),
+            Ok(false) => process::exit(2),
+            Err(e) => {
+                cluster_message(format_args!("cluster filesystem-recover-return: {e}"));
+                process::exit(1);
+            }
+        },
         #[cfg(target_os = "linux")]
         ClusterCommand::FilesystemGuest(args) => {
             if let Err(e) = filesystem_guest::run(args) {

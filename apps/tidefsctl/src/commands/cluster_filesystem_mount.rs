@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::cluster_message;
 use super::quorum::{identity, read_der};
-use crate::commands::quorum_holder::return_grant;
+use crate::commands::quorum_holder::{replay_return, report_return, return_grant};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     RootCertStore,
@@ -15,7 +15,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
+use tidefs_delegation_rpc::{Access, GrantOffer, Holder, ReturnPermit, Scope};
 use tidefs_pool_log::{
     transport::Peer,
     write_rpc::{Client, TryGrant},
@@ -31,6 +31,15 @@ pub struct Args {
     handoff_timeout: Option<u64>,
     #[command(flatten)]
     cluster: ClusterFilesystem,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct RecoverReturnArgs {
+    #[command(flatten)]
+    cluster: ClusterFilesystem,
+    /// Exact grant serial from the original holder. A missing row is not a receipt.
+    #[arg(long)]
+    grant: Nz,
 }
 
 #[derive(clap::Args, Debug)]
@@ -125,11 +134,16 @@ pub(super) fn run(args: Args) -> io::Result<()> {
     )
 }
 
-pub(super) fn with_writer<T>(
-    cfg: ClusterFilesystem,
-    handoff_timeout: Option<u64>,
-    serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
-) -> io::Result<T> {
+struct FilesystemHolder {
+    client: Client,
+    scope: Scope,
+    dir: PathBuf,
+    roots: RootCertStore,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+}
+
+fn load_holder(cfg: ClusterFilesystem) -> io::Result<FilesystemHolder> {
     if [
         cfg.service_address.len(),
         cfg.service_name.len(),
@@ -178,7 +192,7 @@ pub(super) fn with_writer<T>(
         filesystem: true,
         volume_bytes: 0,
     };
-    let c = Client::new(
+    let client = Client::new(
         domain,
         peers
             .try_into()
@@ -187,18 +201,44 @@ pub(super) fn with_writer<T>(
         chain.clone(),
         key.clone_key(),
     )?;
-    let h = Holder::start(
-        &cfg.state_dir,
-        Scope {
+    Ok(FilesystemHolder {
+        client,
+        scope: Scope {
             pool: cfg.pool_id,
             dataset: cfg.dataset_id,
             holder: cfg.holder_id,
             incarnation: cfg.holder_incarnation,
         },
+        dir: cfg.state_dir,
         roots,
         chain,
         key,
-    )?;
+    })
+}
+
+pub(super) fn recover_return(args: RecoverReturnArgs) -> io::Result<bool> {
+    let _local = crate::commands::authz::require_local_only("cluster filesystem-recover-return");
+    let g = args.grant;
+    if !args.cluster.state_dir.is_absolute() {
+        return Err(invalid("holder state must be an absolute owner-only directory"));
+    }
+    let FilesystemHolder { client, scope, dir, roots, chain, key } = load_holder(args.cluster)?;
+    let permit = ReturnPermit::recover(&dir, scope, g, roots, chain, key)
+        .map_err(|e| io::Error::new(e.kind(), format!("no valid checkpoint for grant {g}: {e}")))?;
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(replay_return(&client, permit));
+    report_return(scope, g, result)
+}
+
+pub(super) fn with_writer<T>(
+    cfg: ClusterFilesystem,
+    handoff_timeout: Option<u64>,
+    serve: impl FnOnce(&Client, &Holder, &tokio::runtime::Runtime, u64, GrantOffer) -> io::Result<T>,
+) -> io::Result<T> {
+    let FilesystemHolder { client: c, scope, dir, roots, chain, key } = load_holder(cfg)?;
+    let h = Holder::start(&dir, scope, roots, chain, key)?;
     // Block the signals before starting the handoff reactor. No FUSE
     // kernel session or blocking runtime task has been started at this point.
     let signals = handoff_timeout

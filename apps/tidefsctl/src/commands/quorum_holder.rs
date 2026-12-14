@@ -11,7 +11,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
-use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
+use tidefs_delegation_rpc::{Access, GrantOffer, Holder, ReturnPermit, Scope};
 use tidefs_pool_log::write_rpc::{Client, QueueResult, TryGrant};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
@@ -182,6 +182,7 @@ pub(super) async fn return_serial(
     const RETURN_LIMIT: Duration = Duration::from_secs(24);
     let mut slot = first;
     let mut stage = "prepare exact recall";
+    let mut saved_checkpoint = false;
     let result = timeout(RETURN_LIMIT, async {
         let mut permit = loop {
             match route(client, slot, async |id| client.prepare_return(id, h, grant).await).await {
@@ -194,9 +195,7 @@ pub(super) async fn return_serial(
                 Err(e) => return Err(e),
             }
         };
-        // Filesystem returns use the same live retries but no block checkpoint.
-        let block = client.volume_bytes() != 0;
-        let mut checkpoint = block;
+        let mut checkpoint = true;
         loop {
             if checkpoint {
                 stage = "checkpoint drained return";
@@ -204,6 +203,7 @@ pub(super) async fn return_serial(
                 tokio::task::spawn_blocking(move || saved.checkpoint())
                     .await.map_err(io::Error::other)??;
                 checkpoint = false;
+                saved_checkpoint = true;
             }
             stage = "confirm exact return";
             match route(client, slot, async |id| client.finish_return(id, &permit).await).await {
@@ -223,7 +223,7 @@ pub(super) async fn return_serial(
                     {
                         slot = id;
                         permit = next;
-                        checkpoint = block;
+                        checkpoint = true;
                     }
                 }
                 Ok((_, None)) => return Err(io::Error::other("holder has not drained")),
@@ -235,7 +235,55 @@ pub(super) async fn return_serial(
     })
     .await
     .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-    result.map_err(|e| io::Error::new(e.kind(), format!("grant {grant}: {stage} unconfirmed: {e}")))
+    result.map_err(|e| {
+        let saved = if saved_checkpoint { "; keep the saved drain checkpoint" } else { "" };
+        io::Error::new(e.kind(), format!("grant {grant}: {stage} unconfirmed: {e}{saved}"))
+    })
+}
+
+/// The saved holder cannot start recall or acquire. Replay first: an exact
+/// committed return still has a receipt but no reservation to refresh.
+pub(super) async fn replay_return(client: &Client, permit: ReturnPermit) -> io::Result<(u64, Nz)> {
+    let first = route(client, 1, async |slot| client.finish_return(slot, &permit).await).await;
+    let Err(first) = first else { return first };
+    let (slot, recall) = match route(client, 1, async |id| client.renew_return_recall(id, &permit).await).await {
+        Ok(round) => round,
+        Err(_) => return Err(first),
+    };
+    if &recall == permit.binding().0 {
+        return Err(first);
+    }
+    let next = tokio::task::spawn_blocking(move || permit.renew_checkpoint(recall))
+        .await.map_err(io::Error::other)??;
+    route(client, slot, async |id| client.finish_return(id, &next).await).await
+}
+
+pub(super) fn report_return(
+    scope: Scope, grant: Nz, result: io::Result<(u64, Nz)>,
+) -> io::Result<bool> {
+    use std::io::Write;
+    let holder = super::pool::canonical_hex(scope.holder);
+    let inc = scope.incarnation;
+    match result {
+        Ok((slot, index)) => {
+            let receipt = format!(
+                "return confirmed: holder {holder} incarnation {inc} grant {grant} committed at index {index} (voter {slot})"
+            );
+            let mut out = io::stdout().lock();
+            writeln!(out, "{receipt}")
+                .and_then(|()| out.flush())
+                .map_err(|error| io::Error::other(format!(
+                    "{receipt}; could not deliver return receipt to stdout: {error}; retry with the same saved checkpoint"
+                )))?;
+            Ok(true)
+        }
+        Err(e) => {
+            cluster_message(format_args!(
+                "return unconfirmed: holder {holder} incarnation {inc} grant {grant}: {e}; keep the holder's saved checkpoint"
+            ));
+            Ok(false)
+        }
+    }
 }
 
 pub(super) fn routing_error(e: &io::Error) -> bool {

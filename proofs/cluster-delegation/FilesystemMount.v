@@ -68,6 +68,37 @@ Proof.
       inversion E; subst. auto.
 Qed.
 
+(* A synced checkpoint represents a permit minted after local drain. Recovery
+   loads the exact authenticated grant from the private holder directory. It
+   can only replay that return, never recreate the mount or admission gate. *)
+Definition saved_drain s unmounted drained synced (grant : nat) :=
+  if may_return s unmounted && drained && synced then Some grant else None.
+Definition replay_drain (saved : option nat) authenticated requested :=
+  match saved with
+  | Some grant => if authenticated && (grant =? requested) then Some grant else None
+  | None => None
+  end.
+
+Theorem filesystem_replay_requires_synced_exact_drain s unmounted drained synced grant authenticated requested g :
+  replay_drain (saved_drain s unmounted drained synced grant) authenticated requested = Some g ->
+  s = Idle /\ unmounted = true /\ drained = true /\ synced = true /\
+  authenticated = true /\ requested = grant /\ g = grant.
+Proof.
+  destruct s, unmounted, drained, synced, authenticated; simpl; try discriminate.
+  destruct (grant =? requested) eqn:E; try discriminate.
+  apply Nat.eqb_eq in E. intros H. inversion H. subst. repeat split.
+Qed.
+
+Theorem filesystem_saved_drain_requires_committed_receipt s unmounted drained synced grant authenticated requested g cap hist r :
+  replay_drain (saved_drain s unmounted drained synced grant) authenticated requested = Some g ->
+  ReleaseReceipt.lookup g (ReleaseReceipt.cache cap hist) = Some r ->
+  g = grant /\ List.In (ReleaseReceipt.Returned requested (snd r)) hist.
+Proof.
+  intros S H. apply filesystem_replay_requires_synced_exact_drain in S.
+  destruct S as (_ & _ & _ & _ & _ & -> & ->).
+  split; [reflexivity|]. exact (proj2 (ReleaseReceipt.ack_requires_exact_release _ _ _ _ H)).
+Qed.
+
 Theorem pending_resolves_only_after_exact_quorum exact quorum :
   resolve Pending exact quorum = Idle -> exact = true /\ quorum = true.
 Proof. simpl. destruct (exact && quorum) eqn:E; [now apply andb_true_iff in E|discriminate]. Qed.
