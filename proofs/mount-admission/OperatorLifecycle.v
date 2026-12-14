@@ -1349,6 +1349,27 @@ Qed.
 
 Print Assumptions live_volume_destroy_requires_exact_logical_removal.
 
+Definition live_filesystem_destroy_receipt expected reply legacy_name requested reported
+    successful removed children snapshots mounted force reported_force :=
+  live_dataset_creation_receipt expected reply legacy_name requested reported successful &&
+  Nat.eqb removed 1 && Nat.eqb children 0 && Nat.eqb snapshots 0 && negb mounted &&
+  Bool.eqb force reported_force.
+
+Theorem live_filesystem_destroy_requires_one_detached_requested_filesystem
+    expected reply legacy_name requested reported successful removed children snapshots mounted force reported_force :
+  live_filesystem_destroy_receipt expected reply legacy_name requested reported
+    successful removed children snapshots mounted force reported_force = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ requested = reported /\
+  successful = true /\ removed = 1 /\ children = 0 /\ snapshots = 0 /\ mounted = false /\ force = reported_force.
+Proof.
+  unfold live_filesystem_destroy_receipt.
+  rewrite !andb_true_iff, !Nat.eqb_eq, negb_true_iff, Bool.eqb_true_iff.
+  intros [[[[[Receipt Removed] Children] Snapshots] Mounted] Force].
+  apply live_dataset_creation_requires_exact_pool_and_requested_object in Receipt. tauto.
+Qed.
+
+Print Assumptions live_filesystem_destroy_requires_one_detached_requested_filesystem.
+
 (* An imported owner refuses destruction whether or not its filesystem
    inventory is available. Report only the observed mount state. *)
 Definition live_pool_destroy_refusal (mounted : option bool) :=

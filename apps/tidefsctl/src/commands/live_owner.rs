@@ -1506,17 +1506,16 @@ fn print_live_owner_response(
             )));
         }
     }
-    let volume_destroy_json = route.json && (route.command, route.operation) == ("dataset", "destroy")
-        && matches!(route.args.0.get("type"), Some(LivePoolAdminArg::String(kind)) if kind == "volume");
-    if volume_destroy_json {
+    let dataset_destroy_json = route.json && (route.command, route.operation) == ("dataset", "destroy");
+    if dataset_destroy_json {
         if exit_code == 0 {
-            let receipt = parse_live_volume_destroy_receipt(&response.body, route)?;
+            let receipt = parse_live_dataset_destroy_receipt(&response.body, route)?;
             println!("{receipt:#}");
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
             return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                "failed live volume destroy must carry an error, not a receipt",
+                "failed live dataset destroy must carry an error, not a receipt",
             )));
         }
     }
@@ -1809,12 +1808,12 @@ fn print_live_owner_response(
                     "failed live volume resize must carry an error, not a receipt",
                 )));
             }
-            if volume_destroy_json && detail.as_ref().is_some_and(|value| {
+            if dataset_destroy_json && detail.as_ref().is_some_and(|value| {
                 value["ok"].as_bool() == Some(true) || value.get("id").is_some()
                     || value.get("destroyed_entries").is_some() || value.get("reclaim").is_some()
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                    "failed live volume destroy must carry an error, not a receipt",
+                    "failed live dataset destroy must carry an error, not a receipt",
                 )));
             }
             if device_remove_json {
@@ -2407,32 +2406,46 @@ fn valid_live_dataset_id(value: &serde_json::Value) -> bool {
     })
 }
 
-fn parse_live_volume_destroy_receipt(
+fn parse_live_dataset_destroy_receipt(
     body: &LivePoolAdminResponseBody,
     route: &LivePoolRoute<'_>,
 ) -> Result<serde_json::Value, LiveOwnerRequestError> {
     let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let kind = match route.args.0.get("type") {
+        Some(LivePoolAdminArg::String(kind)) if matches!(kind.as_str(), "filesystem" | "volume") => kind.as_str(),
+        _ => return Err(malformed("missing requested dataset type".to_owned())),
+    };
     let LivePoolAdminResponseBody::MachineJson(body) = body else {
-        return Err(malformed("expected a machine JSON volume destroy receipt"));
+        return Err(malformed(format!("expected a machine JSON {kind} destroy receipt")));
     };
     let value = parse_live_owner_machine_json(body)?;
     if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
-        return Err(malformed("live volume destroy receipt did not confirm the requested Pool name and UUID"));
+        return Err(malformed(format!("live {kind} destroy receipt did not confirm the requested Pool name and UUID")));
     }
     let Some(LivePoolAdminArg::String(name)) = route.args.0.get("name") else {
-        return Err(malformed("missing requested volume name"));
+        return Err(malformed(format!("missing requested {kind} name")));
     };
-    if value["name"].as_str() != Some(name.as_str()) || value["type"].as_str() != Some("volume")
+    if value["name"].as_str() != Some(name.as_str()) || value["type"].as_str() != Some(kind)
         || value["operation"].as_str() != Some("destroy") || !valid_live_dataset_id(&value["id"])
     {
-        return Err(malformed("live volume destroy receipt did not confirm the requested volume and operation"));
+        return Err(malformed(format!("live {kind} destroy receipt did not confirm the requested {kind} and operation")));
     }
-    let reclaim = &value["reclaim"];
-    if value["ok"].as_bool() != Some(true) || value["destroyed_entries"].as_u64() != Some(1)
-        || reclaim["authority"].as_str() != Some("pool-delete")
-        || reclaim["secure_erasure"].as_bool() != Some(false)
-    {
-        return Err(malformed("live volume destroy receipt did not confirm one logical deletion without secure erasure"));
+    let one_delete = value["ok"].as_bool() == Some(true) && value["destroyed_entries"].as_u64() == Some(1);
+    if kind == "volume" {
+        let reclaim = &value["reclaim"];
+        if !one_delete || reclaim["authority"].as_str() != Some("pool-delete")
+            || reclaim["secure_erasure"].as_bool() != Some(false)
+        {
+            return Err(malformed("live volume destroy receipt did not confirm one logical deletion without secure erasure".to_owned()));
+        }
+    } else {
+        let force = matches!(route.args.0.get("force"), Some(LivePoolAdminArg::Bool(true)));
+        if !one_delete || name == "root" || value["force"].as_bool() != Some(force)
+            || value["child_count"].as_u64() != Some(0) || value["snapshot_count"].as_u64() != Some(0)
+            || value["live_mount"].as_bool() != Some(false)
+        {
+            return Err(malformed("live filesystem destroy receipt did not confirm deletion of one detached filesystem without children or snapshots using the requested force flag".to_owned()));
+        }
     }
     Ok(value)
 }

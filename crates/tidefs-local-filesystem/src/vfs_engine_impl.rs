@@ -1431,7 +1431,7 @@ impl VfsLocalFileSystem {
                     }
                     LivePoolAdminCommand::DatasetRename => self.live_dataset_rename(pool, &args),
                     LivePoolAdminCommand::DatasetDestroy => {
-                        self.live_dataset_destroy(pool, &args, wants_json)
+                        self.live_dataset_destroy(&args, wants_json)
                     }
                     LivePoolAdminCommand::DatasetSetStrategy => {
                         self.live_dataset_set_strategy(&args)
@@ -2008,7 +2008,6 @@ impl VfsLocalFileSystem {
 
     fn live_dataset_destroy(
         &self,
-        pool: &str,
         args: &Value,
         wants_json: bool,
     ) -> LivePoolAdminResponse {
@@ -2128,7 +2127,9 @@ impl VfsLocalFileSystem {
             return live_admin_ok_json(json!({
                 "ok": true,
                 "operation": "destroy",
-                "pool": pool,
+                "pool": fs.store.pool().config().name,
+                "pool_name": fs.store.pool().config().name,
+                "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
                 "name": name,
                 "type": "filesystem",
                 "id": id.to_string(),
