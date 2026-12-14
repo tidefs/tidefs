@@ -5810,6 +5810,8 @@ mod tests {
         };
         let report: serde_json::Value = serde_json::from_str(&machine_json).unwrap();
         assert_eq!(report["pool"], "tank");
+        assert_eq!(report["pool_name"], "tank");
+        assert_eq!(report["pool_uuid"], manifest.pool_uuid);
         assert_eq!(report["state_source"], "live-owner");
         assert_eq!(report["outcome"], "refused");
         assert_eq!(report["repair_attempted"], false);

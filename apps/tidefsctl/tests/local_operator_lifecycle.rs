@@ -2617,6 +2617,42 @@ fn live_import_keeps_explicit_member_paths_off_the_owner_request() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_repair_refusals_report_the_serving_pool_identity() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "mounted-repair-identity");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let digest = |member: &Path| {
+        blake3::Hasher::new()
+            .update_reader(File::open(member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+
+    for (mode, reason) in [(None, "no-repair-needed"), (Some("--read-only"), "read-only-owner")] {
+        let options: Vec<_> = mode.into_iter().collect();
+        pool.mount_again(&options);
+        assert_eq!(ready_pool_status(&pool.name)["pool_uuid"], uuid);
+        let before = digest(&pool.member);
+        let output = ctl().args(["pool", "repair", &pool.name, "--json"]).output().unwrap();
+        let after = digest(&pool.member);
+        pool.export();
+
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["pool"], pool.name, "{report}");
+        assert_eq!(report["pool_name"], pool.name, "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["outcome"], "refused", "{report}");
+        assert_eq!(report["refusal"]["code"], reason, "{report}");
+        assert_eq!(report["repair_writeback"], false, "{report}");
+        assert_eq!(before, after, "repair refusal changed the member");
+    }
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();

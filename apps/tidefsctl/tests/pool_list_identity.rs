@@ -726,6 +726,73 @@ fn run_integrity_reply(response: LivePoolAdminResponse) -> (Output, Value) {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_repair_json_requires_exact_pool_and_truthful_completion() {
+    let completed = json!({
+        "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "state_source": "live-owner", "outcome": "completed",
+        "pass": true, "repair_completed": true, "replacement_receipt_generation": 8,
+    });
+    let mut wrong_uuid = completed.clone();
+    wrong_uuid["pool_uuid"] = json!(WRONG_UUID);
+    let mut missing_uuid = completed.clone();
+    missing_uuid.as_object_mut().unwrap().remove("pool_uuid");
+    let mut refused = completed.clone();
+    refused["outcome"] = json!("refused");
+    refused["pass"] = json!(false);
+    refused["repair_completed"] = json!(false);
+    refused["replacement_receipt_generation"] = Value::Null;
+    refused["refusal"] = json!({"code": "no-repair-needed"});
+    let mut incomplete = refused.clone();
+    incomplete["outcome"] = json!("incomplete");
+    incomplete["refusal"] = Value::Null;
+    incomplete["repair_writeback"] = json!(true);
+    incomplete["failure"] = json!({"code": "repair-reconciliation-failed"});
+    let mut wrong_name = incomplete.clone();
+    wrong_name["pool"] = json!("other");
+    let mut contradictory = incomplete.clone();
+    contradictory["repair_completed"] = json!(true);
+    let identity = "did not confirm the requested Pool name and UUID";
+    let verdict = "did not confirm an outcome matching the exit code";
+    for (reply, code, error) in [
+        (&wrong_uuid, 0, Some(identity)),
+        (&missing_uuid, 0, Some(identity)),
+        (&wrong_name, 1, Some(identity)),
+        (&contradictory, 1, Some(verdict)),
+        (&completed, 1, Some(verdict)),
+        (&completed, 0, None),
+        (&refused, 1, None),
+        (&incomplete, 1, None),
+    ] {
+        let response = LivePoolAdminResponse::command_report_machine_json(code, reply.to_string());
+        let (output, report) = run_repair_reply(response);
+        assert_eq!(output.status.code(), Some(if error.is_some() { 2 } else { code }), "{output:?}");
+        if let Some(error) = error {
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], EXACT, "{report}");
+            assert!(report["error"].as_str().unwrap().contains(error), "{report}");
+            assert!(report.get("outcome").is_none() && report.get("repair_completed").is_none(), "{report}");
+        } else {
+            assert_eq!(&report, reply);
+        }
+    }
+    let (output, report) = run_repair_reply(LivePoolAdminResponse::error(1, "repair refused"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "repair refused", "{report}");
+}
+
+fn run_repair_reply(response: LivePoolAdminResponse) -> (Output, Value) {
+    let root = tempfile::tempdir().unwrap();
+    let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolRepair,
+        LivePoolAdminOutput::MachineJson, response);
+    let output = run_command(root.path(), &["pool", "repair", "exact"], true);
+    server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report = serde_json::from_slice(&output.stdout).unwrap();
+    (output, report)
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_status_refuses_a_mismatched_live_reply() {
     check_status_identity("pool", LivePoolAdminCommand::PoolStatus);
 }
