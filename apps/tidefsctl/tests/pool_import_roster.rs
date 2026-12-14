@@ -1757,6 +1757,56 @@ fn offline_status_refuses_invalid_import_record_files_without_waiting() {
 }
 
 #[test]
+fn exported_pool_inspection_preserves_a_replaced_claim_on_release() {
+    use std::os::unix::fs::MetadataExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let (members, _, pool) = fixture(work.path(), false);
+    let locks = work.path().join("claims");
+    let claim = locks.join(uuid_hex(&pool.uuid));
+    let replacement = locks.join("replacement");
+    let before = members.each_ref().map(|member| digest(member));
+    let mut successor = None;
+
+    let observed = tidefs_pool_import::with_exported_pool_inspection(
+        &members,
+        &locks,
+        pool.uuid,
+        |config| {
+            assert_eq!(config.pool_uuid, pool.uuid);
+            let original = fs::metadata(&claim).unwrap().ino();
+            // The replacement has identical contents. Release must compare
+            // the inode, not just the published owner or the pathname.
+            let record = fs::read(&claim).unwrap();
+            fs::write(&replacement, &record).unwrap();
+            let inode = fs::metadata(&replacement).unwrap().ino();
+            assert_ne!(inode, original);
+            fs::rename(&replacement, &claim).unwrap();
+            successor = Some((inode, record));
+        },
+    );
+    let (inode, record) = successor.expect("inspection ran under the acquired claim");
+    assert_eq!(
+        fs::read(&claim).ok().as_deref(),
+        Some(record.as_slice()),
+        "{observed:?}"
+    );
+    assert_eq!(fs::metadata(&claim).unwrap().ino(), inode);
+    let error = observed.unwrap_err().to_string();
+    assert!(error.contains("claim was replaced"), "{error}");
+
+    fs::remove_file(&claim).unwrap();
+    let selected =
+        tidefs_pool_import::with_exported_pool_inspection(&members, &locks, pool.uuid, |config| {
+            config.pool_uuid
+        })
+        .unwrap();
+    assert_eq!(selected, pool.uuid);
+    assert!(!claim.exists());
+    assert_eq!(members.each_ref().map(|member| digest(member)), before);
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_a_shortened_member() {
     let work = tempfile::tempdir().unwrap();
