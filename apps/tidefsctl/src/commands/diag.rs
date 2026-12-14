@@ -245,6 +245,8 @@ fn pool_summary_from_label_group(
                     summary.live_owner_required = true;
                     "exported-label-only-import-claim-held"
                 }
+                #[cfg(target_os = "linux")]
+                CompositionEvidence::RecoveryRequired => "exported-label-only-import-recovery-required",
                 CompositionEvidence::Unavailable => "exported-label-only-composition-unavailable",
             }
         }
@@ -290,6 +292,8 @@ enum CompositionEvidence {
     Unpublished,
     #[cfg(target_os = "linux")]
     OwnerRequired,
+    #[cfg(target_os = "linux")]
+    RecoveryRequired,
     Unavailable,
 }
 
@@ -305,7 +309,7 @@ fn inspect_selected_composition(
     let Ok(scratch) = tempfile::tempdir() else {
         return CompositionEvidence::Unavailable;
     };
-    let observed = tidefs_pool_import::with_exported_pool(
+    let observed = tidefs_pool_import::with_exported_pool_diagnostics(
         paths,
         Path::new("/run/tidefs/import"),
         pool_guid,
@@ -325,6 +329,9 @@ fn inspect_selected_composition(
     match observed {
         Ok(evidence) => evidence,
         Err(ImportError::AlreadyImported { .. }) => CompositionEvidence::OwnerRequired,
+        Err(ImportError::ImportRecoveryRequired { .. } | ImportError::CarrierRecoveryRequired { .. }) => {
+            CompositionEvidence::RecoveryRequired
+        }
         Err(_) => CompositionEvidence::Unavailable,
     }
 }

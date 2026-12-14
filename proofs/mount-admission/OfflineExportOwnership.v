@@ -24,6 +24,18 @@ Proof. intros a q H; inversion H; auto. Qed.
 Theorem stale_record_is_not_live_authority :
   transition Stale AdmitOfflineAdmin OfflineAdmin.
 Proof. constructor. Qed.
+
+(* Diagnostic admission uses the same directory lock, but can only publish
+   into an empty slot. It never acquires the right to remove a predecessor. *)
+Definition diagnostic_admission (existing : option owner) : option owner :=
+  match existing with None => Some OfflineAdmin | Some _ => None end.
+
+Theorem diagnostic_admission_requires_vacant_record existing acquired :
+  diagnostic_admission existing = Some acquired ->
+  existing = None /\ acquired = OfflineAdmin.
+Proof. destruct existing; simpl; try discriminate. now intros [= <-]. Qed.
+
+Print Assumptions diagnostic_admission_requires_vacant_record.
 Print Assumptions no_offline_export_of_live_mount.
 Print Assumptions offline_export_excludes_import.
 Print Assumptions stale_record_is_not_live_authority.

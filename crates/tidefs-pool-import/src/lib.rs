@@ -161,6 +161,11 @@ pub enum ImportError {
         /// Pool UUID.
         pool_uuid: [u8; 16],
     },
+    /// Diagnostics cannot take over a dead owner's ordinary import record.
+    ImportRecoveryRequired {
+        /// Pool UUID.
+        pool_uuid: [u8; 16],
+    },
     /// The exact import record is still held by a member I/O provider.
     MemberIoInFlight {
         /// Pool UUID.
@@ -261,6 +266,9 @@ impl std::fmt::Display for ImportError {
             }
             Self::AlreadyImported { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} is already imported")
+            }
+            Self::ImportRecoveryRequired { pool_uuid } => {
+                write!(f, "pool {pool_uuid:02x?} retains a dead import owner's record")
             }
             Self::MemberIoInFlight { pool_uuid } => write!(
                 f,
@@ -1014,6 +1022,7 @@ fn pool_import_owned_inner(
 
 enum ImportClaim {
     Ordinary,
+    Diagnostic,
     NewCarrier,
     RecoverCarrier(CarrierImportPredecessor),
 }
@@ -1109,7 +1118,7 @@ fn acquire_import_lock(
     let _admission = lock_import_directory(directory)?;
     let previous = read_import_record(lock_path)?;
     match (&claim, previous.as_ref()) {
-        (ImportClaim::Ordinary | ImportClaim::NewCarrier, None)
+        (ImportClaim::Ordinary | ImportClaim::Diagnostic | ImportClaim::NewCarrier, None)
         | (
             ImportClaim::Ordinary | ImportClaim::NewCarrier,
             Some(ImportRecord {
@@ -1136,6 +1145,9 @@ fn acquire_import_lock(
         ) => {
             return Err(ImportError::CarrierRecoveryRequired { pool_uuid });
         }
+        (ImportClaim::Diagnostic, Some(ImportRecord { stale: true, .. })) => {
+            return Err(ImportError::ImportRecoveryRequired { pool_uuid });
+        }
         (ImportClaim::RecoverCarrier(_), None) => {
             return Err(import_lock_error(
                 lock_path,
@@ -1161,15 +1173,18 @@ fn acquire_import_lock(
     let mut record = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| import_lock_error(lock_path, "stage import lock", error))?;
     let prefix = match claim {
-        ImportClaim::Ordinary => "",
+        ImportClaim::Ordinary | ImportClaim::Diagnostic => "",
         _ => "carrier ",
     };
     let process = ImportProcess::current()
         .map_err(|error| import_lock_error(lock_path, "identify import owner process", error))?;
     writeln!(record, "{prefix}{process}")
         .map_err(|error| import_lock_error(lock_path, "write import lock owner", error))?;
-    record
-        .persist(lock_path)
+    let published = match claim {
+        ImportClaim::Diagnostic => record.persist_noclobber(lock_path),
+        _ => record.persist(lock_path),
+    };
+    published
         .map_err(|error| import_lock_error(lock_path, "publish import lock", error.error))
 }
 
@@ -1275,7 +1290,37 @@ pub fn with_exported_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
-    with_offline_pool_claim(lock_dir, expected_pool, || {
+    inspect_exported_pool(
+        paths, lock_dir, expected_pool, metadata_dir, options, ImportClaim::Ordinary, inspect,
+    )
+}
+
+/// Observe an exported Pool without replacing a preexisting import record.
+/// A claim is published only into a vacant slot under the import-directory
+/// lock. Finish all reads within the callback; this cannot recover the Pool.
+pub fn with_exported_pool_diagnostics<T>(
+    paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(Pool) -> T,
+) -> Result<T, ImportError> {
+    inspect_exported_pool(
+        paths, lock_dir, expected_pool, metadata_dir, options, ImportClaim::Diagnostic, inspect,
+    )
+}
+
+fn inspect_exported_pool<T>(
+    paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    claim: ImportClaim,
+    inspect: impl FnOnce(Pool) -> T,
+) -> Result<T, ImportError> {
+    with_scoped_import_claim(lock_dir, expected_pool, claim, || {
         let (config, members) = open_exported_members(paths, expected_pool)?;
         if members.len() == 1 {
             require_complete_singleton(&config)?;
@@ -1410,10 +1455,19 @@ fn with_offline_pool_claim<T>(
     pool_uuid: [u8; 16],
     operation: impl FnOnce() -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
+    with_scoped_import_claim(lock_dir, pool_uuid, ImportClaim::Ordinary, operation)
+}
+
+fn with_scoped_import_claim<T>(
+    lock_dir: &Path,
+    pool_uuid: [u8; 16],
+    claim: ImportClaim,
+    operation: impl FnOnce() -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
     let _record = acquire_import_lock(
         &lock_dir.join(hex_uuid(&pool_uuid)),
         pool_uuid,
-        ImportClaim::Ordinary,
+        claim,
     )?;
     let result = operation();
     let release = release_import_lock(lock_dir, &pool_uuid);
