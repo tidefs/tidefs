@@ -471,9 +471,9 @@ impl Filesystem for Adapter<'_, '_> {
             // the root must neither retry the edit nor offer any names.
             None
         } else {
-            match self.confirmed(Observe::Directory) {
-                Ok(FilesystemResult::Directory(rows)) => Some(rows),
-                _ => return reply.error(libc::EIO),
+            match self.runtime.block_on(self.queue.capture_directory()) {
+                Ok(rows) => Some(rows),
+                Err(_) => return reply.error(libc::EIO),
             }
         };
         self.last = fh;

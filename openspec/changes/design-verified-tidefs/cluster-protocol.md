@@ -400,8 +400,16 @@ using its names and offsets. Use the same bounded wait as the mounted
 root check: a refusal at the last serving voter and two closed routes
 can qualify a failed sweep. The final sweep still needs a fresh majority.
 Do not rebuild the capture or substitute the current namespace after a
-rename. A sync-only handle or unresolved edit cannot serve names. Leave
-new captures, sync and edit retries unchanged.
+rename. A sync-only handle or unresolved edit cannot serve names.
+
+### Capture a directory after leader loss
+
+If the leader stops after the kernel sends `OPENDIR`, use the same
+bounded wait for the directory observation. The final sweep must
+verify the current names before the holder publishes the capture.
+Do not substitute rows from an older handle. A lone voter cannot
+create a capture. If an edit is pending, the mount can still open a
+sync-only handle without observing names or retrying the edit.
 
 ### Report file attributes after leader loss
 

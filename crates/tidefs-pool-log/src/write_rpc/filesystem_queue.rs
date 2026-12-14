@@ -5,7 +5,7 @@ use tidefs_delegation_rpc::{
     authority::{WriteOutcome, WriteStatus},
     GrantOffer, Holder, Use,
 };
-use tidefs_local_member::NamedFile;
+use tidefs_local_member::{DirectoryEntries, NamedFile};
 use tokio::time::{sleep_until, timeout_at, Instant};
 
 struct ElectionWait {
@@ -323,6 +323,17 @@ impl FilesystemQueue<'_> {
     pub async fn lookup(&mut self, name: &[u8]) -> io::Result<FilesystemResult> {
         self.observe_through_election(Instant::now(), FilesystemObservation::Lookup(name), true)
             .await
+    }
+
+    /// Capture the current directory after a fresh majority, never from an older handle.
+    pub async fn capture_directory(&mut self) -> io::Result<DirectoryEntries> {
+        match self
+            .observe_through_election(Instant::now(), FilesystemObservation::Directory, true)
+            .await?
+        {
+            FilesystemResult::Directory(rows) => Ok(rows),
+            _ => Err(denied()),
+        }
     }
 
     /// Check the mounted view before reporting root attributes or a retained listing.
