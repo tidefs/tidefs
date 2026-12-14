@@ -72,6 +72,43 @@ impl Drop for BatchScope {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SealCut {
+    Barrier,
+    Readback,
+}
+
+thread_local! {
+    static SEAL_CUT: std::cell::Cell<Option<SealCut>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn with_seal_cut<T>(cut: Option<SealCut>, seal: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SEAL_CUT.set(None);
+        }
+    }
+    assert!(SEAL_CUT.replace(cut).is_none());
+    let _reset = Reset;
+    seal()
+}
+
+pub(crate) fn take_seal_cut(cut: SealCut) -> bool {
+    if SEAL_CUT.get() != Some(cut) {
+        return false;
+    }
+    SEAL_CUT.set(None);
+    eprintln!(
+        "overwrite pair fault: member seal {cut}",
+        cut = match cut {
+            SealCut::Barrier => "barrier",
+            SealCut::Readback => "readback",
+        }
+    );
+    true
+}
+
 pub fn measure<T>(stage: Stage, operation: impl FnOnce() -> T) -> T {
     let member = matches!(
         stage,

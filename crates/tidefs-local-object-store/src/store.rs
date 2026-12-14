@@ -7615,6 +7615,12 @@ impl LocalObjectStore {
     }
 
     fn load_prepublication_readback(&mut self, kind: RecordKind, read: RawPositionedIo) -> Result<()> {
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        if crate::pool::foreground_write_service_probe::profile::take_seal_cut(
+            crate::pool::foreground_write_service_probe::profile::SealCut::Readback,
+        ) {
+            return Err(io_error("read coalesced prepublication records and tail", &self.root, io::Error::other("injected overwrite pair readback failure")));
+        }
         #[cfg(test)]
         if self.prepublication_readback_range.is_some()
             && FAIL_BATCH_READBACK.with(|armed| armed.replace(false))
@@ -10105,6 +10111,12 @@ impl LocalObjectStore {
         self.ensure_pool_raw_mutation_allowed()?;
         self.ensure_writable("sync prepublication batch")?;
         self.verify_deferred_prepublication_tail_before_barrier()?;
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        if crate::pool::foreground_write_service_probe::profile::take_seal_cut(
+            crate::pool::foreground_write_service_probe::profile::SealCut::Barrier,
+        ) {
+            return Err(io_error("sync prepublication batch", &self.root, io::Error::other("injected overwrite pair barrier failure")));
+        }
         let path = segment_path(&self.segments_dir, self.current_segment_id);
         self.sync_member_or_segment(&path, true, "sync prepublication batch")?;
         for replica in &mut self.replicas {

@@ -78,6 +78,18 @@ fn timed_group_mount() {
     let root = sandbox();
     let arm = std::env::var("TIDEFS_TEST_WRITE_TIMING_ARM").unwrap();
     assert!(matches!(arm.as_str(), "ordinary" | "shared" | "batched"));
+    let fault = match std::env::var("TIDEFS_TEST_PAIR_CUT").as_deref() {
+        Err(_) => MaterializationCut::None,
+        Ok("barrier") => MaterializationCut::MemberBarrier,
+        Ok("readback") => MaterializationCut::MemberReadback,
+        Ok("install") => MaterializationCut::FirstInstalled,
+        _ => panic!("unknown overwrite pair cut"),
+    };
+    let faulted = !matches!(fault, MaterializationCut::None);
+    if faulted {
+        assert_eq!(arm, "batched");
+        assert!(!profiled());
+    }
     let input = Input::current();
     let member = root.join("member.img");
     File::create_new(&member)
@@ -152,7 +164,7 @@ fn timed_group_mount() {
             timed: true,
             seal_pair: arm == "batched",
             predecessor: None,
-            tail_cut: MaterializationCut::None,
+            tail_cut: fault,
         });
     }
     let mount = root.join("mount");
@@ -205,6 +217,37 @@ fn timed_group_mount() {
         }
         imported.shared_write_selected_root().unwrap()
     };
+    if faulted {
+        std::thread::scope(|scope| {
+            let input = &input;
+            let clients = writers
+                .each_ref()
+                .into_iter()
+                .enumerate()
+                .map(|(i, file)| {
+                    scope.spawn(move || {
+                        let mut data = vec![0; WRITE_BYTES];
+                        input.write_sample(&mut data, i);
+                        file.write_at(&data, 0).unwrap_err().raw_os_error()
+                    })
+                })
+                .collect::<Vec<_>>();
+            for client in clients {
+                assert_eq!(client.join().unwrap(), Some(libc::EIO));
+            }
+        });
+        assert_eq!(
+            writers[0].sync_all().unwrap_err().raw_os_error(),
+            Some(libc::EIO)
+        );
+        assert_eq!(syncs.load(Ordering::Acquire), 0);
+        assert_eq!(check(None, RecoveryPolicy::ReadOnly), initial_root);
+        drop(writers);
+        assert!(session.join().is_err());
+        assert_eq!(check(None, RecoveryPolicy::RepairWriteback), initial_root);
+        eprintln!("overwrite pair recovery exact: old root and both old files");
+        return;
+    }
     let mut rows = Vec::with_capacity(SAMPLES);
     std::thread::scope(|scope| {
         let channels = writers.each_ref().map(|file| {

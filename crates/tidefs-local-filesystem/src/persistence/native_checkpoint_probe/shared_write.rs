@@ -11,7 +11,7 @@ use crate::{
 };
 use std::borrow::Cow;
 use tidefs_local_object_store::pool::foreground_write_service_probe::{
-    profile::{measure, Stage},
+    profile::{measure, with_seal_cut, SealCut, Stage},
     Codec, WRITE_BYTES,
 };
 
@@ -342,6 +342,9 @@ pub enum MaterializationCut {
     None,
     Before,
     After,
+    MemberBarrier,
+    MemberReadback,
+    FirstInstalled,
 }
 
 fn install(
@@ -532,7 +535,12 @@ fn install_pair(
     let dataset = owner.object_keyspace().dataset_id();
     let mut store =
         FilesystemContentWriteStore::new(owner.store.pool_mut().pool_store_mut(), dataset);
-    let mut outcomes = store.seal_single_leaf_files(&files)?;
+    let seal_cut = match cut {
+        MaterializationCut::MemberBarrier => Some(SealCut::Barrier),
+        MaterializationCut::MemberReadback => Some(SealCut::Readback),
+        _ => None,
+    };
+    let mut outcomes = with_seal_cut(seal_cut, || store.seal_single_leaf_files(&files))?;
     if matches!(cut, MaterializationCut::After) {
         eprintln!("overwrite pair fault: verified seal before installing either inode");
         return Err(refused("injected after overwrite pair seal"));
@@ -555,7 +563,9 @@ fn install_pair(
     })?;
     owner.snapshot_write_buffers_for_rollback();
     owner.filesystem.mutation_recorded_commit_group_write = true;
-    for ((file, (trim, entries)), outcome) in files.into_iter().zip(side).zip(&mut outcomes) {
+    for (index, ((file, (trim, entries)), outcome)) in
+        files.into_iter().zip(side).zip(&mut outcomes).enumerate()
+    {
         let record = file.record;
         let inode = record.inode_id;
         let buffer = measure(Stage::Install, || {
@@ -587,6 +597,10 @@ fn install_pair(
         measure(Stage::FinalizeBuffer, || {
             owner.finalize_write_buffer(inode, &buffer)
         });
+        if index == 0 && matches!(cut, MaterializationCut::FirstInstalled) {
+            eprintln!("overwrite pair fault: first inode installed before selection");
+            return Err(refused("injected after first overwrite installation"));
+        }
     }
     Ok(())
 }
