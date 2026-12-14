@@ -964,6 +964,13 @@ evidence that it used combined file preparation.
      quiet peer before either omission. No missing live receipt, stale
      deletion or lost grant is acceptable. Keep the healthy and rebuilt
      [mixed-grant runs](#mixed-file-grants-after-mirror-rebuild) distinct.
+     **Taken — session four, recurring mirror reclaim page:** reproduce
+     the split inventory cut on the mounted raw mirror, then request the
+     same immutable page key. Check both member orders, exact peer receipt,
+     and refusal of the old retirement after recreation. Keep existing
+     strict reads, inventory format, and grant scheduling. This does not
+     cover selected-debt layout, mapped singleton pages, or the early
+     file-grant inventory turn.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into
