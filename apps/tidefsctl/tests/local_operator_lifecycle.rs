@@ -5151,6 +5151,15 @@ fn offline_snapshot_holds_require_a_readable_captured_root() {
 
 #[test]
 fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
+    check_offline_volume_destroy_payload(true);
+}
+
+#[test]
+fn offline_volume_destroy_refuses_damaged_payload_before_writes() {
+    check_offline_volume_destroy_payload(false);
+}
+
+fn check_offline_volume_destroy_payload(snapshot: bool) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::os::unix::fs::FileExt;
     use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
@@ -5159,7 +5168,7 @@ fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
     use tidefs_pool_runtime::PoolRuntime;
 
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "destroy-damaged-volume-snapshot");
+    let pool = Pool::new(work.path(), "destroy-damaged-volume-data");
     File::options()
         .write(true)
         .open(&pool.member)
@@ -5195,10 +5204,12 @@ fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
         volume.write_blocks(&runtime, 0, &saved).unwrap();
         volume.flush(&mut runtime).unwrap();
         drop(volume);
-        runtime.create_volume_snapshot("vol@saved").unwrap();
-        let mut volume = runtime.open_volume("vol").unwrap();
-        volume.write_blocks(&runtime, 0, &latest).unwrap();
-        volume.flush(&mut runtime).unwrap();
+        if snapshot {
+            runtime.create_volume_snapshot("vol@saved").unwrap();
+            let mut volume = runtime.open_volume("vol").unwrap();
+            volume.write_blocks(&runtime, 0, &latest).unwrap();
+            volume.flush(&mut runtime).unwrap();
+        }
     }
 
     let offset = {
@@ -5207,8 +5218,8 @@ fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
             (prefix == &saved[..32] && image.get(at..at + saved.len()) == Some(saved.as_slice()))
                 .then_some(at)
         });
-        let at = matches.next().expect("retained volume payload");
-        assert!(matches.next().is_none(), "duplicate retained payload");
+        let at = matches.next().expect("selected volume payload");
+        assert!(matches.next().is_none(), "duplicate volume payload");
         assert!(at >= RECORD_HEADER_LEN);
         assert_eq!(
             &image[at - RECORD_HEADER_LEN..at - RECORD_HEADER_LEN + 8],
@@ -5216,10 +5227,15 @@ fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
         );
         at as u64
     };
-    let selector = format!("{}/vol@saved", pool.name);
+    let (kind, path) = if snapshot {
+        ("snapshot", "vol@saved")
+    } else {
+        ("volume", "vol")
+    };
+    let selector = format!("{}/{path}", pool.name);
     let destroy = || {
         ctl()
-            .args(["snapshot", "destroy", &selector, "--devices"])
+            .args([kind, "destroy", &selector, "--devices"])
             .arg(&pool.member)
             .output()
             .unwrap()
@@ -5228,7 +5244,16 @@ fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
         PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
             .unwrap()
     };
-    let original = inspect().volume_snapshot_summary_at("vol@saved").unwrap();
+    let selected = || {
+        let runtime = inspect();
+        let id = if snapshot {
+            runtime.dataset_catalog().snapshot_lookup(path).unwrap()
+        } else {
+            runtime.dataset_catalog().lookup(path).unwrap()
+        };
+        *runtime.dataset_root(id).unwrap()
+    };
+    let original = selected();
     let raw = File::options().write(true).open(&pool.member).unwrap();
     raw.write_all_at(&[saved[0] ^ 1], offset).unwrap();
     raw.sync_all().unwrap();
@@ -5253,17 +5278,16 @@ fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
         no_write,
         "refused deletion wrote the Pool member: {output:?}"
     );
-    assert_eq!(
-        inspect().volume_snapshot_summary_at("vol@saved").unwrap(),
-        original
-    );
+    assert_eq!(selected(), original);
 
     let output = String::from_utf8(success(destroy())).unwrap();
     assert!(output.contains("logically destroyed"), "{output}");
     let runtime = inspect();
-    assert!(!runtime.dataset_catalog().contains("vol@saved"));
-    let volume = runtime.open_volume("vol").unwrap();
-    assert_eq!(volume.read_blocks(&runtime, 0, 1).unwrap(), latest);
+    assert!(!runtime.dataset_catalog().contains(path));
+    if snapshot {
+        let volume = runtime.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&runtime, 0, 1).unwrap(), latest);
+    }
 }
 
 fn record_payload_offset(member: &Path, key: &[u8; 32], payload: &[u8]) -> u64 {
