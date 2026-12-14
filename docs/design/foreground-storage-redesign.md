@@ -2457,6 +2457,52 @@ loss, or a wider workload.
 | Four full-row mounted cases on Linux `7.0.0-44-generic` | `b49e5d01fd1af43d5c85ef6ad08728f787bfe18f64760acdc17bf3f7f5d87f88` |
 | Equal-content 54-arm rerun | `9944ac8109d97c1e0fee69221736adbe980f7435159560590b4b0db43b7361e1` |
 
+#### Keep both barriers and commit a complete submitted write
+
+A mounted trace covered 10,368 overwrites on 32-, 64-, and 256-grain
+members. Both `fdatasync` calls dominated the measured publisher interval
+at each capacity. With two clients on the 256-grain default arena, the
+publisher median was 2.602 ms. The two barriers took 1.832 ms. Preparing
+pages through the first barrier entry took 0.397 ms. Verification and
+normal selector writes between barriers took 0.209 ms. The trace runs
+from the first positioned read to the last selector read. It excludes
+host handoff and completed with exact live and retained bytes on reimport.
+The interposer adds overhead; these timings diagnose a phase, not parity.
+
+A previous ready-pair experiment saved only two publications per 384
+writes with two clients. Moving ordinary WRITE replies earlier did not
+reduce publication work either. Preserve the [two file-backed barriers](#keep-both-barriers-on-the-file-backed-member).
+Test whether one application submission can carry two funded grains
+through both barriers under one root. This is separate from sharing an
+append prepare barrier for [fresh file content](#share-a-prepare-barrier-only-when-the-whole-file-commit-fits).
+
+Use a disposable initialized two-grain file and accept one aligned
+256 KiB direct FUSE WRITE only if the kernel delivers it as one request.
+Trace the actual request. Compare against exact 128 KiB fragments of the
+same application write followed by the same `fsync`. Precharge both
+host WRITE grants, two data births and the full page and retirement
+budget. Reuse the host WRITE service. Do not select either grain or
+reply successfully until both exact placements and the combined inode,
+range and retirement edits pass the single publisher. Apply the inode
+edit once. Hold the full request through verification and collection;
+never claim a partial suffix completed. Do not wait for another request.
+
+Before widening the path, prove refusal or exact recovery for a short
+or failed second placement, stale completion, pinned birth and cuts
+at the witness and normal copies. Verify that disjoint reads and a
+second Pool still make progress within the existing lane bounds. The
+first measurable result is one publication instead of two per eligible
+256 KiB request. The performance gate still requires the complete
+write-plus-`fsync` loop, the single-grain control, and matched OpenZFS
+with the same application workload. This does not predict a gain when
+an application syncs each 128 KiB write separately.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
+| 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
+| Earlier ready-pair experiment | `12e264b1c` |
+
 #### Check a split write on every required target
 
 An 8 KiB mirrored payload needs all 8 KiB on both members. Suppose A
