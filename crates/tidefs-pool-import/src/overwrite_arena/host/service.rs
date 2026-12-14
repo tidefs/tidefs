@@ -230,6 +230,10 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             }
             let arrival = arrivals.swap_remove(index);
             #[cfg(feature = "compact-arena-qa")]
+            if let Some(trace) = &trace {
+                trace.hold_before_receive(arrival.pid)?;
+            }
+            #[cfg(feature = "compact-arena-qa")]
             let receive_at = super::timing::now_if(trace.is_some());
             let Ok((work, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
             let pool = work.first.identity.pool;

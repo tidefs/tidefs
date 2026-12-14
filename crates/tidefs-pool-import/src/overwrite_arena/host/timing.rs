@@ -9,6 +9,8 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    time::Duration,
 };
 
 pub(in crate::overwrite_arena) fn now_if(enabled: bool) -> u64 {
@@ -48,6 +50,7 @@ impl Row {
 pub(super) struct Trace {
     file: File,
     admission: bool,
+    hold_unread: Option<PathBuf>,
 }
 
 impl Trace {
@@ -62,9 +65,27 @@ impl Trace {
                     .map(|file| Self {
                         file,
                         admission: std::env::var_os("TIDEFS_COMPACT_QA_ADMISSION_TRACE").is_some(),
+                        hold_unread: std::env::var_os("TIDEFS_COMPACT_QA_HOLD_UNREAD").map(PathBuf::from),
                     })
             })
             .transpose()
+    }
+
+    pub(super) fn hold_before_receive(&self, pid: Pid) -> io::Result<()> {
+        let Some(marker) = &self.hold_unread else {
+            return Ok(());
+        };
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(marker)?;
+        writeln!(file, "{}", pid.as_raw_pid())?;
+        drop(file);
+        // Leave the offer on its actual socket, not in a decoded resource.
+        // The fixture kills this process while it holds the unread queue.
+        std::thread::sleep(Duration::from_secs(20));
+        Err(io::Error::other("unread compact offer was not cut"))
     }
 
     pub(super) fn admission_marks(&self) -> Option<[u64; 5]> {
