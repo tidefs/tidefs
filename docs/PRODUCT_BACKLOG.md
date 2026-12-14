@@ -14304,12 +14304,13 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
-**Taken — snajpagent (archive), sync open directories by their retained inode.**
-Use the validated directory handle in the local filesystem engine for
-`fsyncdir`, including when rename displaces the still-open directory. Keep
-`ENOENT` when `rmdir` has destroyed the inode and preserve the existing sync
-and error boundary. Verify identity and cold recovery through Linux FUSE.
-This does not change rename, orphan lifetime, adapter dispatch or Pool policy.
+**Done: sync open directories by their retained inode.**
+`fsyncdir` uses the validated directory handle, even when rename displaces
+its inode. It keeps `ENOENT` when `rmdir` destroys the inode and preserves
+the existing sync and error boundary. The [Linux FUSE regression](../validation/mounted-held-directory-sync/README.md)
+compares the old error with the retained-handle success and checks two exact
+readback passes on a fresh read-write import after owner loss. This does not
+change rename, orphan lifetime, adapter dispatch or Pool policy.
 
 **Not shipped — parallel initial receipt reads during singleton recovery.**
 Reading the first content receipts in bounded waves did not give a repeatable
