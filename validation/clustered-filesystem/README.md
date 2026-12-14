@@ -2006,6 +2006,33 @@ not election latency bounds or physical host-loss tests.
 | Minority and recovery on the same descriptor | `7e332bd1a666e47c8c13ef8f35275e1926e1f12d290d1fe3f41e6b2054950ad8` |
 | Combined Rocq check, including `pending_sync_bounded` | `4ca0706a6209e06015a6c6b8ec1150736826b843dc3eae60d4714294faf7f8ca` |
 
+#### Pending file sync with pre-vote
+
+With OpenRaft `0.10.2`, the first `fsync` after losing voter 3
+confirmed the pending overwrite in 1.803 seconds. After losing voter 1
+in a separate run, the surviving pair split its vote twice. The first
+`fsync` returned `EIO` at 2.539 seconds, before the pair committed a new
+term at 2.818 seconds. The second sync recovered the pending overwrite
+on the original descriptor. The first call still counts as a failure.
+
+In the minority run, sync and reads refused while the overwrite was
+pending. After a second voter returned and the pair committed a new
+term, sync confirmed the original overwrite. In all three runs,
+recovery left the members that stayed online unchanged. Cold readback and
+both grant returns passed. All three stopped journals agreed on the
+same two overwrites in each run, with no extra edit.
+
+The focused fixture kept an established quorum through mount. To test a
+different pair, it elected voter 3 before mounting and restored voter 1
+before the workload. It left the mounted checks and retry budget
+unchanged. These process cuts do not establish an election time bound.
+
+| Run | SHA-256 |
+| --- | --- |
+| First sync after losing voter 3 | `6b62dfb9892e2da09da188cf12415592ecb36a338ae26426fb96daba4470861d` |
+| First sync failed after two split votes | `36eb5ae2b6d4ca6274d803a994a0a34e3f206f621e72ed48829d1fcb3a585161` |
+| Minority refusal and recovery | `a5e3c6e710bfea6905e4a1a6353a71119a4ff1fbb5da27212ed0f02e6d135968` |
+
 ### Retry a failed file sync
 
 Use `--mounted --overwrite --sync-minority` to stop the leader and one
