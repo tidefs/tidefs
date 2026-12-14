@@ -1239,7 +1239,12 @@ fn handle_pool_import(
             }
             Err(error) => {
                 if json {
-                    println!("{}", serde_json::json!({"ok": false, "pool_name": pool_name, "owner": "kernel", "error": error.to_string()}));
+                    let report = serde_json::json!({"ok": false, "pool_name": pool_name, "owner": "kernel", "error": error.to_string()});
+                    if let Err(output_error) = try_write_pool_stdout(|stdout| writeln!(stdout, "{report}")) {
+                        let mut stderr = io::stderr().lock();
+                        let _ = writeln!(stderr, "tidefsctl pool import: {error}");
+                        let _ = writeln!(stderr, "tidefsctl pool import: failed to write JSON kernel import refusal to stdout: {output_error}");
+                    }
                 } else {
                     eprintln!("tidefsctl pool import: {error}");
                 }
