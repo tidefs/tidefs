@@ -1832,7 +1832,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         self.read_stored_chunk_with_checksum(inode_id, chunk_ref).map(|(bytes, _)| bytes)
     }
 
-    fn read_stored_chunk_with_checksum(
+    pub(crate) fn read_stored_chunk_with_checksum(
         &self,
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,

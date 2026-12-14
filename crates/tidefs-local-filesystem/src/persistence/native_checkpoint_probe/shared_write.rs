@@ -84,6 +84,25 @@ impl WriteContract {
     }
 }
 
+impl PoolDatasetOwner {
+    pub fn first_stored_body(&self, inode: InodeId) -> Result<Vec<u8>> {
+        let record = self.committed_inode_record(inode)?;
+        let crate::content::ContentLayout::Chunked(layout) =
+            self.read_committed_content_layout(inode, &record)?
+        else {
+            return Err(refused("test expected a selected chunked file"));
+        };
+        let first = crate::content::find_chunk_in_manifest(&layout, 0)
+            .ok_or_else(|| refused("test expected a selected first chunk"))?;
+        let (bytes, _) = self
+            .mounted_content_reader()
+            .read_stored_chunk_with_checksum(inode, first)?;
+        Ok(encoding::decode_content_chunk_frame(&bytes)?
+            .payload
+            .to_vec())
+    }
+}
+
 impl SharedPoolDatasetOwner {
     pub fn capture_shared_write(&self, inode: InodeId) -> Result<WriteContract> {
         let owner = self.borrow();
