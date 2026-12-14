@@ -111,6 +111,12 @@ fn timed_group_mount() {
         Ok("install") => MaterializationCut::FirstInstalled,
         _ => panic!("unknown overwrite pair cut"),
     };
+    let damage = std::env::var("TIDEFS_TEST_RECLAIM_DAMAGE").ok();
+    if let Some(frame) = damage.as_deref() {
+        assert!(matches!(frame, "page" | "receipt"));
+        assert_eq!(arm, "ordinary");
+        assert!(!profiled());
+    }
     let faulted = !matches!(fault, MaterializationCut::None);
     if faulted {
         assert_eq!(arm, "batched");
@@ -274,6 +280,72 @@ fn timed_group_mount() {
         assert!(session.join().is_err());
         assert_eq!(check(None, RecoveryPolicy::RepairWriteback), initial_root);
         eprintln!("overwrite pair recovery exact: old root and both old files");
+        return;
+    }
+    if let Some(frame) = damage {
+        let write_pair = |group: usize| {
+            for (i, writer) in writers.iter().enumerate() {
+                let mut payload = vec![0; WRITE_BYTES];
+                input.write_sample(&mut payload, group * 2 + i);
+                assert_eq!(writer.write_at(&payload, 0).unwrap(), WRITE_BYTES);
+            }
+        };
+        write_pair(0);
+        writers[0].sync_all().unwrap();
+        assert_eq!(syncs.load(Ordering::Acquire), 1);
+        let selected = check(Some(0), RecoveryPolicy::ReadOnly);
+        assert_ne!(selected, initial_root);
+        let imported = open(RecoveryPolicy::ReadOnly);
+        let id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        assert_eq!(*id.as_bytes(), imported.mounted_dataset_id());
+        let runtime = imported.pool_runtime();
+        let index = runtime.filesystem_reclaim_index(id).unwrap().unwrap();
+        let (count, digest) = tidefs_pool_runtime::filesystem_reclaim_index::rows(&index)
+            .unwrap()
+            .next()
+            .unwrap();
+        let key = tidefs_pool_runtime::filesystem_reclaim_index::page_key(id, digest);
+        // Read the loaded logical size rather than relying on a duplicated row width.
+        let (page, _) = runtime
+            .pool()
+            .get_with_current_receipt(tidefs_local_object_store::device::IoClass::Data, key)
+            .unwrap()
+            .unwrap();
+        assert!(!page.is_empty() && page.len() % count == 0);
+        let pair = runtime
+            .pool()
+            .profile_reclaim_pair(key, page.len() as u64)
+            .unwrap();
+        assert_eq!(pair.payload.0 + pair.payload.1, pair.receipt.0);
+        assert_eq!(pair.separate_reads, 3);
+        let offset = if frame == "page" {
+            pair.payload.0
+        } else {
+            pair.receipt.0
+        };
+        drop(imported);
+        write_pair(1);
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&member)
+            .unwrap();
+        let mut original = [0];
+        disk.read_exact_at(&mut original, offset).unwrap();
+        disk.write_all_at(&[original[0] ^ 1], offset).unwrap();
+        disk.sync_data().unwrap();
+        let failure = writers[0].sync_all();
+        // No subsequent selecting attempt may run with healthy media under
+        // this owner. Restore the deliberate fixture damage after shutdown.
+        drop(writers);
+        let shutdown = session.join();
+        disk.write_all_at(&original, offset).unwrap();
+        disk.sync_data().unwrap();
+        assert_eq!(failure.unwrap_err().raw_os_error(), Some(libc::EIO));
+        assert_eq!(syncs.load(Ordering::Acquire), 1);
+        assert_eq!(check(Some(0), RecoveryPolicy::ReadOnly), selected);
+        assert_eq!(check(Some(0), RecoveryPolicy::RepairWriteback), selected);
+        eprintln!("reclaim damage recovery exact: {frame}; shutdown={shutdown:?}");
         return;
     }
     let mut rows = Vec::with_capacity(SAMPLES);
