@@ -13498,6 +13498,15 @@ native 16 MiB raw replay horizon before content admission. Existing
 namespace and xattr restrictions remain, and repeated small reads can
 reverify a full chunk. This check does not establish read-performance parity.
 
+**Taken — session three, bound read verification work on clean native VFS.**
+Compare the ordinary read-only VFS against OpenZFS on the same host and
+media. Eliminate repeated chunk verification for small buffered reads by
+populating the kernel's clean file cache from the exact selected receipt.
+Keep dirty, active-intent and writable paths unchanged. Require exact
+holes, EOF, overlapping readers and unchanged media; after the cache is
+evicted a fresh read must still refuse selected damage. Do not cover
+ACL/xattr admission, native writeback, or new mmap behavior in this slice.
+
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
 listed a 161-entry directory created by host FUSE, opened files across its
