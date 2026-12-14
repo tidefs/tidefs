@@ -817,6 +817,14 @@ generation after the third export syncs during the hold. Repeat with
 without the hold. The fault arms fence both callers and must not reopen
 a mix of updates.
 
+Use `--flush-pair success --pair-mirror --cold-pair serial` on the cold
+baseline. The fixture skips the warming write and holds the first receipt
+reservation append. Use `--cold-pair success` on the candidate: neither
+caller may reply or select during the hold, and both must publish in one
+generation after release. With `--cold-pair fault`, fail that marker
+append: both callers and their retries must get `EIO`, no successor may
+be selected, and all volumes must reopen with the predecessor bytes.
+
 Run `--flush-pair fault --pair-mirror --packed-pair-owner relock` without a
 map hold to check that both requests are fenced and reopen the exact
 predecessor. `--flush-pair fault-one --pair-mirror` allows recovery to finish
