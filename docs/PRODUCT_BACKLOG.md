@@ -3483,6 +3483,10 @@ limited label-only evidence when Pool assembly rejects the roster. A copied
 member gets the same redacted classification. Genuine complete and degraded
 inputs still report located roots; this does not certify Store integrity.
 
+**Taken — snajpagent ba0690, validate the system-area header for diagnostic roots.**
+Do not locate system-area root entries from unchecked header magic, version,
+or counts. Keep independently checked segment footer evidence separate.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
