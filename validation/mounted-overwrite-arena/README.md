@@ -176,7 +176,19 @@ write from the peer must return `EAGAIN` without touching its member;
 a one-grain write must complete through the same broker before either
 held write is released. Check both broker receipts against the exact
 Pool and owner, swap the Pool roles, and verify both cold views. This
-fixture does not configure or qualify the proposed protected profile.
+fixture does not configure the protected profile.
+
+Use `compact-write.py --protected-width` to run the matching private
+trial. The WRITE broker starts as `write-protected <sockets> <locks>
+5 <leader-pool> <peer-pool>` with the same three shared workers. The
+leader gets two jobs and three payload grains; the peer gets one job
+and two grains. The fixed profile refuses unused or insufficient host
+capacity declarations and ambiguous Pool identities before binding the
+WRITE socket. An authenticated third Pool cannot borrow idle WRITE
+credit and can still read via the separate READ service. The peer's wide
+write must complete while the leader's two writes are held. Swap the
+roles and verify all cold contents. These gates test admission and
+mounted replies, not throughput, owner turnover, or power loss.
 
 Use `--compare-compact mixed` to compare this workload against
 immediate-tree TideFS and both OpenZFS controls. Use `--compare-compact

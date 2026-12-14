@@ -35,7 +35,8 @@ except OSError as e:
 
 
 class Case:
-    def __init__(self, path, bins, shim, wire, pair, overlap=False, write_trace=False, writeback=False, group=False):
+    def __init__(self, path, bins, shim, wire, pair, overlap=False, write_trace=False, writeback=False,
+                 group=False, third_pool=False):
         self.path, self.bins, self.shim, self.wire, self.pair = path, bins, shim, wire, pair
         self.overlap = overlap
         self.write_trace = write_trace
@@ -44,9 +45,10 @@ class Case:
         self.sockets, self.locks = [path / name for name in ("sockets", "locks")]
         for directory in (self.sockets, self.locks):
             directory.mkdir(mode=0o700)
-        self.targets = [path / "a", path / "b"]
-        self.members = [path / "ma", path / "mb"]
-        self.ids = [tuple(f"{byte:02x}" * 16 for byte in values) for values in ((1, 2, 3), (4, 5, 6))]
+        names = "abc" if third_pool else "ab"
+        self.targets = [path / name for name in names]
+        self.members = [path / f"m{name}" for name in names]
+        self.ids = [tuple(f"{3 * i + j:02x}" * 16 for j in (1, 2, 3)) for i in range(len(names))]
         self.procs, self.log = [], (path / "children.log").open("w+b")
         for target in self.targets:
             target.mkdir()
@@ -64,7 +66,8 @@ class Case:
             proc.stdin = None
         return proc
 
-    def lane(self, lane, hold=False, stage=None, hint_error=False, hold_tail=None, held_pool=0):
+    def lane(self, lane, hold=False, stage=None, hint_error=False, hold_tail=None, held_pool=0,
+             protected=False):
         # The first writable epoch leaves grain 3 as the first free row.
         gates = (*self.ids[held_pool][:2], 3, self.path) if hold else ()
         if hold_tail is not None:
@@ -79,7 +82,13 @@ class Case:
                        TIDEFS_COMPACT_QA_WRITEBACK="1", TIDEFS_ARENA_QA_WRITEBACK_LOG=str(self.path / "hints"))
             if hint_error:
                 env["TIDEFS_ARENA_QA_WRITEBACK_FAIL"] = "1"
-        worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gates, env=env)
+        if protected:
+            assert lane == "write" and cap == 2
+            command = ("write-protected", self.sockets, self.locks, 5,
+                       self.ids[held_pool][0], self.ids[1 - held_pool][0])
+        else:
+            command = (lane, self.sockets, self.locks, cap)
+        worker = self.launch("tidefs-compact-qa-media", *command, *gates, env=env)
         until(lambda: (self.sockets / f"arena-{lane}.sock").exists(), f"{lane} lane startup")
         return worker
 
@@ -289,45 +298,83 @@ def last_worker(case):
     print("PASS one 256 KiB FUSE WRITE selects both grains with only one free WRITE worker", flush=True)
 
 
+def check_width_receipt(row, ids, pid, birth, grain, width, status):
+    who = (*map(bytes.fromhex, ids[:2]), pid)
+    assert row[:8] == (*who, birth, 2, birth, grain, width), row
+    assert row[13] == status, row
+    if status == 2:
+        assert row[9:12] == (0, 0, 0), row
+    else:
+        assert 0 < row[9] <= row[10] <= row[11], row
+
+
 def check_peer_width_receipts(rows, ids, pid):
     refused, done = rows
-    who = (*map(bytes.fromhex, ids[:2]), pid)
-    assert refused[:8] == (*who, 1, 2, 1, 3, 2), refused
-    assert refused[9:12] == (0, 0, 0) and refused[13] == 2, refused
-    assert done[:8] == (*who, 4, 2, 4, 3, 1), done
-    assert 0 < done[9] <= done[10] <= done[11] and done[13] == 1, done
+    check_width_receipt(refused, ids, pid, 1, 3, 2, 2)
+    check_width_receipt(done, ids, pid, 4, 3, 1, 1)
 
 
-def peer_width_control(case, held):
+def peer_width(case, held, protected):
     peer = 1 - held
     tail_gate = case.path / "held-tail"
     tail_gate.mkdir()
     case.lane("read")
-    case.lane("write", hold=True, hold_tail=tail_gate, held_pool=held)
-    owners = [case.mount(idx, separate=True) for idx in (0, 1)]
-    heads = [case.head(idx) for idx in (0, 1)]
-    assert heads == [(3, 11, 2, 0)] * 2
+    if protected:
+        # Must fail before binding; a mistaken broker must not own the socket.
+        for grains, leader, guest in ((4, 0, 1), (6, 0, 1), (5, 0, 0)):
+            start = os.fstat(case.log.fileno()).st_size
+            proc = case.launch("tidefs-compact-qa-media", "write-protected", case.sockets,
+                               case.locks, grains, case.ids[leader][0], case.ids[guest][0])
+            assert proc.wait(timeout=3) != 0
+            observed = os.pread(case.log.fileno(), 4096, start)
+            error = b"protected compact WRITE requires distinct nonzero Pools and five host payload grains"
+            assert error in observed, observed
+            assert not (case.sockets / "arena-write.sock").exists()
+    case.lane("write", hold=True, hold_tail=tail_gate, held_pool=held, protected=protected)
+    owners = [case.mount(idx, separate=True) for idx in range(len(case.targets))]
+    heads = [case.head(idx) for idx in range(len(owners))]
+    assert heads == [(3, 11, 2, 0)] * len(owners)
+    if protected:
+        # Even with all three workers idle, an authenticated third Pool
+        # cannot borrow the two configured reservations.
+        fails(case.alpha(2, ord("U")), errno.EAGAIN)
+        assert case.head(2) == heads[2]
+        for grain in (3, 4):
+            case.grain(2, grain, 0)
+        exact(case.read(2, "beta"), b"C" * GRAIN)
     alpha = case.alpha(held, ord("X"))
     until((case.path / "started").exists, "wide write did not enter first WRITE worker")
     beta = case.write(held, "beta", ord("Y"))
     until((tail_gate / "started").exists, "narrow write did not enter second WRITE worker")
 
-    fails(case.alpha(peer, ord("Z")), errno.EAGAIN)
-    assert case.head(peer) == heads[peer]
-    for grain in (3, 4):
-        case.grain(peer, grain, 0)
-    exact(case.write(peer, "beta", ord("Q")), b"")
-    # The refused alpha reserved births 1/2 and ceiling 3, without issuing
-    # any body I/O. Beta advances the same mount to birth 4 and ceiling 5.
-    assert case.head(peer) == (4, 15, 2, 5)
-    exact(case.read(peer, "beta"), b"Q" * GRAIN)
-    case.check_alpha(peer, ord("A"), selected=False)
-    case.check_wire(peer, [2 * GRAIN, GRAIN])
+    if protected:
+        exact(case.alpha(peer, ord("Z")), b"")
+        assert case.head(peer) == (4, 15, 2, 3)
+        case.check_alpha(peer, ord("Z"))
+        exact(case.read(peer, "beta"), b"C" * GRAIN)
+        case.check_wire(peer, [2 * GRAIN])
+    else:
+        fails(case.alpha(peer, ord("Z")), errno.EAGAIN)
+        assert case.head(peer) == heads[peer]
+        for grain in (3, 4):
+            case.grain(peer, grain, 0)
+        exact(case.write(peer, "beta", ord("Q")), b"")
+        # Busy consumes reservation numbers without issuing body I/O.
+        assert case.head(peer) == (4, 15, 2, 5)
+        exact(case.read(peer, "beta"), b"Q" * GRAIN)
+        case.check_alpha(peer, ord("A"), selected=False)
+        case.check_wire(peer, [2 * GRAIN, GRAIN])
     broker = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
     trace = case.path / "write.rows"
     until(lambda: trace.exists() and trace.stat().st_size >= 2 * broker["BROKER"].size,
-          "missing peer's refusal and completion receipts")
-    check_peer_width_receipts(broker["broker_rows"](trace), case.ids[peer], owners[peer].pid)
+          "missing exact refusal and completion receipts")
+    rows = broker["broker_rows"](trace)
+    if protected:
+        refused, done = rows
+        check_width_receipt(refused, case.ids[2], owners[2].pid, 1, 3, 2, 2)
+        check_width_receipt(done, case.ids[peer], owners[peer].pid, 1, 3, 2, 1)
+    else:
+        check_peer_width_receipts(rows, case.ids[peer], owners[peer].pid)
     assert alpha.poll() is None and beta.poll() is None
     assert case.head(held) == heads[held]
     for grain in (3, 4, 5):
@@ -343,14 +390,16 @@ def peer_width_control(case, held):
     case.check_wire(held, [2 * GRAIN, GRAIN])
     for idx, owner in enumerate(owners):
         case.stop(idx, owner)
-    for idx in (0, 1):
+    for idx in range(len(owners)):
         owner = case.mount(idx, writable=False)
-        case.check_alpha(idx, ord("X" if idx == held else "A"), selected=idx == held)
-        exact(case.read(idx, "beta"), (b"Y" if idx == held else b"Q") * GRAIN)
+        alpha = "X" if idx == held else "Z" if idx == peer and protected else "A"
+        beta = "Y" if idx == held else "Q" if idx == peer and not protected else "C"
+        case.check_alpha(idx, ord(alpha), selected=alpha != "A")
+        exact(case.read(idx, "beta"), beta.encode() * GRAIN)
         for grain, original in enumerate(b"ABC"):
             case.grain(idx, grain, original)
         case.stop(idx, owner)
-    print(f"PASS held Pool {held}: payload cap refuses peer wide WRITE; peer narrow WRITE completes", flush=True)
+    print(f"PASS held Pool {held}: peer {'wide' if protected else 'narrow'} WRITE completes", flush=True)
 
 
 def cut(case, stage, damage=False, fold=False):
@@ -848,10 +897,13 @@ def main():
     parser.add_argument("--write-trace", action="store_true", help="validate broker rows with the held pair fixture")
     parser.add_argument("--writeback", action="store_true", help="exercise advisory staged-body writeback")
     parser.add_argument("--group", action="store_true", help="exercise one checkpoint for two ready writes")
-    parser.add_argument("--peer-width", action="store_true", help="exercise mixed-width cross-Pool WRITE contention")
+    peer = parser.add_mutually_exclusive_group()
+    peer.add_argument("--peer-width", action="store_true", help="exercise unreserved cross-Pool WRITE contention")
+    peer.add_argument("--protected-width", action="store_true", help="exercise the fixed cross-Pool WRITE reserves")
     args = parser.parse_args()
-    if args.peer_width and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group)):
-        parser.error("--peer-width selects its own cases")
+    width_trial = args.peer_width or args.protected_width
+    if width_trial and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group)):
+        parser.error("width trial selects its own cases")
     if args.group and any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback)):
         parser.error("--group selects its own cases")
     if args.writeback and any((args.overlap, args.authority, args.closure, args.write_trace)):
@@ -860,7 +912,7 @@ def main():
         parser.error("--write-trace runs only the pair progress fixture")
     if sum((args.overlap, args.authority, args.closure)) > 1:
         parser.error("--authority, --closure and --overlap select different runs")
-    if any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group, args.peer_width)):
+    if any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group, width_trial)):
         args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
@@ -887,16 +939,17 @@ def main():
         if args.group:
             entries = ("single", "head-only", "separate-normal", "before-witness", "witness", "one-normal",
                        "normal-stable", "damage", "witness-sync", "normal-sync", "selected-damage", "reuse")
-        if args.peer_width:
+        if width_trial:
             entries = ("hold-a", "hold-b")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
             case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair,
-                        args.overlap or args.peer_width, args.write_trace or args.peer_width, args.writeback, args.group)
+                        args.overlap or width_trial, args.write_trace or width_trial, args.writeback, args.group,
+                        third_pool=args.protected_width)
             try:
-                if args.peer_width:
-                    peer_width_control(case, held=int(entry == "hold-b"))
+                if width_trial:
+                    peer_width(case, held=int(entry == "hold-b"), protected=args.protected_width)
                 elif args.group:
                     checkpoint_group(case, entry)
                 elif args.closure:
