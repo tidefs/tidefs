@@ -2330,6 +2330,68 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "data-policy")]
+    #[test]
+    fn bounded_zstd_checks_the_full_payload_after_filling_the_output() {
+        use std::io::Write;
+
+        let inode = sample_file_inode(0, BTreeMap::new());
+        let plain = vec![b'x'; 128 * 1024 + 29];
+        let len = plain.len() as u32;
+        let mut writer = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        writer.include_checksum(true).unwrap();
+        writer.write_all(&plain).unwrap();
+        let encoded = writer.finish().unwrap();
+        let decode = |payload: &[u8], expected| {
+            let frame = expected_chunk_frame(
+                &inode, 7, ContentCompressionAlgorithm::Zstd.as_u16(), payload,
+            );
+            decode_content_chunk_exact(&frame, expected)
+        };
+        assert_eq!(decode(&encoded, len).unwrap().bytes, plain);
+        assert!(decode(&encoded, len - 1).is_err());
+        assert!(decode(&encoded, len + 1).is_err());
+        assert!(decode(&encoded[..encoded.len() - 1], len).is_err());
+        let mut damaged = encoded.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(decode(&damaged, len).is_err());
+
+        // A skippable frame and a subsequent data frame are both legal.
+        let skipped = [0x50, 0x2a, 0x4d, 0x18, 2, 0, 0, 0, b'A', b'B'];
+        let tagged = [encoded.as_slice(), skipped.as_slice()].concat();
+        assert_eq!(decode(&tagged, len).unwrap().bytes, plain);
+        assert!(decode(&tagged[..tagged.len() - 1], len).is_err());
+
+        let second = zstd::encode_all(b"second".as_slice(), 3).unwrap();
+        let joined = [tagged.as_slice(), second.as_slice()].concat();
+        let chunk = decode(&joined, len + 6).unwrap();
+        assert_eq!(&chunk.bytes[..len as usize], plain.as_slice());
+        assert_eq!(&chunk.bytes[len as usize..], b"second");
+        assert!(decode(&joined, len).is_err());
+        assert!(decode(&[encoded.as_slice(), b"garbage"].concat(), len).is_err());
+    }
+
+    #[cfg(feature = "data-policy")]
+    #[test]
+    fn bounded_zstd_reads_high_level_chunks_from_the_existing_encoder() {
+        let inode = sample_file_inode(0, BTreeMap::new());
+        let policy = ContentCompressionPolicy {
+            algorithm: ContentCompressionAlgorithm::Zstd,
+            level: 22,
+            min_savings_bytes: 32,
+        };
+        for size in [512usize, 128 * 1024 + 29, 1024 * 1024] {
+            let plain: Vec<u8> = (0..size)
+                .map(|p| ((p % 1009) * 13 + (p / 1024) % 31) as u8)
+                .collect();
+            let stored = encode_content_chunk(&inode, 7, &plain, &policy).unwrap();
+            let frame = decode_content_chunk_frame(&stored).unwrap();
+            assert_eq!(frame.algorithm, ContentCompressionAlgorithm::Zstd);
+            let chunk = frame.decode_exact(size as u32).unwrap();
+            assert_eq!(chunk.bytes, plain);
+        }
+    }
+
     fn sample_file_inode(
         xattr_storage_kind: u8,
         xattrs: BTreeMap<Vec<u8>, Vec<u8>>,
