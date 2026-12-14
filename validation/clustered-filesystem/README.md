@@ -173,21 +173,25 @@ listeners and quorum. The change does not cover stalled non-pipe sinks.
 ### Refuse a missing or incorrect FUSE device
 
 Run `--mounted --fuse-device-preflight` in a private Linux namespace.
-The fixture hides `/dev/fuse` from a direct writer. While a compatible
-holder is mounted, the fixture covers the device path with a regular file
-and then `/dev/null`, testing a queued request in each case. Each attempt
+Put the CLI and work directory under paths root can traverse without
+discretionary-access override capabilities, such as a root-owned
+temporary directory. The fixture hides `/dev/fuse` from a direct writer.
+With a compatible holder mounted, it tests queued requests with a regular
+file, `/dev/null`, and a mode-`000` FUSE node. For the last case, the
+fixture drops the capabilities that bypass the node's mode. Each attempt
 must fail before changing holder state, the journals, or member bytes.
-The original holder must remain readable and return its grant. A
-compatible successor must then read the same bytes and return.
+The original holder and a compatible successor must read the same bytes
+and return their grants.
 
 Before the fix, the direct writer acquired and returned a grant before
 reporting the missing device. The incompatible queued writer recorded
 a ticket and withdrawal, and the original mount then returned `EIO` on
 a read. The CLI now checks the device before either request and rechecks
-it before attachment. The device must be a character device with the
-Linux FUSE number `10:229`. Before the identity check, `/dev/null` still
-caused a queue and withdrawal. The check does not test permission to
-mount or guarantee that the host will remain compatible.
+its identity before attachment. The device must be a character device
+with the Linux FUSE number `10:229`, and it must open read/write. Before
+these checks, `/dev/null` and a permission-denied FUSE node still caused
+a queue and withdrawal. A successful open does not prove that the mount
+will succeed or that the device will stay available during handoff.
 
 <a id="lost-direct-grant"></a>
 **Recover after losing every acquisition reply.** Run `voter.py` with

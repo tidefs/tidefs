@@ -1347,10 +1347,15 @@ def main():
                                 '/dev/fuse is not a character device'),
                     'foreign': ('mount --bind /dev/null /dev/fuse; test -c /dev/fuse',
                                 '/dev/fuse is device 1:3; expected FUSE device 10:229'),
+                    'denied': ('mount -t tmpfs -o mode=0755 tmpfs /dev; mknod -m 000 /dev/fuse c 10 229',
+                               'cannot open /dev/fuse read/write: Permission denied'),
                 }[device_case]
+                # Keep ownership of the fixture, but do not bypass the node's mode.
+                launcher = (['setpriv', '--bounding-set=-dac_override,-dac_read_search', '--']
+                            if device_case == 'denied' else [])
                 r = sp.run(['unshare', '-m', '--propagation', 'private', 'sh', '-ec',
                             setup + '; shift; exec "$@"', 'fuse-preflight', bogus_device,
-                            args.cli, *argv, *extra], capture_output=True, timeout=16)
+                            *launcher, args.cli, *argv, *extra], capture_output=True, timeout=16)
                 message = r.stderr.decode(errors='replace').strip()
                 print(f'preflight: {message}', flush=True)
                 require(r.returncode == 1 and not target.is_mount(), 'invalid FUSE device mounted')
@@ -1365,6 +1370,7 @@ def main():
             mounted.append(first)
             refuse(2, 'regular', '--handoff-timeout', '2')
             refuse(2, 'foreign', '--handoff-timeout', '2')
+            refuse(2, 'denied', '--handoff-timeout', '2')
             require((first[0] / 'source').read_bytes() == DATA, 'preflight disturbed the existing writer')
             sp.run(['umount', first[0]], timeout=10, check=True)
             require(first[1].wait(timeout=15) == 0, 'original holder did not return')
@@ -1373,7 +1379,7 @@ def main():
             require((second[0] / 'source').read_bytes() == DATA, 'compatible successor read wrong bytes')
             sp.run(['umount', second[0]], timeout=10, check=True)
             require(second[1].wait(timeout=15) == 0, 'compatible successor did not return')
-            print('cluster FUSE preflight refused three invalid devices without a writer request', flush=True)
+            print('cluster FUSE preflight refused four unusable devices without a writer request', flush=True)
             return
         if args.lost_grant:
             target, argv = mount_cmd(1)

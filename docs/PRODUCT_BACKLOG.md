@@ -54798,16 +54798,12 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — session 6952, verify clustered FUSE device access before handoff.**
-Open the verified Linux FUSE device read/write before either writer request.
-Extend the mounted preflight regression with an inaccessible real device.
-
 **Clustered FUSE host preflight.** `cluster filesystem-mount`
-[refuses a missing or incorrect `/dev/fuse`](../validation/clustered-filesystem/README.md#refuse-a-missing-or-incorrect-fuse-device)
+[refuses a missing, incorrect, or inaccessible `/dev/fuse`](../validation/clustered-filesystem/README.md#refuse-a-missing-or-incorrect-fuse-device)
 before acquiring a writer or queueing a handoff. The regression checks
-unchanged journals and reads on the existing holder, even when a foreign
-character device covers `/dev/fuse`. The mount rechecks the device
-before attachment.
+unchanged journals and reads on the existing holder. Passing preflight
+does not authorize a mount; the mount rechecks device identity before
+attachment.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
