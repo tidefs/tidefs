@@ -13,6 +13,7 @@ pub(super) struct Probe {
     inode: InodeId,
     reservation: Option<Reservation>,
     mode: ReadProbe,
+    checkpoint_inode: Option<InodeId>,
     pending: Option<(RemoteFileRead, Option<ReplyData>)>,
 }
 
@@ -29,15 +30,20 @@ impl Probe {
             && (op.requires_writable_mount()
                 || matches!(
                     op,
-                    FuseAdmissionOp::Fsync
-                        | FuseAdmissionOp::Fsyncdir
-                        | FuseAdmissionOp::Syncfs
-                        | FuseAdmissionOp::Open
+                    FuseAdmissionOp::Fsyncdir | FuseAdmissionOp::Syncfs | FuseAdmissionOp::Open
                 ))
         {
             return Err(Errno::EBUSY);
         }
         Ok(())
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn blocks_fsync(&self, ino: u64) -> bool {
+        self.pending() && self.checkpoint_inode.map(InodeId::get) != Some(ino)
     }
 
     #[allow(clippy::too_many_arguments)]

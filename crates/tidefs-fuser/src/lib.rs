@@ -408,29 +408,23 @@ pub trait Filesystem {
         None
     }
 
-    /// Optional Linux descriptor that wakes this session for deferred replies.
-    /// A filesystem may expose it only while it has work to collect. It must
-    /// keep the descriptor in place until the next filesystem callback.
+    /// Optional Linux descriptors for two independent deferred reply sources.
+    /// Keep a slot's descriptor stable until the next filesystem callback.
     #[cfg(target_os = "linux")]
-    fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        None
+    fn completion_fds(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] {
+        [None, None]
     }
 
-    /// Consume the readiness indication and collect a bounded set of results.
-    /// Called only by the native Linux receive loop, on the dispatch thread.
-    /// Do not wait for a worker or for a future kernel request here. Errors
-    /// disable completion polling and call `completion_source_lost`.
+    /// Collect a bounded set of results from the ready slot without waiting.
     #[cfg(target_os = "linux")]
-    fn collect_completions(&mut self) -> std::io::Result<()> {
+    fn collect_completion(&mut self, _slot: usize) -> std::io::Result<()> {
         Ok(())
     }
 
-    /// Handle terminal loss of the completion source on the dispatch thread.
-    /// A filesystem that supplies a completion descriptor must settle or
-    /// fence its deferred work here. The session stops polling that source
-    /// but keeps receiving requests, including close and release.
+    /// Settle or fence the failed source and withdraw its descriptor.
+    /// The other source and the FUSE device continue to be polled.
     #[cfg(target_os = "linux")]
-    fn completion_source_lost(&mut self, _error: std::io::Error) {}
+    fn completion_source_lost(&mut self, _slot: usize, _error: std::io::Error) {}
 
     /// Initialize filesystem.
     /// Called before any other filesystem method.

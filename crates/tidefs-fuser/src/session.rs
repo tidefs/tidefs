@@ -43,8 +43,7 @@ const BUFFER_SIZE: usize = MAX_WRITE_SIZE + 4096;
 enum SessionWork {
     Receive,
     ReceiveWithCompletionReady,
-    Collect,
-    CompletionLost,
+    Collect { slot: usize, terminal: bool },
 }
 
 struct DispatchDemand<'a>(&'a AtomicBool);
@@ -321,26 +320,21 @@ impl<FS: Filesystem> Session<FS> {
     }
 
     #[cfg(target_os = "linux")]
-    fn wait_for_session_work(&self, prefer_completion: bool) -> io::Result<SessionWork> {
+    fn wait_for_session_work(&self, prefer_completion: bool, next_slot: usize) -> io::Result<SessionWork> {
         use std::os::fd::AsRawFd;
 
-        let Some(completion) = self.dispatch.filesystem.completion_fd() else {
+        let sources = self.dispatch.filesystem.completion_fds();
+        if sources.iter().all(Option::is_none) {
             return Ok(SessionWork::Receive);
-        };
+        }
+        let poll_fd = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         let mut fds = [
-            libc::pollfd {
-                fd: self.ch.as_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: completion.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+            poll_fd(self.ch.as_fd().as_raw_fd()),
+            poll_fd(sources[0].map_or(-1, |fd| fd.as_raw_fd())),
+            poll_fd(sources[1].map_or(-1, |fd| fd.as_raw_fd())),
         ];
         loop {
-            // SAFETY: both descriptors and the two poll slots stay live for the call.
+            // SAFETY: all descriptors and poll slots stay live for the call.
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
@@ -350,20 +344,24 @@ impl<FS: Filesystem> Session<FS> {
             }
             let terminal = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
             if fds[0].revents & terminal != 0 {
-                // The existing device read reports unmount or carrier abort.
                 return Ok(SessionWork::Receive);
             }
-            // The producer may close after sending its final packet. Give
-            // collection the readable packet before treating HUP as loss.
-            if fds[1].revents & terminal != 0 && fds[1].revents & libc::POLLIN == 0 {
-                return Ok(SessionWork::CompletionLost);
-            }
-            match (fds[0].revents & libc::POLLIN != 0, fds[1].revents & libc::POLLIN != 0) {
-                (true, true) if prefer_completion => return Ok(SessionWork::Collect),
-                (true, true) => return Ok(SessionWork::ReceiveWithCompletionReady),
-                (true, false) => return Ok(SessionWork::Receive),
-                (false, true) => return Ok(SessionWork::Collect),
-                (false, false) => continue,
+            let completion = [next_slot, 1 - next_slot].into_iter().find_map(|slot| {
+                let ready = fds[slot + 1].revents;
+                if ready & (libc::POLLIN | terminal) == 0 {
+                    return None;
+                }
+                // A producer can close after its final packet. Collect it
+                // before treating hangup alone as source loss.
+                Some(SessionWork::Collect { slot, terminal: ready & libc::POLLIN == 0 })
+            });
+            let receive = fds[0].revents & libc::POLLIN != 0;
+            match (receive, completion) {
+                (true, Some(work)) if prefer_completion => return Ok(work),
+                (true, Some(_)) => return Ok(SessionWork::ReceiveWithCompletionReady),
+                (true, None) => return Ok(SessionWork::Receive),
+                (false, Some(work)) => return Ok(work),
+                (false, None) => continue,
             }
         }
     }
@@ -384,31 +382,31 @@ impl<FS: Filesystem> Session<FS> {
         #[cfg(target_os = "linux")]
         let mut prefer_completion = false;
         #[cfg(target_os = "linux")]
-        let mut poll_completion = true;
+        let mut next_slot = 0;
         loop {
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
                 gate(&mut self.dispatch.filesystem, self.ch.as_fd())?;
             }
             #[cfg(target_os = "linux")]
-            if poll_completion {
-                let work = self.wait_for_session_work(prefer_completion)?;
+            {
+                let work = self.wait_for_session_work(prefer_completion, next_slot)?;
                 match work {
                     SessionWork::Receive => prefer_completion = false,
                     // A request may withdraw or replace its completion source.
                     // Poll again after the callback instead of using stale readiness.
                     SessionWork::ReceiveWithCompletionReady => prefer_completion = true,
-                    SessionWork::Collect | SessionWork::CompletionLost => {
+                    SessionWork::Collect { slot, terminal } => {
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
                         prefer_completion = false;
-                        let result = if matches!(work, SessionWork::CompletionLost) {
+                        next_slot = 1 - slot;
+                        let result = if terminal {
                             Err(io::Error::new(io::ErrorKind::BrokenPipe, "FUSE completion source closed"))
                         } else {
-                            self.dispatch.filesystem.collect_completions()
+                            self.dispatch.filesystem.collect_completion(slot)
                         };
                         if let Err(error) = result {
-                            poll_completion = false;
-                            self.dispatch.filesystem.completion_source_lost(error);
+                            self.dispatch.filesystem.completion_source_lost(slot, error);
                         }
                         continue;
                     }

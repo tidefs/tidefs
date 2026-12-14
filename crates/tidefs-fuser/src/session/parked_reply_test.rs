@@ -50,11 +50,12 @@ impl MountedReplyFixture {
 }
 
 impl Filesystem for MountedReplyFixture {
-    fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
-        self.pending.as_ref().map(|_| self.wake.as_fd())
+    fn completion_fds(&self) -> [Option<BorrowedFd<'_>>; 2] {
+        [self.pending.as_ref().map(|_| self.wake.as_fd()), None]
     }
 
-    fn collect_completions(&mut self) -> io::Result<()> {
+    fn collect_completion(&mut self, slot: usize) -> io::Result<()> {
+        assert_eq!(slot, 0);
         self.wake.read_exact(&mut [0])?;
         let result = self.completed.try_recv().map_err(|error| match error {
             TryRecvError::Empty => io::Error::other("wake before result"),
@@ -68,7 +69,8 @@ impl Filesystem for MountedReplyFixture {
         Ok(())
     }
 
-    fn completion_source_lost(&mut self, error: io::Error) {
+    fn completion_source_lost(&mut self, slot: usize, error: io::Error) {
+        assert_eq!(slot, 0);
         assert!(!self.source_lost, "closed source must be disabled after notification");
         self.source_lost = true;
         self.pending.take().expect("lost provider had parked a sync").error(libc::EIO);

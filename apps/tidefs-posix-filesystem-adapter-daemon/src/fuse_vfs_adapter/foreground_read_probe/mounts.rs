@@ -9,6 +9,12 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::{pool::foreground_read_service_probe::serve_reads, StoreOptions};
 
+use tidefs_local_filesystem::RecoveryPolicy;
+use tidefs_local_object_store::{
+    pool::checkpoint_service_probe::{serve, ProbeBarrier},
+    PoolRedundancyPolicy,
+};
+
 const WAIT: Duration = Duration::from_secs(8);
 fn await_marker(path: &Path) -> io::Result<()> {
     let deadline = Instant::now() + WAIT;
@@ -47,6 +53,17 @@ fn shared_read_provider() {
 }
 
 #[test]
+#[ignore = "exec entry point for the separate member-sync service"]
+fn shared_read_checkpoint_provider() {
+    let root = sandbox();
+    serve(&root.join("checkpoint"), 1, || {
+        std::fs::File::create_new(root.join("sync-held"))?;
+        await_marker(&root.join("sync-release"))
+    })
+    .unwrap();
+}
+
+#[test]
 #[ignore = "exec entry point for a third read reservation"]
 fn shared_read_capacity() {
     let root = sandbox();
@@ -78,22 +95,28 @@ fn shared_read_mount() {
     } else {
         ReadProbe::Fetch
     };
+    let overlap = std::env::var_os("TIDEFS_TEST_SHARED_READ_AND_SYNC").is_some();
     std::fs::create_dir(&own).unwrap();
     let member = own.join("device.img");
     std::fs::File::create_new(&member)
         .unwrap()
         .set_len(64 << 20)
         .unwrap();
-    let mut fs = LocalFileSystem::open_with_block_devices(
-        &own,
-        &[member],
-        StoreOptions::default(),
-        RootAuthenticationKey::demo_key(),
-    )
-    .unwrap();
+    let devices = std::slice::from_ref(&member);
+    let options = StoreOptions::default();
+    let auth = RootAuthenticationKey::demo_key();
+    let mut fs =
+        LocalFileSystem::open_with_block_devices(&own, devices, options.clone(), auth).unwrap();
     fs.prepare_native_checkpoint_probe();
     let target_inode = fs.create_file("/selected", 0o640).unwrap().inode_id;
-    fs.create_file("/peer", 0o640).unwrap();
+    let peer_inode = fs.create_file("/peer", 0o640).unwrap().inode_id;
+    let writer_inode = if overlap && left {
+        let inode = fs.create_file("/writer", 0o640).unwrap().inode_id;
+        fs.write_file("/writer", 0, &[0x23; 4096]).unwrap();
+        Some(inode)
+    } else {
+        None
+    };
     fs.write_file(
         "/selected",
         0,
@@ -113,19 +136,34 @@ fn shared_read_mount() {
         .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
         .unwrap();
     let owner = engine.shared_pool_owner();
+    let tracker = owner.borrow().clone_writeback_range_tracker().unwrap();
     let mut adapter = FuseVfsAdapter::new(Box::new(engine))
         .unwrap()
         .with_writeback_cache_disabled()
+        .with_writeback_range_tracker(tracker)
         .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
         .with_timestamp_policy(TimestampPolicy::NoAtime);
     let reserved = Reservation::reserve(&root.join("reader"))
         .unwrap()
         .expect("independent reader grant");
+    if let Some(inode) = writer_inode {
+        let reservation = Reservation::reserve(&root.join("checkpoint"))
+            .unwrap()
+            .expect("separate sync grant");
+        adapter.native_checkpoint_probe = Some(native_checkpoint_probe::Probe::host_checkpoint(
+            owner.clone(),
+            inode,
+            peer_inode,
+            reservation,
+            ProbeBarrier::Hold,
+        ));
+    }
     adapter.foreground_read_probe = Some(Probe {
         owner,
         inode: target_inode,
         reservation: Some(reserved),
         mode,
+        checkpoint_inode: writer_inode,
         pending: None,
     });
     let mount = own.join("mount");
@@ -145,6 +183,31 @@ fn shared_read_mount() {
         .open(mount.join("selected"))
         .unwrap();
     let peer = std::fs::File::open(mount.join("peer")).unwrap();
+    let writer = writer_inode.map(|_| {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(mount.join("writer"))
+            .unwrap();
+        file.write_all_at(&[0x97; 4096], 0).unwrap();
+        file
+    });
+    let check_reopened = |expected| {
+        let reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &own,
+            devices,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            options.clone(),
+            auth,
+            RecoveryPolicy::ReadOnly,
+        )
+        .unwrap();
+        assert_eq!(reopened.read_file("/writer").unwrap(), &[expected; 4096]);
+        assert_eq!(
+            reopened.read_file("/selected").unwrap()[128 << 10..256 << 10],
+            vec![byte; 128 << 10]
+        );
+    };
     if !left {
         std::fs::File::create_new(root.join("right-ready")).unwrap();
         await_marker(&root.join("run-right")).unwrap();
@@ -165,7 +228,27 @@ fn shared_read_mount() {
         assert_eq!(bytes, [0x59; 4096]);
         assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
         std::fs::File::create_new(root.join("left-progress")).unwrap();
-        await_marker(&root.join("right-done")).unwrap();
+        if let Some(file) = &writer {
+            await_marker(&root.join("run-sync")).unwrap();
+            let (done, reply) = mpsc::sync_channel(1);
+            let file = file.try_clone().unwrap();
+            let sync = std::thread::spawn(move || {
+                done.send(file.sync_all()).unwrap();
+                file // avoid FLUSH or RELEASE waking the receiver
+            });
+            await_marker(&root.join("sync-held")).unwrap();
+            check_reopened(0x23);
+            assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            std::fs::File::create_new(root.join("predecessor")).unwrap();
+            reply.recv_timeout(WAIT).unwrap().unwrap();
+            assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            check_reopened(0x97);
+            std::fs::File::create_new(root.join("sync-selected")).unwrap();
+            await_marker(&root.join("right-done")).unwrap();
+            drop(sync.join().unwrap());
+        } else {
+            await_marker(&root.join("right-done")).unwrap();
+        }
     }
     let (result, bytes) = outcome.recv_timeout(WAIT).unwrap();
     if damage {
@@ -175,8 +258,11 @@ fn shared_read_mount() {
         assert_eq!(result.unwrap(), 128 << 10);
         assert_eq!(bytes, vec![byte; 128 << 10]);
     }
-    drop((peer, worker.join().unwrap()));
+    drop((peer, writer, worker.join().unwrap()));
     session.join().unwrap();
+    if left && overlap {
+        check_reopened(0x97);
+    }
     if !left {
         assert!(
             !root.join("release").exists(),

@@ -134,6 +134,21 @@ pub(super) struct Probe {
 }
 
 impl Probe {
+    pub(super) fn host_checkpoint(
+        owner: SharedPoolDatasetOwner,
+        inode: InodeId,
+        peer: InodeId,
+        reservation: Reservation,
+        barrier: ProbeBarrier,
+    ) -> Self {
+        Self {
+            owner, inode, peer,
+            admitted_signal: std::sync::mpsc::sync_channel(1).0,
+            provider: Provider::Host { reservation: Some(reservation), in_flight: None, barrier },
+            turn: None, lost: false,
+        }
+    }
+
     pub(super) fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
         (self.turn.is_some() && !self.lost)
             .then(|| self.provider.completion_fd())

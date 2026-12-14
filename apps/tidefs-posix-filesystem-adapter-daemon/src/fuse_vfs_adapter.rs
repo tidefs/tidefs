@@ -9925,23 +9925,22 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+    fn completion_fds(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] {
         use std::os::fd::AsFd;
-        if let Some(fd) = self.foreground_read_probe.as_ref().and_then(|probe| probe.completion_fd()) {
-            return Some(fd);
-        }
-        if let Some(fd) = self.native_checkpoint_probe.as_ref().and_then(|probe| probe.completion_fd()) {
-            return Some(fd);
-        }
-        self.parked_sync_probe.as_ref().map(|probe| probe.wake().as_fd())
+        let read = self.foreground_read_probe.as_ref().and_then(|probe| probe.completion_fd());
+        let sync = self.native_checkpoint_probe.as_ref().and_then(|probe| probe.completion_fd())
+            .or_else(|| self.parked_sync_probe.as_ref().map(|probe| probe.wake().as_fd()));
+        [read, sync]
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    fn collect_completions(&mut self) -> std::io::Result<()> {
-        if let Some(probe) = self.foreground_read_probe.as_mut().filter(|probe| probe.completion_fd().is_some()) {
-            return probe.collect();
+    fn collect_completion(&mut self, slot: usize) -> std::io::Result<()> {
+        if slot == 0 {
+            return self.foreground_read_probe.as_mut().expect("read completion slot").collect();
         }
-        if let Some(mut probe) = self.native_checkpoint_probe.take() {
+        let native_ready = self.native_checkpoint_probe.as_ref().is_some_and(|probe| probe.completion_fd().is_some());
+        if native_ready {
+            let mut probe = self.native_checkpoint_probe.take().unwrap();
             let result = probe.collect(self);
             self.native_checkpoint_probe = Some(probe);
             return result;
@@ -9953,13 +9952,14 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    fn completion_source_lost(&mut self, _error: std::io::Error) {
-        if let Some(probe) = self.foreground_read_probe.as_mut().filter(|probe| probe.completion_fd().is_some()) {
+    fn completion_source_lost(&mut self, slot: usize, error: std::io::Error) {
+        eprintln!("native completion slot {slot} lost: {error}");
+        if slot == 0 {
+            self.foreground_read_probe.as_mut().expect("read completion slot").lose_source();
+        } else if let Some(probe) = self.native_checkpoint_probe.as_mut().filter(|probe| probe.completion_fd().is_some()) {
             probe.lose_source();
-            return;
-        }
-        if let Some(probe) = &mut self.native_checkpoint_probe {
-            probe.lose_source();
+        } else {
+            self.parked_sync_probe.take();
         }
     }
 
@@ -10618,6 +10618,14 @@ impl Filesystem for FuseVfsAdapter {
     fn fsync(&mut self, req: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
         if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Fsync) {
             reply.reply_errno(errno);
+            return;
+        }
+        #[cfg(all(test, target_os = "linux"))]
+        if self.foreground_read_probe.as_ref().is_some_and(|probe| probe.blocks_fsync(ino))
+            || (self.foreground_read_probe.as_ref().is_some_and(|probe| probe.pending())
+                && !self.native_checkpoint_probe.as_ref().is_some_and(|probe| probe.armed(ino, datasync)))
+        {
+            reply.reply_errno(Errno::EBUSY);
             return;
         }
         let _p5_02 =
