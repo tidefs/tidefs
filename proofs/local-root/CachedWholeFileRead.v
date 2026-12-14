@@ -1744,6 +1744,22 @@ Print Assumptions manifest_cache_refuses_changed_receipt.
 Print Assumptions manifest_cache_refuses_changed_payload.
 Print Assumptions manifest_cache_refuses_withdrawn_view.
 
+(* Only a complete indexed frame can enter in-memory verification. *)
+Definition accepts_paired_payload (bound complete header tail : bool) : bool :=
+  bound && complete && header && tail.
+Theorem incomplete_paired_payload_refused bound header tail :
+  accepts_paired_payload bound false header tail = false.
+Proof. now destruct bound. Qed.
+Theorem wrong_paired_payload_header_refused bound complete tail :
+  accepts_paired_payload bound complete false tail = false.
+Proof. now destruct bound, complete. Qed.
+Theorem wrong_paired_payload_tail_refused bound complete header :
+  accepts_paired_payload bound complete header false = false.
+Proof. unfold accepts_paired_payload; now destruct (bound && complete && header). Qed.
+Print Assumptions incomplete_paired_payload_refused.
+Print Assumptions wrong_paired_payload_header_refused.
+Print Assumptions wrong_paired_payload_tail_refused.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

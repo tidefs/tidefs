@@ -841,6 +841,28 @@ exact replies. Check removal of stale metadata after an overwrite. Use
 the established no-fault mixed workload to measure the effect on the
 carrier. Do not trade unread payload corruption for a benchmark gain.
 
+### Read one bounded raw payload frame at a time
+
+At `tidefs/tidefs@578cd765d`, a warm pinned read still reads a
+128 KiB chunk's header and tail separately. On the observed detached
+singleton payload path, try a single contiguous positioned read for
+indexed payloads from 64 KiB to 256 KiB. Size the transfer from the
+held index and check that its whole frame fits the member range before
+allocating. A short transfer or syscall error falls back to the same
+split reader. An invalid complete frame retains the verification error.
+
+Use the current raw verifier with the indexed identity and the exact
+header, payload, and framing slices. Keep both placement receipt reads
+and the filesystem chunk verifier. Move the verified payload to the
+front of the same buffer for the reply. This adds a bounded copy to
+save one syscall per payload frame. It adds no cache or wire format
+and does not change ordinary recovery, scrub, or publication reads.
+
+The fixed-mount worker counter must show fewer reads with exact bytes.
+Check a short transfer and a changed header or footer, then repeat the
+mixed workload as a guard against moving more cost into memory copying
+than the removed syscall saved.
+
 ### Report fixed direct-read dispatch by Pool
 
 For a valid Linux fixed-view direct request, count one disposition near

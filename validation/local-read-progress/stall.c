@@ -313,7 +313,20 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     const char *minimum = getenv("TIDEFS_TEST_STALL_READ_MIN");
     size_t min_read = minimum ? strtoul(minimum, NULL, 10) : 128 * 1024;
     if (getenv("TIDEFS_TEST_STALL_READ") && count >= min_read && stall_member(fd, 0)) _exit(196);
-    return real(fd, buf, count, offset);
+    ssize_t result = real(fd, buf, count, offset);
+    const char *short_frame = getenv("TIDEFS_TEST_SHORT_PAIRED_FRAME");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    if (short_frame && arm && member && count > 128 * 1024 && result == (ssize_t)count
+        && !memcmp(buf, "VLOSREC1", 8) && !access(arm, F_OK) && exact_member(fd, member)) {
+        static atomic_flag short_taken = ATOMIC_FLAG_INIT;
+        if (!atomic_flag_test_and_set(&short_taken)) {
+            int marker = open(short_frame, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (marker < 0 || close(marker)) _exit(191);
+            return result - 1;
+        }
+    }
+    return result;
 }
 
 static void count_cold_member_sync(int fd) {

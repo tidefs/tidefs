@@ -2441,6 +2441,7 @@ impl DetachedMemberRead {
             lease: self.lease,
             accounting: Arc::clone(&self.source.accounting),
             plans,
+            detached_payload: true,
         }))
     }
 }
@@ -2984,6 +2985,7 @@ pub struct PreparedMemberReads {
     lease: crate::store::RawReadLease,
     accounting: Arc<crate::device::SingleReadAccounting>,
     plans: Vec<PreparedMemberRead>,
+    detached_payload: bool,
 }
 
 impl PreparedMemberReads {
@@ -3057,9 +3059,12 @@ impl PreparedMemberReads {
                 };
                 &decoded
             };
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
-                return Ok(None);
+            let payload = if self.detached_payload {
+                self.lease.read_detached_payload(&plan.payload)
+            } else {
+                self.lease.read(&plan.payload)
             };
+            let Some(payload) = self.accounting.observe(payload)? else { return Ok(None); };
             verify_detached_payload(&payload, receipt)?;
             if observed.is_some() || matches!(plan.receipt,
                 PreparedReadReceipt::Expected { confirm_after_payload: true, .. })
@@ -13316,7 +13321,9 @@ impl Pool {
             });
         }
         let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
-        Ok(Some(PreparedMemberReads { lease, accounting: single.read_accounting(), plans }))
+        Ok(Some(PreparedMemberReads {
+            lease, accounting: single.read_accounting(), plans, detached_payload: false,
+        }))
     }
 
     /// Pin an exact published map for a bounded, single-child read. The
@@ -13536,6 +13543,7 @@ impl Pool {
             lease,
             accounting: single.read_accounting(),
             plans,
+            detached_payload: false,
         }))
     }
 

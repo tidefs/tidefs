@@ -8,6 +8,7 @@ import mmap
 import os
 from pathlib import Path
 import random
+import subprocess as sp
 import sys
 import tempfile
 
@@ -24,7 +25,7 @@ def worker_reads(owner):
                for line in (task / 'io').read_text().splitlines() if line.startswith('syscr:'))
 
 
-def main(cli, scratch, reference):
+def main(cli, scratch, reference, short_frame):
     require_private_runtime()
     configure('one')
     workers = Path('/run/tidefs/worker-slots')
@@ -45,6 +46,14 @@ def main(cli, scratch, reference):
                 assert writer.write(data[i:i + 4 * span]) == 4 * span
             os.fsync(writer.fileno())
         pool.export()
+        if short_frame:
+            probe = Path(work) / 'stall.so'
+            arm, marker = (Path(work) / name for name in ('arm', 'short-frame'))
+            sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
+                    '-o', probe, Path(__file__).with_name('stall.c'), '-ldl'], check=True, timeout=30)
+            pool.env.update(LD_PRELOAD=str(probe), TIDEFS_TEST_STALL_ARM=str(arm),
+                            TIDEFS_TEST_STALL_MEMBER=str(pool.member),
+                            TIDEFS_TEST_SHORT_PAIRED_FRAME=str(marker))
         pool.mount('read-only', '--read-only', '--options', 'noatime', '--active-worker-limit', '3')
         assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
         with ExitStack() as readers:
@@ -58,19 +67,31 @@ def main(cli, scratch, reference):
                 assert buf[:] == data[offset:offset + span]
 
             read(0)
+            if short_frame:
+                arm.touch(exist_ok=False)
+                read(1)
+                assert marker.exists(), 'did not shorten a whole payload frame'
             before = pool.activity()
             start = worker_reads(pool.owner)
             for i in range(1, 65):
                 read(i)
             requests = worker_reads(pool.owner) - start
             after = pool.activity()
-            assert all(after[k] - before[k] == want for k, want in (
-                ('fixed_reads_deferred', 64), ('fixed_reads_inline_busy', 0),
-                ('fixed_reads_inline_unavailable', 0), ('fills', 0), ('window_fills', 0),
+            deferred = after['fixed_reads_deferred'] - before['fixed_reads_deferred']
+            busy = after['fixed_reads_inline_busy'] - before['fixed_reads_inline_busy']
+            # A new request can arrive just after the previous FUSE reply,
+            # before the worker finishes signaling the session slot. Do not
+            # count that inline request as a zero-syscall worker read.
+            assert deferred >= 48 and deferred + busy == 64, (deferred, busy)
+            assert all(after[k] == before[k] for k in (
+                'fixed_reads_inline_unavailable', 'fills', 'window_fills',
             )), (before, after)
+            rate = requests / deferred
             if reference is not None:
-                assert requests < reference, (requests, reference)
-            print(json.dumps(dict(direct_requests=64, worker_read_syscalls=requests)), flush=True)
+                assert rate < reference, (rate, reference, requests, deferred)
+            print(json.dumps(dict(direct_requests=64, worker_read_syscalls=requests,
+                                  deferred=deferred, busy=busy, syscalls_per_worker_read=rate,
+                                  short_frame=short_frame)), flush=True)
         pool.export()
 
 
@@ -78,7 +99,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--reference', type=int)
+    parser.add_argument('--reference', type=float)
+    parser.add_argument('--short-frame', action='store_true')
     args = parser.parse_args()
     assert __debug__
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.reference)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.reference, args.short_frame)
