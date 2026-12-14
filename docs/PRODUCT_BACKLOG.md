@@ -17977,16 +17977,19 @@ directory syncs. Two full trace attempts did not complete TideFS's cut and
 readback. This is diagnostic evidence, not a close-policy change or full
 performance acceptance.
 
-**Taken — snajpagent a013, open directory after local mounted `rmdir`.**
-Compare a held directory descriptor with ext4 after successful `rmdir` and
-name reuse. Preserve exact inode identity through descriptor stat, listing,
-and sync without restoring the removed name. Keep replacement rename and
-clustered sync semantics outside this slice.
+**Local mounted `rmdir` preserves an open directory until its last close.**
+The [Linux FUSE regression](../validation/mounted-held-directory-sync/README.md)
+matched ext4: after `rmdir` and name reuse, the old descriptor still reports
+its original inode with zero links, lists no children, and can sync. The
+replacement kept its own inode and exact bytes after owner kill and reopen.
+The focused engine test checks that the first close keeps the inode and the
+last close reclaims it. This does not test physical power loss or clustered
+mounts.
 
 **Done: sync open directories by their retained inode.**
 `fsyncdir` uses the validated directory handle, even when rename displaces
-its inode. It keeps `ENOENT` when `rmdir` destroys the inode and preserves
-the existing sync and error boundary. The [Linux FUSE regression](../validation/mounted-held-directory-sync/README.md)
+its inode, and preserves the existing sync and error boundary. The
+[Linux FUSE regression](../validation/mounted-held-directory-sync/README.md)
 compares the old error with the retained-handle success and checks two exact
 readback passes on a fresh read-write import after owner loss. This does not
 change rename, orphan lifetime, adapter dispatch or Pool policy.

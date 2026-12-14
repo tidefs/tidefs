@@ -1,4 +1,4 @@
-# Sync a held directory after replacement rename
+# Sync a held directory after removal or replacement rename
 
 On a disposable Linux FUSE guest, run this test as root with Python 3,
 `unshare`, and ext4-backed private scratch space for one sparse 256 MiB
@@ -10,10 +10,11 @@ sudo validation/mounted-held-directory-sync/run.sh /path/to/tidefsctl /path/to/s
 
 The test holds a descriptor on each directory, then renames `source` over
 `destination`. The displaced descriptor retains its original inode with
-zero links, and `fsync` on that descriptor succeeds. Plain `rmdir` still
-returns `ENOENT` on sync of a destroyed inode; this test does not extend
-that inode's lifetime. An ext4 control confirms that Linux can sync a
-displaced directory without using its former name.
+zero links, and `fsync` on that descriptor succeeds. The test also removes
+an open empty directory and reuses its name. The old descriptor still
+reports the original inode with zero links, lists no children, and can sync.
+Removing the nonempty replacement fails with `ENOTEMPTY`. An ext4 control
+runs the same checks.
 
 The test explicitly syncs one patterned file, then creates a second file
 without syncing or closing it. It syncs the moved directory using the
