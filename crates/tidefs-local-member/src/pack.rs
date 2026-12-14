@@ -373,10 +373,15 @@ impl PackDirectory {
     }
 
     /// Join the configured node pack custody limit before opening the member.
-    /// A missing policy leaves the previously configured attachment limit in force.
+    /// A missing policy leaves the attachment limit in force unless required.
     #[cfg(target_os = "linux")]
-    pub fn with_host_custody(mut self) -> Result<Self, Error> {
-        self.node_custody = Some(node_custody::Budget::open()?);
+    pub fn with_host_custody(mut self, required: bool) -> Result<Self, Error> {
+        let budget = node_custody::Budget::open()?;
+        if required && !budget.configured() {
+            return Err(io::Error::new(io::ErrorKind::NotFound,
+                "auxiliary pack node custody policy required").into());
+        }
+        self.node_custody = Some(budget);
         Ok(self)
     }
 
