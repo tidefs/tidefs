@@ -2015,8 +2015,8 @@ pub fn verify_live_selected_members(
     verify_opened_roster(config, &report)
 }
 
-/// Verify selected member ranges before returning a live owner receipt for an
-/// explicit roster. The owner performs no I/O on these read-only handles.
+/// Check a fresh launcher's selected ranges before starting an owner. The
+/// child must admit its own handles again; this check retains no custody.
 #[cfg(target_os = "linux")]
 pub fn verify_import_member_ranges(tree: &DeviceType) -> Result<(), ImportError> {
     if tree.leaf_count() < 2 {

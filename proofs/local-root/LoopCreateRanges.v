@@ -215,6 +215,22 @@ Proof. reflexivity. Qed.
 Print Assumptions admitted_import_members_are_disjoint.
 Print Assumptions overlapping_import_members_cannot_claim_or_activate.
 
+(* The launcher checks the ranges it opens before preparing a mountpoint.
+   This observation does not admit the handles opened by a later child. *)
+Definition background_member_ranges_allow_launch := separate_members.
+
+Theorem overlapping_import_members_deny_background_launch a b present :
+  pair_in_open_set a b present -> backing a = backing b ->
+  ~ stop a <= start b -> ~ stop b <= start a ->
+  background_member_ranges_allow_launch present = false.
+Proof.
+  intros P H L R. unfold background_member_ranges_allow_launch.
+  destruct (separate_members present) eqn:E; [| reflexivity].
+  destruct (admitted_import_members_are_disjoint _ _ _ P H E); contradiction.
+Qed.
+
+Print Assumptions overlapping_import_members_deny_background_launch.
+
 (* Returning an existing owner's receipt does not take a new claim, but
    the opened inputs must be disjoint and cover their declared capacity. *)
 Definition live_import_receipt present (reachable capacity_fits : bool) :=
