@@ -8035,6 +8035,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, deliver the final block voter-replacement receipt.**
+After the successor voting set commits, the CLI panics if stdout rejects
+the receipt. Report the exact committed intent and preserve the requirement
+for live quorum status before resuming the hold.
+
 **Fixed — block maintenance reports a failed response write.**
 In the [installed Linux maintenance check](../validation/clustered-ublk-cut/README.md#hold-block-acquisition-for-planned-maintenance),
 the old CLI panicked when `/dev/full` rejected confirmed enter, status,
