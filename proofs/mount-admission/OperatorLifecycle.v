@@ -840,6 +840,20 @@ Qed.
 
 Print Assumptions oversized_live_owner_request_never_dispatches.
 
+(* Partial reads keep the same deadline. A late frame cannot enter dispatch
+   even if it is otherwise valid and complete. *)
+Definition timely_live_owner_request_dispatch now deadline framed :=
+  Nat.ltb now deadline && framed.
+
+Theorem late_live_owner_request_never_dispatches now deadline framed :
+  deadline <= now -> timely_live_owner_request_dispatch now deadline framed = false.
+Proof.
+  intro Late. apply Nat.ltb_ge in Late. unfold timely_live_owner_request_dispatch.
+  now rewrite Late.
+Qed.
+
+Print Assumptions late_live_owner_request_never_dispatches.
+
 (* Reporting live status uses the same reply identity gate, plus the
    requested projection. A malformed human projection supplies no facts. *)
 Definition live_pool_status_facts success expected reply projection :=

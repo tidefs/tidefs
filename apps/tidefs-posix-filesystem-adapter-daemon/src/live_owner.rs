@@ -9,16 +9,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
-#[cfg(target_os = "linux")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::coherency_profile::CoherencyProfile;
 use crate::getattr_cache::{GetattrActivity, GetattrSample};
@@ -1540,23 +1538,47 @@ fn combine_completion_results(
     }
 }
 
+const LIVE_OWNER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const LIVE_OWNER_REQUEST_TIMEOUT_MESSAGE: &str = "live-owner request deadline elapsed";
+
+struct RequestReader<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl Read for RequestReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // The socket timeout applies to each read, so set it from one budget.
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                LIVE_OWNER_REQUEST_TIMEOUT_MESSAGE,
+            ));
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buf)
+    }
+}
+
 fn handle_client(
-    stream: UnixStream,
+    mut stream: UnixStream,
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
     export_completion: &PoolExportCompletion,
     shutdown: &Arc<AtomicBool>,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let deadline = Instant::now() + LIVE_OWNER_REQUEST_TIMEOUT;
     #[cfg(feature = "block-volume")]
     let disconnect_monitor = stream.try_clone().ok();
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(RequestReader { stream: &stream, deadline });
     let mut line = Vec::new();
     let response = match (&mut reader)
         .take(MAX_LIVE_POOL_ADMIN_REQUEST_BYTES as u64 + 1)
         .read_until(b'\n', &mut line)
     {
+        _ if Instant::now() >= deadline => live_admin_malformed(LIVE_OWNER_REQUEST_TIMEOUT_MESSAGE),
         Ok(0) => live_admin_malformed("empty live-owner request"),
         Ok(bytes) if bytes > MAX_LIVE_POOL_ADMIN_REQUEST_BYTES => live_admin_malformed(format!(
             "live-owner request exceeds {MAX_LIVE_POOL_ADMIN_REQUEST_BYTES} bytes"
@@ -1584,7 +1606,6 @@ fn handle_client(
         Err(err) => live_admin_malformed(format!("read live-owner request: {err}")),
     };
 
-    let mut stream = reader.into_inner();
     match serde_json::to_vec(&response) {
         Ok(mut out) => {
             out.push(b'\n');
