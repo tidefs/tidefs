@@ -941,3 +941,52 @@ wide-write fairness or sustained multi-client throughput.
 | 18 comparison runs | `4bf927c719005fe8f799abfb3a87ee7188b349b340331cd153779737115a9c64` |
 | Focused Linux tests, 212 passed and two ignored | `358a51cb5a298be486f97588f7857d3c468985c0def2ae6fbfe7d2fae0085b0c` |
 | Rocq compile and kernel check; 17 closed results | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |
+
+## Separate waiting bytes from active WRITE grants
+
+The shared-budget carrier returned `EAGAIN` for the second WRITE in both
+arrival orders, even though the files did not overlap. The separate-budget
+experiment lets the Pool owner retain up to two waiting grain buffers
+(256 KiB) without a media grant. It retains the existing two active
+placement slots. Only the head of the queue may take the next slots;
+a wide head takes both together. This does not add a per-mount executor
+or change the host lanes, publisher or barriers. A full waiting budget
+still returns `EAGAIN` rather than joining an unbounded queue.
+
+The mounted test holds the first write before the witness. It confirms
+that Linux sends the second WRITE to the owner, but the second payload
+has not reached the member. Another Pool's READ and WRITE complete on
+the same host services before the first Pool is released. After release,
+both same-Pool writes succeed without retries and select exact bytes in
+two publications. The baseline selects only the first write. Both arms
+check retained bytes and a cold reimport, in both arrival orders.
+
+The throughput test uses two same-Pool clients. One writes 256 KiB to
+`alpha`; the other writes 128 KiB to `beta`. Each issues `pwrite` and
+`fsync` for 32 warmups and 192 timed iterations. The comparison rotates
+the admission-disabled baseline, candidate and OpenZFS for three runs
+at each member capacity. All six disabled runs reported `EAGAIN` in
+warmup; neither enabled arm retried. All twelve completed candidate and
+OpenZFS runs verified exact bytes on reimport.
+
+| Grains | Arm | Median MiB/s | p95 wide (ms) | p95 narrow (ms) | Publications | Guest flushes |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 64 | Arena, waiting budget | 41.68 | 10.00 | 10.15 | 384 | 768 |
+| 64 | OpenZFS standard | 81.13 | 7.03 | 7.25 | — | 334–354 |
+| 256 | Arena, waiting budget | 39.03 | 11.20 | 11.18 | 384 | 768 |
+| 256 | OpenZFS standard | 77.17 | 5.54 | 5.90 | — | 202–330 |
+
+Member lengths and file contents matched. Usable headroom differed:
+31.25 MiB effective in the largest arena versus about 38.7 MiB available
+in OpenZFS. Do not treat this as equal-headroom parity. The waiting
+budget improves admission, not durable work per request. It does not
+make same-Pool placement overlap while a pair uses both slots. Keep the
+prototype off `master`. The next gate needs exact host credit and
+custody for a two-grain submission when the second host post is busy,
+unsent or uncertain. Local queue order is not host fairness.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Optimized Linux mount binary | `2a4f788c72fcea6bbfe4a5570a1c596a69064a48e16ed9e340926ce28ef0defb` |
+| Baseline and candidate mounted transcripts | `9861274108417511f24c76452424bbf6e229ea16234a2231be24233836ffd2e7`; `9e846f0377892feed9016f0ed2a12995b16ecbb763e78651c05ea2657cacd849` |
+| Comparison transcript | `2df251c3d315c242a7c30db295b78e48a763c3144852cc8685dcbab45f994a54` |

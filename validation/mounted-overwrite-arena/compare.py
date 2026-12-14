@@ -70,12 +70,15 @@ def metrics(rows):
     return round(ordered[math.ceil(0.95 * len(ordered)) - 1] / 1e6, 5)
 
 
-def timed(target, clients, workload="sync", warm=WARM, before_timing=None, size=GRAIN):
+def timed(target, clients, workload="sync", warm=WARM, before_timing=None, sizes=None):
+    sizes = sizes if sizes is not None else (GRAIN,) * clients
     first = []
+    client_errors = []
     prepared = threading.Barrier(clients + 1, timeout=30)
     start = threading.Barrier(clients + 1, action=lambda: first.append(time.monotonic_ns()), timeout=120)
 
-    def client(index):
+    def write_loop(index):
+        size = sizes[index]
         path = target / FILES[index]
         keep_open = workload == "sync"
         fd = os.open(path, os.O_RDWR) if keep_open else None
@@ -120,6 +123,17 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None, size=
             if keep_open:
                 os.close(fd)
 
+    def client(index):
+        try:
+            return write_loop(index)
+        except threading.BrokenBarrierError:
+            raise
+        except Exception as error:
+            client_errors.append(error)
+            prepared.abort()
+            start.abort()
+            raise
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=clients) as threads:
         workers = [threads.submit(client, i) for i in range(clients)]
         try:
@@ -128,13 +142,18 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None, size=
                 before_timing()
             start.wait()
             results = [worker.result(timeout=90) for worker in workers]
+        except threading.BrokenBarrierError:
+            if client_errors:
+                raise client_errors[0] from None
+            raise
         finally:
             prepared.abort()
             start.abort()
     end = max(done for _, done in results)
     columns = list(zip(*(row for rows, _ in results for row in rows)))
     seconds = (end - first[0]) / 1e9
-    return dict(seconds=round(seconds, 6), mib_s=round(clients * STEPS * size / (1 << 20) / seconds, 5),
+    per_client = [metrics([row[0] for row in samples]) for samples, _ in results]
+    return dict(client_p95_ms=per_client, seconds=round(seconds, 6), mib_s=round(STEPS * sum(sizes) / (1 << 20) / seconds, 5),
                 p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]), fsync_p95_ms=metrics(columns[2]),
                 close_p95_ms=metrics(columns[3]), writes=clients * STEPS), (first[0], end)
 
@@ -280,11 +299,12 @@ def publication_phases(path, window, count):
             for key, values in columns.items()}
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False):
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False):
     size = DATA + grains * GRAIN + 256 * 1024
-    arena = kind in ("arena", "arena-live", "arena-wide")
+    arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed")
     live_grains = 3 if wide else 2
     write_size = (2 if wide else 1) * GRAIN
+    sizes = (write_size, GRAIN)[:clients]
     target, member = root / "mount", root / "member"
     target.mkdir()
     suffix = secrets.token_hex(4)
@@ -318,8 +338,10 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             options = dict(env)
             if kind == "arena-live":
                 options["TIDEFS_ARENA_QA_LIVE_WRITE"] = "1"
-            if kind == "arena-wide":
+            if kind in ("arena-wide", "arena-mixed"):
                 options["TIDEFS_ARENA_QA_COMMIT_WIDE_WRITE"] = "1"
+            if kind == "arena-mixed":
+                options["TIDEFS_ARENA_QA_MIXED_ADMISSION"] = "1"
             if trace_owner:
                 options.update(LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log))
             owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids,
@@ -405,7 +427,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 if headroom:
                     check_headroom(timing_use["effective_headroom"])
                     assert timing_use["free_bytes"] == 2 * GRAIN
-                assert timing_use["retained_retirement_bytes"] == clients * write_size
+                assert timing_use["retained_retirement_bytes"] == sum(sizes)
             else:
                 if capacity or kind == "zfs-roomy":
                     # Observe the same drained boundary as the filled arm.
@@ -421,7 +443,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             before = disk_stat()
 
         row, window = timed(target, clients, workload, warm=warm,
-                            before_timing=start_headroom_measurement if headroom or capacity else None, size=write_size)
+                            before_timing=start_headroom_measurement if headroom or capacity else None, sizes=sizes)
         after = disk_stat()
         if arena:
             final_births = {}
@@ -429,13 +451,14 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             if headroom or capacity:
                 if headroom:
                     check_headroom(final_use["effective_headroom"])
-                assert final_use["retained_retirement_bytes"] == clients * write_size
+                assert final_use["retained_retirement_bytes"] == sum(sizes)
                 reused = sum(final_births[g] > initial_births[g] for g in final_births.keys() & initial_births.keys())
                 assert reused > 0
                 row.update(reused_grains=reused, publications=final_use["generation"] - timing_use["generation"])
                 assert row["publications"] >= clients * STEPS
                 if wide:
-                    assert row["publications"] == STEPS * (1 if kind == "arena-wide" else 2)
+                    words = clients if kind in ("arena-wide", "arena-mixed") else clients + 1
+                    assert row["publications"] == STEPS * words
             assert initial_use["retired_bytes"] == 0
             assert initial_use["free_bytes"] == (grains - live_grains) * GRAIN
             row["publications_with_warmup"] = final_use["generation"] - initial_use["generation"]
@@ -507,7 +530,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         log.seek(0, 2)
         log.seek(max(0, log.tell() - 1500))
         event(arm=kind, grid=grains, member_bytes=size, workload=workload, clients=clients, round=round_no, result="failed", error=str(error),
-              selected_usage=arena_use(member, grains, live_grains=live_grains) if capacity and arena and owner is not None and owner.poll() is None else None,
+              selected_usage=arena_use(member, grains, live_grains=live_grains)
+              if capacity and not mixed and arena and owner is not None and owner.poll() is None else None,
               owner_log=log.read().decode(errors="replace"))
         return None
     finally:
@@ -545,9 +569,11 @@ def main():
     modes.add_argument("--trace-publication", type=pathlib.Path,
                        help="trace the selected publisher on the capacity sweep")
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
+    modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     args = parser.parse_args()
-    grids = (64, 256) if args.compare_wide else CAPACITY_GRIDS
-    capacity = args.compare_wide or args.compare_capacity or args.trace_publication is not None
+    wide = args.compare_wide or args.compare_mixed
+    grids = (64, 256) if wide else CAPACITY_GRIDS
+    capacity = wide or args.compare_capacity or args.trace_publication is not None
     headroom = args.compare_headroom or args.compare_zfs_fill
     scratch = args.scratch.resolve(strict=True)
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
@@ -577,10 +603,12 @@ def main():
         workloads = {"sync": ("arena", "arena-live")}
     if args.compare_wide:
         workloads = {"sync": ("arena", "arena-wide", "zfs")}
+    if args.compare_mixed:
+        workloads = {"sync": ("arena-wide", "arena-mixed", "zfs")}
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
-            for clients in (1,) if args.compare_wide else (1, 2):
+            for clients in (1,) if args.compare_wide else (2,) if args.compare_mixed else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
                     for kind in arms[idx:] + arms[:idx]:
@@ -589,16 +617,18 @@ def main():
                                              trace=args.trace_barriers or args.trace_publication,
                                              workload=workload, headroom=headroom, grains=grains,
                                              capacity=capacity, publication=args.trace_publication is not None,
-                                             wide=args.compare_wide)
+                                             wide=wide, mixed=args.compare_mixed)
                             if result is not None:
                                 rows[kind].append(result)
                 for kind, samples in rows.items():
                     if len(samples) == 3:
-                        event(arm=kind, grid=grains, workload=workload, clients=clients, result="median",
+                        client_p95 = [statistics.median(values) for values in zip(*(row["client_p95_ms"] for row in samples))]
+                        event(arm=kind, grid=grains, workload=workload, clients=clients, result="median", client_p95_ms=client_p95,
                               **{field: statistics.median(row[field] for row in samples) for field in
                                  ("mib_s", "p95_ms", "pwrite_p95_ms", "fsync_p95_ms", "close_p95_ms", "reopen_read_ms")})
                     else:
-                        complete = False
+                        if not (args.compare_mixed and kind == "arena-wide"):
+                            complete = False
                         event(arm=kind, grid=grains, workload=workload, clients=clients,
                               result="incomplete", successful=len(samples))
     if (args.compare_live_write or headroom or capacity) and not complete:

@@ -75,3 +75,10 @@ still rejects wide writes. Use the `--wide-alpha` seeder fixture and a
 host WRITE service with two slots per Pool. `compare.py --compare-wide`
 compares the same 256 KiB application write and `fsync` against narrow
 FUSE fragmentation and OpenZFS. It uses one client per Pool.
+
+On `experiment/arena-wide-admission`, use `--mixed-admission eagain`
+with the two-grain commit baseline, or `--mixed-admission park` with
+`TIDEFS_ARENA_QA_MIXED_ADMISSION=1` added by the runner. Both modes trace
+one wide and one narrow FUSE WRITE against independent files in the
+same Pool. `compare.py --compare-mixed` runs matched application writes
+and `fsync` on two clients and reports each client's p95 latency.
