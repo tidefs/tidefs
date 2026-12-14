@@ -4207,6 +4207,11 @@ or changing the claim or member images. Matching copies still identify
 the same owner. The shared check reads no root payload and compares the
 reopened labels with each other, not with the running owner's state.
 
+**Taken — snajpagent bb61, enforce the filesystem transform rule on reopened labels.**
+Apply the existing device-level encryption refusal to the reopened member
+labels used by live `pool import` and explicit snapshot routing. Keep generic
+Pool administration and other carriers unchanged.
+
 **Explicit dataset commands check reopened member identity before live dispatch.**
 On Linux, replacing a selected path with a same-size blank file after discovery
 previously returned the live inventory and let `volume create` change the
