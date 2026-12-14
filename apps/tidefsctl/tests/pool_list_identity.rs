@@ -363,6 +363,74 @@ fn name_only_import_refuses_a_full_queue_without_selecting_a_sibling() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn exact_owner_queue_refusal_blocks_offline_access_and_dispatch() {
+    use rustix::io::Errno;
+    use rustix::net::{
+        bind, connect, listen, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(256 << 20).unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", "exact", "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member)
+        .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+        .output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let check = |output: Output| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["pool_uuid"], uuid);
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains("connection queue is full; retry the command"), "{report}");
+    };
+
+    for preflight in [true, false] {
+        let registry = tempfile::tempdir().unwrap();
+        let directory = registry.path().join(&uuid);
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("owner.sock");
+        fs::write(directory.join("owner.json"), json!({
+            "pool_name": "exact", "pool_uuid": uuid, "owner_kind": "fuse", "socket_path": path,
+        }).to_string()).unwrap();
+        let address = SocketAddrUnix::new(&path).unwrap();
+        let socket = || socket_with(
+            AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None,
+        ).unwrap();
+        let listener = socket();
+        bind(&listener, &address).unwrap();
+        let queued = if preflight {
+            listen(&listener, 0).unwrap();
+            let queued = socket();
+            connect(&queued, &address).unwrap();
+            assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+            Some(queued)
+        } else {
+            // Linux admits two probes with backlog 1: the name lookup and
+            // exact manifest recheck. The request connection then sees full.
+            listen(&listener, 1).unwrap();
+            None
+        };
+        if preflight {
+            let member = member.to_str().unwrap();
+            check(run_command(registry.path(), &["pool", "status", "exact", "--devices", member], true));
+            check(run_command(registry.path(), &["pool", "import", "exact", "--no-mount", "--devices", member], true));
+        } else {
+            check(run_command(registry.path(), &["pool", "import", "exact", "--no-mount"], true));
+        }
+        assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+        drop(queued);
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_preserves_live_rows_when_an_owner_queue_is_full() {
     use rustix::io::Errno;
     use rustix::net::{
