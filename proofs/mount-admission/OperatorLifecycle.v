@@ -137,6 +137,17 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions live_export_json_output_failure_preserves_outcome.
 
+(* Offline export can verify labels without releasing custody. Delivery
+   failure must not turn that result into a complete export. *)
+Inductive OfflineExportOutcome := LabelsAndClaimComplete | LabelsOnly | ExportFailed.
+
+Theorem offline_export_json_output_failure_keeps_partial_outcome written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery LabelsOnly 1 written flushed = (1, Some LabelsOnly).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions offline_export_json_output_failure_keeps_partial_outcome.
+
 (* The root belongs to the pool even when there is no root carrier. Mounting
    and unmounting it don't close the pool or the logical root engine. *)
 Inductive RootSession := Detached | Attached.

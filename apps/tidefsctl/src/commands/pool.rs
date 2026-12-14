@@ -1610,13 +1610,13 @@ fn exit_pool_scan_error(text_prefix: &str, json: bool, error: &str) -> ! {
 
 fn write_pool_stdout(
     operation: &str,
-    refusal: Option<std::fmt::Arguments<'_>>,
+    outcome: Option<std::fmt::Arguments<'_>>,
     write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>,
 ) {
     let mut out = io::stdout().lock();
     if let Err(error) = write(&mut out).and_then(|()| out.flush()) {
-        if let Some(reason) = refusal {
-            eprintln!("{reason}");
+        if let Some(outcome) = outcome {
+            eprintln!("{outcome}");
         }
         eprintln!("tidefsctl pool {operation}: failed to write stdout: {error}");
         process::exit(1);
@@ -2273,14 +2273,17 @@ fn handle_pool_export(
 
     let lock_dir = PathBuf::from("/run/tidefs/import");
     match tidefs_pool_import::pool_export(&device_paths, &lock_dir, config.pool_uuid, &pool_name, force) {
-        Ok(()) if json => println!("{}", serde_json::json!({
-            "pool_name": pool_name,
-            "pool_uuid": hex_guid(&config.pool_uuid).replace('-', ""),
-            "operation": "export",
-            "state": "Exported",
-            "state_source": "offline-explicit-devices",
-            "force_requested": force,
-        })),
+        Ok(()) if json => {
+            let pool_uuid = hex_guid(&config.pool_uuid).replace('-', "");
+            write_pool_export_json(&serde_json::json!({
+                "pool_name": pool_name,
+                "pool_uuid": pool_uuid,
+                "operation": "export",
+                "state": "Exported",
+                "state_source": "offline-explicit-devices",
+                "force_requested": force,
+            }), format_args!("Pool '{pool_name}' ({pool_uuid}) labels verified as Exported; import claim released"));
+        }
         Ok(()) => {
             println!("pool exported: {pool_name}");
             if force {
@@ -2290,8 +2293,9 @@ fn handle_pool_export(
         Err(tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { release }) => {
             let pool_uuid = hex_guid(&config.pool_uuid).replace('-', "");
             let recovery = "inspect the local import claim before moving or re-importing the Pool";
+            let outcome = format!("Pool '{pool_name}' ({pool_uuid}) labels verified as Exported, but the import claim was not released: {release}; {recovery}");
             if json {
-                println!("{}", serde_json::json!({
+                write_pool_export_json(&serde_json::json!({
                     "ok": false,
                     "command": "pool",
                     "operation": "export",
@@ -2303,9 +2307,9 @@ fn handle_pool_export(
                     "force_requested": force,
                     "error": release.to_string(),
                     "recovery": recovery,
-                }));
+                }), format_args!("{outcome}"));
             } else {
-                eprintln!("Pool '{pool_name}' ({pool_uuid}) labels verified as Exported, but the import claim was not released: {release}; {recovery}");
+                eprintln!("{outcome}");
             }
             process::exit(1);
         }
@@ -2329,7 +2333,8 @@ fn handle_pool_export(
             if let Some(release) = release {
                 report["claim_release_error"] = release.to_string().into();
             }
-            println!("{report}");
+            let pool_uuid = hex_guid(&config.pool_uuid).replace('-', "");
+            write_pool_export_json(&report, format_args!("Pool '{pool_name}' ({pool_uuid}) export failed: {err}"));
             process::exit(1);
         }
         Err(err) => {
@@ -2343,11 +2348,18 @@ fn exit_pool_export_error(
     pool: &str, json: bool, attempted_pool: Option<[u8; 16]>, error: impl std::fmt::Display,
 ) -> ! {
     if json {
-        println!("{}", pool_export_error_report(pool, attempted_pool, error));
+        let report = pool_export_error_report(pool, attempted_pool, &error);
+        write_pool_export_json(&report, format_args!("Pool '{pool}' export refused: {error}"));
     } else {
         eprintln!("tidefsctl pool export: {error}");
     }
     process::exit(1);
+}
+
+fn write_pool_export_json(report: &serde_json::Value, outcome: std::fmt::Arguments<'_>) {
+    write_pool_stdout("export", Some(format_args!("tidefsctl pool export: {outcome}")), |stdout| {
+        writeln!(stdout, "{report}")
+    });
 }
 
 fn pool_export_error_report(
