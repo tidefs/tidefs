@@ -253,9 +253,26 @@ write_coalesce_pressure() {
     head -c 65536 /dev/urandom >/tmp/new
     fd-check write 3145728 /tmp/new
     sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
-    fill_backing
+    pressure='No space left on device'
+    case "$pack_case" in
+        coalesce-quota*)
+            # Keep nine blocks of quota headroom; the filesystem is not full.
+            [ "$(stat -f -c %f /backing)" -gt 4096 ]
+            pack-quota limit
+            # Keep the independent expected hashes and quota stable at the cut.
+            sync
+            before=$(pack-quota free)
+            [ "$before" -eq 9 ]
+            pressure='Disk quota exceeded';;
+        *) fill_backing;;
+    esac
     if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 78; fi
-    grep -q 'No space left on device' /tmp/refused
+    grep -Fq "$pressure" /tmp/refused
+    ls -A /backing/packs | cmp - /tmp/pressure-names
+    if [ "${pack_case#coalesce-quota}" != "$pack_case" ]; then
+        [ "$(pack-quota free)" -eq "$before" ]
+        echo "PACK-PROJECT-QUOTA-FULL headroom=$before filesystem_free=$(stat -f -c %f /backing)"
+    fi
     echo "PACK-PRESSURE-BLOCKED before=$before"
     case "$pack_case" in
         *-before|*-after)
@@ -267,7 +284,7 @@ write_coalesce_pressure() {
     esac
     if ! packs coalesce 2 --instance "$inst" >/tmp/compacted 2>&1; then
         cat /tmp/compacted
-        grep -q 'No space left on device' /tmp/compacted
+        grep -Fq "$pressure" /tmp/compacted
         ls -A /backing/packs | cmp - /tmp/pressure-names
         echo PACK-PRESSURE-NOT-COALESCED
         exit 79
@@ -283,10 +300,16 @@ write_coalesce_pressure() {
     ls -A /backing/packs | sort | cmp - /tmp/expected-names
     verify_subset_keep
     expect_coalesce_retirement "$victim"
-    freed=$(stat -f -c %f /backing)
+    case "$pack_case" in
+        coalesce-quota*) freed=$(pack-quota free);;
+        *) freed=$(stat -f -c %f /backing);;
+    esac
     [ "$freed" -ge $((before+11)) ]
     packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
-    after=$(stat -f -c %f /backing)
+    case "$pack_case" in
+        coalesce-quota*) after=$(pack-quota free);;
+        *) after=$(stat -f -c %f /backing);;
+    esac
     [ "$after" -le $((freed-16)) ]
     for first in 2097152 2162688; do
         fd-check read "$first" "/tmp/head.$first"

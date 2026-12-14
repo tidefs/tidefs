@@ -88,6 +88,11 @@ elif [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
     mkdir /loopbase
     mount -t ext4 /dev/vdb /loopbase
     mount -t ext4 "$(attach_loop /loopbase/independent.img)" /backing
+elif [ "${pack_case#coalesce-quota}" != "$pack_case" ]; then
+    for module in /quota_tree.ko /quota_v2.ko; do
+        if [ -f "$module" ]; then insmod "$module"; fi
+    done
+    mount -t ext4 -o prjquota /dev/vdb /backing
 else
     mount -t ext4 /dev/vdb /backing
 fi
@@ -168,6 +173,12 @@ packs() (
 )
 attach() {
     case "$mode:$pack_case" in
+        write:coalesce-quota*)
+            case "$pack_case" in
+                *-before|*-after) export LD_PRELOAD=/checkpoint-cut.so;;
+            esac
+            pack-quota serve /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 &
+            unset LD_PRELOAD;;
         write:staging-cut|write:custody-cut|write:unbound|write:seal-before-name|write:coalesce-late)
             LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:coalesce-before|write:coalesce-after|write:coalesce-pressure-before|write:coalesce-pressure-after|write:shared-before|write:shared-after|write:shared-wide-before|write:shared-wide-after|write:shared-overlap-before|write:shared-overlap-after|write:subset-before|write:subset-after|write:output-subset-before|write:output-subset-after|write:sparse-before|write:sparse-after)
@@ -191,6 +202,7 @@ volume_image_digest() (
 case "$mode" in
 write)
     mkdir -m 700 /backing/packs
+    case "$pack_case" in coalesce-quota*) pack-quota project;; esac
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     volume_bytes=67108864
     case "$pack_case" in
@@ -222,7 +234,7 @@ write)
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
-            coalesce-pressure*) write_coalesce_pressure;;
+            coalesce-pressure*|coalesce-quota*) write_coalesce_pressure;;
             coalesce*) write_coalescing;;
             shared-*) write_shared_slice;;
             subset*|output-subset*) write_coalesce_subset;;
@@ -950,7 +962,7 @@ cold)
             [ ! -e "/backing/packs/$key" ] && [ ! -e "/backing/packs/.selected/$key" ]
         done
         echo PACK-SUBSET-COLD-OK
-    elif [ "$pack_case" = coalesce-pressure ]; then
+    elif [ "$pack_case" = coalesce-pressure ] || [ "$pack_case" = coalesce-quota ]; then
         verify_subset_keep
         victim=$(cat /backing/victims)
         [ ! -e "/backing/packs/$victim" ] && [ ! -e "/backing/packs/.selected/$victim" ]
@@ -969,9 +981,10 @@ cold)
             [ "$pack_case" = shared-wide-before ] || [ "$pack_case" = shared-wide-after ] ||
             [ "$pack_case" = shared-overlap-before ] || [ "$pack_case" = shared-overlap-after ] ||
             [ "$pack_case" = coalesce-pressure-before ] || [ "$pack_case" = coalesce-pressure-after ] ||
+            [ "$pack_case" = coalesce-quota-before ] || [ "$pack_case" = coalesce-quota-after ] ||
             [ "$pack_case" = subset-before ] || [ "$pack_case" = subset-after ] ||
             [ "$pack_case" = output-subset-before ] || [ "$pack_case" = output-subset-after ]; then
-        case "$pack_case" in subset-*|output-subset-*|coalesce-pressure-*) verify_subset_keep;; esac
+        case "$pack_case" in subset-*|output-subset-*|coalesce-pressure-*|coalesce-quota-*) verify_subset_keep;; esac
         verify_coalesce_cut
     else
         prepare_retirement_oracle
