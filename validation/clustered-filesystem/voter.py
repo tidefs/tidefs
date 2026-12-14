@@ -208,7 +208,7 @@ def root_metadata_targets(lab):
             # Canonical catalog header, one row, then the row's manifest ref.
             # The root already authenticates the references; this locates
             # sectors to damage, it doesn't supply read authority.
-            manifest = int.from_bytes(os.pread(backing.fileno(), 8, catalog + 64 + 16 + 32), 'little')
+            manifest = int.from_bytes(os.pread(backing.fileno(), 8, catalog + 64 + 24 + 32), 'little')
         for targets, at in zip(results, (catalog, manifest)):
             require(LABEL_AREA <= at < member.stat().st_size - LABEL_AREA and at % BLOCK == 0,
                     'invalid catalog or namespace manifest placement')
