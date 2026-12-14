@@ -156,6 +156,41 @@ def member_reads(label, count, traces, start, end):
     print(f'{count} {label}: {calls} member preads, {total} bytes', flush=True)
 
 
+def observe_payload_pair(lab, fd, siblings, traces):
+    ordered = [DATA, *siblings.values()]
+    for slot in SLOTS:
+        member, _ = lab.member(slot)
+        image = member.read_bytes()
+        locations = [image.find(payload) for payload in ordered]
+        require(all(at >= 64 and at % BLOCK == 64 and image.find(payload, at + 1) == -1
+                    for at, payload in zip(locations, ordered)), 'unexpected canonical payload placement')
+        adjacent = sum(abs(a - b) == BLOCK for a, b in zip(locations, locations[1:]))
+        print(f'voter {slot}: {adjacent} touching payloads among {len(locations) - 1} neighboring inode pairs', flush=True)
+    measure_observation('partial reads', lambda: os.pread(fd, 17, 7), DATA[7:24], traces)
+    require(os.pread(fd, 8, len(DATA) - 3) == DATA[-3:]
+            and os.pread(fd, 4, len(DATA) + 1) == b'', 'wrong EOF range')
+    # Damage a sibling on all three enrolled test members. Restoring those
+    # exact bytes must let the same still-open FUSE file read again.
+    guard = ordered[-1]
+    locations = []
+    try:
+        for slot in SLOTS:
+            member, _ = lab.member(slot)
+            with member.open('r+b', buffering=0) as backing:
+                at = member.read_bytes().find(guard)
+                require(os.pwrite(backing.fileno(), bytes([guard[0] ^ 1]), at) == 1, 'cannot damage test sibling')
+                locations.append((member, at))
+                os.fsync(backing.fileno())
+        fail_with(errno.EIO, lambda: os.pread(fd, 17, 7), 'read served despite unrelated member damage')
+    finally:
+        for member, at in locations:
+            with member.open('r+b', buffering=0) as backing:
+                require(os.pwrite(backing.fileno(), guard[:1], at) == 1, 'cannot restore test sibling')
+                os.fsync(backing.fileno())
+    require(os.pread(fd, 17, 7) == DATA[7:24], 'restored read changed bytes')
+    print('partial read rejected sibling damage and recovered exact bytes on the same descriptor', flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
@@ -239,6 +274,8 @@ def main():
                    help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
+    p.add_argument('--measure-payload-pair', action='store_true',
+                   help='measure partial reads and check damage to a sibling on each member')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -337,6 +374,8 @@ def main():
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
+    if args.measure_payload_pair and (not args.measure_read or not args.read_siblings or not args.mounted):
+        p.error('--measure-payload-pair requires --mounted --measure-read and --read-siblings')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
     if args.read_siblings and not (args.measure_read or args.measure_overwrite):
@@ -2195,7 +2234,9 @@ def main():
             require(opened.read() == DATA, 'initial clustered read mismatch')
             if args.delay_read_reply:
                 delayed_read(opened.fileno())
-            if args.measure_read:
+            if args.measure_payload_pair:
+                observe_payload_pair(lab, opened.fileno(), siblings, traces.values())
+            elif args.measure_read:
                 print(f'measuring source with {len(siblings)} sibling files', flush=True)
                 fd = opened.fileno()
                 measure_observation('reads', lambda: os.pread(fd, len(DATA), 0), DATA, traces.values())
