@@ -50410,10 +50410,11 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
-**Taken — session 6952, four-kernel clustered FUSE recovery repeat.**
-Exercise the combined FUSE build through ordinary leader loss and a
-lost edit reply using independent Linux guests and raw members. Keep
-this distinct from the mounted opcode-specific tests and signed runs.
+**Four-kernel clustered FUSE recovery repeat.** The
+[raw-member rename](../validation/clustered-filesystem/README.md#combined-clustered-fuse-build)
+passed leader loss, cold readback, grant return, and exact journal
+verification on the combined build. The warm lost-reply and resize
+cases remain open: their VMs did not reach the mounted operation.
 
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames

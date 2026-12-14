@@ -837,6 +837,34 @@ replay and root repair checks. Each member starts with 108 frames after
 enrollment: 42 for the seven edits and 33 for each of the two interruptions.
 Bootstrap withholds exactly the 66 frames needed for the two cuts here.
 
+#### Combined clustered FUSE build
+
+On Linux `6.8.0-147-generic` guests with QEMU `8.2.2`, the raw-member
+rename passed with the clustered FUSE changes through
+`tidefs/tidefs@27ba6f3d0`. The test stopped voter 1 after `rename` and
+`fsync`, checked cold readback and committed grant return, then verified
+one committed rename at index 3 on all three original members.
+
+The other cases did not reach a FUSE operation:
+
+| Case | Guest execution | Last observed stage |
+| --- | --- | --- |
+| Lost warm overwrite reply | KVM, three runs | Two timed out waiting for the initial majority; one timed out waiting for enrollment listeners. |
+| Resize | KVM, two runs | One timed out waiting for enrollment listeners; one timed out waiting for the initial majority. |
+| Lost warm overwrite reply | TCG | The guest kernel reported an IO-APIC timer panic. A diagnostic repeat with `noapic` timed out before the listeners. |
+
+The KVM serial logs included both silent guests and voters that reached
+their listeners without confirming a majority. The runs do not establish
+why those guests stopped progressing. No default boot or election
+settings changed. The raw-member lost-overwrite-reply and resize cases
+remain unqualified on this combined build. This repeat does not replace
+the mounted opcode-specific tests or signed qualification.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Tested CLI | `0799ac967fd05ff433551e3822afa70318e71ff6688c88d94a3aa56bb64dfa9c` |
+| Successful raw rename log | `af69553968cd89507f6a1c75a85927a6f62622ffaf621c5024c1a8138507b132` |
+
 ### Lost reply during follower replay
 
 Run `machine.py` with `--raw-members --replay-cut --repair-full-window
