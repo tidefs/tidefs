@@ -4,7 +4,7 @@
 
 use rustix::fs::{open, Mode, OFlags};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
@@ -15,10 +15,21 @@ pub fn handle_defrag(path: &Path, recursive: bool) {
 
     match run_defrag(path, recursive) {
         Ok((before, after, reduction, inodes)) => {
-            println!("extents_before: {before}");
-            println!("extents_after: {after}");
-            println!("fragmentation_reduction: {:.2}%", reduction as f64 / 100.0);
-            println!("inodes_defragmented: {inodes}");
+            let report = format!(
+                "extents_before: {before}\nextents_after: {after}\n\
+                 fragmentation_reduction: {:.2}%\ninodes_defragmented: {inodes}",
+                reduction as f64 / 100.0,
+            );
+            let delivery = {
+                let mut stdout = io::stdout().lock();
+                writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+            };
+            if let Err(error) = delivery {
+                let mut stderr = io::stderr().lock();
+                let _ = writeln!(stderr, "tidefs defrag: failed to write report for {path:?} to stdout: {error}");
+                let _ = writeln!(stderr, "{report}");
+                std::process::exit(1);
+            }
         }
         Err(e) => {
             eprintln!("tidefs defrag: {e}");

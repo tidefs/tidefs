@@ -179,6 +179,17 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_mutation_text_delivery_failure_preserves_receipt.
 
+(* Path defrag obtains counts from the ioctl, not from a live admin reply.
+   Preserve all the observed counts on delivery failure; the report does
+   not certify that the extent changes have been durably written. *)
+Theorem path_defrag_delivery_failure_preserves_report {Report : Type}
+    (report : Report) written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery report 0 written flushed = (1, Some report).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions path_defrag_delivery_failure_preserves_report.
+
 (* Offline export can verify labels without releasing custody. Delivery
    failure must not turn that result into a complete export. *)
 Inductive OfflineExportOutcome := LabelsAndClaimComplete | LabelsOnly | ExportFailed.
