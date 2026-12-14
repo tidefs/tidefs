@@ -1923,6 +1923,17 @@ impl LocalFileSystem {
     }
 
     fn check_mirror_prune_retained_manifests(&self) -> Result<()> {
+        self.check_mirror_retained_manifests(|record, source| FileSystemError::SnapshotPruneInterrupted {
+            completed: Vec::new(),
+            failed: snapshot_record_display_name(record),
+            source: Box::new(source),
+        })
+    }
+
+    pub(crate) fn check_mirror_retained_manifests(
+        &self,
+        on_unreadable: impl Fn(&SnapshotRecord, FileSystemError) -> FileSystemError,
+    ) -> Result<()> {
         let pool = self.store.pool();
         if !pool.has_complete_raw_protection_mirror() {
             return Ok(());
@@ -1935,11 +1946,7 @@ impl LocalFileSystem {
         for record in self.state.snapshots.values().filter(|record| snapshot_record_retains_data(record)) {
             let root = crate::recovery::root_commit_from_summary(&record.root);
             crate::recovery::read_primary_retention_manifest(primary, &root, key, keyspace)
-                .map_err(|source| FileSystemError::SnapshotPruneInterrupted {
-                    completed: Vec::new(),
-                    failed: snapshot_record_display_name(record),
-                    source: Box::new(source),
-                })?;
+                .map_err(|source| on_unreadable(record, source))?;
         }
         Ok(())
     }

@@ -129,6 +129,12 @@ clones can all protect objects during that walk. Explicit-member inspection
 checks them before opening a writer and repeats the check after recovery.
 A no-op needs no deadlist walk, and the check does not read file payloads.
 
+Single filesystem snapshot destruction on a complete raw mirror uses the
+same check. Offline inspection refuses an unreadable retained manifest
+before opening a writer, and deletion checks again before selection. If
+the later reclaim handoff still fails, report the confirmed deletion and
+require reopen as before.
+
 Source: `crates/tidefs-local-filesystem/src/snapshot.rs` prune_snapshots, SnapshotRetentionPolicy.
 
 ### 1.6 Object-protection contract

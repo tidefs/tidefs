@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Lists.List.
+From Stdlib Require Import Bool Lists.List.
 Import ListNotations.
 
 Section SnapshotReclaimPublication.
@@ -44,6 +44,18 @@ Proof.
   intros Verified Unreadable. specialize (Verified false Unreadable). discriminate.
 Qed.
 
+(* Inspection and the recovered writer both check the other roots. *)
+Definition mirror_destroy_admitted target_verified inspected recovered :=
+  andb target_verified (andb (mirror_prune_preflight inspected) (mirror_prune_preflight recovered)).
+
+Theorem mirror_destroy_requires_readable_retained_manifests target inspected recovered :
+  mirror_destroy_admitted target inspected recovered = true ->
+  ~ In false inspected /\ ~ In false recovered.
+Proof.
+  unfold mirror_destroy_admitted. rewrite !andb_true_iff.
+  intros [_ [Preflight Recovered]]. split; now apply mirror_prune_requires_every_retained_manifest.
+Qed.
+
 Theorem deferred_release_adds_no_omissions prior protected next key :
   release_candidates true None prior = Some next ->
   may_omit next protected key -> may_omit prior protected key.
@@ -51,3 +63,4 @@ Proof. cbn. intros H. now inversion H. Qed.
 End SnapshotReclaimPublication.
 
 Print Assumptions mirror_prune_requires_every_retained_manifest.
+Print Assumptions mirror_destroy_requires_readable_retained_manifests.

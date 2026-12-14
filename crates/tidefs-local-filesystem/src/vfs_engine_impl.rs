@@ -3024,16 +3024,7 @@ impl VfsLocalFileSystem {
         let mut fs = self.fs.borrow_mut();
         match source {
             LiveSnapshotSource::MountedFilesystem { snapshot } => {
-                // Coupled raw deletion checks the manifest while staging
-                // reclaim. On other layouts the deadlist walk runs after
-                // selection, so check the retained manifest first.
-                let result = if crate::checkpoint_retirement_enabled(fs.store.pool()) {
-                    fs.delete_snapshot(snapshot)
-                } else {
-                    fs.check_snapshot_delete(snapshot)
-                        .and_then(|()| fs.delete_snapshot(snapshot))
-                };
-                match result {
+                match fs.delete_snapshot(snapshot) {
                     Ok(summary) => {
                         live_admin_ok_text(format!("{} destroyed", snapshot_summary_line(&summary)))
                     }

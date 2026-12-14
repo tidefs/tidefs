@@ -11251,6 +11251,11 @@ impl PoolDatasetOwner {
     }
 
     pub fn delete_snapshot(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
+        let name = name.as_ref();
+        if !checkpoint_retirement_enabled(self.store.pool()) {
+            self.ensure_mutation_allowed("delete mounted filesystem snapshot")?;
+            self.check_snapshot_delete(name)?;
+        }
         let (summary, record) = self.delete_snapshot_without_deadlist(name, Err)?;
         if let Err(source) = self.enqueue_released_snapshot_deadlist(&record) {
             self.arm_mutation_reopen_fence();
@@ -11283,8 +11288,7 @@ impl PoolDatasetOwner {
         Ok((key, record))
     }
 
-    /// Check a retained snapshot's catalog dependencies and authenticated
-    /// manifest without writing to the Pool.
+    /// Check catalog dependencies and the manifests needed for deletion without writing.
     pub fn check_snapshot_delete(&self, name: &str) -> Result<()> {
         let (_, record) = self.snapshot_for_deletion(name)?;
         self.ensure_snapshot_authority_consistent()?;
@@ -11293,7 +11297,11 @@ impl PoolDatasetOwner {
         self.dataset_catalog()
             .check_destroy(&path)
             .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
-        self.check_snapshot_manifest(record)
+        self.check_snapshot_manifest(record)?;
+        self.check_mirror_retained_manifests(|entry, source| FileSystemError::SnapshotDeleteRetainedManifestUnreadable {
+            snapshot: snapshot::snapshot_record_display_name(entry),
+            source: Box::new(source),
+        })
     }
 
     fn check_snapshot_manifest(&self, record: &SnapshotRecord) -> Result<()> {

@@ -131,6 +131,11 @@ pub enum FileSystemError {
         snapshot: String,
         source: Box<FileSystemError>,
     },
+    /// Delete refused before selection because the primary manifest is unreadable.
+    SnapshotDeleteRetainedManifestUnreadable {
+        snapshot: String,
+        source: Box<FileSystemError>,
+    },
     /// A manual prune stopped after zero or more completed deletions.
     SnapshotPruneInterrupted {
         completed: Vec<String>,
@@ -403,6 +408,10 @@ impl fmt::Display for FileSystemError {
                 f,
                 "snapshot '{snapshot}' was deleted, but reclaim handoff failed: {source}; reopen the filesystem"
             ),
+            Self::SnapshotDeleteRetainedManifestUnreadable { snapshot, source } => write!(
+                f,
+                "no snapshot deleted: cannot read the primary manifest for retained snapshot '{snapshot}': {source}"
+            ),
             Self::SnapshotPruneInterrupted { completed, failed, source } => {
                 write!(f, "stopped at snapshot '{failed}': {source}")?;
                 format_prune_completion(f, completed)
@@ -567,6 +576,7 @@ impl std::error::Error for FileSystemError {
             Self::Store(err) | Self::PublishOutcomeUncertain { source: err, .. } => Some(err),
             Self::PoolRuntime(err) => Some(err),
             Self::SnapshotDeleteHandoffFailed { source, .. }
+            | Self::SnapshotDeleteRetainedManifestUnreadable { source, .. }
             | Self::SnapshotPruneInterrupted { source, .. }
             | Self::SnapshotPruneHandoffFailed { source, .. }
             | Self::SnapshotPruneGroupInterrupted { source, .. } => Some(source.as_ref()),
