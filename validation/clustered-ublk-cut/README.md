@@ -2355,6 +2355,51 @@ bytes therefore does not close the intermittent first-read failure.
 | RXE reader console | `7a1dd723c92dbc81032058d97878cced64f81aa8bcfb13c45f26a19658ce1794` |
 | RXE TCP trace | `5c1e663a73b812b89ed415729452fbb86e611e01de616daef25b1b4c6b56d136` |
 
+#### Signed pair refusal and uncut restart after TLS moved first
+
+The disconnected receiver installed QA-signed `tidefs/tidefs@8cf126e28`
+and passed eight bundle refusals and the local carrier gates on packaged
+Linux 7.3.8. The clustered arms used that same CLI and kernel on one host.
+The deliberate source pair cut completed pinned TLS, refused before SEND
+with no RXE traffic, returned `EIO` on the mounted read, and returned both
+grants. This tests where refusal occurs, not uncut availability.
+
+| Uncut restart, fresh 1,536 MiB members | First cold ublk read |
+| --- | --- |
+| RXE, 128 blocks, first run | `EIO` at block 2,049 (sector 16,392); reader logged `ENETUNREACH` |
+| RXE, 128 blocks, second run | 128 exact blocks and both grants returned |
+| RXE, 1,024 blocks | 1,024 exact blocks in 127.322 s and both grants returned |
+| TCP, 1,024 blocks | 1,024 exact blocks in 7.556 s and the reader grant returned |
+
+In the failed arm the source sent TLS data and a later setup response;
+reader and source exchanged FINs on the only cold frame-control stream.
+This differs from the older ClientHello-only resets. The source reported
+EOF before SEND. The result is consistent with the previously traced
+[pre-READY route failure](#restore-the-first-cold-reads-rxe-route), but
+this trace cannot attribute `ENETUNREACH` to a specific provider call or
+show whether the idle-queue retry ran. The same signed CLI includes that
+retry. Two successful RXE runs do not close this release blocker. The TCP
+and RXE timings are run evidence, not equivalent-media throughput or
+physical RDMA qualification.
+
+Rocq checked `PairLookup` and `RecurringRetirement` on the frozen source.
+The pair model checks send admission with authenticated pins and a live
+pair; it does not prove route resolution or restart liveness.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Offline manifest | `6011cd1f1172e7c278b442a20feb607ee1195d00ca81f9288756620738036308` |
+| Installed CLI | `f7cc07225478f7ef846383135f95983867daadf2e13f8c6029df3a1abc05bae5` |
+| Rocq checks | `b9f2b8f2083f964cc83b36658213ef8ed637e5282a29373ce55a29401379019d` |
+| Deliberate pair cut | `5b074f349a2d1ee82a399c3cd8dd3b08b18df5320429378eb1214c5e1e764773` |
+| Uncut failed RXE | `2c1e315c2f16b9bd3ccf2b9f103038518ba185620ae26a9350c92d5a1250b235` |
+| Failure TCP trace | `37a1cb8d35af9f50b271e942efd6f6be4719b00c3ad451f45a85f202bb4f9012` |
+| Failure reader console | `87802653563a9691477ccf0c039bbe2f023e839afd70fd65616971d8838e7710` |
+| Failure source console | `80091c81f98527ef47a4786ff47fd198a4dd76a1fbe5c8a9857fc6524c8e62ba` |
+| Uncut second 128-block RXE | `8079e40285b82dfc31b81a4f08b6090ec2e894fcf9bd0adc15f83c7d1de969af` |
+| Uncut full RXE | `0e5773a9ed8f558a9b2637e755a91847f2429dda5a0756096dedf9cc20d2bc24` |
+| Uncut full TCP | `76228fc23806e0bc01cac61dc87f2020aec6718efc2a35922d91298648270bf9` |
+
 #### Installed Linux comparison after a complete voter restart
 
 The runner from `tidefs/tidefs@65cd10345` used the installed Nix CLI from

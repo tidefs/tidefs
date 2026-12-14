@@ -8137,10 +8137,16 @@ and the same-descriptor minority refusal and writer handoff. The
 [matched controls](../validation/clustered-ublk-cut/README.md#tcp-and-rxe-controls-on-the-same-signed-installation)
 passed over TCP at both sizes but reproduced the uncut pre-TLS reset
 and cold `EIO` over RXE at 128 blocks on the same installed bytes. The
-shorter uncut case is available for session nine's quorum and transport
-work; keep the minority and deliberate witness cuts separate. Release
-signing, separate physical failure domains, and sustained performance
-remain unqualified.
+shorter uncut case remains available for session nine. The
+[signed repeat after TLS moved first](../validation/clustered-ublk-cut/README.md#signed-pair-refusal-and-uncut-restart-after-tls-moved-first)
+on `tidefs/tidefs@8cf126e28` passed the deliberate pre-SEND pair refusal,
+full TCP, and two uncut RXE arms. A separate uncut 128-block arm failed
+after the source's TLS and setup replies with reader `ENETUNREACH`.
+Session nine retains source and transport ownership: instrument the
+route setup result and any idle retry on the packaged kernel; do not
+count this failure as the earlier pre-TLS reset or the planned pair
+cut. Release signing, separate physical failure domains, and sustained
+performance remain unqualified.
 
 Use the [signed `tidefs/tidefs@a00ba7722` run](../validation/clustered-filesystem/README.md#signed-repeat-with-the-combined-cli)
 as a common recovery reference, not a release pass. Where a row names a
