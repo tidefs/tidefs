@@ -534,10 +534,10 @@ format are unchanged. These are VM cuts, not physical power-loss tests.
 
 | Evidence | SHA-256 |
 | --- | --- |
-| Stock write console | `7de64f147bd7ec65a2efef64cc86b534124eccd1323b3d1e3cbb26c15e117c40` |
+| Stock write console | `6a218c6a913886ed33a25e061f4eea0065faa9d9bac2f25d05774a63bce6f85b` |
 | First optimized CLI | `a40b1badb1e3c42092b5aaf84c11372729cfe2f3bf3f3f9a9c64a5eba79e697f` |
 | First live reuse console | `59cb258f578a983eb9de67937f7a81dc9df12503c01405ee64f8ea70821287e4` |
-| Cut and control log | `976ec81f3d6d7b8ad38da539e07c16863017411500ef6614af7fc12e662b73c6` |
+| Cut and control log | `0d1e5e89f51dc6d49f3660881c9d67e540d296bc6fd4a473f080091d4592e483` |
 | Rocq/refinement check | `828a9ba801b64b581f42ae7917862cb1d44838437a143a8630c19a63fe710f7b` |
 
 ## Reclaim a leaf with more than four source packs
