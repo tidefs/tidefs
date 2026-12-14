@@ -23309,10 +23309,11 @@ terminal receipt. The error advises inspecting the claim and members before
 retrying with the same UUID, roster and zeroing option. Exact retries
 completed after the retained test claims were cleared. Live destroy is unchanged.
 
-**Taken — snajpagent ba0690, preserve offline Pool destroy outcomes when stdout fails.**
-When a destroy report cannot be delivered, report the verified retirement or
-the original failure on stderr and exit unsuccessfully. Leave live destroy
-and label publication unchanged.
+**Offline Pool destroy preserves the outcome when stdout fails.** Linux
+verified exit 1 and an I/O diagnostic for undeliverable text and JSON reports.
+Stderr distinguishes completed retirement, verified labels with a retained
+claim, and unconfirmed writes. A wrong UUID still leaves the member untouched.
+Live destroy and label publication are unchanged.
 
 **Offline Pool destroy receipts identify the confirmed Pool.** Successful
 JSON includes the exact UUID, including when a retry uses the retained

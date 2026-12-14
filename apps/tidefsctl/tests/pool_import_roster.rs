@@ -2470,6 +2470,64 @@ fn offline_export_reports_verified_labels_when_claim_release_fails() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_destroy_reports_completed_retirement_on_stdout_failure() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    for (name, zero, json) in [("retire-tombstone", false, true), ("retire-zero", true, false)] {
+        let path = work.path().join(name);
+        File::create_new(&path).unwrap().set_len(CAPACITY).unwrap();
+        let created = PoolCreator::create_pool(std::slice::from_ref(&path), &PoolCreateConfig {
+            pool_name: name.into(), pool_guid: None, redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None, clustered: false,
+        }).unwrap();
+        let uuid = uuid_hex(&created.pool_guid);
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        let destroy = |confirmation: &str| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["pool", "destroy", name, "--confirm-uuid", confirmation]);
+            command.args(zero.then_some("--zero-superblock"));
+            command.arg("--devices").arg(&path);
+            command
+        };
+        let on_full = |command: &mut Command| {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            command.stdout(Stdio::from(full)).output().unwrap()
+        };
+        let before = digest(&path);
+        let refused = on_full(destroy(&"0".repeat(32)).arg("--json"));
+        assert_eq!(digest(&path), before);
+
+        let completed = on_full(destroy(&uuid).args(json.then_some("--json")));
+        assert!(!claim.exists(), "{}", claim.display());
+        let file = File::open(&path).unwrap();
+        for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
+            let mut label = vec![0; POOL_LABEL_SIZE];
+            file.read_exact_at(&mut label, offset).unwrap();
+            if zero {
+                assert!(label.iter().all(|byte| *byte == 0));
+            } else {
+                let label = decode_label(&label).unwrap();
+                assert_eq!(label.pool_guid, created.pool_guid);
+                assert_eq!(label.pool_state, PoolState::Destroyed);
+            }
+        }
+        let error = String::from_utf8_lossy(&completed.stderr);
+        assert_eq!(completed.status.code(), Some(1), "{error}");
+        assert!(error.replace('-', "").contains(&uuid) && error.contains("destroy completed"), "{error}");
+        assert!(error.contains(if zero { "labels verified as Zeroed" } else { "labels verified as Destroyed" }), "{error}");
+        assert!(error.contains("import claim released") && error.contains("secure erase"), "{error}");
+        assert!(error.contains("failed to write stdout:") && !error.contains("panicked"), "{error}");
+
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{error}");
+        assert!(error.contains("requires --confirm-uuid") && !error.contains("destroy completed"), "{error}");
+        assert!(error.contains("failed to write stdout:") && !error.contains("panicked"), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
 fn offline_destroy_reports_verified_labels_when_claim_release_fails() {
     use tidefs_types_pool_label_core::PoolState;
@@ -2496,7 +2554,7 @@ fn offline_destroy_reports_verified_labels_when_claim_release_fails() {
         .unwrap();
         let uuid = uuid_hex(&created.pool_guid);
         let claim = Path::new("/run/tidefs/import").join(&uuid);
-        let destroy = |json, fault| {
+        let destroy = |json, fault, full| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
             command.args(["pool", "destroy", &name, "--confirm-uuid", &uuid]);
             if zero {
@@ -2510,11 +2568,14 @@ fn offline_destroy_reports_verified_labels_when_claim_release_fails() {
                     .env("LD_PRELOAD", &library)
                     .env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
             }
+            if full {
+                command.stdout(Stdio::from(File::options().write(true).open("/dev/full").unwrap()));
+            }
             command.arg("--devices").arg(&path).output().unwrap()
         };
 
-        for json in [true, false] {
-            let interrupted = destroy(json, true);
+        for (json, full) in [(true, false), (false, false), (true, true)] {
+            let interrupted = destroy(json, true, full);
             assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
             assert!(fs::symlink_metadata(&claim).unwrap().is_file());
             fs::remove_file(&claim).unwrap();
@@ -2530,7 +2591,7 @@ fn offline_destroy_reports_verified_labels_when_claim_release_fails() {
                     assert_eq!(label.pool_state, PoolState::Destroyed);
                 }
             }
-            if json {
+            if json && !full {
                 assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
                 let report: serde_json::Value =
                     serde_json::from_slice(&interrupted.stdout).unwrap();
@@ -2561,9 +2622,11 @@ fn offline_destroy_reports_verified_labels_when_claim_release_fails() {
                     "{error}"
                 );
                 assert!(error.contains("import claim was not released"), "{error}");
+                assert_eq!(error.contains("failed to write stdout:"), full, "{error}");
+                assert!(!error.contains("destroy completed") && !error.contains("panicked"), "{error}");
             }
         }
-        let healthy = destroy(true, false);
+        let healthy = destroy(true, false, false);
         assert!(healthy.status.success(), "{healthy:?}");
         let receipt: serde_json::Value = serde_json::from_slice(&healthy.stdout).unwrap();
         assert_eq!(receipt["ok"], true, "{receipt}");
@@ -2665,7 +2728,7 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
         };
         let before = labels();
         let write_limit = (backup + prefix) as libc::rlim_t;
-        let run_interrupted = |json, fail_release| {
+        let run_interrupted = |json, fail_release, full| {
             let mut command = destroy(zero);
             if json {
                 command.arg("--json");
@@ -2673,10 +2736,13 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
             if fail_release {
                 command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
             }
+            if full {
+                command.stdout(Stdio::from(File::options().write(true).open("/dev/full").unwrap()));
+            }
             limit_child_file_size(&mut command, write_limit);
             command.output().unwrap()
         };
-        let interrupted = run_interrupted(true, false);
+        let interrupted = run_interrupted(true, false, false);
         assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
         assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
         let after = labels();
@@ -2719,7 +2785,7 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
 
         assert!(report.get("claim_release_error").is_none(), "{report}");
 
-        let dual = run_interrupted(true, true);
+        let dual = run_interrupted(true, true, false);
         assert_eq!(dual.status.code(), Some(1), "{dual:?}");
         assert!(dual.stderr.is_empty(), "{dual:?}");
         assert!(fs::symlink_metadata(&claim).unwrap().is_file());
@@ -2735,19 +2801,22 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
         dual_report["recovery"] = report["recovery"].clone();
         assert_eq!(dual_report, report);
 
-        let text = run_interrupted(false, true);
-        assert_eq!(text.status.code(), Some(1), "{text:?}");
-        assert!(text.stdout.is_empty(), "{text:?}");
-        assert!(fs::symlink_metadata(&claim).unwrap().is_file());
-        fs::remove_file(&claim).unwrap();
-        let error = String::from_utf8_lossy(&text.stderr);
-        assert!(
-            error.contains("members may have changed") && error.contains("File too large")
-                && error.contains("release import lock") && error.contains("inspect the local import claim"),
-            "{error}"
-        );
-        assert_eq!(labels(), after);
-        assert!(!claim.exists(), "{}", claim.display());
+        for full in [false, true] {
+            let text = run_interrupted(full, true, full);
+            assert_eq!(text.status.code(), Some(1), "{text:?}");
+            assert!(text.stdout.is_empty(), "{text:?}");
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+            let error = String::from_utf8_lossy(&text.stderr);
+            assert!(
+                error.contains("members may have changed") && error.contains("File too large")
+                    && error.contains("release import lock") && error.contains("inspect the local import claim"),
+                "{error}"
+            );
+            assert_eq!(error.contains("failed to write stdout:"), full, "{error}");
+            assert!(!error.contains("destroy completed") && !error.contains("panicked"), "{error}");
+            assert_eq!(labels(), after);
+        }
 
         let retry = destroy(zero).arg("--json").output().unwrap();
         assert!(retry.status.success(), "{retry:?}");
