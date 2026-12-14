@@ -8,6 +8,8 @@ pub use block_queue::BlockQueue;
 pub use reader_queue::ReaderQueue;
 #[cfg(feature = "delegated-frame-sink")]
 mod frame_sink;
+#[cfg(all(feature = "delegated-frame-sink", target_os = "linux"))]
+mod frame_disk;
 #[cfg(feature = "delegated-frame-sink")]
 pub use frame_sink::{FrameSink, PeerSource};
 #[cfg(feature = "delegated-frame-source")]

@@ -131,6 +131,8 @@ struct ReaderRoute {
     source_gid: std::net::Ipv6Addr,
     local_gid: std::net::Ipv6Addr,
     cache_frames: Option<usize>,
+    #[cfg(target_os = "linux")]
+    experimental_frame_disk: Option<PathBuf>,
 }
 
 pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
@@ -192,6 +194,14 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             },
         )?;
         let mut admission = rt.block_on(sink.check_source()).and_then(|_| {
+            #[cfg(target_os = "linux")]
+            if let Some(directory) = &config.experimental_frame_disk {
+                // Optional storage refusal must not skip the idle grant return.
+                match sink.enable_frame_disk(directory) {
+                    Ok(()) => eprintln!("cluster frame disk: admitted"),
+                    Err(e) => eprintln!("cluster frame disk: bypassed: {e}"),
+                }
+            }
             if stop.load(Ordering::Acquire) {
                 Err(io::Error::new(
                     io::ErrorKind::Interrupted,

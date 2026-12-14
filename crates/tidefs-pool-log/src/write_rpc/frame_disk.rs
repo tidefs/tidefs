@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Disposable canonical frames. This tier owns neither identity nor authority.
+use rustix::fs::{fallocate, flock, fstatfs, openat, openat2, FallocateFlags, FlockOperation, Mode, OFlags, ResolveFlags};
+use std::{fs::File, io, os::unix::fs::{FileExt, MetadataExt}, path::Path};
+use tidefs_canonical_frame::{encode_into, verify, FrameRef, FRAME_BYTES};
+
+const SLOTS: usize = 16;
+const BYTES: u64 = (SLOTS * FRAME_BYTES) as u64;
+#[repr(align(4096))]
+struct Sector([u8; FRAME_BYTES]);
+
+pub(super) struct DiskFrames {
+    file: File,
+    _dir: File,
+    populated: u16,
+    hits: u64,
+    rejected: u64,
+    fills: u64,
+}
+
+impl DiskFrames {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
+        let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let dir = File::from(openat2(rustix::fs::CWD, path, OFlags::RDONLY | OFlags::DIRECTORY | flags,
+            Mode::empty(), ResolveFlags::NO_SYMLINKS)?);
+        let stat = dir.metadata()?;
+        // Experiment: a private ext4 filesystem directly on a local disk
+        // (including virtio-blk). Refuse loop, NBD, ublk, dm and other stacks.
+        if stat.uid() != 0 || stat.mode() & 0o077 != 0 || fstatfs(&dir)?.f_type as u32 != 0xef53 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut dev = std::fs::canonicalize(format!("/sys/dev/block/{}:{}",
+            rustix::fs::major(stat.dev()), rustix::fs::minor(stat.dev())))?;
+        if dev.join("partition").try_exists()? { dev.pop(); }
+        let driver = std::fs::read_link(dev.join("device/driver"))?;
+        if !matches!(driver.file_name().and_then(|n| n.to_str()), Some("virtio_blk" | "nvme")) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
+        let file = File::from(openat(&dir, ".", flags | OFlags::TMPFILE | OFlags::EXCL |
+            OFlags::DIRECT | OFlags::RDWR, Mode::RUSR | Mode::WUSR)?);
+        fallocate(&file, FallocateFlags::empty(), 0, BYTES)?;
+        Ok(Self { file, _dir: dir, populated: 0, hits: 0, rejected: 0, fills: 0 })
+    }
+
+    fn location(reference: FrameRef) -> (u16, u64) {
+        let slot = (reference.key.ordinal % SLOTS as u64) as usize;
+        (1 << slot, (slot * FRAME_BYTES) as u64)
+    }
+
+    pub(super) fn read(&mut self, reference: FrameRef, dst: &mut [u8]) -> bool {
+        let (bit, offset) = Self::location(reference);
+        if self.populated & bit == 0 { return false; }
+        let mut sector = Sector([0; FRAME_BYTES]);
+        if self.file.read_at(&mut sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
+            if let Ok(bytes) = verify(&reference, &sector.0) {
+                dst.copy_from_slice(bytes);
+                self.hits = self.hits.saturating_add(1);
+                return true;
+            }
+        }
+        self.populated &= !bit;
+        self.rejected = self.rejected.saturating_add(1);
+        false
+    }
+
+    pub(super) fn fill(&mut self, reference: FrameRef, bytes: &[u8]) {
+        let (bit, offset) = Self::location(reference);
+        let mut sector = Sector([0; FRAME_BYTES]);
+        if encode_into(reference.key, bytes, &mut sector.0) != Ok(reference) { return; }
+        self.populated &= !bit;
+        if self.file.write_at(&sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
+            self.populated |= bit;
+            self.fills = self.fills.saturating_add(1);
+        }
+    }
+}
+
+impl Drop for DiskFrames {
+    fn drop(&mut self) {
+        eprintln!("cluster frame disk: bytes={BYTES} hits={} rejected={} fills={}", self.hits, self.rejected, self.fills);
+    }
+}

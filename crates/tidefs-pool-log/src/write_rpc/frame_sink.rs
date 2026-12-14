@@ -34,6 +34,8 @@ pub struct FrameSink<'a> {
     name: ServerName<'static>,
     slot: u64,
     pending: Option<ReceiveDrain<'a>>,
+    #[cfg(target_os = "linux")]
+    disk: Option<super::frame_disk::DiskFrames>,
 }
 impl Client {
     /// For an acquired canonical read grant; never imports a fixture map.
@@ -74,6 +76,8 @@ impl Client {
             name,
             slot: first,
             pending: None,
+            #[cfg(target_os = "linux")]
+            disk: None,
         })
     }
 }
@@ -87,6 +91,14 @@ impl From<CacheReadError> for FillError {
     }
 }
 impl<'a> FrameSink<'a> {
+    /// Admit a disposable tier before exposing the device. It is consulted
+    /// only after the exact witness and a RAM miss.
+    #[cfg(target_os = "linux")]
+    pub fn enable_frame_disk(&mut self, directory: &std::path::Path) -> io::Result<()> {
+        self.disk = Some(super::frame_disk::DiskFrames::open(directory)?);
+        Ok(())
+    }
+
     pub fn preferred(&self) -> u64 {
         self.slot
     }
@@ -118,6 +130,10 @@ impl<'a> FrameSink<'a> {
         self.slot = slot;
         match self.cache
             .prepare_witnessed_block(holder, offer, refs, |reference, dst| {
+                #[cfg(target_os = "linux")]
+                if self.disk.as_mut().is_some_and(|disk| disk.read(reference, dst)) {
+                    return Ok(());
+                }
                 // Every earlier callback returned only after a verified
                 // receive completed. This lookup is before the next post.
                 let (slot, pair) = match rt
@@ -151,6 +167,10 @@ impl<'a> FrameSink<'a> {
                     FillError::Stop(cause)
                 })?;
                 if received {
+                    #[cfg(target_os = "linux")]
+                    if let Some(disk) = &mut self.disk {
+                        disk.fill(reference, dst);
+                    }
                     Ok(())
                 } else {
                     Err(FillError::Unavailable)
