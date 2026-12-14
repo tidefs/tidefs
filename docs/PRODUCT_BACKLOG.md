@@ -48999,6 +48999,10 @@ CLI SHA-256 `ea2532cd3ce0c25f644b0c3e8233f33c2bd5204ee4a2bb537710275f92967d51`;
 cut and cold log archive SHA-256
 `d1494cf58330499fa813e158c2f172c1b5b7ad8da138ef181ecc4b31b3e0da9a`.
 
+**Taken — account for read-only canonical catalog images in host RAM.**
+Keep full fresh catalog authentication without keeping an image when the
+shared node policy refuses optional retention.
+
 Read-only canonical ublk retains the catalog bytes from the verified
 selected root. On Linux `7.0.0-44-generic`, attach read the selected
 catalog once instead of twice. Both builds returned exact data and holes,
