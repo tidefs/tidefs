@@ -556,6 +556,66 @@ runs, not CPU profiles or an equal-durability comparison.
 | Reader timers | `11591e1d17c0df1d5e630f15bf1f5dc7fe25a2385d1f8b01d85f71d90f53aae9` |
 | Writer timers | `2098a1daa908ec9d09c0b592344724ffbaf3c8fd84a72e43f244e820f4dccc27` |
 
+### Repeat a verified read during a file operation
+
+`3ba472460` lets a mounted reader [borrow a verified plan](../../docs/design/locking-audit-recommendation.md#admit-a-repeated-volume-read-during-a-file-operation)
+while a file operation holds the Pool owner. The [runtime](../../crates/tidefs-pool-runtime/src/volume_read_turn.rs)
+keeps one plan per import, with two member handles, two paths to the
+member files and no pinned raw space between requests. It keeps the
+existing boxes for one checked map path and one plain allocation, not
+the decoded leaf rows or payload. A repeat skips new handle acquisition
+and map decoding. It still reads both copies of every map node, both
+allocation receipts and the whole preferred allocation before slicing.
+The cost to the writer is a slot check and, if parked, a bounded set
+of current index checks. It does not wait for the reader's I/O.
+
+[The mounted backend test](../../apps/tidefs-block-volume-adapter-daemon/tests/pool_volume_dispatch.rs)
+requires two reads of a nonzero slice before releasing the owner.
+Focused tests also refused a changed receipt, a relocated map, damage
+on either member and a dirty leaf. Denying the second raw pin released
+the first. These checks exercise the [model](../../proofs/local-root/DirtyVolumeMap.v)
+under the Store's generation and positioned-read guarantees.
+
+Run `--file-grant mirror-busy` as above. Count **late** reads starting
+at least 120 seconds after the first `preadv` so the earlier dirty hits
+do not dominate. Use the lower median and nearest-rank p99. Sum the
+elapsed times of late calls lasting at least 100 ms. The loop waits
+10 ms after each completion, so faster reads increase the work offered.
+Time the entire fixture through recovery. CPU is user plus system for
+waited-for children (`RUSAGE_CHILDREN`), excluding the Python verifier.
+
+| Build | All reads | Late reads | Late median / p99 | ≥100 ms, count / time | Elapsed | Child CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `856b62aa4`, before | 12,275 | 744 | 542,677 / 842,042 µs | 744 / 416.523 s | 549 s | 489.5 s |
+| Same base with change | 46,112 | 34,709 | 357 / 585 µs | 69 / 34.040 s | 527 s | 478.8 s |
+| `2fb512cbc`, base of landed pair | 11,883 | 734 | 510,005 / 728,699 µs | 734 / 373.841 s | 505 s | 451.1 s |
+| `21df738cd`, integrated | 50,342 | 38,974 | 388 / 15,900 µs | 99 / 52.580 s | 623 s | 562.9 s |
+
+The control ran first before integration and last after integration.
+The seventh-minute median fell below the 10 ms pause on the landed
+build (397 µs versus 600,109 µs before the change).
+The longest call still took 2.107 s. Check which requests missed the
+offer before extending its lifetime. Keep checkpoint priority and fresh
+verification.
+
+**Total cost remains open.** Before integration the run shortened by 22 s.
+After integration it took 118 s longer than the control, including
+112 more child CPU seconds. These are single runs with different numbers
+of reads. Repeat with matched read counts and time the writer separately.
+Neither pair establishes file throughput improvement or OpenZFS parity.
+
+All runs synced 1,280 file writes, checked every direct read against the
+new page, passed delayed volume FLUSH and exported cleanly. Cold import
+found the full 20 MiB file and new page with no remaining reservation.
+Both members selected matching inventory offsets and lengths in each run.
+
+| Build | Optimized CLI SHA-256 |
+| --- | --- |
+| `856b62aa4` | `4c8f38679d4a024a976458b045e68e4573beea24d60d2980e9e6476a1fd15686` |
+| Trial tree `55fa4c9496a78b6545636f1cd7968e3c10e9dcc5` | `8aef85375b7f007ef3882b39d6cc33e326e633862a7a92fc7420962458b82253` |
+| `2fb512cbc` | `71a51d55ce1182ce22a04f8ba68e2b658ce0d1fda1878f8a04b3250fb7fb05bf` |
+| `21df738cd` | `3d2b2122e7e9af6cb5824b8a7620750a9b3bd051f1639b3a2d080b709e76dff7` |
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file

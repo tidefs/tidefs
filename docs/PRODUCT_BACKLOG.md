@@ -1467,12 +1467,18 @@ evidence that it used combined file preparation.
      file checkpoint now signals the dirty export. The next batch can
      service writeback without an empty poll. Larger claims, continuous
      writes and multiple dirty exports still need a funded route.
-     **Taken — session six, mounted volume read stalls:** on `bb34de897`,
-     `mirror-busy` passed with 11,475 direct reads. Timing `preadv` around
-     each 4 KiB read showed a median of 197 µs in the first minute and
-     558 ms in the seventh. [The first owner acquisition](../validation/local-volume-snapshot-identity/README.md#where-the-busy-reader-waits)
-     dominated 747 slow reads. Cut that wait without blocking the inventory, losing
-     the synced file or serving stale volume bytes. This excludes checkpoint
+     **Repeated reads during file writes:** `21df738cd` passed
+     [the same run](../validation/local-volume-snapshot-identity/README.md#repeat-a-verified-read-during-a-file-operation)
+     with 50,342 checked direct reads. The seventh-minute median fell from
+     558 ms on `bb34de897` to 397 µs. A file operation can lend one
+     verified plan, not cached bytes or a pin between requests.
+     **Taken — session six, remaining mounted read stalls:** 99 late reads
+     still took at least 100 ms each (52.58 s total). The run also took
+     623 s versus 505 s before the change. Match read counts and
+     isolate writer cost. Separate missed offers from slow verification,
+     then reduce the wait without extending pins across requests or
+     delaying inventory service. Keep the same synced file and cold
+     recovery checks. This excludes checkpoint
      preparation, corrupt-read teardown and detached placement work.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
