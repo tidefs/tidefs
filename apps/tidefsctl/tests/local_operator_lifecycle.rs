@@ -749,6 +749,45 @@ fn background_import_waits_for_provider_custody_after_owner_loss() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn foreground_import_checks_label_features_before_runtime_setup() {
+    use tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-features");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    assert!(!runtime.exists() && !claim.exists());
+    let altered = work.path().join("altered.img");
+    let digest = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let original = digest(&pool.member);
+    for (flag, read_only, reason) in [
+        (1 << 63, None, "unsupported feature flags 0x8000000000000000"),
+        (ENCRYPTION_INCOMPAT, Some("--read-only"), "device-level encryption is not supported on mounted filesystems"),
+    ] {
+        copy_member_with_label_edit(&pool.member, &altered, |label| label.features_incompat |= flag);
+        let before = digest(&altered);
+        let output = Command::new("timeout").args(["--kill-after=2s", "8s"])
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "import", &pool.name, "--foreground", "--no-mount"])
+            .args(read_only).arg("--devices").arg(&altered)
+            .env(KEY, "42".repeat(32)).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!runtime.exists(), "invalid feature created {}: {output:?}", runtime.display());
+        assert!(!claim.exists(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        assert_eq!(digest(&altered), before);
+        assert_eq!(digest(&pool.member), original);
+    }
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    assert_eq!(imported["pool_uuid"], uuid, "{imported}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn foreground_import_refuses_unused_paths_before_runtime_setup() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "foreground-unused");
