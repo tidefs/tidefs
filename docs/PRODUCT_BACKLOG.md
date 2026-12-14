@@ -54687,6 +54687,10 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
+**Taken — session 6952, preflight the clustered FUSE device before handoff.**
+Refuse `cluster filesystem-mount` on a host with a missing or non-character
+`/dev/fuse` before acquiring a writer or asking another holder to return.
+
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
 requesting a quorum grant. The [Linux refusal test](../validation/clustered-ublk-cut/#refuse-an-incompatible-reader-host)
