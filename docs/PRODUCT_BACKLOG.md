@@ -5186,9 +5186,12 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, one deadline for the connected Pool readiness exchange.**
-Do not restart the background startup budget on each socket read or write.
-Reject a late status reply even if its identity and child attributes match.
+**Background Pool readiness uses one deadline for the connected exchange.**
+The old launcher accepted a Linux socket reply delivered in pieces after the
+startup budget expired. The launcher now uses the remaining budget for each
+connected read and write and rejects late replies. The test confirmed the
+socket closed before the last fragment. Real headless import and export
+still completed.
 
 **Background Pool startup checks the live reply before reporting readiness.**
 In a Linux socket fixture, the old launcher accepted a reply with the wrong
