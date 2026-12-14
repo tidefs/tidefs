@@ -4402,6 +4402,11 @@ different count. A zero count produced a row; a missing snapshot or wrong
 key did not. The member image was unchanged. Qualified hold and release
 still require a live mount.
 
+**Taken — snajpagent 841f, qualified hold and release on exported filesystems.**
+Edit the selected named filesystem snapshot through explicit exported members.
+Keep the filesystem and retained snapshot identities across recovery and leave
+other Pools and snapshots unchanged. Preserve live routing and hold lookup.
+
 **Offline hold inspection already refuses a damaged captured root.** On Linux,
 damage to one retained root blocked the complete inventory and both named
 queries before any hold row was printed. Inspection left the damaged member
