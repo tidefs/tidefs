@@ -2178,7 +2178,7 @@ if __name__ == "__main__":
         parser.add_argument('--flush-pair', choices=('success', 'fault', 'fault-one'),
                             help='join two ready FLUSHes; optionally fail before selection')
         parser.add_argument('--cold-pair', choices=('serial', 'success', 'fault'),
-                            help='hold or fail the receipt reservation of the first ready mirror FLUSH pair')
+                            help='hold or fail the receipt reservation of the first ready raw FLUSH pair')
         parser.add_argument('--pair-mirror', action='store_true',
                             help='run a dedicated FLUSH probe on two mirrored raw members')
         parser.add_argument('--cold-receipts', choices=('count', 'fault', 'count-right', 'fault-right'),
@@ -2242,11 +2242,11 @@ if __name__ == "__main__":
         parser.add_argument('--first-follower-during-sync', action='store_true',
                             help='hold the empty-map follower with flush-pack-follower instrumentation')
         args = parser.parse_args()
-        if args.cold_pair and (args.flush_pair != 'success' or not args.pair_mirror or any(
+        if args.cold_pair and (args.flush_pair != 'success' or any(
             value != parser.get_default(name) for name, value in vars(args).items()
             if name not in ('cli', 'scratch', 'cold_pair', 'flush_pair', 'pair_mirror')
         )):
-            parser.error('--cold-pair requires only --flush-pair success --pair-mirror')
+            parser.error('--cold-pair requires --flush-pair success, optionally with --pair-mirror')
         if args.foreground_history_fault and any(
             value != parser.get_default(name) for name, value in vars(args).items()
             if name not in ('cli', 'scratch', 'foreground_history_fault')
