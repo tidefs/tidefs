@@ -29363,6 +29363,10 @@ cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
 trial does not qualify RAM-hit latency parity or performance against
 kernel RBD. No runtime change landed.
 
+**Taken — Pool cache delivery: remove the clustered reader's live NVMe cache.**
+Use a disposable controller in the installed ublk carrier. Verify peer
+fallback, the surviving ordered disk charge, and recovery after return.
+
 **Verified experimentally — isolate dataset disk credits on one reader node.**
 In the [two-dataset Linux ublk trial](../validation/clustered-ublk-cut/README.md#isolate-dataset-disk-credits-on-one-node),
 both readers used disk with room for two extents. At the one-extent node
