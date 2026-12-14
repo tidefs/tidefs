@@ -64,6 +64,12 @@ root check. The last sweep must confirm a fresh majority. If the
 check fails, do not attach; return the unused grant through the
 existing authenticated return path.
 
+The clustered FUSE carrier does not have a verified capacity result.
+It returns `EOPNOTSUPP` for `STATFS` instead of returning a successful
+zero-capacity reply. A writer grant and a verified filesystem view do
+not identify how much space the voters can commit. This does not
+change local filesystem capacity reporting or edit admission.
+
 ### Return a filesystem grant during an election
 
 At `tidefs/tidefs@c82224dfb`, unmounting a synced writer just after

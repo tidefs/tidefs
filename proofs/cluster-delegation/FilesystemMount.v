@@ -10,6 +10,29 @@ Definition may_start s := may_observe s.
 Definition resolve s exact quorum :=
   match s with Pending => if exact && quorum then Idle else Pending | other => other end.
 Definition may_return s unmounted := match s with Idle => unmounted | _ => false end.
+
+(* Capacity is not derivable from a grant or an inode observation. The
+   clustered carrier has no verified capacity result to publish. *)
+Inductive capacity_reply := CapacityUnsupported | CapacityUnavailable
+                         | CapacityReported (total free : nat).
+Definition observe_capacity s (fresh : bool) (verified : option (nat * nat)) :=
+  match verified with
+  | None => CapacityUnsupported
+  | Some (total, free) =>
+      if may_observe s && fresh then CapacityReported total free else CapacityUnavailable
+  end.
+
+Theorem no_capacity_without_verified_result s fresh :
+  observe_capacity s fresh None = CapacityUnsupported.
+Proof. reflexivity. Qed.
+
+Theorem reported_capacity_requires_verified_result s fresh verified total free :
+  observe_capacity s fresh verified = CapacityReported total free ->
+  s = Idle /\ fresh = true /\ verified = Some (total, free).
+Proof.
+  destruct verified as [[t f]|], s, fresh; simpl; try discriminate.
+  intros E. inversion E; auto.
+Qed.
 Theorem pending_blocks_observation_and_return unmounted :
   may_observe Pending = false /\ may_start Pending = false /\ may_return Pending unmounted = false.
 Proof. repeat split. Qed.

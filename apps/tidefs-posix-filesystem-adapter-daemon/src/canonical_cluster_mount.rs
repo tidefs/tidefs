@@ -2,7 +2,7 @@
 //! Canonical quorum attachment. No local member is opened and file I/O is direct.
 use fuser::{
     FileAttr, Filesystem, MountOption, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
-    ReplyEntry, ReplyOpen, ReplyWrite, Request,
+    ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request,
 };
 use std::{
     collections::BTreeMap,
@@ -575,6 +575,11 @@ impl Filesystem for Adapter<'_, '_> {
             return reply.error(libc::EBADF);
         }
         reply.ok();
+    }
+    fn statfs(&mut self, _: &Request<'_>, _: u64, reply: ReplyStatfs) {
+        // The cluster has no verified capacity result. Do not return the
+        // FUSE trait's default successful reply with zero blocks.
+        reply.error(libc::EOPNOTSUPP);
     }
     fn fsync(&mut self, _: &Request<'_>, node: u64, fh: u64, _: bool, reply: ReplyEmpty) {
         if self.handles.get(&fh).map(|p| p.0) != Some(node) {
