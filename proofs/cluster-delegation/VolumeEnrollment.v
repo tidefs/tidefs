@@ -412,6 +412,21 @@ Theorem seed_install_confirm_complete_needs_exact_seed s e d r z u x y q b :
   r = true /\ s = true /\ e = true /\ d = true /\ u = true /\ x = true /\ y = true /\ q = true.
 Proof. intro H. inversion H; subst; repeat split; reflexivity. Qed.
 
+(* Losing the report after installation does not undo the selected labels.
+   Exact --resume still has to verify the whole completed target. *)
+Definition seed_install_report (installed : seed_install) (delivered : bool) :=
+  (installed, primary_label installed && verified_payload installed && delivered).
+
+Theorem seed_install_lost_report_preserves_complete_target s e d r z u x y q a b :
+  install_step s e d r z u x y q a b -> primary_label b = true ->
+  seed_install_report b false = (b, false) /\ verified_payload b = true.
+Proof. intros H P. split.
+- unfold seed_install_report. now destruct (primary_label b), (verified_payload b).
+- eapply seed_install_selected_label_implies_exact_payload; eauto.
+Qed.
+
+Print Assumptions seed_install_lost_report_preserves_complete_target.
+
 (* The public bundle stages the report and exact copied pins off-path.
    Validation sees the same relative files that the operator will distribute.
    Only the final no-replace operation can publish a bundle. *)

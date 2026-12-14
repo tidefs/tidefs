@@ -3,7 +3,10 @@
 
 use super::{bad, export, import, inspect_seed, SeedReport};
 use crate::{commands::authz::require_local_only, parser::DatasetTarget};
-use std::{io, path::PathBuf};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 use tidefs_pool_import::seed_copy::{copy_seed, SeedInstallMode};
 
 #[derive(clap::Args, Debug)]
@@ -28,6 +31,7 @@ pub struct InstallArgs {
 pub(in crate::commands) fn install(args: InstallArgs) -> io::Result<()> {
     let guard = require_local_only("cluster volume-install-seed");
     let expected = SeedReport::read(&args.seed_report)?;
+    let report = serde_json::to_string(&expected).map_err(io::Error::other)?;
     copy_seed(
         &guard,
         &args.source,
@@ -57,9 +61,11 @@ pub(in crate::commands) fn install(args: InstallArgs) -> io::Result<()> {
         },
         export,
     )?;
-    println!(
-        "{}",
-        serde_json::to_string(&expected).map_err(io::Error::other)?
-    );
-    Ok(())
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{report}")
+        .and_then(|()| stdout.flush())
+        .map_err(|error| io::Error::other(format!(
+            "seed installed on {}; could not deliver its report to stdout: {error}; before enrollment, rerun with --resume using the same source, trusted report, and target",
+            args.target_device.display(),
+        )))
 }
