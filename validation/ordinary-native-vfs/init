@@ -198,6 +198,9 @@ seed)
     $bb mkdir -m 701 /child/subdir
     printf '%s\n' 'ordinary named filesystem' >/child/subdir/ordinary
     $bb chmod 640 /child/subdir/ordinary
+    if $bb grep -qw tidefs_fullsync_peer=1 /proc/cmdline; then
+        $bb cp /child/subdir/ordinary /child/subdir/ordinary.peer
+    fi
     if [ "$shape" = sparse ]; then
         /bin/check-sparse seed /child/subdir/sparse /child/sparse-alias
         /bin/check-sparse check /child/subdir/sparse /child/sparse-alias
@@ -641,7 +644,7 @@ growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid|growspanf
         export_pool
     fi
     echo "M3:ordinary-named-$phase-verified";;
-metasync|metasyncfault|fullsync|fullsyncfault)
+metasync|metasyncfault|fullsync|fullsyncfault|fullsyncforeign)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
@@ -659,6 +662,17 @@ metasync|metasyncfault|fullsync|fullsyncfault)
     $bb cat /meta-observation
     signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;
+fullsynccold)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+    [ "$($bb cat /native/subdir/ordinary.peer)" = 'ordinary frZYh filesystem' ]
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    echo "M3:ordinary-named-$phase-verified";;
 metacold|metarepair|metahandoff)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     access=read-only

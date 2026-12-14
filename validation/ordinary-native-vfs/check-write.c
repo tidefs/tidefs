@@ -94,6 +94,25 @@ int main(int argc, char **argv)
         REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
+    if (!strcmp(argv[1], "fullsyncforeign")) {
+        char peer[256];
+        int n = snprintf(peer, sizeof(peer), "%s.peer", argv[2]);
+        REQUIRE(n > 0 && (size_t)n < sizeof(peer));
+        int dsync = open(peer, O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(dsync >= 0);
+        content(dsync, old);
+        REQUIRE(pwrite(dsync, "fresh", 5, 9) == 5);
+        fd = open(argv[2], O_RDWR | O_SYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(lseek(fd, 0, SEEK_CUR) == 0);
+        REQUIRE(write(fd, "X", 1) == -1 && errno == EOPNOTSUPP);
+        REQUIRE(lseek(fd, 0, SEEK_CUR) == 0);
+        content(buffered, old);
+        REQUIRE(pwrite(dsync, "ZY", 2, 11) == 2 && fdatasync(dsync) == 0);
+        content(dsync, "ordinary frZYh filesystem\n");
+        REQUIRE(close(fd) == 0 && close(dsync) == 0 && close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "fullsync") || !strcmp(argv[1], "fullsyncfault")) {
         const int failing = !strcmp(argv[1], "fullsyncfault");
         struct stat before, data_only, after;

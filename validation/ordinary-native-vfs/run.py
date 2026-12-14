@@ -91,6 +91,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
                   'crosssyncpendingfault', 'crosssyncpendingrepair', 'crosssyncreuse')},
               'dirfault': 'M3:ordinary-dirfault-cut',
               'dirrepair': 'M3:ordinary-dirrepair-cut',
+              'fullsyncforeign': 'M3:ordinary-fullsyncforeign-cut',
               'fullsync': 'M3:ordinary-fullsync-cut',
               'fullsyncfault': 'M3:ordinary-fullsyncfault-cut',
               'metasync': 'M3:ordinary-metasync-cut',
@@ -1369,6 +1370,24 @@ if full_sync_only:
         f.truncate(96 << 20)
     boot(disk, 'inline', 'seed')
     native_metadata_sync(disk, full_sync=True)
+    peer = work / 'full-sync-foreign.raw'
+    with peer.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(peer, 'inline', 'seed', 'full-sync-peer-seed', extra='tidefs_fullsync_peer=1')
+    before = peer.read_bytes()
+    boot(peer, 'inline', 'fullsyncforeign')
+    after = peer.read_bytes()
+    start = next(i for i, (a, b) in enumerate(zip(before, after)) if a != b)
+    assert start >= 294912 and before[start:start + 96] == bytes(96)
+    cursor = start
+    for entry, (offset, payload) in enumerate(((9, b'fresh'), (11, b'ZY'))):
+        cursor = staged(after, cursor, entry, offset, payload)
+        assert after[cursor:cursor + 8] == b'VLOSREC1' and u64(after, cursor + 24) == 8
+        assert u64(after, cursor + 96) == entry + 1
+        cursor += 224 + 8
+    assert before[cursor:] == after[cursor:]
+    boot(peer, 'inline', 'fullsynccold')
+    assert hashlib.sha256(after).digest() == hashlib.sha256(peer.read_bytes()).digest()
     raise SystemExit(0)
 
 
