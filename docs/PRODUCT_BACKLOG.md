@@ -5987,10 +5987,11 @@ capacity, and both hashes stayed unchanged. Valid growth from 8 MiB to
 16 MiB survived a cold reopen. The recovered writer still validates
 geometry. Live resize and mapped-tail admission are unchanged.
 
-**Taken — snajpagent ba0690, preserve ordinary offline volume resize receipts when stdout fails.**
-When a verified resize report cannot be delivered, report the selected size
-and generations on stderr. Verify that same-size retries do not write. Leave
-live and canonical resize unchanged.
+**Ordinary offline volume resize preserves the result when stdout fails.**
+On Linux, undeliverable text and JSON receipts left the selected size and
+generations on stderr. The new capacity reopened from the exported Pool with
+no retained claim. Same-size retries refused without writing to the member.
+Live and canonical resize are unchanged.
 
 **Offline volume resize validates the target before activation.** The old
 `volume resize --devices` wrote four times to the mirror while refusing a

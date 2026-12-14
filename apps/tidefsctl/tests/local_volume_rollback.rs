@@ -1306,6 +1306,66 @@ fn offline_volume_rename_export_label_failure_releases_the_claim_after_commit() 
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_volume_resize_preserves_the_receipt_on_stdout_failure() {
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = "offline-resize-receipt";
+    let members = [work.path().join("member.img")];
+    File::create_new(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let created = json(ctl()
+        .args(["pool", "create", pool, "--file-devices", "--no-mount", "--devices"])
+        .args(&members));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let target = format!("{pool}/data");
+    json(ctl().args(["volume", "create", &target, "--size", "4MiB", "--devices"]).args(&members));
+    let resize = |size| {
+        let mut command = ctl();
+        command.args(["volume", "resize", &target, "--size", size, "--units", "raw", "--devices"])
+            .args(&members);
+        command
+    };
+    let control = json(&mut resize("8MiB"));
+    assert_eq!(control["size"], 8 << 20, "{control}");
+    assert!(control["generation"].as_u64().unwrap() > 0);
+    let policy = PoolRedundancyPolicy::default();
+    let options = StoreOptions::default();
+    let mut generation = control["generation"].as_u64().unwrap();
+    let mut resize_generation = control["resize_generation"].as_u64().unwrap();
+    for (size, capacity, machine) in [("12MiB", 12 << 20, true), ("16MiB", 16 << 20, false)] {
+        generation += 1;
+        resize_generation += 1;
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = resize(size).args(machine.then_some("--json")).stdout(full).output().unwrap();
+        assert!(!claim.exists(), "{}", claim.display());
+        let status = json(ctl().args(["pool", "status", pool, "--devices"]).args(&members));
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        let runtime = PoolRuntime::open_block_devices_read_only(work.path(), &members, pool, policy, &options).unwrap();
+        assert_eq!(runtime.open_volume("data").unwrap().geometry().capacity_bytes, capacity);
+        drop(runtime);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("volume 'data' resized in pool '{pool}'")), "{stderr}");
+        assert!(stderr.contains(&format!("size={capacity}  block_size=4096  generation={generation}  resize_generation={resize_generation}")), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+
+        assert_no_member_writes(&members, || {
+            let retry = resize(size).arg("--json").output().unwrap();
+            assert_eq!(retry.status.code(), Some(1), "{retry:?}");
+            assert!(retry.stderr.is_empty(), "{retry:?}");
+            let report: Value = serde_json::from_slice(&retry.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report["error"].as_str().unwrap().contains("already matches committed capacity"), "{report}");
+            assert!(!claim.exists(), "{}", claim.display());
+        });
+    }
+}
+
+#[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_volume_resize_export_label_failure_releases_the_claim_after_commit() {
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
