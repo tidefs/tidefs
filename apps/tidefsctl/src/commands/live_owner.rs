@@ -723,6 +723,8 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "scrub", Some(message));
         } else if is_pool_check_route(&route) {
             write_live_report_json_or_exit(&route, &out, operation, Some(message));
+        } else if is_device_state_route(&route) {
+            write_live_report_json_or_exit(&route, &out, "device state", Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1469,12 +1471,14 @@ fn print_live_owner_response(
         write_live_report_json_or_exit(route, &value, "repair", Some(&summary));
         return Ok(exit_code);
     }
-    let device_state_json = route.json
-        && matches!((route.command, route.operation), ("device", "offline" | "online"));
+    let device_state_json = route.json && is_device_state_route(route);
     if device_state_json {
         if exit_code == 0 {
             let value = parse_live_device_state_receipt(&response.body, route)?;
-            println!("{value:#}");
+            let member = value["device_guid"].as_str().expect("validated member GUID");
+            let state = value["operational_state"].as_str().expect("validated member state");
+            let outcome = format!("Pool '{}': member {member} is {state}; transition completed", route.pool);
+            write_live_report_json_or_exit(route, &value, "device state", Some(&outcome));
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -2038,6 +2042,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_device_state_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("device", "offline" | "online"))
 }
 
 fn is_pool_check_route(route: &LivePoolRoute<'_>) -> bool {
