@@ -43,6 +43,7 @@
 //! - Receive (VFSSEND2 → local-filesystem) is **not** yet bridged; tracked
 //!   by Review debt TFR-010 (historical issues #5949 / #6328).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tidefs_send_stream::{
@@ -99,17 +100,16 @@ fn encode_full_changed_records_as_vfssend2(
     dataset_id: Id128,
     sender_authority: Option<SenderAuthority>,
 ) -> crate::Result<Vec<u8>> {
-    encode_vfssend2_plan(build_full_plan(export, pool_id, dataset_id, sender_authority)?)
+    encode_vfssend2_plan(build_full_plan(export.clone(), pool_id, dataset_id, sender_authority)?)
 }
 
 fn build_full_plan(
-    export: &ChangedRecordExport,
+    export: ChangedRecordExport,
     pool_id: Id128,
     dataset_id: Id128,
     sender_authority: Option<SenderAuthority>,
 ) -> crate::Result<SendBuilder> {
-    let (header, snapshots) =
-        build_header_and_snapshots(export, pool_id, dataset_id, sender_authority)?;
+    let (header, snapshots) = build_header_and_snapshots(export, pool_id, dataset_id, sender_authority);
 
     SendBuilder::full(header, snapshots).map_err(|e| FileSystemError::LifecycleError {
         reason: format!("VFSSEND2 SendBuilder::full: {e}"),
@@ -158,11 +158,13 @@ fn encode_incremental_changed_records_as_vfssend2(
     dataset_id: Id128,
     sender_authority: Option<SenderAuthority>,
 ) -> crate::Result<Vec<u8>> {
-    encode_vfssend2_plan(build_incremental_plan(export, pool_id, dataset_id, sender_authority)?)
+    encode_vfssend2_plan(build_incremental_plan(
+        Cow::Borrowed(export), pool_id, dataset_id, sender_authority,
+    )?)
 }
 
 fn build_incremental_plan(
-    export: &ChangedRecordExport,
+    export: Cow<'_, ChangedRecordExport>,
     pool_id: Id128,
     dataset_id: Id128,
     sender_authority: Option<SenderAuthority>,
@@ -178,14 +180,13 @@ fn build_incremental_plan(
         .ok_or_else(|| FileSystemError::LifecycleError {
             reason: "export_incremental_vfssend2: from_root is missing".into(),
         })?;
-
     let from_snapshot_id = make_snapshot_id(from_root.transaction_id, from_root.generation);
+    let base_root = pinned_base_root_from_summary(dataset_id, from_snapshot_id, from_root);
 
     let (header, snapshots) =
-        build_header_and_snapshots(export, pool_id, dataset_id, sender_authority)?;
+        build_header_and_snapshots(export.into_owned(), pool_id, dataset_id, sender_authority);
     let header = header.incremental_from(from_snapshot_id);
 
-    let base_root = pinned_base_root_from_summary(dataset_id, from_snapshot_id, from_root);
     SendBuilder::incremental_from_base(header, snapshots, base_root).map_err(|e| {
         FileSystemError::LifecycleError {
             reason: format!("VFSSEND2 SendBuilder::incremental: {e}"),
@@ -201,11 +202,10 @@ pub fn write_vfssend2_file(
     use std::io::{BufWriter, Write};
 
     let builder = if export.incremental {
-        build_incremental_plan(&export, pool_id, dataset_id, None)?
+        build_incremental_plan(Cow::Owned(export), pool_id, dataset_id, None)?
     } else {
-        build_full_plan(&export, pool_id, dataset_id, None)?
+        build_full_plan(export, pool_id, dataset_id, None)?
     };
-    drop(export);
     let output_error = |source| tidefs_local_object_store::StoreError::Io {
         operation: "write VFSSEND2 stage", path: output.to_owned(), source,
     };
@@ -231,11 +231,11 @@ fn encode_vfssend2_plan(builder: SendBuilder) -> crate::Result<Vec<u8>> {
 /// Shared helper: build the VFSSEND2 header and snapshot delta vec from a
 /// changed-record export.
 fn build_header_and_snapshots(
-    export: &ChangedRecordExport,
+    export: ChangedRecordExport,
     pool_id: Id128,
     dataset_id: Id128,
     sender_authority: Option<SenderAuthority>,
-) -> crate::Result<(SendStreamHeader, Vec<SnapshotDelta>)> {
+) -> (SendStreamHeader, Vec<SnapshotDelta>) {
     let to_snapshot_id = make_snapshot_id(
         export.current_root.transaction_id,
         export.current_root.generation,
@@ -244,32 +244,26 @@ fn build_header_and_snapshots(
     if let Some(sender_authority) = sender_authority {
         header = header.with_sender_authority(sender_authority);
     }
-    let mut snapshots: Vec<SnapshotDelta> = Vec::with_capacity(export.roots.len());
-    for root in &export.roots {
-        let delta = changed_record_root_to_snapshot_delta(root, export.from_root.as_ref())?;
-        snapshots.push(delta);
-    }
-    Ok((header, snapshots))
+    let snapshots = export.roots.into_iter()
+        .map(|root| changed_record_root_to_snapshot_delta(root, export.from_root.as_ref()))
+        .collect();
+    (header, snapshots)
 }
 
 fn changed_record_root_to_snapshot_delta(
-    root: &ChangedRecordRoot,
+    root: ChangedRecordRoot,
     from_root: Option<&CommittedRootSummary>,
-) -> crate::Result<SnapshotDelta> {
+) -> SnapshotDelta {
     let summary = &root.source_root;
     let snapshot_id = make_snapshot_id(summary.transaction_id, summary.generation);
     let snapshot_name = format!("tx-{}", summary.transaction_id);
 
     let mut delta = SnapshotDelta::new(snapshot_id, snapshot_name, summary.generation);
 
-    for record in &root.records {
-        let delta_obj = changed_record_to_delta_object(record, summary, from_root)?;
-        delta.objects.push(delta_obj);
-    }
-
-    delta.removed_objects = BTreeSet::new();
-
-    Ok(delta)
+    delta.objects = root.records.into_iter()
+        .map(|record| changed_record_to_delta_object(record, summary, from_root))
+        .collect();
+    delta
 }
 
 fn pinned_base_root_from_summary(
@@ -283,18 +277,19 @@ fn pinned_base_root_from_summary(
 }
 
 fn changed_record_to_delta_object(
-    record: &ChangedObjectRecord,
+    record: ChangedObjectRecord,
     source_root: &CommittedRootSummary,
     from_root: Option<&CommittedRootSummary>,
-) -> crate::Result<DeltaObject> {
+) -> DeltaObject {
     let object_id: Bytes32 = *record.object_key.as_bytes();
     let kind = role_to_object_kind(record.role);
 
-    let mut obj = DeltaObject::new(object_id, kind, record.payload.clone());
-    obj.metadata = encode_changed_record_metadata(source_root, from_root, record);
+    let metadata = encode_changed_record_metadata(source_root, from_root, &record);
+    let mut obj = DeltaObject::new(object_id, kind, record.payload);
+    obj.metadata = metadata;
     obj.birth_commit_group = source_root.generation;
 
-    Ok(obj)
+    obj
 }
 
 fn encode_changed_record_metadata(

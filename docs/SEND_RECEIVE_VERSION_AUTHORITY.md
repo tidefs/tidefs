@@ -154,9 +154,10 @@ VFSSEND2 file output captures verified changed records under the live Pool
 borrow or the read-only import claim. After releasing it, the canonical
 builder plans the stream and writes its frames to a private file. The file
 and vector encoders share the same frame sequence, including checkpoints and
-StreamEnd. File output does not allocate an encoded stream buffer, but record
-planning still collects payloads in memory. Remote transport still uses the
-vector encoder.
+StreamEnd. File output moves the captured payloads into the planner rather
+than cloning the capture. It does not allocate an encoded stream buffer,
+but the planned records still hold payloads in memory. Remote transport
+still uses the vector encoder.
 
 Each planned checkpoint extends the digest and byte count over only the
 records appended since the previous checkpoint. The prefix excludes the
