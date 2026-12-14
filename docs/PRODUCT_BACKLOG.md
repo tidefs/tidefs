@@ -4395,10 +4395,11 @@ without creating the clone or advancing the raw member frontier. Restoring
 the node allowed cloning and exact reopen. Snapshot inventory is unchanged;
 this bounded check does not replace full scrub.
 
-**Taken — session e384, validate the source map before ordinary volume snapshots.**
-Authenticate the source volume's top-level map before offline activation and
-again in the shared publication planner. Filesystem and clustered snapshot
-creation are unchanged.
+**Ordinary volume snapshots authenticate the source's top-level map.** Linux
+preflight previously accepted a damaged map. Preflight and publication now
+refuse without changing the source root, creating a snapshot, or advancing
+the member write position. Restoring the node allows exact capture and reopen.
+Filesystem and clustered snapshot creation are unchanged.
 
 **Ordinary volume resize honors read-only access.** Linux offline resize
 previously shrank a read-only volume from 8 MiB to 4 MiB. Offline grow and
