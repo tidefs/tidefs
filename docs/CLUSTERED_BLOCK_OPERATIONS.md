@@ -383,6 +383,16 @@ previous source grant. If a source grant is still reserved, check quorum
 status and use its original drain evidence. The absence of a frame listener
 is not proof of drain.
 
+### Reopen a voter with an occupied optional frame port
+
+If the optional frame port is already in use, `volume-voter` reopens
+without the frame source. Check the `optional frame source disabled`
+diagnostic and confirm quorum with `volume-status`. To restore the frame
+source, free the configured port, then restart the voter. The voter does not
+retry the bind while running. An occupied consensus or holder-service port
+still prevents startup, and `--create` still requires the configured frame
+port to bind. No grant is returned by skipping the frame listener.
+
 ## Replace one original voter
 
 Follow the [planned replacement procedure](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)

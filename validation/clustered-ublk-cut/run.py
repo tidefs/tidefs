@@ -805,7 +805,8 @@ class Lab:
 
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
-        successor = 6 if self.opts.cancel_writer_ticket or self.opts.writer_host_refusal or self.opts.late_writer_host_refusal else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
+        successor = 6 if (self.opts.cancel_writer_ticket or self.opts.writer_host_refusal or
+                          self.opts.late_writer_host_refusal or self.opts.source_port_busy) else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                           self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
@@ -1071,7 +1072,7 @@ class Lab:
                                 self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
                                 self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                                 self.opts.live_consensus_leader_expiry or self.opts.client_service_expiry or
-                                self.opts.member_rebuild or
+                                self.opts.member_rebuild or self.opts.source_port_busy or
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
                                 self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
                                 self.opts.reader_return_reissue or self.opts.source_return_reissue or
@@ -2968,6 +2969,23 @@ def run(opts, tmp, expiry_window):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and lab.lone_acquire_fin and
                 lab.traffic[first, 5], 'no completed acquisition send and refusal at the lone voter')
         source = SOURCE_SLOT
+        if opts.source_port_busy:
+            lab.spawn(source, 'reopen-source-port-busy')
+            lab.wait('source voter reopens and restores a two-voter quorum',
+                     lambda: lab.has(source, 'holder service on') and leader(), 90, holders=(source,))
+            require(lab.has(source, 'CUT-REQUIRED-VOTER-PORTS-REFUSED') and
+                    lab.has(source, 'CUT-SOURCE-PORT-OCCUPIED') and
+                    lab.has(source, 'frame source disabled: bind: Address already in use') and
+                    not lab.has(source, 'cluster frame source: grant '), 'unexpected listener or source outcome')
+            lab.spawn(6, 'write-after-recovery')
+            lab.wait('successor I/O requires the reopened voter', lambda: 6 not in lab.vm, 120, holders=(6,))
+            check_successor(lab, 6, 'write-after-recovery', opts.blocks)
+            require(set(lab.vm) == {first, source} and len(lab.boot_ids) == 8 and
+                    not lab.has(source, 'cluster frame source: grant ') and not lab.roce,
+                    'did not use exactly two voters or unexpectedly started a frame source')
+            print('PASS: occupied frame port did not stop voter reopen; exact writer I/O and return through quorum',
+                  flush=True)
+            return
         if opts.same_dataset_peer_ram:
             lab.spawn(source, 'reopen')
             lab.wait('majority before paired sources', lambda: leader() is not None, 90)
@@ -3898,6 +3916,8 @@ def main():
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')
     parser.add_argument('--source-pipe-full', action='store_true',
                         help='keep frame-source voter stderr full through the first read and grant return')
+    parser.add_argument('--source-port-busy', action='store_true',
+                        help='occupy the frame port while reopening the second voter needed for quorum')
     parser.add_argument('--source-pre-tls-pair-cut', action='store_true',
                         help='withhold only the frame source’s quorum pair checks before TLS on an armed cold read')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
@@ -4337,7 +4357,8 @@ def main():
                 not any(type(v) is bool and v for v in vars(opts).values()) and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--source-route-expiry requires the isolated two-block RXE fixture')
-    for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full', 'source_pre_tls_pair_cut'):
+    for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full',
+                     'source_pre_tls_pair_cut', 'source_port_busy'):
         if getattr(opts, recovery):
             conflicting = {name for name, value in vars(opts).items()
                            if type(value) is bool and value and name != recovery}

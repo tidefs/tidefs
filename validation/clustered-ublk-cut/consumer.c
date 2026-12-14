@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +21,16 @@
 #define CAPACITY (64 * 1024 * 1024 / BLOCK)
 #define FIRST 2049
 #define PEER_CELLS 320
+static int hold_voter_port(const char *text) {
+    char *end;
+    unsigned long port = strtoul(text, &end, 10);
+    if (*end || port < 19201 || port > 19203) return 2;
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port)};
+    if (fd < 0 || bind(fd, (struct sockaddr *)&addr, sizeof(addr)) || listen(fd, 1))
+        return 1;
+    for (;;) pause();
+}
 static unsigned char expected[BLOCK], actual[BLOCK];
 static void fail(const char *text, uint64_t block) {
     fprintf(stderr, "managed block %llu: %s (%s)\n", (unsigned long long)block,
@@ -520,6 +531,8 @@ static int source_pipe(int fill) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "hold-voter-port"))
+        return hold_voter_port(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "fill-source-pipe")) return source_pipe(1);
     if (argc == 2 && !strcmp(argv[1], "check-source-pipe")) return source_pipe(0);
     long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;

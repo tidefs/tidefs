@@ -7331,10 +7331,18 @@ does not identify the cause of the uncut signed restart failure.
 | Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
 | Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
-**Taken — session nine, occupied optional block frame-source port.**
-Check Linux voter reopen with the configured frame listener unavailable.
-Preserve strict enrollment and required listener binds. Do not start a source
-or change its grant state when the optional listener cannot open.
+**Fixed — an occupied optional frame port no longer stops block voter reopen.**
+In the [installed test](../validation/clustered-ublk-cut/README.md#occupied-optional-frame-port-during-voter-reopen),
+the old voter exited and left no majority. The new voter reopened without
+starting a frame source. With the third voter still down, a fresh ublk writer
+read two exact blocks, synced a third, read all three, and returned its grant.
+Conflicts on either required port still stopped startup. The ordinary RXE
+restart check also passed. Skipping the source does not return a prior grant.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
+| Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
 **Fixed — a full stderr pipe no longer stops the clustered block frame source.**
 The block voter and its source use the existing nonblocking pipe writer.

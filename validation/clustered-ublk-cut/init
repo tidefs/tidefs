@@ -252,7 +252,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-source-port-busy|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = seed-resume ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -453,7 +453,7 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
         set --
     fi
     case "$mode" in
-        source|reopen-expired-source-route) set -- "$@" --frame-source-config /source.json;;
+        source|reopen-expired-source-route|reopen-source-port-busy) set -- "$@" --frame-source-config /source.json;;
     esac
     case "$mode" in
     learner-*|probe-expired-replacement-service)
@@ -591,6 +591,37 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
         --slot "$slot" --deployment "$deployment" --private-key /cert/peer.key \
         --holder-service-key /cert/service.key; }
     case "$mode" in
+    reopen-source-port-busy)
+        [ "$slot" = 2 ] || fail 'wrong voter for source port contention'
+        check_source || fail 'configured source did not pass preflight'
+        occupy_port() {
+            consumer hold-voter-port "$1" &
+            port_owner=$!
+            port_hex=$(printf '%04X' "$1")
+            i=0
+            until grep -Eq ":$port_hex [^ ]+ 0A" /proc/net/tcp; do
+                kill -0 "$port_owner" && [ "$i" -lt 50 ] || fail 'could not occupy voter port'
+                i=$((i + 1))
+                sleep 0.1
+            done
+        }
+        for port in 19201 19202; do
+            occupy_port "$port"
+            rc=0
+            (voter "$@") >/required-port.log 2>&1 || rc=$?
+            cat /required-port.log
+            [ "$rc" = 1 ] && grep -Fq 'Address already in use' /required-port.log &&
+                ! grep -Eq 'verified canonical volume|listening on|holder service on|frame source: grant' /required-port.log ||
+                fail 'required port contention did not stop voter startup'
+            kill "$port_owner" || fail 'release required voter port'
+            wait "$port_owner" 2>/dev/null || :
+        done
+        echo CUT-REQUIRED-VOTER-PORTS-REFUSED
+        occupy_port 19203
+        echo CUT-SOURCE-PORT-OCCUPIED
+        (voter "$@") || fail 'occupied optional source port stopped voter startup'
+        fail 'reopened voter exited unexpectedly'
+        ;;
     reopen-promoted-original-before-final|reopen-promoted-original-wrong)
         suffix=original
         [ "$mode" != reopen-promoted-original-wrong ] || suffix=alternate-original

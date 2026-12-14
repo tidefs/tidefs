@@ -561,8 +561,8 @@ Proof. apply Nat.ltb_lt. Qed.
 
 (* An optional, structurally valid reader pair does not own voter startup.
    These outcomes only choose the local listeners; they never release a
-   grant or count a vote. Only verified historical expiry may disable it
-   on reopen. Strict preflight and new enrollment reject it. *)
+   grant or count a vote. Strict preflight and new enrollment reject expiry.
+   Occupied optional ports are handled separately at runtime. *)
 Inductive source_launch := RefuseVoter | VoterOnly | VoterAndSource.
 Definition source_start (strict voter_current route_valid : bool) (source sink : holder_check) :=
   if voter_current && route_valid then
@@ -581,6 +581,25 @@ Proof. destruct source, sink; simpl; intuition congruence. Qed.
 
 Theorem optional_source_cannot_bypass_voter_admission strict route source sink :
   source_start strict false route source sink = RefuseVoter.
+Proof. reflexivity. Qed.
+
+(* Required listeners are bound first. An occupied optional port is not a
+   source grant operation, and does not relax validation or enrollment. *)
+Definition bind_source (create required_ports occupied : bool) (validated : source_launch) :=
+  if required_ports then
+    match validated with
+    | VoterAndSource => if occupied then if create then RefuseVoter else VoterOnly else VoterAndSource
+    | other => other
+    end
+  else RefuseVoter.
+
+Theorem occupied_source_port_reopens_only_the_voter :
+  bind_source false true true VoterAndSource = VoterOnly /\
+  bind_source true true true VoterAndSource = RefuseVoter.
+Proof. split; reflexivity. Qed.
+
+Theorem optional_source_port_cannot_bypass_required_bind create occupied validated :
+  bind_source create false occupied validated = RefuseVoter.
 Proof. reflexivity. Qed.
 
 (* Certificate presentation changes a route, not its sealed admission record.

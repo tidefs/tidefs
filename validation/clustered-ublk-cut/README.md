@@ -125,6 +125,15 @@ an authenticated frame selector, route, or additional RXE traffic. Expect
 grant after the switch restores traffic. This fault tests a failed lookup, not
 the cause of an unexplained TLS EOF on an uncut route.
 
+### Occupied optional frame port during voter reopen
+
+Run with `--rxe-root RXE_TREE --source-port-busy --blocks 2 --member-mib 192`.
+After all three voter kernels stop, one voter alone cannot grant a writer.
+The second voter first refuses separate conflicts on its consensus and
+holder-service ports. With only its configured frame port occupied, the
+same voter must reopen without starting a source. The two voters must serve
+exact ublk reads, a synced write and grant return while the third stays down.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the
