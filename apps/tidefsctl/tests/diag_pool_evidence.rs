@@ -63,6 +63,7 @@ fn diag(members: &[&Path]) -> Value {
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn ordinary_exported_diag_reports_only_a_checked_composition() {
+    use std::os::unix::fs::MetadataExt;
     use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
     use tidefs_pool_import::pool_import_owned_for_named_fixed_roster;
     use tidefs_pool_runtime::PoolRuntime;
@@ -121,7 +122,10 @@ fn ordinary_exported_diag_reports_only_a_checked_composition() {
 
     let mut owner =
         pool_import_owned_for_named_fixed_roster(members, lock_dir, pool_guid, name).unwrap();
+    let claim_path = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let live_claim = fs::read_to_string(&claim_path).unwrap();
     inspect("limited", "exported-label-only-import-claim-held", None, true);
+    assert_eq!(fs::read_to_string(&claim_path).unwrap(), live_claim);
     let pool = owner
         .open_fixed_roster_pool(temp.path(), &StoreOptions::default(), AdmittedPoolOpen::Writable)
         .unwrap();
@@ -136,6 +140,23 @@ fn ordinary_exported_diag_reports_only_a_checked_composition() {
     inspect(
         "available", "exported-offline-selected-composition", Some(generation), false,
     );
+
+    // Keep the real boot and namespace fields, but use a PID above Linux's
+    // pid_max. This is a stale ordinary record, not a malformed record.
+    let (_, identity) = live_claim.split_once(' ').unwrap();
+    let dead_claim = format!("{} {identity}", i32::MAX);
+    for (record, fact_set) in [
+        (dead_claim.clone(), "exported-label-only-import-recovery-required"),
+        (format!("carrier {dead_claim}"), "exported-label-only-import-recovery-required"),
+        ("malformed record\n".to_owned(), "exported-label-only-composition-unavailable"),
+    ] {
+        fs::write(&claim_path, &record).unwrap();
+        let original_inode = fs::metadata(&claim_path).unwrap().ino();
+        inspect("limited", fact_set, None, false);
+        assert_eq!(fs::read_to_string(&claim_path).unwrap(), record);
+        assert_eq!(fs::metadata(&claim_path).unwrap().ino(), original_inode);
+        fs::remove_file(&claim_path).unwrap();
+    }
 
     // Break the checksum on all three selector copies of this private image;
     // its labels and bootstrap root remain intact.
