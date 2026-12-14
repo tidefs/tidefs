@@ -776,6 +776,7 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
                 assert_eq!(report["operation"], "destroy", "{report}");
                 assert_eq!(report["pool_name"], wrong_name, "{report}");
                 assert_eq!(report["zero_superblock"], zero, "{report}");
+                assert!(report.get("pool_uuid").is_none(), "{report}");
                 assert!(report.get("redundant_label_areas_zeroed").is_none(), "{report}");
                 report["error"].as_str().unwrap().to_owned()
             } else {
@@ -786,6 +787,33 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
             assert_eq!(blake3::hash(&fs::read(&device).unwrap()), before);
         }
     }
+
+    let incorrect_uuid = if pool_uuid.replace('-', "") == "00".repeat(16) {
+        "11".repeat(16)
+    } else {
+        "00".repeat(16)
+    };
+    let refused = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "pool",
+            "destroy",
+            &pool_name,
+            "--zero-superblock",
+            "--confirm-uuid",
+            &incorrect_uuid,
+            "--json",
+            "--devices",
+        ])
+        .arg(&device)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pool_uuid").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("--confirm-uuid"), "{report}");
+    assert_eq!(blake3::hash(&fs::read(&device).unwrap()), before);
 
     let destroy = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
         .args([
@@ -806,6 +834,7 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
     let result: serde_json::Value =
         serde_json::from_slice(&destroy.stdout).expect("parse pool destroy JSON");
     assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["pool_uuid"], pool_uuid, "{result}");
     assert_eq!(result["zero_superblock"], true, "{result}");
     assert_eq!(result["redundant_label_areas_zeroed"], true, "{result}");
     assert_eq!(result["media_privacy_claimed"], false, "{result}");
@@ -828,6 +857,26 @@ fn pool_destroy_zero_superblock_retires_redundant_labels() {
     let entries = tidefs_pool_scan::scan_labels(std::slice::from_ref(&device))
         .expect("scan zeroed Pool member");
     assert!(!entries[0].has_tidefs_label);
+
+    // Both discovery areas are gone; this receipt must come from the
+    // retained zeroing witness, not from rereading a discovery label.
+    let retry = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "pool",
+            "destroy",
+            &pool_name,
+            "--zero-superblock",
+            "--confirm-uuid",
+            pool_uuid,
+            "--json",
+            "--devices",
+        ])
+        .arg(&device)
+        .output()
+        .unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    let receipt: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(receipt, result);
 }
 
 #[test]

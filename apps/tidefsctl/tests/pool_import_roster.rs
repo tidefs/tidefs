@@ -1137,6 +1137,7 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
         assert_eq!(attempted, uuid, "{report}");
         assert_eq!(report["zero_superblock"], zero, "{report}");
         assert_eq!(report["members_may_have_changed"], true, "{report}");
+        assert!(report.get("pool_uuid").is_none(), "{report}");
         assert!(
             report.get("redundant_label_areas_zeroed").is_none(),
             "{report}"
@@ -1166,6 +1167,12 @@ fn offline_destroy_reports_unconfirmed_partial_label_publication() {
 
         let retry = destroy(zero).arg("--json").output().unwrap();
         assert!(retry.status.success(), "{retry:?}");
+        let receipt: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        assert_eq!(receipt["pool_name"], name, "{receipt}");
+        let confirmed = receipt["pool_uuid"].as_str().unwrap().replace('-', "");
+        assert_eq!(confirmed, uuid, "{receipt}");
+        assert_eq!(receipt["redundant_label_areas_zeroed"], zero, "{receipt}");
         assert!(!claim.exists(), "{}", claim.display());
         for label in labels() {
             if zero {
