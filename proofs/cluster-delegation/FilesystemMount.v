@@ -652,6 +652,35 @@ Theorem exact_refusal_silences_size_report prior next s :
   size_report true (negb (clear_size_fence Pending decision)) s = None.
 Proof. reflexivity. Qed.
 
+(* The returned index is already confirmed for the exact grant. A mount
+   error can carry it, but handback does not turn that error into success. *)
+Definition stopped_mount_result serving_failed (returned : option nat) :=
+  match serving_failed, returned with
+  | true, Some index => (true, Some index)
+  | false, Some _ => (false, None)
+  | _, None => (true, None)
+  end.
+
+Theorem mount_error_reports_only_exact_return serving_failed returned index :
+  stopped_mount_result serving_failed returned = (true, Some index) <->
+  serving_failed = true /\ returned = Some index.
+Proof. destruct serving_failed, returned; simpl; intuition congruence. Qed.
+
+Theorem mount_success_requires_confirmed_return serving_failed returned :
+  fst (stopped_mount_result serving_failed returned) = false <->
+  serving_failed = false /\ exists index, returned = Some index.
+Proof.
+  destruct serving_failed, returned as [index|]; simpl; split.
+  - discriminate.
+  - intros [H _]. discriminate.
+  - discriminate.
+  - intros [H _]. discriminate.
+  - intros _. split; [reflexivity | now exists index].
+  - reflexivity.
+  - discriminate.
+  - intros [_ [index H]]. discriminate.
+Qed.
+
 (* Local retention is a further admission for a captured directory, never
    an admission for the pending edit's sync-only recovery handle. *)
 Definition bounded_root s handles majority cell rows :=

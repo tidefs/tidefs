@@ -16,6 +16,7 @@ set -- "$@" demand_ingress_requires_current_pair ready_recall_excludes_new_deman
 set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size_fence
 set -- "$@" pending_open_never_serves root_page_needs_two_admissions recovery_sync_exact pending_open_ignores_cache_credit bounded_capture_has_no_authority_from_cell capture_weight_fits
 set -- "$@" size_report_before_return exact_refusal_silences_size_report
+set -- "$@" mount_error_reports_only_exact_return mount_success_requires_confirmed_return
 set -- "$@" inode_rechecks_strictly_before_deadline edit_check_bounded_and_fresh
 set -- "$@" interrupted_edit_keeps_pending interrupted_edit_exact
 set -- "$@" first_write_failure_sticks write_report_pending_exact

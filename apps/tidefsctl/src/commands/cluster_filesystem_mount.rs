@@ -106,6 +106,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         args.cluster,
         args.handoff_timeout,
         |c, h, rt, slot, grant| {
+            let serial = grant.serial;
             let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
             let mut report = tidefs_posix_filesystem_adapter_daemon::QuorumMountReport::default();
             let served = tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(
@@ -145,7 +146,11 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     mount.kind(),
                     format!("{mount}; writer grant return unconfirmed: {handback}"),
                 )),
-                (served, returned) => served.and(returned),
+                (Err(mount), Ok(index)) => Err(io::Error::new(
+                    mount.kind(),
+                    format!("{mount}; writer grant {serial} returned at committed index {index}"),
+                )),
+                (Ok(()), returned) => returned.map(|_| ()),
             }
         },
     )
