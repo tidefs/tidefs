@@ -1456,6 +1456,7 @@ fn scrub_exported_volume_snapshot(runtime: &PoolRuntime, target: &str) -> Result
 }
 
 fn handle_scrub(args: SnapshotScrubArgs) {
+    use std::io::{self, Write};
     use tidefs_dataset_lifecycle::DatasetType;
 
     let SnapshotScrubArgs { target, devices, json } = args;
@@ -1523,7 +1524,17 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             }
             Err(error) => report["scan_error"] = serde_json::json!(error),
         }
-        println!("{report}");
+        let output = {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+        };
+        if let Err(error) = output {
+            eprintln!("snapshot scrub: {selector}: failed to write JSON report to stdout: {error}");
+            if let Err(scan_error) = &result {
+                eprintln!("snapshot scrub: {selector} failed: {scan_error}");
+            }
+            process::exit(1);
+        }
     } else {
         match &result {
             Ok(OfflineSnapshotScrub::Filesystem(summary)) => println!(
