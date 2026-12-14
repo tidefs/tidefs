@@ -41714,6 +41714,21 @@ constructor for an already-singleton map, stock/mirrored writes, or general
 range-map replacement. The mixed first-fill, refill, named and recovery
 criteria above still apply.
 
+The dense-extent trial selected 13 compact maps but the first refill
+stopped at 41,811,968 bytes and nine full files. The next truncate could
+not stage its signed metadata, reclaim obligations and placement edits
+with 73,728 bytes available. It is not a fix. Linux log SHA-256:
+`e552ba20bf8ad0131ab6cb84008d1898f0559487e3e979daeb7c19ef216bf9c8`.
+
+**Taken — session three, omit exact completed retirement from the same
+mapped truncate checkpoint.** Do not write a persistent queue page for
+plain file pairs the same selector demonstrably retires. Make the slim
+candidate conditional on complete exact retirement of every omitted
+obligation, preserving the existing queue on clean refusal and fencing
+uncertain outcomes. Test on the owned admitted singleton with the named
+volume advancing; no change to reserve, stock reclaim, disk layout or
+reader verification.
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and

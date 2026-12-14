@@ -101,6 +101,18 @@ ordinary route. This is not a new verification grain for the body reader.
 It must reduce whole-sector cost and pass the same mounted/cold gates; an
 extent-row count alone is not progress.
 
+**Carry only outstanding retirement debt into the truncate successor.**
+The selecting checkpoint currently writes queue pages for file pairs that
+it also retires, and a later checkpoint removes those entries. Omit those
+entries only in a candidate that requires all of the corresponding exact
+pairs to retire in that very selection. Old filesystem and queue remain
+unchanged until selection. On a clean miss retain the ordinary candidate
+with full nominations; never try it after an uncertain I/O result. Check
+that neither snapshots nor read pins protect the nominated births. This
+moves no unselected credit into staging, does not weaken the 64 KiB floor,
+and removes work rather than requiring another barrier. It is rejected by
+the existing uncapped mixed gate or a cut that loses outstanding debt.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
