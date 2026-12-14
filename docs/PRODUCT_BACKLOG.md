@@ -5420,6 +5420,11 @@ warn that the members may have changed, without confirming creation. The
 unencrypted retry retained the same UUID; the encrypted failure retained its
 envelope and advises the operator to keep it.
 
+**Taken — snajpagent bb61, report unconfirmed member initialization when JSON stdout fails.**
+If the ordinary create report cannot be delivered, preserve the attempted Pool
+identity, write failure, and recovery advice on stderr. Other creation paths
+are unchanged.
+
 **Encrypted Pool creation distinguishes refused and unconfirmed envelope publication.**
 On Linux, a failed write left a 16-byte envelope and did not touch the member.
 JSON now reports `created: false` and distinguishes that new file from an
