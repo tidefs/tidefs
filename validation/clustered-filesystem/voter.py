@@ -26,6 +26,7 @@ from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
 from reply_cut import (EDIT, OBSERVE, RETURN_REPLIES, DelayedReply, EditConnectCut, EditGate,
                        HeldReply, ObservationStreams, QueueReply, relays)
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
+import read_probe
 
 SLOTS = (1, 2, 3)
 ADDRS = [f'127.0.0.1:{port}' for port in (17651, 17652, 17653)]
@@ -241,6 +242,8 @@ def main():
                    help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
+    p.add_argument('--read-reference', action='store_true',
+                   help='run the same direct reads and metadata probes as the CephFS reference')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -341,6 +344,9 @@ def main():
         p.error('--measure-read requires a plain mounted overwrite')
     if args.trace_overwrite and not args.measure_overwrite:
         p.error('--trace-overwrite requires --measure-overwrite')
+    if args.read_reference and (not args.mounted or not args.overwrite or cut_leader or args.reply_cut
+                                or args.measure_read or args.read_siblings or args.observe_stream):
+        p.error('--read-reference requires its own --mounted --overwrite run')
     if args.read_siblings and not (args.measure_read or args.measure_overwrite):
         p.error('--read-siblings requires --measure-read or --measure-overwrite')
     if args.stop_holder and args.return_cut not in RETURN_REPLIES:
@@ -409,6 +415,8 @@ def main():
     protected = 104 if timed or args.journal_cut else 7
     writes = protected - args.one_short
     siblings = {f'sibling-{n:02}': bytes([n + 1]) * 4032 for n in range(args.read_siblings)}
+    if args.read_reference:
+        siblings = read_probe.SIBLINGS
 
     def enroll(i, slot):
         if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
@@ -2262,6 +2270,8 @@ def main():
             opened = files.enter_context((mount / 'source').open(mode, buffering=0))
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.read_reference:
+                read_probe.benchmark(mount)
             if args.delay_read_reply:
                 delayed_read(opened.fileno())
             if args.measure_read:
