@@ -43,6 +43,11 @@ pub enum WriteAdmission {
     Wait(WritePressure, Box<[u8]>),
 }
 
+pub enum PairAdmission {
+    Ready([Placement; 2]),
+    Wait(WritePressure, [Box<[u8]>; 2]),
+}
+
 pub struct Writer {
     member: AdmittedMember,
     choice: Choice,
@@ -62,6 +67,7 @@ struct Grant {
     predecessor: Locator,
     grain: u64,
     birth: Birth,
+    pair: bool,
 }
 
 struct Reservation {
@@ -179,44 +185,73 @@ impl Writer {
     }
 
     pub fn admit_write(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<WriteAdmission> {
+        Ok(match self.admit_placements(mapping, [input])? {
+            Ok([work]) => WriteAdmission::Ready(work),
+            Err((reason, [input])) => WriteAdmission::Wait(reason, input),
+        })
+    }
+
+    /// Fund the two adjacent mappings of a single inode as one request.
+    /// Nothing enters the reservation table until both placements exist.
+    pub fn admit_pair(&mut self, start: MappingKey, input: [Box<[u8]>; 2]) -> Result<PairAdmission> {
+        Ok(match self.admit_placements(start, input)? {
+            Ok(pair) => PairAdmission::Ready(pair),
+            Err((reason, input)) => PairAdmission::Wait(reason, input),
+        })
+    }
+
+    fn admit_placements<const N: usize>(&mut self, start: MappingKey, input: [Box<[u8]>; N])
+        -> Result<std::result::Result<[Placement; N], (WritePressure, [Box<[u8]>; N])>>
+    {
         self.check_selected_view()?;
-        if input.len() as u64 != GRAIN_BYTES {
-            return Err(refusal("arena overwrite requires one full grain"));
+        if input.iter().any(|bytes| bytes.len() as u64 != GRAIN_BYTES) {
+            return Err(refusal("arena placement requires one full grain per destination"));
         }
-        let predecessor = *self.state.live.mappings.get(&mapping)
-            .ok_or_else(|| refusal("arena overwrite requires an allocated file grain"))?;
         use WritePressure::{Metadata, Pending, Retirement};
-        let Some(index) = self.pending.iter().position(Option::is_none) else { return Ok(WriteAdmission::Wait(Pending, input)); };
         let pending = self.pending.iter().flatten();
-        if pending.clone().any(|entry| entry.grant.mapping.0 == mapping.0) {
-            return Ok(WriteAdmission::Wait(Pending, input));
+        if pending.clone().any(|entry| entry.grant.mapping.0 == start.0) {
+            return Ok(Err((Pending, input)));
         }
         let reserved = pending.count();
-        if ARENA_SLOTS as usize - self.state.pages.len() < (reserved + 1) * WRITE_PAGES + CONTROL_FLOOR {
-            return Ok(WriteAdmission::Wait(Metadata, input));
+        let charged = reserved + N;
+        if charged > OUTSTANDING { return Ok(Err((Pending, input))); }
+        if ARENA_SLOTS as usize - self.state.pages.len() < charged * WRITE_PAGES + CONTROL_FLOOR {
+            return Ok(Err((Metadata, input)));
         }
-        if self.state.retired.len() + reserved >= RETIREMENT_LIMIT {
-            return Ok(WriteAdmission::Wait(Retirement, input));
+        if self.state.retired.len() + charged > RETIREMENT_LIMIT || self.free.len() < N {
+            return Ok(Err((Retirement, input)));
         }
-        let Some(&grain) = self.free.first() else { return Ok(WriteAdmission::Wait(Retirement, input)); };
-        if self.state.ranges.contains_key(&grain) {
-            return Err(refusal("arena free-space summary disagrees with the selected range map"));
+        let sequence = self.next_sequence;
+        let next = sequence.checked_add(N as u64).ok_or_else(|| refusal("arena birth sequence exhausted"))?;
+        let mut prepared = [const { None }; N];
+        for (i, ((slot, &grain), input)) in self.pending.iter().enumerate().filter(|(_, job)| job.is_none())
+            .map(|(slot, _)| slot).zip(&self.free).zip(input).enumerate()
+        {
+            let ordinal = start.1.checked_add(i as u64).ok_or_else(|| refusal("arena ordinal exhausted"))?;
+            let mapping = (start.0, ordinal);
+            let predecessor = *self.state.live.mappings.get(&mapping)
+                .ok_or_else(|| refusal("arena overwrite requires an allocated file grain"))?;
+            if self.state.ranges.contains_key(&grain) {
+                return Err(refusal("arena free-space summary disagrees with the selected range map"));
+            }
+            let grant = Grant { mapping, predecessor, grain, birth: (self.choice.root.epoch, sequence + i as u64), pair: N == 2 };
+            let custody = self.member.retain_member_io()?;
+            #[cfg(any(test, target_os = "linux"))]
+            let member = self.member.member().try_clone().map_err(|error| refusal(format!("retain arena member: {error}")))?;
+            prepared[i] = Some((slot, Placement { custody, owner: Arc::clone(&self.owner), grant,
+                #[cfg(any(test, target_os = "linux"))] member,
+                #[cfg(target_os = "linux")] identity: self.member.identity(),
+                #[cfg(test)] offset: self.member.geometry().data_offset(grain).expect("bounded free grain"),
+                #[cfg(any(test, target_os = "linux"))] input,
+            }));
         }
-        #[cfg(test)]
-        let offset = self.member.geometry().data_offset(grain).expect("bounded free grain");
-        let custody = self.member.retain_member_io()?;
-        #[cfg(any(test, target_os = "linux"))]
-        let member = self.member.member().try_clone().map_err(|error| refusal(format!("retain arena member: {error}")))?;
-        let birth = (self.choice.root.epoch, self.next_sequence);
-        self.next_sequence = self.next_sequence.checked_add(1).ok_or_else(|| refusal("arena birth sequence exhausted"))?;
-        let grant = Grant { mapping, predecessor, grain, birth };
-        self.free.remove(&grain);
-        self.pending[index] = Some(Reservation { grant, state: PlacementState::Issued });
-        Ok(WriteAdmission::Ready(Placement { custody, owner: Arc::clone(&self.owner), grant,
-            #[cfg(any(test, target_os = "linux"))] member,
-            #[cfg(target_os = "linux")] identity: self.member.identity(),
-            #[cfg(test)] offset,
-            #[cfg(any(test, target_os = "linux"))] input, }))
+        self.next_sequence = next;
+        Ok(Ok(prepared.map(|item| {
+            let (index, work) = item.expect("precharged placement");
+            self.free.remove(&work.grant.grain);
+            self.pending[index] = Some(Reservation { grant: work.grant, state: PlacementState::Issued });
+            work
+        })))
     }
 
     /// Collect exactly one issued operation. Successful transfer is still
@@ -245,7 +280,7 @@ impl Writer {
     pub fn accept_placement(&mut self, mapping: MappingKey, locator: Locator, changed_ns: i64) -> Result<()> {
         self.check_selected_view()?;
         let entry = self.pending.iter_mut().flatten().find(|entry|
-            entry.grant.mapping == mapping && entry.locator() == Some(locator))
+            !entry.grant.pair && entry.grant.mapping == mapping && entry.locator() == Some(locator))
             .ok_or_else(|| refusal("arena live write does not match a completed placement"))?;
         let PlacementState::Placed { visible_at, .. } = &mut entry.state else { unreachable!("matched placed locator"); };
         if visible_at.is_some() { return Err(refusal("arena placement already visible")); }

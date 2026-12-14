@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, VecDeque}, ffi::OsStr, io, os::{fd::BorrowedFd
     path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tidefs_canonical_frame::{overwrite_arena::{view::InodeKey, Identity, GRAIN_BYTES}, DatasetId};
 use tidefs_pool_import::overwrite_arena::{admit, Locator, MappingKey, writer::{Dispatch, HostOutcome,
-    PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, WriteAdmission, WritePressure, Writer}};
+    PairAdmission, PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, WriteAdmission, WritePressure, Writer}};
 
 pub struct Mount {
     pub member: PathBuf,
@@ -22,6 +22,7 @@ pub struct Mount {
     pub key: [u8; 32],
     pub live_write: bool,
     pub probe_wide_write: bool,
+    pub commit_wide_write: bool,
 }
 
 const ROOT: u64 = 1;
@@ -39,9 +40,25 @@ struct Write {
     reply: Option<ReplyWrite>,
     early: bool,
 }
-struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, reply: ReplyWrite, early: bool }
+enum WriteBytes {
+    Grain(Box<[u8]>),
+    Pair([Box<[u8]>; 2]),
+}
+
+impl WriteBytes {
+    fn credits(&self) -> usize { if matches!(self, Self::Pair(_)) { 2 } else { 1 } }
+}
+
+struct BlockedWrite { mapping: MappingKey, bytes: WriteBytes, reply: ReplyWrite, early: bool }
+struct PairWrite {
+    start: MappingKey,
+    pending: [Option<PendingPlacement>; 2],
+    placed: [Option<Locator>; 2],
+    error: Option<i32>,
+    reply: ReplyWrite,
+}
 struct Sync { key: InodeKey, reply: ReplyEmpty, explicit: bool }
-enum Selecting { Write(usize), Retire }
+enum Selecting { Write(usize), Pair, Retire }
 
 struct Arena {
     writer: Option<Writer>,
@@ -53,6 +70,8 @@ struct Arena {
     broken: bool,
     live_write: bool,
     probe_wide_write: bool,
+    commit_wide_write: bool,
+    pair: Option<PairWrite>,
     control: Control,
     selecting: Option<Selecting>,
     waiting: VecDeque<BlockedWrite>,
@@ -135,6 +154,49 @@ impl Arena {
         Ok(())
     }
 
+    fn poll_pair(&mut self) {
+        let Some(mut pair) = self.pair.take() else { return; };
+        for (index, pending) in pair.pending.iter_mut().enumerate() {
+            let outcome = match PendingPlacement::poll(pending) {
+                Ok(Some(outcome)) => outcome,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("arena pair outcome uncertain: {error}");
+                    self.broken = true;
+                    self.fail_write(pair.start.0, Some(pair.reply), libc::EIO);
+                    // Drop pending transfers with uncertainty, not as clean
+                    // cancellation. The host still holds member custody.
+                    return;
+                }
+            };
+            match outcome {
+                HostOutcome::Busy(done) => {
+                    let error = if self.owner_mut().collect(done).is_ok() { libc::EAGAIN } else { libc::EIO };
+                    pair.error.get_or_insert(error);
+                }
+                HostOutcome::Terminal(done) => match self.owner_mut().collect(done) {
+                    Ok(Some(placed)) => pair.placed[index] = Some(placed),
+                    _ => pair.error = Some(libc::EIO),
+                },
+            }
+        }
+        if pair.pending.iter().all(Option::is_none) {
+            if let Some(mut errno) = pair.error {
+                for (i, placed) in pair.placed.into_iter().enumerate() {
+                    if let Some(placed) = placed {
+                        if self.owner_mut().discard((pair.start.0, pair.start.1 + i as u64), placed).is_err() {
+                            self.broken = true;
+                            errno = libc::EIO;
+                        }
+                    }
+                }
+                self.fail_write(pair.start.0, Some(pair.reply), errno);
+                return;
+            }
+        }
+        self.pair = Some(pair);
+    }
+
     fn published(&mut self, done: Published) {
         let selecting = self.selecting.take().expect("matched publication");
         let result = self.owner_mut().finish_publication(done);
@@ -146,12 +208,18 @@ impl Arena {
                     if let Some(reply) = write.reply { reply.written(GRAIN_BYTES as u32); }
                 } else { self.fail_write(write.mapping.0, write.reply, libc::EIO); }
             }
+            Selecting::Pair => {
+                let pair = self.pair.take().expect("selected pair");
+                if result.is_ok() { pair.reply.written((2 * GRAIN_BYTES) as u32); }
+                else { self.fail_write(pair.start.0, Some(pair.reply), libc::EIO); }
+            }
             Selecting::Retire => {}
         }
     }
 
     fn drive_writes(&mut self) -> io::Result<()> {
         if self.broken {
+            if let Some(pair) = self.pair.take() { self.fail_write(pair.start.0, Some(pair.reply), libc::EIO); }
             while let Some(write) = self.waiting.pop_front() {
                 self.fail_write(write.mapping.0, Some(write.reply), libc::EIO);
             }
@@ -176,6 +244,15 @@ impl Arena {
             }
         }
         if self.selecting.is_some() { return Ok(()); }
+        if let Some(pair) = &self.pair {
+            if let [Some(a), Some(b)] = pair.placed {
+                let start = pair.start;
+                let work = self.owner_mut().begin_pair(start, [a, b], now_ns()).map_err(|e| io::Error::other(e.to_string()))?;
+                self.control.submit(work)?;
+                self.selecting = Some(Selecting::Pair);
+            }
+            return Ok(());
+        }
         if let Some((index, mapping, placed)) = self.writes.iter().enumerate().find_map(|(index, job)| {
             let job = job.as_ref()?;
             Some((index, job.mapping, job.placed?))
@@ -204,10 +281,14 @@ impl Arena {
 
     fn post_write(&mut self, write: BlockedWrite) -> Option<(WritePressure, BlockedWrite)> {
         let BlockedWrite { mapping, bytes, reply, early } = write;
+        let bytes = match bytes {
+            WriteBytes::Grain(bytes) => bytes,
+            WriteBytes::Pair(bytes) => return self.post_pair(mapping, bytes, reply),
+        };
         let slot = self.writes.iter().position(Option::is_none).expect("charged WRITE slot");
         let work = match self.owner_mut().admit_write(mapping, bytes) {
             Ok(WriteAdmission::Ready(work)) => work,
-            Ok(WriteAdmission::Wait(reason, bytes)) => return Some((reason, BlockedWrite { mapping, bytes, reply, early })),
+            Ok(WriteAdmission::Wait(reason, bytes)) => return Some((reason, BlockedWrite { mapping, bytes: WriteBytes::Grain(bytes), reply, early })),
             Err(_) => { self.fail_write(mapping.0, Some(reply), libc::EIO); return None; }
         };
         match work.submit(&self.sockets) {
@@ -220,8 +301,38 @@ impl Arena {
         None
     }
 
+    fn post_pair(&mut self, start: MappingKey, bytes: [Box<[u8]>; 2], reply: ReplyWrite)
+        -> Option<(WritePressure, BlockedWrite)>
+    {
+        let blocked = |reason, bytes, reply| Some((reason, BlockedWrite { mapping: start, bytes: WriteBytes::Pair(bytes), reply, early: false }));
+        if self.selecting.is_some() { return blocked(WritePressure::Pending, bytes, reply); }
+        let work = match self.owner_mut().admit_pair(start, bytes) {
+            Ok(PairAdmission::Ready(work)) => work,
+            Ok(PairAdmission::Wait(reason, bytes)) => return blocked(reason, bytes, reply),
+            Err(_) => { self.fail_write(start.0, Some(reply), libc::EIO); return None; }
+        };
+        let mut pair = PairWrite { start, pending: [None, None], placed: [None, None], error: None, reply };
+        for (index, placement) in work.into_iter().enumerate() {
+            if pair.error.is_some() {
+                let _ = self.owner_mut().collect(placement.cancel());
+                continue;
+            }
+            match placement.submit(&self.sockets) {
+                Dispatch::Posted(pending) => pair.pending[index] = Some(pending),
+                Dispatch::Unsent(placement, error) => {
+                    let _ = self.owner_mut().collect(placement.cancel());
+                    pair.error = Some(error.raw_os_error().unwrap_or(libc::EIO));
+                }
+            }
+        }
+        self.pair = Some(pair);
+        self.poll_pair();
+        None
+    }
+
     fn has_write(&self, ino: u64) -> bool {
-        self.writes.iter().flatten().any(|write| write.mapping.0.0 == ino)
+        self.pair.as_ref().is_some_and(|pair| pair.start.0.0 == ino)
+            || self.writes.iter().flatten().any(|write| write.mapping.0.0 == ino)
             || self.waiting.iter().any(|write| write.mapping.0.0 == ino)
     }
 
@@ -256,6 +367,7 @@ impl Arena {
 
     fn completions(&mut self) -> io::Result<()> {
         self.poll_writes()?;
+        self.poll_pair();
         for index in 0..self.reads.len() {
             let Some(job) = self.reads[index].as_mut() else { continue; };
             if let Some(outcome) = PendingRead::poll(&mut job.pending)? {
@@ -285,6 +397,8 @@ impl Arena {
                     .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
                 events.extend(self.writes.iter().flatten().filter_map(|job| job.pending.as_ref())
                     .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
+                events.extend(self.pair.iter().flat_map(|pair| pair.pending.iter().flatten())
+                    .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
                 match poll(&mut events, None) {
                     Ok(_) => (!events[0].revents().is_empty(), !events[1].revents().is_empty()),
                     Err(rustix::io::Errno::INTR) => continue,
@@ -303,7 +417,7 @@ impl Arena {
 
 impl Filesystem for Arena {
     fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<(), i32> {
-        let grains = if self.probe_wide_write { 2 } else { 1 };
+        let grains = if self.probe_wide_write || self.commit_wide_write { 2 } else { 1 };
         config.set_max_write((grains * GRAIN_BYTES) as u32).map_err(|_| libc::EINVAL)?;
         let _ = config.add_capabilities(crate::fusewire::init_flags::FUSE_ASYNC_DIO);
         Ok(())
@@ -316,7 +430,8 @@ impl Filesystem for Arena {
         self.writes.fill_with(|| None);
         self.syncs.fill_with(|| None);
         self.waiting.clear();
-        if self.live_write && (self.broken || writer.has_live_placements() || !matches!(&finished, Ok(None | Some(Ok(_))))) {
+        let pair_pending = self.pair.take().is_some();
+        if pair_pending || ((self.live_write || self.commit_wide_write) && (self.broken || writer.has_live_placements() || !matches!(&finished, Ok(None | Some(Ok(_)))))) {
             // No clean export claim for a pending live write or an uncertain
             // publication. Dropping admission leaves ordinary recovery in charge.
             return Err(libc::EIO);
@@ -373,7 +488,8 @@ impl Filesystem for Arena {
         let Ok(offset) = u64::try_from(offset) else { reply.error(libc::EINVAL); return; };
         let length = self.owner().state().live.inodes[&handle.key].size;
         if offset >= length || size == 0 { reply.data(&[]); return; }
-        if self.waiting.iter().any(|write| write.mapping.0.0 == ino) { reply.error(libc::EAGAIN); return; }
+        if self.waiting.iter().any(|write| write.mapping.0.0 == ino)
+            || self.pair.as_ref().is_some_and(|pair| pair.start.0.0 == ino) { reply.error(libc::EAGAIN); return; }
         let grain = offset / GRAIN_BYTES;
         let start = offset % GRAIN_BYTES;
         let count = u64::from(size).min(length - offset).min(GRAIN_BYTES - start);
@@ -398,16 +514,24 @@ impl Filesystem for Arena {
         if handle.flags & libc::O_ACCMODE == libc::O_RDONLY { reply.error(libc::EBADF); return; }
         let length = self.owner().state().live.inodes[&handle.key].size;
         let Ok(offset) = u64::try_from(offset) else { reply.error(libc::EINVAL); return; };
-        if bytes.len() as u64 != GRAIN_BYTES || offset % GRAIN_BYTES != 0 || offset >= length || write_flags & 1 != 0 {
+        let count = bytes.len() as u64 / GRAIN_BYTES;
+        if bytes.len() as u64 != count * GRAIN_BYTES || !(count == 1 || (count == 2 && self.commit_wide_write))
+            || offset % GRAIN_BYTES != 0 || offset.checked_add(bytes.len() as u64).is_none_or(|end| end > length)
+            || write_flags & 1 != 0 {
             reply.error(libc::EOPNOTSUPP); return;
         }
         let mapping = (handle.key, offset / GRAIN_BYTES);
-        let charged = self.waiting.len() + self.writes.iter().flatten().count();
-        if charged >= WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.key.0 == ino) {
+        let charged = self.waiting.iter().map(|write| write.bytes.credits()).sum::<usize>()
+            + self.writes.iter().flatten().count() + 2 * usize::from(self.pair.is_some());
+        if charged + count as usize > WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.key.0 == ino) {
             reply.error(libc::EAGAIN); return;
         }
-        let early = self.live_write && (handle.flags | request_flags) & libc::O_SYNC == 0;
-        self.waiting.push_back(BlockedWrite { mapping, bytes: bytes.into(), reply, early });
+        let early = count == 1 && self.live_write && (handle.flags | request_flags) & libc::O_SYNC == 0;
+        let bytes = if count == 1 { WriteBytes::Grain(bytes.into()) } else {
+            let (left, right) = bytes.split_at(GRAIN_BYTES as usize);
+            WriteBytes::Pair([left.into(), right.into()])
+        };
+        self.waiting.push_back(BlockedWrite { mapping, bytes, reply, early });
         if let Err(error) = self.drive_writes() {
             eprintln!("arena drive writes: {error}");
             self.broken = true;
@@ -416,7 +540,7 @@ impl Filesystem for Arena {
     }
 
     fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, reply: ReplyEmpty) {
-        if self.live_write { self.barrier(ino, fh, false, reply); }
+        if self.live_write || self.commit_wide_write { self.barrier(ino, fh, false, reply); }
         else { reply.ok(); }
     }
 
@@ -448,7 +572,7 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
     };
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
         reads: [None, None], writes: [None, None], broken: false, live_write: config.live_write,
-        probe_wide_write: config.probe_wide_write, control,
+        probe_wide_write: config.probe_wide_write, commit_wide_write: config.commit_wide_write, pair: None, control,
         selecting: None, waiting: VecDeque::with_capacity(WRITE_LIMIT), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];
