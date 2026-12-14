@@ -335,22 +335,11 @@ impl Probe {
                 Errno::EIO
             })
         })?;
-        // The native WRITE still uses ordinary VFS admission,
-        // quota, dirty tracking and the original payload.
-        let written = match measure(Stage::Admit, || {
-            adapter.dispatch_write_with_request_flags(
-                &write.ctx,
-                write.handle.inode_id.get(),
-                write.fh,
-                0,
-                &write.data,
-                write.flags,
-            )
-        }) {
-            Ok(n) if n as usize == WRITE_BYTES => n,
-            result => {
+        let written = match Self::admit_verified(adapter, write) {
+            Ok(n) => n,
+            Err(errno) => {
                 *quarantined = owner.fence_shared_write_dispatch_error();
-                return Err(result.err().unwrap_or(Errno::EIO));
+                return Err(errno);
             }
         };
         if let Err(error) = measure(Stage::Materialize, || {
@@ -361,6 +350,24 @@ impl Probe {
             return Err(Errno::EIO);
         }
         Ok(written)
+    }
+
+    fn admit_verified(adapter: &FuseVfsAdapter, write: &Write) -> Result<u32, Errno> {
+        // The native WRITE still uses ordinary VFS admission,
+        // quota, dirty tracking and the original payload.
+        match measure(Stage::Admit, || {
+            adapter.dispatch_write_with_request_flags(
+                &write.ctx,
+                write.handle.inode_id.get(),
+                write.fh,
+                0,
+                &write.data,
+                write.flags,
+            )
+        }) {
+            Ok(n) if n as usize == WRITE_BYTES => Ok(n),
+            result => Err(result.err().unwrap_or(Errno::EIO)),
+        }
     }
 
     pub(super) fn lose_source(&mut self) {

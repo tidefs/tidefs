@@ -76,7 +76,7 @@ fn timed_group_provider() {
 fn timed_group_mount() {
     let root = sandbox();
     let arm = std::env::var("TIDEFS_TEST_WRITE_TIMING_ARM").unwrap();
-    assert!(matches!(arm.as_str(), "ordinary" | "shared"));
+    assert!(matches!(arm.as_str(), "ordinary" | "shared" | "batched"));
     let input = Input::current();
     let member = root.join("member.img");
     File::create_new(&member)
@@ -119,7 +119,7 @@ fn timed_group_mount() {
         groups: stages.clone(),
     });
     let (events, _observer) = mpsc::sync_channel(0);
-    if arm == "shared" {
+    if arm != "ordinary" {
         adapter.foreground_write_cohort = Some(Cohort {
             owner,
             slots: inodes.map(|inode| Slot {
@@ -132,6 +132,7 @@ fn timed_group_mount() {
             events,
             grouped: true,
             timed: true,
+            seal_pair: arm == "batched",
             predecessor: None,
             tail_cut: MaterializationCut::None,
         });

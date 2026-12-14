@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use crate::{
-    content::PreparedFileChunks, content_chunk_size, encoding, CommitGroupPhase,
-    ContentCompressionAlgorithm, ContentCompressionPolicy, TxnGroupId,
+    allocation::planned_chunk_allocation_entries_for_patch_batch_layout,
+    content::{
+        ContentOverlayPatch, FilesystemContentWriteStore, PreparedFileChunks,
+        PreparedSingleLeafFile,
+    },
+    content_chunk_size, encoding, CommitGroupPhase, ContentCompressionAlgorithm,
+    ContentCompressionPolicy, ContentLayout, TxnGroupId,
 };
 use std::borrow::Cow;
-use tidefs_local_object_store::pool::foreground_write_service_probe::{Codec, WRITE_BYTES};
+use tidefs_local_object_store::pool::foreground_write_service_probe::{
+    profile::{measure, Stage},
+    Codec, WRITE_BYTES,
+};
 
 pub struct WriteContract {
     base: InodeRecord,
@@ -285,6 +293,37 @@ impl SharedPoolDatasetOwner {
         })
     }
 
+    /// Do not let ordinary VFS admission close a group between these two
+    /// exact WRITE requests. The private dispatcher serializes other mutators.
+    pub fn with_shared_overwrite_admission<T>(&self, admit: impl FnOnce() -> T) -> T {
+        struct Reset<'a>(&'a SharedPoolDatasetOwner);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.lock_selected().shared_overwrite_admission = false;
+            }
+        }
+        let mut owner = self.lock_selected();
+        assert!(!owner.shared_overwrite_admission);
+        owner.shared_overwrite_admission = true;
+        drop(owner);
+        let _reset = Reset(self);
+        admit()
+    }
+
+    pub fn seal_shared_overwrite_pair(
+        &self,
+        writes: [(VerifiedPreparation, &[u8]); 2],
+        cut: MaterializationCut,
+    ) -> Result<()> {
+        self.scoped_file_change_locked(self.lock_selected(), None, false, false, |owner| {
+            let result = install_pair(owner, writes, cut);
+            if result.is_err() {
+                owner.arm_mutation_reopen_fence();
+            }
+            result
+        })
+    }
+
     pub fn enable_shared_write_zstd(&mut self) -> Result<()> {
         #[cfg(not(feature = "data-policy"))]
         return Err(refused("zstd test policy requires data-policy"));
@@ -311,6 +350,35 @@ fn install(
     original: &[u8],
     cut: MaterializationCut,
 ) -> Result<()> {
+    let live = accepted_overwrite(owner, &verified, original)?;
+    let inode = live.inode_id;
+    if matches!(cut, MaterializationCut::Before) {
+        eprintln!("shared write fault: accepted buffered bytes before materialization");
+        return Err(refused("injected before write materialization"));
+    }
+    let encoded = encoding::PreparedChunkPayload {
+        algorithm: verified.algorithm,
+        stored: Cow::Owned(verified.payload),
+    }
+    .bind(inode, live.data_version, 0);
+    let prepared = PreparedFileChunks::full_first_chunk(&live, encoded, WRITE_BYTES as u32);
+    // Do not call flush_write_buffer_with_prepared: its commit policy can
+    // select a root. This request stages bytes; a later barrier selects.
+    if !owner.materialize_write_buffer(inode, Some(prepared))? {
+        return Err(refused("shared write was not materialized"));
+    }
+    if matches!(cut, MaterializationCut::After) {
+        eprintln!("shared write fault: materialized bytes before selection");
+        return Err(refused("injected after write materialization"));
+    }
+    Ok(())
+}
+
+fn accepted_overwrite(
+    owner: &PoolDatasetOwner,
+    verified: &VerifiedPreparation,
+    original: &[u8],
+) -> Result<InodeRecord> {
     let inode = verified.contract.base.inode_id;
     owner.ensure_mutation_allowed("materialize shared write")?;
     if owner.filesystem.content_compression_policy != verified.contract.policy
@@ -334,24 +402,191 @@ fn install(
     if !buffer.segments().eq(std::iter::once((0, original))) {
         return Err(refused("shared write no longer matches buffered bytes"));
     }
+    Ok(live)
+}
+
+fn install_pair(
+    owner: &mut PoolDatasetOwner,
+    writes: [(VerifiedPreparation, &[u8]); 2],
+    cut: MaterializationCut,
+) -> Result<()> {
+    let ids = writes
+        .each_ref()
+        .map(|(verified, _)| verified.contract.base.inode_id);
+    let fs = &owner.filesystem;
+    if ids[0] == ids[1]
+        || !owner.allows_detached_file_encoding()
+        || cfg!(feature = "policy-observation")
+        || fs.auto_commit
+        || fs.in_transaction
+        || fs.allocator_policy.content_capacity_bytes != u64::MAX
+    {
+        return Err(refused(
+            "overwrite pair requires offline-policy limits and distinct buffered files",
+        ));
+    }
+    if fs.commit_group.phase != CommitGroupPhase::Open
+        || fs.commit_group.inflight_writes != 0
+        || !fs.intent_log.is_empty()
+        || !fs.pending_snapshot_root_rewrites.is_empty()
+    {
+        return Err(refused(
+            "overwrite pair requires an open group without replay or snapshot rewrites",
+        ));
+    }
+    if fs.write_buffers.len() != 2
+        || fs.buffered_write_base_records.len() != 2
+        || fs.pending_permits.len() != 2
+        || fs.buffered_space.len() != 2
+    {
+        eprintln!(
+            "overwrite pair counts: buffers={} base={} permits={} claims={}",
+            fs.write_buffers.len(),
+            fs.buffered_write_base_records.len(),
+            fs.pending_permits.len(),
+            fs.buffered_space.len()
+        );
+        return Err(refused(
+            "overwrite pair must own exactly two buffered writes",
+        ));
+    }
+    if !fs
+        .state
+        .dirty_inodes
+        .iter()
+        .chain(&fs.state.dirty_content)
+        .chain(&fs.state.dirty_extent_maps)
+        .chain(&fs.dirty_set.dirty_inodes)
+        .all(|id| ids.contains(id))
+        || !fs.state.dirty_dirs.is_empty()
+        || !fs.dirty_set.dirty_dirs.is_empty()
+    {
+        return Err(refused(
+            "overwrite pair has unrelated dirty inodes or directories",
+        ));
+    }
+    if !owner.store.can_protect_ordinary_root() {
+        return Err(refused(
+            "overwrite pair lacks singleton raw checkpoint authority",
+        ));
+    }
+    let mut files = Vec::with_capacity(2);
+    let mut predecessors = Vec::with_capacity(2);
+    let grain = content_chunk_size();
+    for (verified, bytes) in writes {
+        let live = accepted_overwrite(owner, &verified, bytes)?;
+        let inode = live.inode_id;
+        let base = &verified.contract.base;
+        let predecessor = measure(Stage::BaseLayout, || {
+            owner
+                .mounted_content_reader()
+                .read_patch_predecessor(inode, base)
+        })?;
+        let layout = predecessor.layout();
+        let ContentLayout::Chunked(manifest) = layout else {
+            return Err(refused("overwrite pair requires chunked predecessor"));
+        };
+        let [first, inherited] = manifest.chunks.as_slice() else {
+            return Err(refused("overwrite pair requires two materialized rows"));
+        };
+        if manifest.chunk_size != grain
+            || owner
+                .filesystem
+                .buffered_space
+                .get(&inode)
+                .is_none_or(|claim| claim.grain != grain)
+            || first.chunk_index != 0
+            || inherited.chunk_index != 1
+            || first.len != grain
+            || inherited.len != grain
+            || first.is_hole()
+            || inherited.is_hole()
+        {
+            return Err(refused(
+                "overwrite pair requires unchanged complete chunk geometry",
+            ));
+        }
+        measure(Stage::Allocation, || {
+            let patches = [ContentOverlayPatch { offset: 0, bytes }];
+            let allocation = planned_chunk_allocation_entries_for_patch_batch_layout(
+                layout, &live, &patches, true,
+            )?;
+            owner.ensure_content_capacity_with_planned_inode(Some(inode), allocation)
+        })?;
+        let encoded = encoding::PreparedChunkPayload {
+            algorithm: verified.algorithm,
+            stored: Cow::Owned(verified.payload),
+        }
+        .bind(inode, live.data_version, 0);
+        files.push(PreparedSingleLeafFile::overwrite_first(
+            live,
+            encoded,
+            inherited.clone(),
+            grain,
+        ));
+        predecessors.push(predecessor);
+    }
     if matches!(cut, MaterializationCut::Before) {
-        eprintln!("shared write fault: accepted buffered bytes before materialization");
-        return Err(refused("injected before write materialization"));
+        return Err(refused("injected before overwrite pair seal"));
     }
-    let encoded = encoding::PreparedChunkPayload {
-        algorithm: verified.algorithm,
-        stored: Cow::Owned(verified.payload),
-    }
-    .bind(inode, live.data_version, 0);
-    let prepared = PreparedFileChunks::full_first_chunk(&live, encoded, WRITE_BYTES as u32);
-    // Do not call flush_write_buffer_with_prepared: its commit policy can
-    // select a root. This request stages bytes; a later barrier selects.
-    if !owner.materialize_write_buffer(inode, Some(prepared))? {
-        return Err(refused("shared write was not materialized"));
-    }
+    let dataset = owner.object_keyspace().dataset_id();
+    let mut store =
+        FilesystemContentWriteStore::new(owner.store.pool_mut().pool_store_mut(), dataset);
+    let mut outcomes = store.seal_single_leaf_files(&files)?;
     if matches!(cut, MaterializationCut::After) {
-        eprintln!("shared write fault: materialized bytes before selection");
-        return Err(refused("injected after write materialization"));
+        eprintln!("overwrite pair fault: verified seal before installing either inode");
+        return Err(refused("injected after overwrite pair seal"));
+    }
+    let side = measure(Stage::SideState, || {
+        files
+            .iter()
+            .zip(&predecessors)
+            .zip(&outcomes)
+            .map(|((file, old), outcome)| {
+                owner.rewrite_side_state_after_content_write(
+                    file.record.inode_id,
+                    old.layout(),
+                    old.is_implicit_empty(),
+                    &file.record,
+                    outcome,
+                )
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    owner.snapshot_write_buffers_for_rollback();
+    owner.filesystem.mutation_recorded_commit_group_write = true;
+    for ((file, (trim, entries)), outcome) in files.into_iter().zip(side).zip(&mut outcomes) {
+        let record = file.record;
+        let inode = record.inode_id;
+        let buffer = measure(Stage::Install, || {
+            owner
+                .filesystem
+                .publication_chunk_evidence
+                .record_checked_batch(outcome);
+            owner
+                .filesystem
+                .dedup_index
+                .borrow_mut()
+                .record_chunk_written();
+            owner.filesystem.inode_cache.borrow_mut().invalidate(inode);
+            owner.filesystem.buffered_write_base_records.remove(&inode);
+            if let Some(entries) = entries {
+                owner
+                    .filesystem
+                    .authenticated_content_allocation_cache
+                    .record_live_entries(&record, entries);
+            }
+            owner.account_rewrite_replaced_data(u64::from(grain));
+            owner.apply_rewrite_trim_plan(trim);
+            owner
+                .filesystem
+                .write_buffers
+                .remove(&inode)
+                .expect("sealed write buffer remains owned")
+        });
+        measure(Stage::FinalizeBuffer, || {
+            owner.finalize_write_buffer(inode, &buffer)
+        });
     }
     Ok(())
 }

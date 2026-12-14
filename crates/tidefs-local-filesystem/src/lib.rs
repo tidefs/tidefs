@@ -2314,6 +2314,8 @@ pub struct PoolDatasetOwner {
     buffered_read_manifest: RefCell<content::BufferedReadManifest>,
     dataset_space_scratch: Vec<(DatasetId, (u64, u64))>,
     idle_reclaim: bool,
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    shared_overwrite_admission: bool,
     write_chunk_workers: content::WriteChunkWorkers,
     scrub_workers: content::ContentVerificationWorkers,
     worker_budget: WorkerBudget,
@@ -6979,6 +6981,8 @@ impl PoolDatasetOwner {
             scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             idle_reclaim: false,
+            #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+            shared_overwrite_admission: false,
         };
         fs.apply_write_worker_policy();
 
@@ -12899,7 +12903,7 @@ impl PoolDatasetOwner {
                 .segments()
                 .next()
                 .expect("selected complete write buffer");
-            files.push(PreparedSmallFile::new(
+            files.push(PreparedSingleLeafFile::new(
                 record,
                 data,
                 &self.filesystem.content_compression_policy,
@@ -12909,7 +12913,7 @@ impl PoolDatasetOwner {
         let dataset_id = self.object_keyspace().dataset_id();
         let mut store =
             FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), dataset_id);
-        let outcomes = match store.seal_small_files(&files) {
+        let outcomes = match store.seal_single_leaf_files(&files) {
             // The batch wrote nothing. Let the individual file recover its version.
             Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(0),
             result => result?,
@@ -18764,6 +18768,12 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
+        #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+        if self.shared_overwrite_admission {
+            return Err(FileSystemError::CorruptState {
+                reason: "grouped overwrite admission must not close the commit group",
+            });
+        }
         let mut attempt = self.begin_mounted_commit();
         let result = mounted_write_phase!(CommitPrepare, || self.prepare_mounted_commit(&mut attempt, protect_snapshot_append))
             .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared));

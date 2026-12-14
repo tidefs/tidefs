@@ -30,6 +30,7 @@ pub(in crate::fuse_vfs_adapter) struct Cohort {
     events: SyncSender<Event>,
     grouped: bool,
     timed: bool,
+    seal_pair: bool,
     predecessor: Option<StagedWrite>,
     tail_cut: MaterializationCut,
 }
@@ -147,12 +148,18 @@ impl Cohort {
                 } else {
                     self.order.retain(|&id| id != index);
                     write.reply.reply_errno(Errno::EAGAIN);
+                    if self.seal_pair {
+                        self.drain();
+                    }
                 }
             }
             Err(error) => {
                 eprintln!("write cohort result: {error}");
                 self.order.retain(|&id| id != index);
                 write.reply.reply_errno(Errno::EIO);
+                if self.seal_pair {
+                    self.drain();
+                }
             }
         }
         self.advance(adapter);
@@ -163,11 +170,18 @@ impl Cohort {
         if let State::Preparing(_, _, write) = std::mem::replace(&mut slot.state, State::Idle) {
             self.order.retain(|&id| id != index);
             write.reply.reply_errno(Errno::EIO);
+            if self.seal_pair {
+                self.drain();
+            }
         }
         self.advance(adapter);
     }
 
     fn advance(&mut self, adapter: &FuseVfsAdapter) {
+        if self.seal_pair {
+            return self.advance_pair(adapter);
+        }
+
         while let Some(head) = self.next_for_admission() {
             let slot = &mut self.slots[head];
             if !matches!(slot.state, State::Ready(..)) {
@@ -217,6 +231,89 @@ impl Cohort {
                         return;
                     }
                 }
+            }
+        }
+    }
+
+    fn advance_pair(&mut self, adapter: &FuseVfsAdapter) {
+        let Some((&head, &tail)) = self.order.front().zip(self.order.get(1)) else {
+            return;
+        };
+        let order = [head, tail];
+        if !order
+            .iter()
+            .all(|&id| matches!(self.slots[id].state, State::Ready(..)))
+        {
+            return;
+        }
+        let [(first_contract, first, first_body), (second_contract, second, second_body)] = order
+            .map(|id| {
+                let State::Ready(contract, write, body) =
+                    std::mem::replace(&mut self.slots[id].state, State::Idle)
+                else {
+                    unreachable!()
+                };
+                (contract, write, body)
+            });
+        let verify = |contract: WriteContract, write: &Write, body| {
+            let verified =
+                measure(Stage::Verify, || contract.verify(&write.data, body)).map_err(|error| {
+                    eprintln!("overwrite pair verification: {error}");
+                    Errno::EIO
+                })?;
+            measure(Stage::Recheck, || {
+                Probe::recheck(adapter, write)?;
+                self.owner.recheck_shared_write(&verified).map_err(|error| {
+                    eprintln!("overwrite pair recheck: {error}");
+                    Errno::EIO
+                })
+            })?;
+            Ok(verified)
+        };
+        let (first_verified, second_verified) = match (
+            verify(first_contract, &first, first_body),
+            verify(second_contract, &second, second_body),
+        ) {
+            (Ok(first), Ok(second)) => (first, second),
+            (a, b) => {
+                self.order.clear();
+                first.reply.reply_errno(a.err().unwrap_or(Errno::EAGAIN));
+                second.reply.reply_errno(b.err().unwrap_or(Errno::EAGAIN));
+                return;
+            }
+        };
+        let admitted = self.owner.with_shared_overwrite_admission(|| {
+            let a = Probe::admit_verified(adapter, &first)?;
+            let b = Probe::admit_verified(adapter, &second)?;
+            Ok((a, b))
+        });
+        let result = admitted.and_then(|counts| {
+            measure(Stage::Materialize, || {
+                self.owner.seal_shared_overwrite_pair(
+                    [
+                        (first_verified, &first.data),
+                        (second_verified, &second.data),
+                    ],
+                    self.tail_cut,
+                )
+            })
+            .map_err(|error| {
+                eprintln!("overwrite pair materialization: {error}");
+                Errno::EIO
+            })?;
+            Ok(counts)
+        });
+        match result {
+            Ok((a, b)) => {
+                self.slots[head].state = State::AwaitSync(first.fh);
+                self.slots[tail].state = State::AwaitSync(second.fh);
+                first.reply.written(a);
+                second.reply.written(b);
+            }
+            Err(errno) => {
+                self.fence();
+                first.reply.reply_errno(errno);
+                second.reply.reply_errno(errno);
             }
         }
     }

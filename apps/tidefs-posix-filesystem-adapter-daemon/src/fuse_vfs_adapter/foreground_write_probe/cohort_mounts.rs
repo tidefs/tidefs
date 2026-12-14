@@ -149,6 +149,7 @@ fn cohort_mount() {
         events,
         grouped,
         timed: false,
+        seal_pair: false,
         predecessor: None,
         tail_cut: if tail == Tail::GroupCut {
             MaterializationCut::After

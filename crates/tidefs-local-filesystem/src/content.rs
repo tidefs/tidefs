@@ -3978,14 +3978,15 @@ fn sparse_manifest_with_placement(
     }
 }
 
-/// The owner has accepted a complete, at most single-chunk new-file image.
+/// One new leaf and, for the overwrite probe, one exact inherited leaf.
 /// Keep encoding separate from Pool I/O so the group shares one seal.
-pub(crate) struct PreparedSmallFile {
+pub(crate) struct PreparedSingleLeafFile {
     pub(crate) record: InodeRecord,
     chunk: Option<PreparedChunk>,
+    inherited: Option<ContentChunkRef>,
 }
 
-impl PreparedSmallFile {
+impl PreparedSingleLeafFile {
     pub(crate) fn new(
         record: InodeRecord,
         bytes: &[u8],
@@ -3994,7 +3995,20 @@ impl PreparedSmallFile {
         debug_assert_eq!(record.size, bytes.len() as u64);
         debug_assert!(record.size <= u64::from(content_chunk_size()));
         let chunk = prepare_complete_sparse_chunk(&record, 0, bytes, compression_policy)?;
-        Ok(Self { record, chunk })
+        Ok(Self { record, chunk, inherited: None })
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    pub(crate) fn overwrite_first(
+        record: InodeRecord, encoded: Vec<u8>, inherited: ContentChunkRef, grain: u32,
+    ) -> Self {
+        let chunk = PreparedChunk {
+            key: content_chunk_object_key_for_version(record.inode_id, record.data_version, 0),
+            index: 0,
+            len: grain,
+            encoded,
+        };
+        Self { record, chunk: Some(chunk), inherited: Some(inherited) }
     }
 
     pub(crate) fn has_chunk(&self) -> bool {
@@ -4003,9 +4017,9 @@ impl PreparedSmallFile {
 }
 
 impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
-    pub(crate) fn seal_small_files(
+    pub(crate) fn seal_single_leaf_files(
         &mut self,
-        files: &[PreparedSmallFile],
+        files: &[PreparedSingleLeafFile],
     ) -> Result<Vec<ContentWriteOutcome>> {
         let mut leaves = Vec::with_capacity(files.len());
         let mut parents = Vec::with_capacity(files.len());
@@ -4023,7 +4037,7 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
             });
         }
         let mut manifests = Vec::with_capacity(files.len());
-        let receipts = self.inner.put_prepublication_data_with_parents(
+        let receipts = mounted_write_phase!(ImmutableBatch, || self.inner.put_prepublication_data_with_parents(
             &leaves,
             &parents,
             |index, leaves| {
@@ -4031,7 +4045,7 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
                 let manifest = sparse_manifest_with_placement(
                     content_chunk_size(),
                     &file.record,
-                    BTreeMap::new(),
+                    file.inherited.iter().map(|row| (row.chunk_index, row.clone())).collect(),
                     file.chunk.as_slice(),
                     leaves,
                 );
@@ -4039,7 +4053,7 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
                 manifests.push(manifest);
                 bytes
             },
-        )?;
+        ))?;
         if receipts.len() != files.len()
             || manifests.len() != files.len()
             || receipts
@@ -4054,7 +4068,14 @@ impl FilesystemContentWriteStore<PoolStoreMut<'_>> {
         Ok(manifests
             .into_iter()
             .zip(receipts)
-            .map(|(manifest, receipt)| ContentWriteOutcome::chunked(manifest, receipt))
+            .zip(files)
+            .map(|((manifest, receipt), file)| {
+                let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
+                if file.inherited.is_some() {
+                    record_verified_batch_chunks(self, &file.record, file.chunk.as_slice(), &mut outcome);
+                }
+                outcome
+            })
             .collect())
     }
 }
@@ -4104,6 +4125,13 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
         );
     }
     let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
+    record_verified_batch_chunks(store, record, &chunk_batch, &mut outcome);
+    Ok(outcome)
+}
+
+fn record_verified_batch_chunks<S: ContentWriteStore>(
+    store: &S, record: &InodeRecord, chunk_batch: &[PreparedChunk], outcome: &mut ContentWriteOutcome,
+) {
     // Strict Pool batch success means readback verified these exact submitted
     // bytes. The parent used the checksum returned for the same input slot,
     // not a cached value from another birth. Redirects and compressed frames
@@ -4123,7 +4151,6 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
                 .then(|| (store.physical_key(chunk.key), reference.clone(), birth))
         }).collect();
     }
-    Ok(outcome)
 }
 
 fn write_sparse_size_change<S: ContentWriteStore>(
