@@ -54829,6 +54829,10 @@ the standalone probe's loopback setup, the copied pair elected and
 reported that grant on three exact replays of the denied attempt. The
 original live status failure remains open.
 
+**Taken — session 6952, distinguish clustered filesystem cold-pair commit stalls.**
+Inspect the two stopped runs and reopen copies of their original pairs
+without changing membership or election settings.
+
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
 refusal. Both baseline trials failed before attaching. On OpenRaft
