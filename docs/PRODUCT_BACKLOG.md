@@ -3490,10 +3490,11 @@ both reports now withhold the hidden paths while the same Pool owner stays
 online. Removing the cover restored both paths and exposed the original
 child file. Import reuse, snapshot routing, and teardown are unchanged.
 
-**Taken — snajpagent 1c37, visible primary filesystem in local Linux Pool status.**
-Check the captured primary mount on local owners started directly on a
-filesystem. A parent cover must hide the path and its carrier capacity from
-status without hiding the running owner or physical Pool capacity.
+**Linux Pool status checks the visibility of directly mounted filesystems.**
+Linux QA verified that `pool status` omits the mount path and filesystem
+capacity when a parent mount hides a directly mounted named filesystem.
+The Pool owner and physical capacity remain visible. Removing the cover
+restores the path and filesystem capacity.
 
 **Live Pool status checks the managed Linux FUSE root mount.**
 The running session used to supply a mountpoint and carrier capacity even
