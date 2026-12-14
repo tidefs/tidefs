@@ -1369,17 +1369,36 @@ fn handle_pool_import(
         Ok((owner, mount.mountpoint.clone()))
     };
     match launch() {
-        Ok((owner, path)) if json => println!("{}", serde_json::json!({
-            "pool_name": pool_name,
-            "pool_uuid": pool_uuid,
-            "state": "Active",
-            "owner_kind": "fuse",
-            "mountpoint": path,
-            "operation": "import",
-            "pid": owner.pid,
-            "already_owned": false,
-            "read_only": owner.read_only,
-        })),
+        Ok((owner, path)) if json => {
+            let report = serde_json::json!({
+                "pool_name": pool_name,
+                "pool_uuid": pool_uuid,
+                "state": "Active",
+                "owner_kind": "fuse",
+                "mountpoint": path,
+                "operation": "import",
+                "pid": owner.pid,
+                "already_owned": false,
+                "read_only": owner.read_only,
+            });
+            let delivered = {
+                let mut stdout = io::stdout().lock();
+                writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+            };
+            if let Err(error) = delivered {
+                let mut stderr = io::stderr().lock();
+                let uuid = pool_uuid.as_deref().expect("JSON import has selected UUID");
+                let mode = if owner.read_only { "read-only" } else { "read-write" };
+                let _ = writeln!(stderr, "tidefsctl pool import: Pool '{}' ({uuid}) was imported; owner PID: {}; import mode: {mode}", pool_name.escape_debug(), owner.pid);
+                if let Some(path) = path {
+                    let _ = writeln!(stderr, "  mountpoint: {path:?}");
+                } else {
+                    let _ = writeln!(stderr, "  not mounted");
+                }
+                let _ = writeln!(stderr, "tidefsctl pool import: failed to write JSON receipt to stdout: {error}");
+                process::exit(1);
+            }
+        }
         Ok((owner, path)) => println!(
             "pool imported: {pool_name}\n  owner:      fuse (pid {})\n  mountpoint: {}\n  import mode: {}",
             owner.pid,
