@@ -2285,6 +2285,32 @@ separate case. Neither failure proves the stored bytes changed.
 | Source-witness switch trace | `95122894bb678391725bca07bea68eedbde2a4729c349ae61cd5f6e7fcec79ed` |
 | Same-descriptor minority and handoff | `31ae0fbb38fca527d3448d0dbfcfa97e9c46c89ea4b7002627d4190e52632ccf` |
 
+#### Signed restart and handoff on the landed mirror fix
+
+On December 14, 2026, the QA-signed
+`tidefs/tidefs@fab4ade97db054b4dc4ee6a7220e72e8adb54069` package passed
+three fresh-media runs on packaged Linux 7.3.8 with software RXE:
+
+| Check | Result |
+| --- | --- |
+| Full restart, no link cut | The writer synced and read back 1,024 blocks. A lone voter refused attachment. After all three voter VMs restarted, a fresh reader read all 1,024 blocks exactly on its first pass. The reader and the frame source returned their grants at committed indices 1033 and 1035. The switch counted 32,784 source-to-reader and 2,064 reader-to-source RoCEv2 packets. |
+| `--source-witness-leader-cut` | The cut stopped voter 1 during source witness lookup, before SEND. The first cold read verified both blocks and the reader and source returned their grants. |
+| `--minority-read --warm-witness-route-cut` | The same open ublk device refused warm and cold reads in minority, recovered both exact blocks, drained and handed back the grant. The next writer synced a third block and reread all three. |
+
+These runs used the same installed bytes as the
+[local mirror recovery](../power-cut/README.md#repeat-on-the-exact-landed-package)
+and [clustered FUSE checks](../clustered-filesystem/README.md#signed-repeat-on-the-landed-mirror-fix).
+The uncut RXE pass does not explain the earlier pre-TLS reset or
+qualify independent physical failure domains or sustained throughput.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed manifest | `d5b71a9ef08c2b2461f54c1e9e385a0526a1e5916db4362c378e76d1dd8a2ed1` |
+| Combined run | `2ebd7d564f9552ee1473d4256e9118492d8fb8a4a3d32da01406b639ac60e516` |
+| Uncut restart | `5552b131dc1d8899609df1a15ee7a3730eb3fadda1284579e23dbf60bb7e47b6` |
+| Source-witness cut | `4f088cf2d65205b5a5f10a09f99361ecabbd15e7aa7a08fac11ef76d0eb8e198` |
+| Same-descriptor minority and handoff | `671540af6cac767d1508491e0303977271f1dd1517d11123a74bfedb846a4ffa` |
+
 #### Installed Linux comparison after a complete voter restart
 
 The runner from `tidefs/tidefs@65cd10345` used the installed Nix CLI from

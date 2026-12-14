@@ -7933,8 +7933,12 @@ On the same QA-signed `tidefs/tidefs@fab4ade97` package, the offline
 receiver passed all eight refusal checks and all three local carrier
 gates. The [mounted mirror replay and fresh cuts](../validation/power-cut/README.md#repeat-on-the-exact-landed-package)
 and [clustered FUSE overwrite and rename](../validation/clustered-filesystem/README.md#signed-repeat-on-the-landed-mirror-fix)
-also passed. This qualifies those checks, not the release signature,
-clustered block recovery, or sustained performance.
+also passed. The [clustered ublk repeat](../validation/clustered-ublk-cut/README.md#signed-restart-and-handoff-on-the-landed-mirror-fix)
+passed one uncut 1,024-block restart, one deliberate source-witness cut,
+and the same-descriptor minority refusal and writer handoff. This does
+not resolve the earlier intermittent uncut RXE failure or qualify the
+release signature, separate physical failure domains, or sustained
+performance.
 
 Use the [signed `tidefs/tidefs@a00ba7722` run](../validation/clustered-filesystem/README.md#signed-repeat-with-the-combined-cli)
 as a common recovery reference, not a release pass. Where a row names a
