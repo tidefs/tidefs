@@ -1533,6 +1533,34 @@ Qed.
 
 Print Assumptions live_dataset_inventory_requires_exact_pool_and_all_rows_in_scope.
 
+Fixpoint unique_dataset_keys (keys : list nat) : bool :=
+  match keys with
+  | nil => true
+  | key :: rest => if in_dec Nat.eq_dec key rest then false else unique_dataset_keys rest
+  end.
+
+Lemma unique_dataset_keys_no_duplicates keys :
+  unique_dataset_keys keys = true -> NoDup keys.
+Proof.
+  induction keys as [|key rest IH]; simpl; [constructor |].
+  destruct (in_dec Nat.eq_dec key rest) as [Present | Fresh]; [discriminate |].
+  intro Accepted. constructor; [exact Fresh | now apply IH].
+Qed.
+
+Definition live_dataset_inventory_keys_valid (valid_id : nat * nat -> bool) rows :=
+  forallb valid_id rows && unique_dataset_keys (map fst rows) && unique_dataset_keys (map snd rows).
+
+Theorem live_dataset_inventory_requires_valid_ids_and_unique_paths_and_ids valid_id rows :
+  live_dataset_inventory_keys_valid valid_id rows = true ->
+  (forall row, In row rows -> valid_id row = true) /\ NoDup (map fst rows) /\ NoDup (map snd rows).
+Proof.
+  unfold live_dataset_inventory_keys_valid. rewrite !andb_true_iff, forallb_forall.
+  intros [[Valid Paths] Ids]. split; [exact Valid |].
+  split; now apply unique_dataset_keys_no_duplicates.
+Qed.
+
+Print Assumptions live_dataset_inventory_requires_valid_ids_and_unique_paths_and_ids.
+
 (* Exit success alone is not a passing live filesystem integrity report. *)
 Definition live_integrity_evidence success expected reply passing_filesystem_check :=
   lists_pool success expected reply && passing_filesystem_check.

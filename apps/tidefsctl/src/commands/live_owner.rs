@@ -9,6 +9,7 @@
 //! but it is enough evidence to fail closed until an owner handles the request
 //! or the operator enters a recovery path that creates/cleans that owner state.
 
+use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -1048,20 +1049,36 @@ fn parse_live_dataset_inventory(
         Some(LivePoolAdminArg::String(kind)) => Some(kind.as_str()),
         _ => None,
     };
-    if !items.iter().all(|row| {
+    let out_of_scope = || malformed("live dataset inventory contained a row outside the requested Pool or type");
+    let root_id = tidefs_pool_runtime::ROOT_DATASET_ID.to_string();
+    let mut paths = HashSet::new();
+    let mut ids = HashSet::new();
+    for row in items {
         let (Some(name), Some(path), Some(kind)) = (
             row["name"].as_str(), row["path"].as_str(), row["type"].as_str(),
-        ) else { return false; };
+        ) else { return Err(out_of_scope()); };
         let name_matches = if path.is_empty() {
             name == route.pool && kind == "filesystem"
         } else {
             name.strip_prefix(route.pool).and_then(|suffix| suffix.strip_prefix('/')) == Some(path)
         };
-        row["pool"].as_str() == Some(route.pool) && manifest_pool_uuid_bytes(row) == route.pool_uuid
-            && name_matches && matches!(kind, "filesystem" | "volume" | "snapshot")
-            && requested_kind.is_none_or(|requested| kind == requested)
-    }) {
-        return Err(malformed("live dataset inventory contained a row outside the requested Pool or type"));
+        if row["pool"].as_str() != Some(route.pool) || manifest_pool_uuid_bytes(row) != route.pool_uuid
+            || !name_matches || !matches!(kind, "filesystem" | "volume" | "snapshot")
+            || requested_kind.is_some_and(|requested| kind != requested)
+        {
+            return Err(out_of_scope());
+        }
+        let valid_id = if path.is_empty() {
+            row["id"].as_str() == Some(root_id.as_str())
+        } else {
+            valid_live_dataset_id(&row["id"])
+        };
+        let Some(id) = row["id"].as_str().filter(|_| valid_id) else {
+            return Err(malformed("live dataset inventory contained an invalid dataset ID"));
+        };
+        if !paths.insert(path) || !ids.insert(id) {
+            return Err(malformed("live dataset inventory contained a duplicate dataset path or ID"));
+        }
     }
     Ok(value)
 }
