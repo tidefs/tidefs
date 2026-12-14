@@ -510,6 +510,12 @@ lost. The fixture establishes refusal only for the ordinary userspace
 Pool opener. Audit native and other writable consumers before allocating
 a bit or writing a descriptor, and test fresh import at each guard cut.
 
+`with_exported_ingest_inspection` takes a local diagnostic import record
+before it opens the exported singleton. It passes the closed Pool to a
+read-only callback on the retained member, drops the member, then releases
+only the exact import record. This excludes competing local imports, not
+native writers. The caller must exclude writes outside local import.
+
 For the first singleton, install the guard while the Pool is exported,
 under a dedicated offline operation. Hold the exact member and exclude
 existing writers through the last readback. The userspace import record

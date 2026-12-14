@@ -6729,6 +6729,107 @@ mod tests {
     }
 
     #[test]
+    fn closed_ingest_inspection_keeps_the_exported_member_and_import_record() {
+        use tidefs_local_object_store::{DeviceIoClass, ObjectKey};
+
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let path = std::env::var_os("TIDEFS_TEST_EXPORTED_INGEST_MEMBER").map_or(image, PathBuf::from);
+        let block = path.metadata().unwrap().file_type().is_block_device();
+        if std::env::var_os("TIDEFS_TEST_EXPORTED_INGEST_MEMBER").is_some() {
+            assert!(block);
+        }
+        let metadata_dir = dir.path().join("metadata");
+        let locks = dir.path().join("locks");
+        let options = StoreOptions::default();
+        let name = "closed_ingest";
+        let mut writer = Pool::create(StorePoolConfig {
+            name: name.into(), root_path: metadata_dir.clone(), devices: vec![DeviceConfig {
+                path: path.clone(), media_class: DeviceMediaClass::Ssd, class: StoreDeviceClass::Data,
+                kind: DeviceKind::Block { path: path.clone() }, encryption: None, compression: None,
+                backing: if block { DeviceBacking::BlockDevice } else { DeviceBacking::RegularFileDev },
+            }],
+        }, PoolProperties::default(), &options).unwrap();
+        let guid = writer.pool_guid();
+        let root = b"selected canonical root for closed inspection";
+        writer.put(DeviceIoClass::Data, Pool::canonical_root_key(), root).unwrap();
+        let data = vec![0x75; 1 << 20];
+        let mut retired = Vec::new();
+        for i in 0..56_u64 {
+            let key = ObjectKey::from_name(i.to_le_bytes());
+            if i < 32 {
+                writer.put_with_receipt(DeviceIoClass::Data, key, &data).unwrap();
+                retired.push(key);
+            } else {
+                writer.raw_primary_store_mut().put(key, &data).unwrap();
+            }
+        }
+        writer.sync_all().unwrap();
+        let (installed, omitted) = writer.checkpoint_one_raw_member_online_with_retirement(
+            None, &retired, |_, body| body == data.as_slice(),
+        ).unwrap();
+        assert!(installed > 0);
+        assert_eq!(omitted.len(), retired.len());
+        // Select a canonical root in the new append window. Merely naming
+        // an empty replay window does not install its physical zero stop.
+        writer.put(DeviceIoClass::Data, Pool::canonical_root_key(), root).unwrap();
+        writer.sync_all().unwrap();
+        let record = locks.join(hex_uuid(&guid));
+        assert!(matches!(with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options,
+            |_| panic!("active Pool admitted")), Err(ImportError::BadPoolState { .. })));
+        assert!(!record.exists());
+        writer.export().unwrap();
+        drop(writer);
+
+        let digest = || {
+            let mut reader = File::open(&path).unwrap().take(64 << 20);
+            let mut hash = blake3::Hasher::new();
+            std::io::copy(&mut reader, &mut hash).unwrap();
+            hash.finalize()
+        };
+        let before = digest();
+        assert!(with_exported_ingest_inspection(&path, &locks, [0; 16], &metadata_dir, &options,
+            |_| panic!("wrong Pool admitted")).is_err());
+        assert!(!locks.join(hex_uuid(&[0; 16])).exists());
+        let birth = with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
+            assert!(pool.is_ingest_startup_inspection());
+            assert!(record.is_file());
+            assert!(matches!(pool_import_owned_for_carrier(std::slice::from_ref(&path), &locks, guid, name, None),
+                Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == guid));
+            let moved = dir.path().join("retained");
+            if !block {
+                fs::rename(&path, &moved).unwrap();
+                File::create(&path).unwrap();
+            }
+            let (bytes, identity) = pool.read_ingest_startup_root().unwrap();
+            assert_eq!(bytes, root);
+            assert!(pool.export().is_err());
+            if !block {
+                assert_eq!(path.metadata().unwrap().len(), 0);
+                fs::rename(&moved, &path).unwrap();
+            }
+            identity
+        }).unwrap();
+        assert!(!record.exists());
+
+        let moved_claim = locks.join("original");
+        let error = with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
+            assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
+            fs::rename(&record, &moved_claim).unwrap();
+            fs::copy(&moved_claim, &record).unwrap();
+        }).unwrap_err();
+        assert!(error.to_string().contains("claim was replaced"), "{error}");
+        assert_eq!(fs::read(&record).unwrap(), fs::read(&moved_claim).unwrap());
+        fs::remove_file(&record).unwrap();
+        with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
+            assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
+        }).unwrap();
+        assert!(!record.exists());
+        assert_eq!(digest(), before);
+    }
+
+    #[test]
     fn admitted_block_views_keep_the_verified_member_after_path_replacement() {
         use tidefs_local_object_store::DeviceIoClass;
 

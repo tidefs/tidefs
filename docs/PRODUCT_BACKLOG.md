@@ -20875,9 +20875,9 @@ publisher, or release path is enabled.
 It refuses a merely free range, a subset, an overlap, or unsettled
 selection. Installation remains test-only.
 
-**Taken — snajpagent: admit closed ingest inspection on an exported singleton.**
-Exercise the `tidefs-pool-import` boundary from the retained read-only
-member under the local import record. No native claim or write access.
+**Closed ingest inspection can hold a local import record on an exported singleton.**
+It reads the retained member, refuses competing local imports, and does
+not remove a replacement record. No native claim or write access.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
