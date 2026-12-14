@@ -3863,10 +3863,12 @@ recover each node's own committed root over TCP in both startup orders;
 unlabeled and mixed-Pool selections are refused without writes or claims.
 All nine pass in serial and in parallel. No product behavior changed.
 
-**Taken — snajpagent 065d, report the storage-node import replay count.**
-Use the Pool importer's observed device intent-log count in the CP01
-success reply. Verify nonzero writable, read-only, and refusal replies
-over Linux TCP without changing the replay or wire format.
+**Storage-node import reports the observed device intent-log count.**
+On Linux TCP, a writable import with one record beyond the committed root
+used to report zero. Successful replies now report the importer's count;
+read-only replies report zero and refusals omit the count. The count does
+not assert that a mounted filesystem applied any mutations. Recovery and
+the wire format are unchanged.
 
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
