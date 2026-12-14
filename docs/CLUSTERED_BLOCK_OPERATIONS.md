@@ -109,7 +109,10 @@ Exit `0` confirms cancellation or its retained receipt. Exit `2` means
 unconfirmed: restore quorum and retry the same ticket with the same
 credential. Exit `3` means there is no matching pending ticket or retained
 cancellation receipt for that writer. The grant may already have issued;
-check fresh reservation status. Exit `1` reports invalid local inputs.
+check fresh reservation status. Exit `1` reports a local error. If the
+error says cancellation was confirmed but stdout rejected the receipt,
+restore stdout and rerun with the same ticket and enrolled identity. The
+output failure does not undo the cancellation.
 
 Cancellation does not undo recalls, return any grant, reset a holder's
 activation marker, or fence a host. Do not retry the old attachment; use a

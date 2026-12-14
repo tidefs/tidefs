@@ -461,6 +461,7 @@ def stage(opts, report, tmp):
                                       f'return_stdout_full={int(opts.return_stdout_full)}\n'
                                       f'volume_status_stdout_full={int(opts.volume_status_stdout_full)}\n'
                                       f'cancel_after_expiry={int(opts.cancel_after_expiry)}\n'
+                                      f'cancel_ticket_stdout_full={int(opts.cancel_ticket_stdout_full)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
@@ -1506,6 +1507,16 @@ def cancel_writer_ticket(lab, votes, elected, expiry_window):
              90, holders=(successor,))
     check_successor(lab, successor, 'write-after-recovery', lab.opts.blocks)
     require(lab.has(successor, 'writer grant returned at committed index'), 'successor did not return')
+    if lab.opts.cancel_ticket_stdout_full:
+        prefix = 'CUT-TICKET-STDOUT-STATUS '
+        status, = [json.loads(line.removeprefix(prefix)) for line in lab.lines[waiter] if line.startswith(prefix)]
+        require(status['status'] == 'confirmed' and status['source'] == 'quorum' and
+                status['own_pending_writer_ticket'] is None and status['grants'] == [],
+                'first cancellation did not commit before stdout failed')
+        require(lab.has(waiter, 'CUT-TICKET-STDOUT-EXIT 1') and any(
+            f'writer ticket {ticket} cancellation confirmed:' in line and
+            'could not deliver cancellation receipt to stdout:' in line for line in lab.lines[waiter]),
+            'committed ticket cancellation did not report its receipt-delivery failure')
     print(f'PASS: exact ticket {ticket} discovered from quorum without the old log; live data and returns preserved', flush=True)
 
 
@@ -4302,6 +4313,8 @@ def main():
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
     parser.add_argument('--cancel-writer-ticket', action='store_true',
                         help='recover the exact abandoned writer ticket after the waiter kernel is killed')
+    parser.add_argument('--cancel-ticket-stdout-full', action='store_true',
+                        help='send the first exact cancellation receipt to /dev/full; requires --cancel-writer-ticket')
     parser.add_argument('--cancel-after-expiry', action='store_true',
                         help='with --cancel-writer-ticket, advance all recovery kernels past the original writer leaf')
     parser.add_argument('--cache-return-check', action='store_true',
@@ -4557,6 +4570,7 @@ def main():
                         if getattr(opts, name))
         allowed = {selected}
         if selected == 'cancel_writer_ticket':
+            allowed.add('cancel_ticket_stdout_full')
             allowed.add('cancel_after_expiry')
         if selected == 'writer_handoff':
             allowed.add('live_writer_pipe_full')
@@ -4585,6 +4599,8 @@ def main():
                        if type(value) is bool and value and name not in (mode, 'late_writer_pipe_full')}
         require(opts.blocks == 2 and not conflicting and not opts.rxe_root,
                 f'--{mode.replace("_", "-")} requires the isolated two-block writer fixture')
+    require(not opts.cancel_ticket_stdout_full or (opts.cancel_writer_ticket and not opts.cancel_after_expiry),
+            '--cancel-ticket-stdout-full requires --cancel-writer-ticket without --cancel-after-expiry')
     if opts.cancel_after_expiry:
         conflicting = {name for name, value in vars(opts).items() if type(value) is bool and value
                        and name not in {'cancel_writer_ticket', 'cancel_after_expiry'}}

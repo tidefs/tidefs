@@ -1484,6 +1484,15 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             cancel_ticket "$writer_holder" "$wrong" >/ticket.log 2>&1 || rc=$?
             cat /ticket.log
             [ "$rc" = 3 ] && grep -Fq "writer ticket $wrong cancellation refused" /ticket.log || fail 'wrong ticket cancelled'
+            if [ "$cancel_ticket_stdout_full" = 1 ]; then
+                [ -c /dev/full ] || fail 'missing full output device'
+                rc=0
+                cancel_ticket "$writer_holder" "$ticket" >/dev/full 2>/ticket-output.log || rc=$?
+                cat /ticket-output.log
+                echo "CUT-TICKET-STDOUT-EXIT $rc"
+                recovery_status >/status.log 2>&1 || { cat /status.log; fail 'no confirmed view after cancellation output failed'; }
+                printf 'CUT-TICKET-STDOUT-STATUS '; cat /status.log
+            fi
             for i in 1 2; do
                 cancel_ticket "$writer_holder" "$ticket" >/ticket.log 2>&1 || { cat /ticket.log; fail 'exact ticket cancellation'; }
                 cat /ticket.log

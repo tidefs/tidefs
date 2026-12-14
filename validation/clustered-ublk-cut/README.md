@@ -822,6 +822,11 @@ exact ticket without resetting its activation marker or attaching a device.
 A third writer reads both old blocks, syncs and reads back a third, and
 commits its grant return.
 
+Add `--cancel-ticket-stdout-full` to send the first confirmed cancellation
+receipt to `/dev/full`. The command must exit `1` and identify the cancelled
+ticket on stderr. A fresh quorum must already report no grant or pending
+ticket before the exact retries, which must not reopen the device.
+
 Add `--cancel-after-expiry` to restart the voters and the stopped writer
 past the original writer leaf’s expiry, with the original voter journals
 and sealed deployment. The original leaf, wrong key, wrong role, and

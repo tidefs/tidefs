@@ -7942,9 +7942,20 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, deliver the abandoned writer-ticket cancellation receipt.**
-After quorum cancels the exact ticket, the CLI panics if stdout rejects the
-receipt. Report the confirmed cancellation and preserve exact replay.
+**Fixed — writer-ticket cancellation reports a failed receipt write.**
+In the [installed Linux recovery check](../validation/clustered-ublk-cut/README.md#recover-an-abandoned-writer-ticket),
+the old CLI panicked when `/dev/full` rejected the receipt after quorum
+cancelled the ticket. The candidate exited `1` and named the confirmed
+cancellation. Quorum showed no grant or pending ticket before either retry.
+The same ticket confirmed twice without opening a device. A distinct writer
+read the two committed blocks, wrote and read a third, and returned its grant.
+Ordinary cancellation and the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `0a7259a93bb842937f0242812e17f39f0bce5c14e8be8a2471bd9e36b84e46ae` |
+| Old CLI console and switch trace | `560bc5d7664172341e6cab829fb287ca9f0f02b6cddcf439adeaac5595ec095b` |
+| Candidate Linux console and switch archive | `b83b2efbac67f2f962d05076f05bd38da7fbad4310b3a83470462fb8f27c5658` |
 
 **Fixed — block reservation status reports stdout failures.**
 In the [installed Linux minority-write check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
