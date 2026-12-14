@@ -23,20 +23,21 @@ fn member(path: &Path) -> File {
     file
 }
 
-fn create(name: &str, members: &[&Path], zero: bool) -> Output {
+fn create_command(name: &str, members: &[&Path], zero: bool) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
-    command.args([
-        "pool",
-        "create",
-        name,
-        "--no-mount",
-        "--file-devices",
-        "--json",
-    ]);
+    command.args(["pool", "create", name, "--no-mount", "--file-devices"]);
     if zero {
         command.arg("--zero");
     }
-    command.arg("--devices").args(members).output().unwrap()
+    command.arg("--devices").args(members);
+    command
+}
+
+fn create(name: &str, members: &[&Path], zero: bool) -> Output {
+    create_command(name, members, zero)
+        .arg("--json")
+        .output()
+        .unwrap()
 }
 
 #[cfg(target_os = "linux")]
@@ -526,16 +527,34 @@ fn create_reports_external_lock_without_mutating_other_members() {
     let held = member(&second);
     flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
     let before = (digest(&first), digest(&second));
+    let modified = |path: &Path| path.metadata().unwrap().modified().unwrap();
+    let before_mtime = (modified(&first), modified(&second));
 
+    let expected = format!("device {} is locked by another holder", second.display());
     for zero in [false, true] {
         let refused = create("contended", &[&first, &second], zero);
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-        assert!(refused.stdout.is_empty(), "{refused:?}");
-        let message = String::from_utf8_lossy(&refused.stderr);
-        let expected = format!("device {} is locked by another holder", second.display());
-        assert!(message.contains(&expected), "{refused:?}");
-        assert!(!message.contains("pool operation"), "{refused:?}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&refused.stdout).unwrap_or_else(|error| {
+                panic!("expected a JSON member-lock refusal ({error}): {refused:?}")
+            });
+        assert!(refused.stderr.is_empty(), "{refused:?}");
+        assert_eq!(
+            report,
+            serde_json::json!({"ok": false, "created": false, "pool_name": "contended", "error": expected})
+        );
+
+        let text = create_command("contended", &[&first, &second], zero)
+            .output()
+            .unwrap();
+        assert_eq!(text.status.code(), Some(1), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&text.stderr),
+            format!("tidefsctl: pool create failed: {expected}\n")
+        );
         assert_eq!((digest(&first), digest(&second)), before);
+        assert_eq!((modified(&first), modified(&second)), before_mtime);
         // The rejected command dropped its earlier member lock.
         flock(&first_file, FlockOperation::NonBlockingLockExclusive).unwrap();
         flock(&first_file, FlockOperation::Unlock).unwrap();
