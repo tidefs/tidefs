@@ -3449,11 +3449,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, effective access in explicit filesystem mount replies.**
-Report the read-only or writable mode actually selected by the local Linux
-FUSE owner, including a read-only Pool or dataset property. Compare the reply
-with real writes. Leave Pool import reuse, automatic mounts, and kernel mount
-replies unchanged.
+**Explicit Linux FUSE filesystem mounts report the selected access.**
+`filesystem mount --json` includes `read_only`, and text output names the
+mode. Linux checks confirmed `EROFS` for a read-only request, a read-only
+dataset, and a read-only Pool, and recovered data written through a writable
+mount after export. Pool import, automatic mounts, and kernel mount replies
+are unchanged.
 
 **Offline `pool set` rejects invalid assignments before opening writable.**
 On a fresh exported Linux file member, the previous command reported a syntax
