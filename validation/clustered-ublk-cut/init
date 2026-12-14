@@ -1862,9 +1862,14 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             stderr_reader=$!
             reader "$reader_2_holder" 2 /state/private "$source" 2>/reader-stderr 4>&- &
         elif [ "$mode" = read-cluster-ram ]; then
-            (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'host slot not initially free'
-            echo CUT-CLUSTER-HOST-FREE
-            reader "$cluster_reader" "$cluster_reader_key" /state/private "$source" >/holder.log 2>&1 &
+            if [ "$host_ram" = full ]; then
+                (exec 4<>/run/tidefs/cache-ram/slot-0; consumer check-cache-slot-held) || fail 'host slot not initially full'
+                echo CUT-CLUSTER-HOST-FULL
+            else
+                (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'host slot not initially free'
+                echo CUT-CLUSTER-HOST-FREE
+            fi
+            reader "$cluster_reader" "$cluster_reader_key" /state/private "$source" 4<&- >/holder.log 2>&1 &
         else
             reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
         fi
@@ -1998,14 +2003,20 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
     if [ "$mode" = read-cluster-ram ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         ram=/run/tidefs/cache-ram/slot-0
-        if [ "$cluster_ram" = capped ] && [ "$slot" = 7 ]; then
+        if { [ "$cluster_ram" = capped ] && [ "$slot" = 7 ]; } || [ "$host_ram" = full ]; then
             disposition=bypassed
             grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log || fail 'missing cluster budget refusal'
-            ! grep -Fq 'cache host admission' /holder.log || fail 'contender used host admission'
-            (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'contender held the local slot'
+            ! grep -Fq 'cache host admission' /holder.log || fail 'contender retained host RAM'
+            if [ "$host_ram" = full ]; then
+                grep -Fxq 'cluster block attach-reader: cache host preflight bypassed' /holder.log || fail 'host pressure not observed'
+                exec 4>&-
+            else
+                grep -Fxq 'cluster block attach-reader: cache host preflight reserved' /holder.log || fail 'host capacity was not available'
+            fi
+            (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'bypassed reader held the local slot'
         else
             disposition=retained
-            if [ "$cluster_ram" = capped ]; then
+            if [ "$cluster_ram" != legacy ]; then
                 grep -Fxq 'cluster block attach-reader: cache cluster admission allowed' /holder.log || fail 'missing cluster allowance'
             fi
             grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || fail 'no host RAM reservation'

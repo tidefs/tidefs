@@ -341,7 +341,7 @@ def stage(opts, report, tmp):
     deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
         WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
-        ram_slots=1 if opts.cluster_ram == "capped" else None)
+        ram_slots=1 if opts.cluster_ram in ("capped", "host-full") else None)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -483,7 +483,8 @@ def stage(opts, report, tmp):
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
             if opts.cluster_ram and slot >= 6:
-                role_env.write(f'host_ram=free\ninitialize_ram_slots=1\ncache_return_check=1\n'
+                pressure = 'full' if opts.cluster_ram == 'host-full' and slot == 6 else 'free'
+                role_env.write(f'host_ram={pressure}\ninitialize_ram_slots=1\ncache_return_check=1\n'
                                f'cluster_ram={opts.cluster_ram}\n')
             if opts.peer_ram_change_count and slot == 6:
                 role_env.write('initialize_ram_slots=1\n')
@@ -2365,7 +2366,10 @@ def return_recovery(lab, original_leader, expiry_window):
 def cluster_ram_contention(lab):
     owner, contender, successor = 6, 7, 8
     votes = (1, 2, 3)
-    capped = lab.opts.cluster_ram != 'legacy'
+    mode = lab.opts.cluster_ram
+    host_full = mode == 'host-full'
+    owner_hits = not host_full
+    contender_hits = mode != 'capped'
     heard = lambda s: lab.has(s, 'confirmed a fresh majority')
 
     def send(slot, action):
@@ -2378,7 +2382,8 @@ def cluster_ram_contention(lab):
         lab.spawn(dst, 'read-cluster-ram', src)
         mode = 'retained' if retained else 'bypassed'
         lab.wait(f'reader {dst} {mode}', lambda: lab.has(dst, f'CUT-CLUSTER-READY {mode}'), 90)
-        require(lab.has(dst, 'CUT-CLUSTER-HOST-FREE'), f'reader {dst} started without free host RAM')
+        initial = 'FULL' if dst == owner and host_full else 'FREE'
+        require(lab.has(dst, f'CUT-CLUSTER-HOST-{initial}'), f'reader {dst} missing local pressure control')
 
     def probe(src, dst, label, hit):
         rx, tcp = lab.roce.copy(), lab.traffic.copy()
@@ -2398,27 +2403,30 @@ def cluster_ram_contention(lab):
         require(lab.has(dst, 'CUT-READER-CACHE-DRAINED') and lab.has(dst, 'CUT-CLUSTER-RETURNED'),
                 f'reader {dst} did not drain before its exact return')
 
-    start(SOURCE_SLOT, owner, True)
+    start(SOURCE_SLOT, owner, owner_hits)
     probe(SOURCE_SLOT, owner, 'COLD', False)
-    start(SECOND_SOURCE, contender, not capped)
+    start(SECOND_SOURCE, contender, contender_hits)
     probe(SECOND_SOURCE, contender, 'COLD', False)
-    probe(SOURCE_SLOT, owner, 'WARM', True)
-    probe(SECOND_SOURCE, contender, 'WARM', not capped)
+    probe(SOURCE_SLOT, owner, 'WARM', owner_hits)
+    probe(SECOND_SOURCE, contender, 'WARM', contender_hits)
     require({s for s in votes if heard(s)} == {SUCCESSOR_SOURCE}, 'the elected voter is not independent of both sources')
     lab.take_down(SUCCESSOR_SOURCE, cut=True)
     lab.lines[SUCCESSOR_SOURCE] = []
     lab.wait('new leader while both readers remain live', lambda: heard(SOURCE_SLOT) or heard(SECOND_SOURCE), 90)
-    probe(SOURCE_SLOT, owner, 'ELECTED', True)
-    probe(SECOND_SOURCE, contender, 'ELECTED', not capped)
-    finish(owner)
-    probe(SECOND_SOURCE, contender, 'AFTER-RETURN', not capped)
+    probe(SOURCE_SLOT, owner, 'ELECTED', owner_hits)
+    probe(SECOND_SOURCE, contender, 'ELECTED', contender_hits)
+    departing = contender if host_full else owner
+    remaining, remaining_source, remaining_hits = ((owner, SOURCE_SLOT, owner_hits) if host_full
+                                                    else (contender, SECOND_SOURCE, contender_hits))
+    finish(departing)
+    probe(remaining_source, remaining, 'AFTER-RETURN', remaining_hits)
     lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-election')
     start(SUCCESSOR_SOURCE, successor, True)
     probe(SUCCESSOR_SOURCE, successor, 'COLD', False)
     probe(SUCCESSOR_SOURCE, successor, 'WARM', True)
-    probe(SECOND_SOURCE, contender, 'AFTER-REUSE', not capped)
+    probe(remaining_source, remaining, 'AFTER-REUSE', remaining_hits)
     finish(successor)
-    finish(contender)
+    finish(remaining)
     for i, src in enumerate((SUCCESSOR_SOURCE, SOURCE_SLOT, SECOND_SOURCE)):
         send(src, 'STOP-SOURCE')
         lab.wait(f'source {src} committed return', lambda: src not in lab.vm, 90, holders=(src,))
@@ -2430,7 +2438,7 @@ def cluster_ram_contention(lab):
             lab.wait(f'reopened voter {src}', lambda: lab.has(src, 'holder service on'), 90)
             lab.wait('majority before stopping the next source',
                      lambda: any(s in lab.vm and heard(s) for s in votes), 90)
-    print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM, three independent readers, election and exact returns', flush=True)
+    print(f'PASS: {mode} cluster RAM, three independent readers, election and exact returns', flush=True)
 
 
 def same_dataset_peer_ram(lab, source):
@@ -4440,7 +4448,7 @@ def main():
                         help='mask ublk control after grant acquisition; check exact return and writer handoff')
     parser.add_argument('--reader-start-stop', action='store_true',
                         help='stop the reader while its pre-device source check is pending')
-    parser.add_argument('--cluster-ram', choices=('legacy', 'capped'),
+    parser.add_argument('--cluster-ram', choices=('legacy', 'capped', 'host-full'),
                         help='compare independent managed readers across a voter cut')
     parser.add_argument('--same-dataset-peer-ram', action='store_true',
                         help='deny a concurrent same-dataset peer cache, then reuse the allowance after return')
