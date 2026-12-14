@@ -179,6 +179,8 @@ def main():
                           help='overwrite or resize an open file immediately after leader loss')
     election.add_argument('--read-election', action='store_true',
                           help='read an acknowledged overwrite immediately after leader loss')
+    election.add_argument('--lookup-election', choices=('present', 'absent'),
+                          help='look up a name immediately after leader loss')
     election.add_argument('--return-cut', choices=('leader', 'minority', *RETURN_REPLIES),
                           help='lose voters before unmount or withhold a recall or release reply')
     p.add_argument('--stop-holder', action='store_true',
@@ -294,7 +296,8 @@ def main():
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
-    cut_leader = args.sync_election or args.sync_minority or args.write_election or args.read_election or args.return_cut
+    cut_leader = (args.sync_election or args.sync_minority or args.write_election
+                  or args.read_election or args.lookup_election or args.return_cut)
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
@@ -2334,6 +2337,27 @@ def main():
                 step = 'ftruncate' if resize_election else 'write' if args.write_election else 'sync'
                 if args.read_election:
                     step = 'pread'
+                if args.lookup_election:
+                    step = f'lookup {args.lookup_election}'
+
+                def check_lookup():
+                    # O_PATH resolves the name without opening a FUSE file
+                    # handle or issuing the later stat's GETATTR.
+                    absent = args.lookup_election == 'absent'
+                    try:
+                        fd = os.open(mount / ('never-created' if absent else dest), os.O_PATH)
+                    except FileNotFoundError:
+                        if absent:
+                            return
+                        raise
+                    try:
+                        require(not absent, 'absent name resolved after leader loss')
+                        found = os.fstat(fd)
+                        require(found.st_ino == ino and found.st_size == len(expected),
+                                'lookup returned the wrong inode or size after leader loss')
+                    finally:
+                        os.close(fd)
+
                 with trace_election(leader, term) as (pair, started):
                     try:
                         if args.write_election:
@@ -2341,6 +2365,8 @@ def main():
                         elif args.read_election:
                             require(os.pread(opened.fileno(), 321, 3) == expected[3:324],
                                     'first read returned a short or stale range after leader loss')
+                        elif args.lookup_election:
+                            check_lookup()
                         else:
                             os.fsync(opened.fileno())
                     except OSError as exc:
@@ -2358,6 +2384,8 @@ def main():
                         elif args.read_election:
                             require(os.pread(opened.fileno(), 321, 3) == expected[3:324],
                                     'retained descriptor failed to recover the acknowledged range')
+                        elif args.lookup_election:
+                            check_lookup()
                         else:
                             after_sync_eio(opened.fileno(), leader, pair)
                     else:
@@ -2458,7 +2486,7 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
-            if streams is not None:
+            if streams is not None or args.lookup_election:
                 fail_with(errno.EIO, lambda: os.stat(mount / dest), 'minority confirmed an existing name')
                 fail_with(errno.EIO, lambda: os.stat(mount / 'never-created'), 'minority confirmed an absent name')
             if args.rename_preflight:

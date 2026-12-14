@@ -1428,6 +1428,29 @@ not the first overwrite during repeated split votes.
 | First read, trial 3 | `32ff656fb463c33194b0351eee1dd30f16ef4c31cf454f0224707745fb10b9db` |
 | Partial replies and exhausted sweep | `34c80cf9ec4445346fa5d6dd9626bf789028b2cab89cfc0913c27f7c260e016b` |
 
+### Look up a name during a leader election
+
+Run `--mounted --overwrite --lookup-election present` or use `absent`.
+Stop the leader immediately before `open(O_PATH)` on a present or missing
+name. Check the existing inode and size, or require `ENOENT` for the
+missing name. The surviving pair must have committed a new term. A lone
+voter must return `EIO` for both names. An `EIO` on the first attempt
+fails the test even if the same mount recovers later.
+
+Before the change, the calls failed in 45 ms for the present name and
+44 ms for the missing name while the survivors still recorded the old
+term. Retrying just the FUSE `LOOKUP` callback did not fix the mounted
+path. Linux can request root attributes for its permission check before
+it sends the name lookup.
+
+With the [bounded wait for both checks](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#look-up-a-name-after-leader-loss),
+the first lookup resolved the present name in 1.842 and 2.917 seconds.
+It confirmed the missing name in 1.844 and 2.534 seconds. All four runs
+also checked minority refusal, exact edit history, cold readback and
+grant return. These are measurements from three voter processes on one
+Linux VM, not a failover time bound. Partial replies and lost edit reply
+recovery passed in separate runs.
+
 ### Resize during a leader election
 
 Run `voter.py` with `--mounted --resize --write-election`. After one
