@@ -1584,6 +1584,28 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     fs::write(&payload, b"TideFS child data").unwrap();
     File::open(&payload).unwrap().sync_all().unwrap();
 
+    let snapshots = [format!("{}@saved", pool.name), format!("{child}@saved")];
+    for snapshot in &snapshots {
+        success(ctl().args(["snapshot", "create", snapshot]).output().unwrap());
+    }
+    let volume = format!("{}/vol", pool.name);
+    json(ctl().args(["volume", "create", &volume, "--size", "1MiB"]));
+    let volume_snapshot = format!("{volume}@saved");
+    success(ctl().args(["snapshot", "create", &volume_snapshot]).output().unwrap());
+    let scrub = |snapshot: &str| {
+        let mut command = ctl();
+        command.args(["snapshot", "scrub", snapshot, "--devices"]).arg(&pool.member);
+        command
+    };
+    let check_scrub = || {
+        for snapshot in &snapshots {
+            let report = json(&mut scrub(snapshot));
+            assert_eq!(report["pass"], true, "{report}");
+            assert_eq!(report["snapshot"], *snapshot, "{report}");
+        }
+    };
+    check_scrub();
+
     let check = |visible: bool| {
         let report = ready_pool_status(&pool.name);
         let inventory = json(ctl().args(["filesystem", "list", "--pool", &pool.name]));
@@ -1611,6 +1633,19 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     let cover = Cover(&parent);
     assert_eq!(fs::read(&payload).unwrap(), b"covered by host data");
     check(false);
+    for snapshot in &snapshots {
+        let output = scrub(snapshot).arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let post: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(post["ok"], false, "{post}");
+        assert_eq!(post["pool_uuid"], imported["pool_uuid"], "{post}");
+        assert!(post.get("pass").is_none(), "a hidden mount must not produce a scan report: {post}");
+        assert!(post["error"].as_str().is_some_and(|error| error.contains("is not mounted by this live owner")), "{post}");
+    }
+    let volume_report = json(&mut scrub(&volume_snapshot));
+    assert_eq!(volume_report["scope"], "retained-volume-snapshot", "{volume_report}");
+    assert_eq!(volume_report["pass"], true, "{volume_report}");
     let refused = import().arg("--json").output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "import reused a root hidden by an ancestor: {refused:?}");
     assert!(refused.stderr.is_empty(), "{refused:?}");
@@ -1624,6 +1659,7 @@ fn live_mount_inventory_hides_paths_below_a_covered_parent() {
     assert_eq!(name_only["pid"], imported["pid"], "{name_only}");
     drop(cover);
     check(true);
+    check_scrub();
     let reused = json(&mut import());
     assert_eq!(reused["already_owned"], true, "{reused}");
     assert_eq!(reused["pid"], imported["pid"], "{reused}");
