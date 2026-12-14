@@ -505,6 +505,8 @@ def stage(opts, report, tmp):
                 role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
                 if opts.nvme_loss_modules and slot == DISK_OWNER:
                     role_env.write('nvme_cache_loss=1\n')
+                    if opts.nvme_local_drain:
+                        role_env.write('nvme_local_drain=1\n')
                 if opts.off_node_preflight and slot == DISK_OWNER:
                     role_env.write('off_node_preflight=1\n')
                 role_env.write(f'other_pool={"a1" * 16}\nother_dataset={"b2" * 16}\n')
@@ -2278,6 +2280,12 @@ def off_node_disk_credit(lab, votes):
         lab.wait('exact cache controller gone, local reservation held',
                  lambda: lab.has(owner, 'CUT-NVME-CACHE-REMOVED'), 90)
         read(owner, SOURCE_SLOT, False, removed=True)
+        if lab.opts.nvme_local_drain:
+            command(owner, 'REUSE-NODE-PAGES')
+            lab.wait('reuse of local pages on the original reader',
+                     lambda: lab.has(owner, 'CUT-NVME-NODE-PAGES'), 90)
+            require(lab.has(owner, 'CUT-NVME-NODE-PAGES reused'),
+                    'terminal disk failure left node pages held by the live reader')
     lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='disk-contender')
     ready(contender, second_credit)
     read(contender, SECOND_SOURCE, False)
@@ -2293,7 +2301,8 @@ def off_node_disk_credit(lab, votes):
     stop(owner, 'READER')
     if loss:
         stats = [line for line in lab.lines[owner] if 'cluster frame disk: bytes=' in line]
-        require(len(stats) == 1 and 'hits=2 rejected=2 fills=2' in stats[0],
+        rejects = 1 if lab.opts.nvme_local_drain else 2
+        require(len(stats) == 1 and f'hits=2 rejected={rejects} fills=2' in stats[0],
                 f'wrong live disk rejection counts {stats}')
         print(stats[0], flush=True)
     read(contender, SECOND_SOURCE, second_credit)
@@ -4177,6 +4186,8 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--nvme-local-drain', choices=['reuse'],
+                        help='prove the next read after NVMe removal releases its local node pages')
     parser.add_argument('--nvme-loss-modules', type=Path,
                         help='with one off-node disk credit, remove the owner cache controller using matching NVMe modules')
     parser.add_argument('--off-node-preflight', choices=['zero-pages'],
@@ -4474,6 +4485,8 @@ def main():
     if opts.off_node_preflight:
         require(opts.off_node_disk_credit == 1 and not opts.nvme_loss_modules,
                 '--off-node-preflight needs one disk credit and two virtio tiers')
+    if opts.nvme_local_drain:
+        require(opts.nvme_loss_modules, '--nvme-local-drain needs --nvme-loss-modules')
     if opts.nvme_loss_modules:
         require(opts.off_node_disk_credit == 1 and all((opts.nvme_loss_modules / name).is_file() for name in
                 ('hkdf.ko', 'nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko')),

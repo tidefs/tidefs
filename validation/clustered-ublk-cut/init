@@ -1648,6 +1648,22 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                         fail 'cache removal did not preserve the node reservation'
                     removed=1
                     echo CUT-NVME-CACHE-REMOVED;;
+                REUSE-NODE-PAGES)
+                    [ "${nvme_local_drain:-0}" = 1 ] && [ "$removed" = 1 ] &&
+                        kill -0 "$pid" && [ "$(cat "/sys/class/block/$peer_device/diskseq")" = "$seq" ] ||
+                        fail 'node page reuse needs the original live reader'
+                    if [ -n "$(ranges)" ]; then
+                        echo "CUT-NVME-NODE-PAGES held $(ranges)"
+                    else
+                        exec 4<>"$policy"
+                        consumer hold-disk-extent && [ "$(ranges)" = '0:15' ] ||
+                            fail 'independent node-page claimant could not reuse the original range'
+                        exec 4>&-
+                        [ -z "$(ranges)" ] || fail 'independent node range leaked'
+                        grep -Fq 'cluster frame disk: local custody released:' /holder.log ||
+                            fail 'node pages released without terminal disk notice'
+                        echo CUT-NVME-NODE-PAGES reused
+                    fi;;
                 STOP-READER)
                     kill -TERM "$pid" && wait "$pid" || { cat /holder.log; fail 'off-node drain'; }
                     cat /holder.log
