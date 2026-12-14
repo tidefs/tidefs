@@ -4010,6 +4010,11 @@ or changing either image. Named-only and exact-device requests still reuse
 the same PID. A background startup still refuses a different Pool with the
 same name. Foreground admission and mountpoint cleanup are unchanged.
 
+**Taken — snajpagent bb61, identify unlabeled paths in background Pool import.**
+Name each supplied path without a selected label and report its scan result
+in text and JSON before launching or reusing an owner. Keep assembly and
+foreground admission unchanged for labeled members.
+
 **Background Pool import refuses overlapping ranges before owner reuse.**
 On Linux, two valid labels on overlapping file-backed loop ranges previously
 returned `already_owned: true` for a Pool mounted on its original members.
