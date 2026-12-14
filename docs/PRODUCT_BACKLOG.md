@@ -29156,9 +29156,11 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
-**Taken — measure a real CephFS reference for clustered filesystem reads.**
-Use an authenticated three-replica kernel mount and the same exact
-namespace and read workload on the installed TideFS FUSE carrier.
+**Measured — kernel CephFS reference for clustered filesystem reads.**
+In [six same-host runs](../validation/clustered-filesystem/README.md#kernel-cephfs-read-reference),
+TideFS reached 39.7% of the CephFS direct-read rate and 0.94% of its warm
+namespace rate. Variation exceeded the 5% gate. This is diagnostic, not
+release qualification; no runtime change landed.
 
 **Verified experimentally — recover a clustered FUSE edit with no cache credit.**
 The [matched Linux FUSE runs](../validation/clustered-filesystem/README.md#recover-a-pending-edit-without-directory-ram)

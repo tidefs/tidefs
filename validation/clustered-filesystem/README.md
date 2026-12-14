@@ -2506,3 +2506,60 @@ comparison with OpenZFS or CephFS.
 | Shared fixture | `1758754063d1750a857825fa5310a30e5cc270ae93b797cf4c9df550080650b5` |
 | Control trace log | `a09372ad7aeb1f314c2b91111083b04b02120f39f48c4a2ebdb4bab60de8c584` |
 | Candidate trace log | `433ce08f68ac0a3cb706a588ffdea6ed3ed26bd0a3a1c23e8b68d5f1b53bd4fb` |
+
+## Kernel CephFS read reference
+
+The fixture at `tidefs/tidefs@e45f59bdd` compares canonical TideFS FUSE with
+kernel CephFS on one disposable Linux `6.8.0-147-generic` VM (six vCPUs,
+18,416,124 KiB RAM). It runs both on ext4-backed disposable storage and
+alternates three fresh clusters per implementation in CephFS/TideFS,
+TideFS/CephFS, CephFS/TideFS order. The TideFS CLI is from
+`tidefs/tidefs@960684dd9`. Ceph 19.2.3 uses three monitors, one active MDS,
+and three BlueStore OSDs on 2 GiB direct-I/O loops. Both CephFS pools use
+three replicas with a minimum of two, CephX and secure msgr2. The runner
+checks all placement groups are active and clean before and after the run.
+TideFS uses three authenticated voters. Neither clusters nor backing
+files span physical failure domains.
+
+Use the experiment's `validation/clustered-filesystem/cephfs.sh NEW_WORK_DIR
+ABSOLUTE_CEPH_MDS` in private mount and network namespaces on a disposable
+root-run QA VM. Use its `voter.py CLI NEW_WORK_DIR --mounted --overwrite
+--read-reference` in the same kind of namespaces with a fresh `/run` for
+TideFS. Both arms use `read_probe.py`, the same 14 verified files, 128 warmup
+and 8,192 measured round-robin 4 KiB direct-read requests (exact short files
+and EOF), then 64 warmup and 2,048 measured stat/predictable-miss/list batches.
+Startup, shutdown, and recovery are outside timing. CephFS verifies exact
+contents after fresh mounts; TideFS additionally checks minority refusal,
+cold voter recovery, and committed grant handback.
+
+| Run | Direct reads/s | Direct p95 (ms) | Namespace batches/s | Namespace p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| CephFS 1 | 2,332.10 | 0.518 | 8,483.37 | 0.166 |
+| TideFS 1 | 708.35 | 1.808 | 78.22 | 15.597 |
+| TideFS 2 | 771.61 | 1.619 | 79.61 | 14.703 |
+| CephFS 2 | 1,895.63 | 0.638 | 7,733.29 | 0.180 |
+| CephFS 3 | 1,911.48 | 0.644 | 8,962.01 | 0.150 |
+| TideFS 3 | 757.98 | 1.722 | 80.26 | 14.393 |
+| CephFS median | 1,911.48 | 0.638 | 8,483.37 | 0.166 |
+| TideFS median | 757.98 | 1.722 | 79.61 | 14.703 |
+
+Every CephFS run beat every TideFS run on both workloads. The TideFS median
+p95 was 2.70× higher for direct reads and 88.50× higher for namespace batches.
+Maximum deviations from the median exceed 5% in both direct-read metrics for
+both arms and for namespace p95. This is a diagnostic comparison: CephFS
+keeps normal kernel metadata caching, while canonical TideFS FUSE confirms
+its mounted view with fresh quorum. The contracts differ. This is not an
+OpenZFS or xfstests gate, a cache algorithm attribution, or a release pass.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| TideFS CLI | `634309ca0c3be13dcd169b8b87269b6f6dca18084d2b94a303a855f9a4e9f6e9` |
+| CephFS runner | `3c420293d5f86247e7e4929237084b9e80701558b6ae72b8dc105d9f74d1e80f` |
+| Shared probes | `6fe3666645414094267c02ad71f8fd50df3b29e453d70265307acbc75f6bbf6a` |
+| TideFS runner | `c15bb4f5df60cfb358771b7bd778dca0f04ae48bbad40c5be22db9e75a98b524` |
+| CephFS 1 console | `643678ec8014e30b3d4c09584c83594972c3bab6e38e8226678cd568917d13c2` |
+| TideFS 1 console | `1f6ee2d7d13fe1f0e69fcff2b206dc79ffbe25413cefa20b17d9e683aebafce0` |
+| TideFS 2 console | `3d11724923293a861726712b0a5c98d9c9743c639bc58965e1287da594533d5b` |
+| CephFS 2 console | `0ff1e84846f5f5e1a84f422e70a0f297821b33cb85b59d1e22df2c07e98abad1` |
+| CephFS 3 console | `45eb66acb49d85bbb3236aaf5a9e3ca94099aab169d669eea4d84c9a9e193cc7` |
+| TideFS 3 console | `1d3c86e1ddf83f83c9b31d0932928b17e5a8b14581cc4ac73c406145ff2e80b9` |
