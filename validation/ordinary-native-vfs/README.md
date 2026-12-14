@@ -192,6 +192,21 @@ the intent-recovery diagnostic, with no child mount published. The
 clean and post-fold controls must still mount and serve the correct
 bytes. Refusal does not pass the read-only prefix recovery row.
 
+**Signed refusal repeat.** The [disconnected receiver](../offline-transfer/README.md#offline-verified-1e71b0b4)
+from `tidefs/tidefs@1e71b0b4` passed the refusal-only row on December 14,
+2026 UTC. The cut left all three Pool selectors unchanged and 32
+acknowledged writes pending. Native read-only returned the acknowledged
+bytes on both boots; FUSE refused both read-only activation attempts.
+Neither path changed the member. The clean FUSE control returned the
+predecessor, and after the writable fold both read-only carriers returned
+the acknowledged bytes. This tests the earlier refusal guard, not the
+read-only replay or the later retirement case.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Same-member cut, selectors, and view result | `07d9259b61ce089e80ccb5a45ef01e3312212472b661c1f19e6645b92d115b76` |
+| Combined run | `01ed9ce376c9bdb2311de268cc2438fa4623525a3ecf7964268745e334fef5a5` |
+
 To check the later cut, run the same command with `--read-only-covered-only`.
 The fixture stops writable recovery at the exact head-retirement write,
 verifies the successor is selected on all three Pool selectors, and restores

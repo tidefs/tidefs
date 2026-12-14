@@ -1047,6 +1047,26 @@ renewal, or physical RDMA.
 | Source witness cut | `455f843aaf2f12cb99827f6abeb45a3e9ba7dca4d8c5d24937995bc80c6bb9b0` | `6af7cadad583c6885b8df5de8daba94f15e76d2a346bf594b9a7c74b914a7e57` |
 | Warm reader witness cut | `9e9fc53d9c1a5080c42eb23d2cdbfff10c1c745d0766f232a465641843ab2c39` | `ab2991bb4077d4586df50913b17f952583e309f784792db4da0962b3915876e4` |
 
+#### Signed witness cuts on OpenRaft 0.9.26
+
+The [disconnected receiver](../offline-transfer/README.md#offline-verified-1e71b0b4)
+from `tidefs/tidefs@1e71b0b4` passed both targeted witness cuts on packaged
+Linux 7.3.8 on December 14, 2026 UTC. After all three voter guests were
+restarted, the source cut killed voter 1 during witness lookup before
+RXE. A fresh majority served the two exact blocks over RXE, and the
+source returned the grant. The warm arm withheld the witness stream;
+the original descriptor refused warm and cold reads in minority, then
+returned exact bytes after recovery. The source returned the grant, the
+reader drained, and a successor synced and reread a third block.
+
+This revision predates native pre-vote. It does not qualify source Raft
+rejoin, the unexplained TLS EOF, or physical RDMA.
+
+| Test | Log SHA-256 | Switch trace SHA-256 |
+| --- | --- | --- |
+| Source witness cut | `90ee9b0630244a32e7ff726bdda8bb76ba6379a21628a075916c59574b9267c7` | `96d7c2f53cb34313047feb061bd95754f68105b902e60aa6028efa5a40628f30` |
+| Warm reader witness cut | `913e24c8ae874459e291ffa852eac793e7613091312fc14403e0203749db21fa` | `dbd862ce171a79829601329401d58574e62102f808a886d1df08317c577ee1ff` |
+
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
 metadata on the voter, holder, and RDMA frame control ports. The trace lists
 host monotonic nanoseconds, source and destination slot and port, TCP sequence and
