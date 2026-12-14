@@ -5308,10 +5308,10 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
-**Taken — snajpagent 326b, preserve offline bookmark receipts when stdout fails.**
-When `snapshot bookmark create` or `delete` commits on exported members,
-keep the receipt on stderr if writing or flushing stdout fails. Leave live
-routing and mutation admission unchanged.
+**Offline bookmark edits preserve their receipts when stdout fails.**
+On Linux, bookmark creation and deletion now return status 1 and report the
+completed change on stderr instead of panicking. Cold mirror reopens verified
+both changes and claim release. Normal receipts and live routing are unchanged.
 
 **Offline strategy edits that cancel do not open a writer.** The CLI still
 validates the full batch under the import claim, then compares the final flag
