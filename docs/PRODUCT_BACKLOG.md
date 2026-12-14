@@ -6989,6 +6989,10 @@ without inventory rows. The mounted Linux test covered secondary filesystem
 snapshots, a bookmark, and a volume snapshot. Snapshot get, text output,
 and offline listing are unchanged.
 
+**Taken — snajpagent deeb, preserve live Pool property confirmations on stdout failure.**
+Check the text write and flush after a live `pool set` assignment or clear.
+Keep the owner's confirmation on stderr. Offline updates are unchanged.
+
 **Live Pool property JSON prints values only on success.**
 The CLI requires a value field for each reported property and preserves
 explicit `null` for unavailable measurements. Failed requests report an
