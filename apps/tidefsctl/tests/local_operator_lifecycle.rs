@@ -4906,7 +4906,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, PoolLabelV1, PoolLifecycleKindV1, PoolLifecycleRecordV1, POOL_LABEL_SIZE,
+        features, DeviceClass, PoolLabelV1, PoolLifecycleKindV1, PoolLifecycleRecordV1, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -4965,20 +4965,32 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         original.commit_group,
         original.commit_group + 1,
     );
-    write_second_label(PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() });
-    let before = fingerprints();
-    for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
-        let output = import(paths).arg("--json").output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(output.stderr.is_empty(), "{output:?}");
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["ok"], false, "{report}");
-        assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
-        let error = report["error"].as_str().unwrap();
-        assert!(error.contains(commit_group_error) && error.contains(&stale_group_report), "{report}");
-        assert!(!claim.exists() && !pool.mount.exists());
-        assert_eq!(fingerprints(), before);
-    }
+    let refuse_before_launch = |label, expected: &[&str]| {
+        write_second_label(label);
+        let before = fingerprints();
+        for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
+            let output = import(paths).arg("--json").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+            let error = report["error"].as_str().unwrap();
+            assert!(expected.iter().all(|message| error.contains(message)), "{report}");
+            assert!(!claim.exists() && !pool.mount.exists());
+            assert_eq!(fingerprints(), before);
+        }
+    };
+    assert_eq!(original.device_class, DeviceClass::Hdd);
+    assert_eq!(label.device_class, original.device_class);
+    refuse_before_launch(
+        PoolLabelV1 { device_class: DeviceClass::Ssd, ..label.clone() },
+        &["device_class", "HDD", "SSD"],
+    );
+    refuse_before_launch(
+        PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() },
+        &[commit_group_error, &stale_group_report],
+    );
 
     fs::create_dir(&pool.mount).unwrap();
     let owner = json(&mut import(members));
