@@ -77,10 +77,8 @@ impl Disk<'_> {
         match &self.runtime {
             Runtime::Standalone(runtime) => work(&mut self.volume, runtime),
             Runtime::Mounted { owner, .. } => {
-                let mut selected = owner.borrow_mut();
-                let runtime = selected
-                    .pool_runtime_mut("stage card volume edit")
-                    .map_err(error)?;
+                let selected = owner.borrow();
+                let runtime = selected.pool_volume_staging_runtime().map_err(error)?;
                 work(&mut self.volume, runtime)
             }
         }
@@ -485,20 +483,20 @@ impl Target<'_> {
             || self.dataset == file_target.dataset
             || (self.name.contains('@') && !block_read_only)
             || (file_target.name.contains('@') && !file_read_only)
-            || (file_read_only && !block_read_only)
             || self.confirm_root.is_some()
             || (probe_only && file_target.confirm_root.is_none())
         {
             return Err(error("invalid shared Pool roster, dataset or access mode"));
         }
+        let pool_read_only = file_read_only && block_read_only;
         let mut owner = pool_import_owned_for_filesystem_mount(
             self.devices,
             self.locks,
-            file_read_only,
+            pool_read_only,
             Some((self.pool, self.pool_name)),
         )
         .map_err(error)?;
-        let view = if file_read_only {
+        let view = if pool_read_only {
             AdmittedPoolOpen::ReadOnly
         } else {
             AdmittedPoolOpen::MountAccessProbe
@@ -544,59 +542,64 @@ impl Target<'_> {
         }
         let serial = volume_serial(self.pool, DatasetId(self.dataset));
         let config = file_target.mount_config(owner, file_read_only, key);
-        run_named_guest_with_owner(config, persona, |dataset, generation, owner, dispatch| {
-            if dataset != file_target.dataset || generation < floor {
-                return Err(error("filesystem changed during paired open"));
-            }
-            let volume = {
-                let current = owner.borrow();
-                self.volume(current.pool_runtime())?
-            };
-            if volume.export_read_only() != block_read_only
-                || volume.geometry().capacity_bytes != capacity
-            {
-                return Err(error("volume changed during paired open"));
-            }
-            let mut disk = Disk {
-                volume,
-                runtime: Runtime::Mounted {
-                    owner,
-                    wire_generation: generation,
-                },
-            };
-            let (block_grant, file_grant) = ready(
-                Geometry {
-                    read_only: block_read_only,
-                    capacity,
-                    serial,
-                },
-                generation,
-            )?;
-            if block_grant.generation != generation || file_grant.generation != generation {
-                return Err(error("wrong paired grant generation"));
-            }
-            let mut block = Block::new(block_grant, serial);
-            let mut file = Filesystem::new(file_grant);
-            Link::serve_pair([&links[0], &links[1]], |index, bytes| {
-                match (index, bytes) {
-                    (0, Some(bytes)) => {
-                        if let Some(reply) = block.exchange(&mut disk, bytes)? {
-                            links[0].send(reply.bytes)?;
-                        }
-                        Ok(())
-                    }
-                    (1, Some(bytes)) => {
-                        if let Some(reply) = file.exchange(bytes, &mut *dispatch)? {
-                            links[1].send(reply.bytes)?;
-                        }
-                        Ok(())
-                    }
-                    (0, None) if block.drained() => Ok(()),
-                    (1, None) if file.finished() => Ok(()),
-                    _ => Err(error("incomplete paired handback")),
+        run_named_guest_with_owner(
+            config,
+            persona,
+            file_read_only && !block_read_only,
+            |dataset, generation, owner, dispatch| {
+                if dataset != file_target.dataset || generation < floor {
+                    return Err(error("filesystem changed during paired open"));
                 }
-            })
-        })
+                let volume = {
+                    let current = owner.borrow();
+                    self.volume(current.pool_runtime())?
+                };
+                if volume.export_read_only() != block_read_only
+                    || volume.geometry().capacity_bytes != capacity
+                {
+                    return Err(error("volume changed during paired open"));
+                }
+                let mut disk = Disk {
+                    volume,
+                    runtime: Runtime::Mounted {
+                        owner,
+                        wire_generation: generation,
+                    },
+                };
+                let (block_grant, file_grant) = ready(
+                    Geometry {
+                        read_only: block_read_only,
+                        capacity,
+                        serial,
+                    },
+                    generation,
+                )?;
+                if block_grant.generation != generation || file_grant.generation != generation {
+                    return Err(error("wrong paired grant generation"));
+                }
+                let mut block = Block::new(block_grant, serial);
+                let mut file = Filesystem::new(file_grant);
+                Link::serve_pair([&links[0], &links[1]], |index, bytes| {
+                    match (index, bytes) {
+                        (0, Some(bytes)) => {
+                            if let Some(reply) = block.exchange(&mut disk, bytes)? {
+                                links[0].send(reply.bytes)?;
+                            }
+                            Ok(())
+                        }
+                        (1, Some(bytes)) => {
+                            if let Some(reply) = file.exchange(bytes, &mut *dispatch)? {
+                                links[1].send(reply.bytes)?;
+                            }
+                            Ok(())
+                        }
+                        (0, None) if block.drained() => Ok(()),
+                        (1, None) if file.finished() => Ok(()),
+                        _ => Err(error("incomplete paired handback")),
+                    }
+                })
+            },
+        )
         .map_err(error)
     }
 }

@@ -1719,6 +1719,7 @@ fn prepare_mount(
     snapshot_pool: Option<tidefs_local_object_store::pool::Pool>,
     mount: bool,
     managed_root: bool,
+    writable_block_sibling: bool,
 ) -> Result<PreparedMount, String> {
     use std::fs;
 
@@ -1805,14 +1806,16 @@ fn prepare_mount(
         // read-only namespace with no writeback, scrub, or reclaim.
         let pool = snapshot_pool.ok_or("snapshot export requires a claimed read-only Pool")?;
         let dataset_path = config.dataset_path.as_deref().unwrap_or("root");
-        let filesystem = PoolDatasetOwner::open_mounted_on_pool(
-            pool,
-            dataset_path,
-            StoreOptions::default(),
-            allocator_policy,
-            root_auth_key,
-            tidefs_recovery_loop::RecoveryPolicy::ReadOnly,
-        )
+        let filesystem = if writable_block_sibling {
+            PoolDatasetOwner::open_read_only_filesystem_on_writable_pool(
+                pool, dataset_path, StoreOptions::default(), allocator_policy, root_auth_key,
+            )
+        } else {
+            PoolDatasetOwner::open_mounted_on_pool(
+                pool, dataset_path, StoreOptions::default(), allocator_policy, root_auth_key,
+                tidefs_recovery_loop::RecoveryPolicy::ReadOnly,
+            )
+        }
         .map_err(|error| format!("open snapshot filesystem '{dataset_path}': {error}"))?;
         #[cfg(target_os = "linux")]
         let read_cache_budget = tidefs_cache_core::Governor::snapshot_read_cache_on_host(
@@ -1822,7 +1825,11 @@ fn prepare_mount(
         #[cfg(not(target_os = "linux"))]
         let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache();
         let admission = read_cache_budget.mounted_read_cache_host_status();
-        let session = filesystem.into_snapshot_export(snapshot_name, read_cache_budget)
+        let session = if writable_block_sibling {
+            filesystem.into_shared_snapshot_export(snapshot_name, read_cache_budget)
+        } else {
+            filesystem.into_snapshot_export(snapshot_name, read_cache_budget)
+        }
             .map_err(|error| format!("open snapshot export `{snapshot_name}`: {error}"))?;
         #[cfg(not(target_os = "linux"))]
         if mount {
@@ -1966,16 +1973,22 @@ fn prepare_mount(
         };
         let mut lfs = if let Some(owner) = import_owner.as_deref_mut().filter(|_| admitted) {
             let options = store_options_for_mode(effective_mode);
-            let view = if effective_mode.read_only {
+            let view = if effective_mode.read_only && !writable_block_sibling {
                 AdmittedPoolOpen::ReadOnly
             } else {
                 AdmittedPoolOpen::Writable
             };
             let pool = owner.open_mounted_pool(&config.backing_dir, &options, view)
                 .map_err(|e| format!("open store: {e}"))?;
-            PoolDatasetOwner::open_mounted_on_pool(
-                pool, selected_dataset_path, options, allocator_policy, root_auth_key, open_recovery_policy,
-            ).map_err(|e| format!("open store: {e}"))?
+            if writable_block_sibling {
+                PoolDatasetOwner::open_read_only_filesystem_on_writable_pool(
+                    pool, selected_dataset_path, options, allocator_policy, root_auth_key,
+                )
+            } else {
+                PoolDatasetOwner::open_mounted_on_pool(
+                    pool, selected_dataset_path, options, allocator_policy, root_auth_key, open_recovery_policy,
+                )
+            }.map_err(|e| format!("open store: {e}"))?
         } else {
             if !effective_mode.read_only {
                 if let Some(owner) = import_owner {
@@ -2260,7 +2273,7 @@ fn start_mount(
         #[cfg(feature = "cluster")]
         dataset_id,
         shared_pool_owner,
-    } = prepare_mount(config, import_owner, snapshot_pool, mount, managed_root)?;
+    } = prepare_mount(config, import_owner, snapshot_pool, mount, managed_root, false)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
     let live_owner_engine = adapter.engine_handle();

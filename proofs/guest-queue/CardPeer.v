@@ -364,6 +364,23 @@ Definition block_generation (readonly : bool) (before after : nat) :=
 Theorem paired_readonly_block_unchanged pool_writable old canonical :
   block_edit pool_writable true = false /\ block_generation true old canonical = old.
 Proof. destruct pool_writable; cbn; auto. Qed.
+
+(* Separate the Pool-wide reopen fence from the selected filesystem's
+   recovery policy. Startup replay and orphan cleanup both need file
+   authority; the volume publisher does not. *)
+Definition file_edit unfenced pool_writable file_readonly :=
+  unfenced && pool_writable && negb file_readonly.
+Definition volume_edit unfenced pool_writable volume_readonly :=
+  unfenced && block_edit pool_writable volume_readonly.
+
+Theorem paired_file_readonly_does_not_grant_replay_or_block_volume unfenced :
+  file_edit unfenced true true = false /\ volume_edit unfenced true false = unfenced.
+Proof. destruct unfenced; cbn; auto. Qed.
+
+Theorem paired_fence_stops_both pool_writable file_readonly volume_readonly :
+  file_edit false pool_writable file_readonly = false /\
+  volume_edit false pool_writable volume_readonly = false.
+Proof. split; reflexivity. Qed.
 End PairedPool.
 
 (* The Wishbone slave checks the sequence and the link checks the session.

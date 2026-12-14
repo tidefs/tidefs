@@ -183,10 +183,13 @@ unresolved history, both exact recorded sessions, and a matching approval
 of the same Pool root. A clean record on one side cannot admit the pair.
 A read-only block export cannot stage or publish an edit on a writable
 Pool. File publication does not advance its attachment's block generation.
+Conversely, a writable block sibling cannot authorize filesystem replay
+or publication. The shared reopen fence stops mutations on both sides.
 
 `FileAccess.restricted_file_grant` combines the session restriction with
 resolved catalog access. Under either restriction, the [mount model](../mount-admission/MountLabelActivation.v)
-allows neither a writable reopen nor label writes on export. Correct catalog
+allows neither a writable reopen nor label writes on export for a standalone
+filesystem. A shared writable block import holds that authority separately. Correct catalog
 resolution and FUSE error handling are assumptions. The [Linux test](../../gateware/frame/README.md#boot-linux-against-the-litex-card)
 checks the two restrictions separately on the same child filesystem.
 

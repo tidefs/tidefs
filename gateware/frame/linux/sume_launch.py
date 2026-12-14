@@ -124,8 +124,6 @@ def deployment(config, probe=False):
             raise LaunchRefused('expected boolean read_only flags')
         if any('@' in selection['name'] and not mode for selection, mode in zip((block, file), modes)):
             raise LaunchRefused('snapshot attachment requires read-only access')
-        if modes == [False, True]:
-            raise LaunchRefused('shared_pool cannot yet pair a writable block device with a read-only filesystem')
         retired = ['retired_session' in selection for selection in (block, file)]
         if (probe or any(retired)) and not all(retired):
             raise LaunchRefused('paired recovery requires both exact recorded sessions')

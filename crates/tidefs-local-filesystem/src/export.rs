@@ -350,7 +350,7 @@ impl LocalFileSystem {
     /// Project a retained snapshot from an already admitted read-only Pool.
     /// The caller must keep the exclusive import claim until the engine stops.
     pub fn into_snapshot_export(
-        mut self,
+        self,
         snapshot_name: impl AsRef<str>,
         read_cache_budget: tidefs_cache_core::Governor,
     ) -> Result<SnapshotExportSession> {
@@ -359,6 +359,29 @@ impl LocalFileSystem {
                 reason: "snapshot export requires a read-only Pool",
             });
         }
+        self.project_snapshot_export(snapshot_name, read_cache_budget)
+    }
+
+    /// Project a retained snapshot while only the volume sibling can write
+    /// to the shared Pool. Never replace a live writable filesystem engine.
+    pub fn into_shared_snapshot_export(
+        self,
+        snapshot_name: impl AsRef<str>,
+        read_cache_budget: tidefs_cache_core::Governor,
+    ) -> Result<SnapshotExportSession> {
+        if self.store.pool().is_read_only() || self.recovery_policy != crate::RecoveryPolicy::ReadOnly {
+            return Err(FileSystemError::CorruptState {
+                reason: "shared snapshot requires an immutable filesystem engine on a writable Pool",
+            });
+        }
+        self.project_snapshot_export(snapshot_name, read_cache_budget)
+    }
+
+    fn project_snapshot_export(
+        mut self,
+        snapshot_name: impl AsRef<str>,
+        read_cache_budget: tidefs_cache_core::Governor,
+    ) -> Result<SnapshotExportSession> {
         let (summary, exported_state) = self.load_snapshot_export_state(snapshot_name.as_ref())?;
         self.stop_background_scheduler();
         self.state = exported_state;

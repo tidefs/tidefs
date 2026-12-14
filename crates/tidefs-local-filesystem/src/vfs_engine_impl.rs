@@ -161,6 +161,7 @@ pub(super) fn map_errno(err: &FileSystemError) -> Errno {
         // Preserve a known capacity refusal through the Pool runtime wrapper,
         // without relabeling an uncertain publication that happens to carry
         // the same underlying storage error.
+        FileSystemError::Store(StoreError::ReadOnly { .. }) => Errno::EROFS,
         FileSystemError::Store(StoreError::NoSpace)
         | FileSystemError::PoolRuntime(PoolRuntimeError::Store(StoreError::NoSpace))
         | FileSystemError::PoolRuntime(PoolRuntimeError::PhysicalNoSpace { .. }) => Errno::ENOSPC,
@@ -304,6 +305,14 @@ impl VfsLocalFileSystem {
             .map_err(|e| map_errno(&e))
     }
 
+    #[inline]
+    fn ensure_session_unfenced(&self, operation: &'static str) -> std::result::Result<(), Errno> {
+        self.fs
+            .borrow()
+            .ensure_mounted_fence(operation)
+            .map_err(|e| map_errno(&e))
+    }
+
     /// Return the effective root path for path resolution.
     ///
     /// When [`dataset_root_path`] is set, it is the dataset directory.
@@ -339,7 +348,7 @@ impl VfsLocalFileSystem {
     pub fn set_timestamp_policy(&mut self, policy: TimestampPolicy) -> crate::Result<()> {
         self.fs
             .borrow()
-            .ensure_mutation_allowed("set mounted VFS timestamp policy")?;
+            .ensure_mounted_fence("set mounted VFS timestamp policy")?;
         self.timestamp_policy = policy;
         Ok(())
     }
@@ -8125,6 +8134,9 @@ impl VfsEngine for VfsLocalFileSystem {
         // Delegate handle release to the release dispatch module.
         let released = release_dispatch::engine_release(&self.file_handle_table, fh)?;
         self.fs.discard_open_read(fh.fh_id.0);
+        if self.read_only {
+            return Ok(());
+        }
 
         // A linked file needs no orphan cleanup. Avoid walking unrelated
         // handles, but don't wait for the Pool if another reader could
@@ -8260,7 +8272,7 @@ impl VfsEngine for VfsLocalFileSystem {
         fh: &EngineFileHandle,
         _ctx: &RequestCtx,
     ) -> std::result::Result<FlushEffect, Errno> {
-        self.ensure_mounted_mutation_allowed("flush mounted file handle")?;
+        self.ensure_session_unfenced("flush mounted file handle")?;
         self.validate_file_handle(fh)?;
         if self.read_only {
             return Ok(FlushEffect::Unchanged);
@@ -8275,7 +8287,7 @@ impl VfsEngine for VfsLocalFileSystem {
         datasync: bool,
         _ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
-        self.ensure_mounted_mutation_allowed("synchronize mounted file handle")?;
+        self.ensure_session_unfenced("synchronize mounted file handle")?;
         self.validate_file_handle(fh)?;
         if self.read_only {
             return Ok(());
@@ -8638,7 +8650,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 active.remove(&dh.dh_id);
                 let has_other_handles = active.values().any(|active_inode| *active_inode == inode);
                 drop(active);
-                if !has_other_handles {
+                if !self.read_only && !has_other_handles {
                     let should_finalize = self
                         .fs
                         .borrow()
@@ -8718,7 +8730,7 @@ impl VfsEngine for VfsLocalFileSystem {
         datasync: bool,
         _ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
-        self.ensure_mounted_mutation_allowed("synchronize mounted inode data")?;
+        self.ensure_session_unfenced("synchronize mounted inode data")?;
         self.validate_file_handle(fh)?;
         if self.read_only {
             return Ok(());
@@ -8735,7 +8747,7 @@ impl VfsEngine for VfsLocalFileSystem {
         _datasync: bool,
         _ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
-        self.ensure_mounted_mutation_allowed("synchronize mounted directory")?;
+        self.ensure_session_unfenced("synchronize mounted directory")?;
         self.validate_dir_handle(dh)?;
         if self.read_only {
             return Ok(());
@@ -8747,7 +8759,7 @@ impl VfsEngine for VfsLocalFileSystem {
     }
 
     fn syncfs(&self, _ctx: &RequestCtx) -> std::result::Result<(), Errno> {
-        self.ensure_mounted_mutation_allowed("synchronize mounted filesystem")?;
+        self.ensure_session_unfenced("synchronize mounted filesystem")?;
         if self.read_only {
             return Ok(());
         }
@@ -8862,7 +8874,7 @@ impl VfsEngine for VfsLocalFileSystem {
         _ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
         if lock.typ != LockType::Unlock.as_fcntl() as u32 {
-            self.ensure_mounted_mutation_allowed("acquire mounted advisory lock")?;
+            self.ensure_session_unfenced("acquire mounted advisory lock")?;
         }
         let requested = lock_range_from_spec(lock)?;
         let fs = self.fs.borrow_mut();
@@ -8878,7 +8890,7 @@ impl VfsEngine for VfsLocalFileSystem {
         _ctx: &RequestCtx,
     ) -> std::result::Result<(), Errno> {
         if lock.typ != LockType::Unlock.as_fcntl() as u32 {
-            self.ensure_mounted_mutation_allowed("wait for mounted advisory lock")?;
+            self.ensure_session_unfenced("wait for mounted advisory lock")?;
         }
         let requested = lock_range_from_spec(lock)?;
         let fs = self.fs.borrow();

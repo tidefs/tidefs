@@ -17,9 +17,12 @@ pub fn run_named_guest(
         &mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>,
     ) -> io::Result<()>,
 ) -> Result<u64, String> {
-    run_named_guest_with_owner(config, persona, |dataset, generation, _, dispatch| {
-        serve(dataset, generation, dispatch)
-    })
+    run_named_guest_with_owner(
+        config,
+        persona,
+        false,
+        |dataset, generation, _, dispatch| serve(dataset, generation, dispatch),
+    )
 }
 
 /// The selected filesystem dispatcher and any additional dataset handles
@@ -27,6 +30,7 @@ pub fn run_named_guest(
 pub fn run_named_guest_with_owner(
     mut config: MountConfig,
     persona: (u32, u32),
+    writable_block_sibling: bool,
     serve: impl FnOnce(
         [u8; 16],
         u64,
@@ -43,6 +47,10 @@ pub fn run_named_guest_with_owner(
         || config.block_devices.as_ref().is_none_or(Vec::is_empty)
         || config.writeback_cache
         || config.rebuild_only
+        || (writable_block_sibling
+            && (!config.read_only
+                || config.encryption.is_some()
+                || config.runtime.compression.is_some()))
     {
         return Err("named guest requires one ordinary local filesystem import".into());
     }
@@ -58,13 +66,17 @@ pub fn run_named_guest_with_owner(
         return Err("named guest Pool does not match the admitted import".into());
     }
     // A snapshot uses the ordinary authenticated, read-only snapshot
-    // engine on the members retained by this exact import. Never open a
-    // writable view to resolve a snapshot name.
+    // engine on the members retained by this exact import. Only a paired
+    // writable volume can require a writable serving view of the Pool.
     let snapshot_pool = if config.snapshot_name.is_some() {
         match import.open_mounted_pool(
             &config.backing_dir,
             &tidefs_local_object_store::StoreOptions::default(),
-            tidefs_local_object_store::pool::AdmittedPoolOpen::ReadOnly,
+            if writable_block_sibling {
+                tidefs_local_object_store::pool::AdmittedPoolOpen::Writable
+            } else {
+                tidefs_local_object_store::pool::AdmittedPoolOpen::ReadOnly
+            },
         ) {
             Ok(pool) => Some(pool),
             Err(error) => return finish(Err(error.to_string()), import.release_for_recovery()),
@@ -76,7 +88,14 @@ pub fn run_named_guest_with_owner(
         adapter,
         shared_pool_owner,
         ..
-    } = match prepare_mount(&config, Some(&mut import), snapshot_pool, false, false) {
+    } = match prepare_mount(
+        &config,
+        Some(&mut import),
+        snapshot_pool,
+        false,
+        false,
+        writable_block_sibling,
+    ) {
         Ok(started) => started,
         Err(error) => return finish(Err(error), import.release_for_recovery()),
     };

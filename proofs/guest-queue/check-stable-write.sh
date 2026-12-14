@@ -40,6 +40,8 @@ Print Assumptions PairedPool.paired_grants_require_both.
 Print Assumptions PairedPool.paired_return_requires_both.
 Print Assumptions PairedPool.paired_recovery_requires_exact_approval.
 Print Assumptions PairedPool.paired_readonly_block_unchanged.
+Print Assumptions PairedPool.paired_file_readonly_does_not_grant_replay_or_block_volume.
+Print Assumptions PairedPool.paired_fence_stops_both.
 Print Assumptions Board.cold_release.
 Print Assumptions Board.isolated_release.
 Print Assumptions FileAccess.restricted_file_grant.
@@ -62,7 +64,7 @@ Print Assumptions error_can_hide_commit.
 Print Assumptions lost_ring_cut_never_reenters.
 END
 rocq compile "$@" -output-directory . guest/Audit.v >audit.log
-[ "$(grep -cx 'Closed under the global context' audit.log)" = 41 ]
+[ "$(grep -cx 'Closed under the global context' audit.log)" = 43 ]
 for inc in write_address stable_reply; do
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$inc.out" > "$inc.inc"
     cmp "$inc.inc" "$here/../../crates/tidefs-guest-volume/src/$inc.inc"

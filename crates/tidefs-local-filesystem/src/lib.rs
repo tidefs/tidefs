@@ -4247,7 +4247,7 @@ impl SharedPoolDatasetOwner {
             let mut prepared = volume.prepare_local_flush().expect("unchanged flush image");
             if needs_map {
                 let mut owner = self.lock_selected();
-                let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+                let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
                 let pinned = prepared.pin_map(runtime)
                     .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 let (owner, read) = if let Some(pinned) = pinned {
@@ -4261,7 +4261,7 @@ impl SharedPoolDatasetOwner {
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 } else if can_capture {
                     let mut owner = owner.unwrap_or_else(|| self.lock_selected());
-                    let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+                    let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
                     let captured = prepared.capture_map(runtime)
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                     drop(owner);
@@ -4271,7 +4271,7 @@ impl SharedPoolDatasetOwner {
             }
             let mut owner = self.lock_selected();
             let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
-            let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+            let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
             // A verified singleton append changes only this volume's binding.
             // The read generation still fences physical reuse independently.
             return prepared.flush_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
@@ -4279,7 +4279,7 @@ impl SharedPoolDatasetOwner {
         }
         let mut owner = self.lock_selected();
         let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
-        let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
+        let runtime = owner.volume_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
         volume.flush_local_with_withdrawal(runtime, inventory_retirement_active, &mut withdraw)
             .map_err(FileSystemError::PoolRuntime)
     }
@@ -6078,6 +6078,17 @@ impl PoolDatasetOwner {
         Ok(&mut self.store)
     }
 
+    /// Apply the mounted reopen fence before staging a sibling volume edit.
+    pub fn pool_volume_staging_runtime(&self) -> Result<&PoolRuntime> {
+        self.ensure_mounted_fence("stage mounted volume edit")?;
+        Ok(&self.store)
+    }
+
+    fn volume_runtime_mut(&mut self, operation: &'static str) -> Result<&mut PoolRuntime> {
+        self.ensure_mounted_fence(operation)?;
+        Ok(&mut self.store)
+    }
+
     /// Open one committed named volume through the neutral Pool owner.
     pub fn open_pool_volume(&self, path: &str) -> Result<tidefs_pool_runtime::PoolVolume> {
         Ok(self.store.open_volume(path)?)
@@ -6412,7 +6423,7 @@ impl PoolDatasetOwner {
     /// caused the conflict. The caller should map this to `EAGAIN`.
     pub fn setlk(&self, inode: InodeId, requested: LockRange) -> Result<()> {
         if requested.lock_type != LockType::Unlock {
-            self.ensure_mutation_allowed("acquire mounted advisory lock")?;
+            self.ensure_mounted_fence("acquire mounted advisory lock")?;
         }
         self.filesystem
             .lock_tracker
@@ -6463,7 +6474,7 @@ impl PoolDatasetOwner {
         let poll_interval = Duration::from_millis(10);
         loop {
             if requested.lock_type != LockType::Unlock {
-                self.ensure_mutation_allowed("wait for mounted advisory lock")?;
+                self.ensure_mounted_fence("wait for mounted advisory lock")?;
             }
             let result = {
                 let mut tracker = self.filesystem.lock_tracker.borrow_mut();
@@ -7357,6 +7368,29 @@ impl PoolDatasetOwner {
             pool, dataset_path, options, allocator_policy, root_authentication_key,
             None, None, recovery_policy, None,
         )
+    }
+
+    /// Open an existing filesystem without filesystem recovery or mutation
+    /// under the same retained writable Pool used by a sibling volume.
+    pub fn open_read_only_filesystem_on_writable_pool(
+        pool: Pool,
+        dataset_path: &str,
+        options: StoreOptions,
+        allocator_policy: LocalStorageAllocatorPolicy,
+        key: RootAuthenticationKey,
+    ) -> Result<Self> {
+        allocator_policy.validate()?;
+        if pool.is_read_only() {
+            return Err(FileSystemError::CorruptState {
+                reason: "mixed export requires a writable Pool",
+            });
+        }
+        let mut owner = Self::open_filesystem_on_pool(
+            pool, dataset_path, options, allocator_policy, key,
+            None, None, RecoveryPolicy::ReadOnly, None,
+        )?;
+        owner.filesystem.auto_commit = false;
+        Ok(owner)
     }
 
     /// Recover an admitted filesystem for an offline edit. This cannot
@@ -20411,6 +20445,16 @@ impl PoolDatasetOwner {
     /// Mutation adapters in other crates must call this before validation or
     /// no-op handling so a fenced instance consistently requires reopen.
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
+        self.ensure_mounted_fence(operation)?;
+        if self.filesystem.recovery_policy == RecoveryPolicy::ReadOnly && !self.store.pool().is_read_only() {
+            return Err(StoreError::ReadOnly { operation }.into());
+        }
+        Ok(())
+    }
+
+    // Session-local actions and the volume sibling still obey the common
+    // fence, but do not require permission to change the filesystem.
+    pub(crate) fn ensure_mounted_fence(&self, operation: &'static str) -> Result<()> {
         if self.mutation_requires_reopen() {
             return Err(FileSystemError::MutationRequiresReopen { operation });
         }
