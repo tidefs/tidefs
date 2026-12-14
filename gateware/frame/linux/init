@@ -119,6 +119,22 @@ case " $cmdline " in
         echo 'PASSED Linux recovered the block write and sibling file'
     fi
     exit 0 ;;
+*\ tidefs-rename-seed\ *|*\ tidefs-rename-read\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    if $bb grep -qw tidefs-rename-seed /proc/cmdline; then
+        $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        /bin/probe rename-seed
+        $bb sync /mnt
+        echo 'PASSED Linux refused replacement and exchanged names without retargeting handles'
+    else
+        /bin/probe rename-read
+        echo 'PASSED Linux reopened the exchanged names and payloads'
+    fi
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+    $bb cmp /prefix /observed
+    finish_pair
+    exit 0 ;;
 *\ tidefs-sparse-seed\ *|*\ tidefs-sparse-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1

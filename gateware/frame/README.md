@@ -320,6 +320,12 @@ checks that changing the copy left the source bytes intact. The partial
 edges stay mapped but read back as zero. The test also checks a separate
 block payload on both boots.
 
+Run `--rename-flags` to check cross-directory `renameat2` through virtio-fs.
+`RENAME_NOREPLACE` must return `EEXIST` without changing either binding.
+`RENAME_EXCHANGE` swaps the two names while open descriptors retain their
+original inodes and data. A second boot checks the swapped names and both
+payloads from the reopened Pool.
+
 Run `--provision-tap` to exercise the trusted SUME launcher with Ethernet
 forwarding. Use the same isolated TAP pairs described below. The fixture
 rejects an unbound or swapped owner port before sending a board command,

@@ -630,6 +630,14 @@ def run(kernel, initrd, card, peer, cli, mode=None):
                       configured=True, tap=True)
             print('PASSED Ethernet bridges carried both devices across cold handback')
             return
+        if mode == '--rename-flags':
+            run_guest(kernel, initrd, card, peer, live, 'rename-seed', 1,
+                      b'PASSED Linux refused replacement and exchanged names without retargeting handles',
+                      board_map=raw, configured=True)
+            run_guest(kernel, initrd, card, peer, live, 'rename-read', 2,
+                      b'PASSED Linux reopened the exchanged names and payloads',
+                      board_map=raw, configured=True)
+            return
         if mode == '--sparse':
             for session, method in enumerate(('sparse-seed', 'sparse-read'), start=1):
                 run_guest(kernel, initrd, card, peer, live, method, session,

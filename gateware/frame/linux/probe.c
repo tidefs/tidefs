@@ -167,6 +167,49 @@ static void sparse_file(int seed) {
     CHECK(close(fd) == 0);
 }
 
+static ino_t file_identity(int fd, char expected) {
+    struct stat st;
+    char byte;
+    CHECK(fstat(fd, &st) == 0 && st.st_size == 1);
+    CHECK(pread(fd, &byte, 1, 0) == 1 && byte == expected);
+    return st.st_ino;
+}
+
+static void flagged_rename(int seed) {
+    int left = open("/mnt", O_RDONLY | O_DIRECTORY);
+    CHECK(left >= 0);
+    if (seed) CHECK(mkdirat(left, "right", 0700) == 0);
+    int right = openat(left, "right", O_RDONLY | O_DIRECTORY);
+    CHECK(right >= 0);
+    if (seed) {
+        int a = openat(left, "first", O_CREAT | O_EXCL | O_RDWR, 0600);
+        int b = openat(right, "second", O_CREAT | O_EXCL | O_RDWR, 0600);
+        CHECK(a >= 0 && b >= 0);
+        CHECK(write(a, "A", 1) == 1 && write(b, "B", 1) == 1);
+        CHECK(fsync(a) == 0 && fsync(b) == 0);
+        ino_t a_id = file_identity(a, 'A'), b_id = file_identity(b, 'B');
+        CHECK(a_id != b_id);
+        CHECK(syscall(SYS_renameat2, left, "first", right, "second", RENAME_NOREPLACE) == -1
+              && errno == EEXIST);
+        struct stat st;
+        CHECK(fstatat(left, "first", &st, 0) == 0 && st.st_ino == a_id);
+        CHECK(fstatat(right, "second", &st, 0) == 0 && st.st_ino == b_id);
+        CHECK(syscall(SYS_renameat2, left, "first", right, "second", RENAME_EXCHANGE) == 0);
+        CHECK(fstatat(left, "first", &st, 0) == 0 && st.st_ino == b_id);
+        CHECK(fstatat(right, "second", &st, 0) == 0 && st.st_ino == a_id);
+        CHECK(file_identity(a, 'A') == a_id && file_identity(b, 'B') == b_id);
+        CHECK(fsync(left) == 0 && fsync(right) == 0);
+        CHECK(close(a) == 0 && close(b) == 0);
+    } else {
+        int a = openat(left, "first", O_RDONLY);
+        int b = openat(right, "second", O_RDONLY);
+        CHECK(a >= 0 && b >= 0);
+        CHECK(file_identity(a, 'B') != file_identity(b, 'A'));
+        CHECK(close(a) == 0 && close(b) == 0);
+    }
+    CHECK(close(left) == 0 && close(right) == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "bridge-loss") || !strcmp(argv[1], "bridge-recover"))) {
         enum { SECTOR = 512, AT = 16384 };
@@ -188,6 +231,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && (!strcmp(argv[1], "sparse-seed") || !strcmp(argv[1], "sparse-read"))) {
         sparse_file(!strcmp(argv[1], "sparse-seed"));
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "rename-seed") || !strcmp(argv[1], "rename-read"))) {
+        flagged_rename(!strcmp(argv[1], "rename-seed"));
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "discard")) {
