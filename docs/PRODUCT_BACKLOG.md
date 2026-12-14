@@ -45758,10 +45758,12 @@ payloads between two receipt observations and then rechecks the exact births
 and live inode under the Pool owner. A refused plan uses guarded admission.
 The write buffer and ordered publication path are unchanged.
 
-**Taken — detach a bounded standalone mirror read across two allocations (snajpagent).**
-Use one pin per member for both exact receipt/payload bindings. Start
-with two ordinary spans in one leaf; require a sibling write to sync
-while the second receipt is held on Linux. Keep other shapes unchanged.
+**A bounded standalone mirror read can verify two allocations in one leaf off-lock.**
+On Linux, a sibling write synced during the held second allocation receipt;
+the baseline waited. A damaged second receipt still returned the exact
+range and its intervening hole through the guarded reader. The two
+allocations share one lease per member. Reads spanning two allocations
+across a leaf boundary still use the guarded path.
 
 **A standalone mirror read can verify one allocation beside a cross-leaf hole.**
 On Linux, a sibling write synced during the held receipt read with data
