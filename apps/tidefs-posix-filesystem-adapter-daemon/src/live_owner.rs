@@ -1904,16 +1904,14 @@ fn dispatch_request(
                         has_filesystem_mount = mounts.primary_mount.is_some()
                             || mounts.mounts.iter().any(|mount| !mount.session.guard.is_finished());
                     }
-                    // Status and explicit reuse must observe the captured
-                    // carrier; name-only reuse does not require visibility.
-                    let verify_visibility = status
-                        || matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
+                    // Report only a visible path, even when reusing an owner
+                    // by name. A hidden file system can still be mounted.
                     mounts.root_profile.map(|_| {
                         let mut current = manifest.clone();
                         current.mountpoint = mounts.mounts.iter()
                             .find(|mount| {
                                 mount.primary && !mount.session.guard.is_finished()
-                                    && (!verify_visibility || mount.unmount.is_visible_for_report())
+                                    && mount.unmount.is_visible_for_report()
                             })
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
                         current
@@ -1921,7 +1919,7 @@ fn dispatch_request(
                         // Direct local mounts keep a separate captured primary.
                         // Its manifest path is not a visibility observation.
                         let primary = mounts.primary_mount.as_ref()?;
-                        if !verify_visibility || primary.is_visible_for_report() {
+                        if primary.is_visible_for_report() {
                             return None;
                         }
                         let mut current = manifest.clone();
