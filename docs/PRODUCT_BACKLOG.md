@@ -3794,6 +3794,11 @@ requests now release the claim on preflight refusal, and a retry with the
 correct key succeeds in the same process and claim directory. Once member
 activation has started, failure still retains the claim for recovery.
 
+**Taken — snajpagent 065d, bind the storage-node import request to its Pool UUID.**
+Reject members of another Pool before claiming or activating them. Check
+the Pool UUID again on the opened handles before recovery. Verify wrong
+and matching UUIDs through the Linux storage-node import RPC.
+
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
 copy instead of the selected `ACTIVE` copy. Diagnostics now group verified
