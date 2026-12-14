@@ -154,6 +154,20 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions live_export_json_output_failure_preserves_outcome.
 
+(* Reusing the live owner does not create or release Pool custody. A
+   failed receipt still identifies the existing owner or its refusal. *)
+Inductive LiveImportReuseOutcome (Owner Reason : Type) :=
+  | LiveImportReused : Owner -> LiveImportReuseOutcome Owner Reason
+  | LiveImportRefused : Reason -> LiveImportReuseOutcome Owner Reason.
+
+Theorem live_import_reuse_json_output_failure_preserves_outcome {Owner Reason : Type}
+    (outcome : LiveImportReuseOutcome Owner Reason) owner_exit written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery outcome owner_exit written flushed = (1, Some outcome).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_import_reuse_json_output_failure_preserves_outcome.
+
 (* Offline export can verify labels without releasing custody. Delivery
    failure must not turn that result into a complete export. *)
 Inductive OfflineExportOutcome := LabelsAndClaimComplete | LabelsOnly | ExportFailed.

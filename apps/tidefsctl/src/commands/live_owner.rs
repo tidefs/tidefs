@@ -717,8 +717,8 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "property", Some(message));
         } else if is_scoped_inventory_route(&route) {
             write_live_report_json_or_exit(&route, &out, "inventory", Some(message));
-        } else if (command, operation) == ("pool", "export") {
-            write_live_export_json_or_exit(&route, &out, message);
+        } else if matches!((command, operation), ("pool", "import" | "export")) {
+            write_live_pool_lifecycle_json_or_exit(&route, &out, message);
         } else if is_filesystem_carrier_route(&route) {
             let target = filesystem_carrier_target(&route);
             let outcome = format!("filesystem '{target}': {message}");
@@ -780,7 +780,7 @@ fn write_live_report_json_or_exit(
     }
 }
 
-fn write_live_export_json_or_exit(
+fn write_live_pool_lifecycle_json_or_exit(
     route: &LivePoolRoute<'_>,
     value: &serde_json::Value,
     outcome: &str,
@@ -790,7 +790,8 @@ fn write_live_export_json_or_exit(
         Some(uuid) => format!("Pool '{pool}' ({}): {outcome}", hex_uuid(&uuid)),
         None => format!("Pool '{pool}': {outcome}"),
     };
-    write_live_report_json_or_exit(route, value, "Pool export", Some(&context));
+    let report = format!("Pool {}", route.operation);
+    write_live_report_json_or_exit(route, value, &report, Some(&context));
 }
 
 fn live_owner_error_detail_json(
@@ -3154,10 +3155,11 @@ fn print_live_import_receipt(
             return Err(malformed("live import receipt did not confirm the requested mountpoint"));
         }
     }
+    let mode = if read_only { "read-only" } else { "read-write" };
     if route.json {
-        println!("{value:#}");
+        let outcome = format!("already imported; reused {kind:?} owner (pid {pid}), {mode}, mountpoint {mountpoint:?}");
+        write_live_pool_lifecycle_json_or_exit(route, &value, &outcome);
     } else {
-        let mode = if read_only { "read-only" } else { "read-write" };
         println!("pool already imported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  import mode: {mode}", route.pool);
     }
     Ok(())
@@ -3192,7 +3194,7 @@ fn print_live_export_receipt(
         return Err(malformed("live export receipt is missing owner details"));
     };
     if route.json {
-        write_live_export_json_or_exit(route, &value, "live owner shutdown and Pool export completed");
+        write_live_pool_lifecycle_json_or_exit(route, &value, "live owner shutdown and Pool export completed");
     } else {
         println!(
             "pool exported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  action:     live owner shutdown and Pool export completed",
