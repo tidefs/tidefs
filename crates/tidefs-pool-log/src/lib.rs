@@ -2,7 +2,8 @@
 #![forbid(unsafe_code)]
 //! Three-voter full log: dataset delegations and canonical Pool commits.
 use serde::{Deserialize, Serialize};
-use std::io::Cursor;
+use openraft::{impls::leader_id_std::LeaderId, type_config::alias::{EntryOf, LogIdOf, VoteOf}};
+use std::{fmt, io};
 use tidefs_delegation_rpc::authority::{Decision, ReservationCommand};
 mod canonical;
 mod block_learner;
@@ -44,6 +45,11 @@ pub struct Domain {
 pub struct Record {
     domain: Domain,
     payload: Vec<u8>,
+}
+impl fmt::Display for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "pool log record ({} bytes)", self.payload.len())
+    }
 }
 impl Domain {
     pub(crate) fn canonical_volume(&self) -> bool {
@@ -116,16 +122,13 @@ impl Domain {
         }
     }
 }
-openraft::declare_raft_types!(pub Types: D=Record, R=Decision, Node=LogNode);
-type E = openraft::Entry<Types>;
-type Id = openraft::LogId<u64>;
-type ErrStore = openraft::StorageError<u64>;
-fn failure(verb: openraft::ErrorVerb, msg: impl std::fmt::Display) -> ErrStore {
-    ErrStore::from_io_error(
-        openraft::ErrorSubject::Store,
-        verb,
-        std::io::Error::other(msg.to_string()),
-    )
+openraft::declare_raft_types!(pub Types: D=Record, R=Decision,
+    Node=LogNode, LeaderId=LeaderId<u64, u64>);
+type E = EntryOf<Types>;
+type Id = LogIdOf<Types>;
+type Vote = VoteOf<Types>;
+fn failure(verb: openraft::ErrorVerb, msg: impl fmt::Display) -> io::Error {
+    io::Error::other(format!("pool log {verb:?}: {msg}"))
 }
 
 #[cfg(test)]

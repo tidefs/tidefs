@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Quorum control framing. The caller checks the TLS identity before `read`.
-use crate::{block_learner::LEARNER, BlockLearner, Domain, Id, LogNode, Types, E, MAX_BATCH, MAX_PAYLOAD};
+use crate::{block_learner::LEARNER, BlockLearner, Domain, Id, LogNode, Types, Vote, E, MAX_BATCH, MAX_PAYLOAD};
 use openraft::{
-    raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
-    CommittedLeaderId, EntryPayload, Membership, Vote,
+    raft::{AppendEntriesRequest, AppendError, AppendResult, VoteRequest, VoteResponse},
+    type_config::alias::CommittedLeaderIdOf, EntryPayload, Membership,
 };
 use std::{collections::BTreeSet, io};
 use crate::block_replacement;
@@ -14,6 +14,7 @@ pub(super) const VOTE: u16 = 0x0201;
 pub(super) const APPEND: u16 = 0x0203;
 pub(super) const LEARNER_FRONTIER: u16 = 0x0205;
 pub(super) const FILESYSTEM_SEAT: u16 = 0x0207;
+pub(super) const PRE_VOTE: u16 = 0x0209;
 const HEADER: usize = 84;
 const BODY_LIMIT: usize = 384 * 1024;
 pub(super) fn bad() -> io::Error {
@@ -31,7 +32,7 @@ pub(super) struct Sender {
     pub incarnation: u64,
 }
 fn header(d: &Domain, from: Sender, s: Stamp, len: usize) -> io::Result<[u8; HEADER]> {
-    if !(VOTE..=FILESYSTEM_SEAT + 1).contains(&s.kind)
+    if !(VOTE..=PRE_VOTE + 1).contains(&s.kind)
         || s.round == 0
         || s.term == 0
         || !(48..=BODY_LIMIT).contains(&len)
@@ -99,7 +100,7 @@ pub(super) async fn read(
     if h != header(d, from, st, n)?
         || match reply {
             Some(r) => st.kind != r.kind + 1 || st.round != r.round || st.term != r.term,
-            None => !matches!(st.kind, VOTE | APPEND | LEARNER_FRONTIER | FILESYSTEM_SEAT),
+            None => !matches!(st.kind, VOTE | PRE_VOTE | APPEND | LEARNER_FRONTIER | FILESYSTEM_SEAT),
         }
     {
         return Err(bad());
@@ -121,9 +122,9 @@ pub(super) async fn read(
 fn num(b: &mut Vec<u8>, n: u64) {
     b.extend(n.to_le_bytes())
 }
-fn vote(b: &mut Vec<u8>, v: Vote<u64>) {
+fn vote(b: &mut Vec<u8>, v: Vote) {
     num(b, v.leader_id.term);
-    num(b, v.leader_id.voted_for().unwrap_or_default());
+    num(b, v.leader_id.voted_for);
     b.push(u8::from(v.committed));
 }
 fn id(b: &mut Vec<u8>, i: Id) {
@@ -162,7 +163,7 @@ impl<'a> Body<'a> {
         if (i == 0) != (t == 0) || i == u64::MAX {
             return Err(bad());
         }
-        Ok(Id::new(CommittedLeaderId::new(t, 0), i))
+        Ok(Id::new(CommittedLeaderIdOf::<Types>::new(t), i))
     }
     fn opt(&mut self) -> io::Result<Option<Id>> {
         if self.flag()? {
@@ -171,14 +172,12 @@ impl<'a> Body<'a> {
             Ok(None)
         }
     }
-    fn vote(&mut self) -> io::Result<Vote<u64>> {
+    fn vote(&mut self) -> io::Result<Vote> {
         let t = self.num()?;
         let n = self.num()?;
         let c = self.flag()?;
-        if n == 0 && t == 0 && !c {
-            return Ok(Vote::default());
-        }
-        if !(1..=LEARNER).contains(&n) || t == 0 {
+        // A pristine 0.10 voter identifies itself even before its first real vote.
+        if !(1..=LEARNER).contains(&n) {
             return Err(bad());
         }
         Ok(if c {
@@ -195,13 +194,14 @@ impl<'a> Body<'a> {
         }
     }
 }
-pub(super) fn vote_req(m: &VoteRequest<u64>) -> Vec<u8> {
+pub(super) fn vote_req(m: &VoteRequest<Types>) -> io::Result<Vec<u8>> {
+    if m.leadership_transfer_from.is_some() { return Err(bad()); }
     let mut b = Vec::new();
     vote(&mut b, m.vote);
     opt(&mut b, m.last_log_id);
-    b
+    Ok(b)
 }
-pub(super) fn get_vote(data: &[u8], term: u64) -> io::Result<VoteRequest<u64>> {
+pub(super) fn get_vote(data: &[u8], term: u64) -> io::Result<VoteRequest<Types>> {
     let mut b = Body(data);
     let v = b.vote()?;
     let last = b.opt()?;
@@ -211,14 +211,14 @@ pub(super) fn get_vote(data: &[u8], term: u64) -> io::Result<VoteRequest<u64>> {
     b.done()?;
     Ok(VoteRequest::new(v, last))
 }
-pub(super) fn vote_resp(m: &VoteResponse<u64>) -> Vec<u8> {
+pub(super) fn vote_resp(m: &VoteResponse<Types>) -> Vec<u8> {
     let mut b = Vec::new();
     vote(&mut b, m.vote);
     opt(&mut b, m.last_log_id);
     b.push(u8::from(m.vote_granted));
     b
 }
-pub(super) fn get_vote_resp(data: &[u8]) -> io::Result<VoteResponse<u64>> {
+pub(super) fn get_vote_resp(data: &[u8]) -> io::Result<VoteResponse<Types>> {
     let mut b = Body(data);
     let v = b.vote()?;
     let last = b.opt()?;
@@ -278,9 +278,9 @@ fn entry(d: &Domain, b: &mut Body<'_>) -> io::Result<E> {
                 let seat = crate::FilesystemSeat::decode(b.take(crate::FilesystemSeat::LEN)?)?;
                 nodes.insert(slot, LogNode::Filesystem(seat));
             }
-            EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], nodes))
+            EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], nodes).map_err(|_| bad())?)
         }
-        0 => EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+        0 => EntryPayload::Membership(Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], [])),
         1 => EntryPayload::Blank,
         2 => {
             let len = u32::from_le_bytes(b.take(4)?.try_into().unwrap()) as usize;
@@ -375,48 +375,39 @@ pub(super) fn get_append(
         leader_commit: commit,
     })
 }
-pub(super) fn app_resp(r: AppendEntriesResponse<u64>) -> Vec<u8> {
-    let mut b = vec![];
-    match r {
-        AppendEntriesResponse::Success => b.push(0),
-        AppendEntriesResponse::Conflict => b.push(1),
-        AppendEntriesResponse::HigherVote(v) => {
-            b.push(2);
-            vote(&mut b, v)
-        }
-        AppendEntriesResponse::PartialSuccess(i) => {
-            b.push(3);
-            opt(&mut b, i)
-        }
+pub(super) fn app_resp(reply: AppendResult<Types>) -> Vec<u8> {
+    let mut b = Vec::new();
+    match reply {
+        Ok(id) => { b.push(0); opt(&mut b, id); }
+        Err(AppendError::Conflict { log_id, hint: _ }) => { b.push(1); id(&mut b, log_id); }
+        Err(AppendError::HigherVote(v)) => { b.push(2); vote(&mut b, v); }
     }
     b
 }
-pub(super) fn get_app_resp(
-    data: &[u8],
-    req: &AppendEntriesRequest<Types>,
-) -> io::Result<AppendEntriesResponse<u64>> {
+pub(super) fn get_app_resp(data: &[u8], req: &AppendEntriesRequest<Types>) -> io::Result<AppendResult<Types>> {
     let mut b = Body(data);
-    let r = match b.byte()? {
-        0 => AppendEntriesResponse::Success,
-        1 => AppendEntriesResponse::Conflict,
+    let reply = match b.byte()? {
+        0 => {
+            let accepted = b.opt()?;
+            if accepted != req.prev_log_id && !req.entries.iter().any(|e| Some(e.log_id) == accepted) {
+                return Err(bad());
+            }
+            Ok(accepted)
+        }
+        1 => {
+            let log_id = b.id()?;
+            if Some(log_id) != req.prev_log_id { return Err(bad()); }
+            Err(AppendError::Conflict { log_id, hint: None })
+        }
         2 => {
             let v = b.vote()?;
-            if v.leader_id.term <= req.vote.leader_id.term {
-                return Err(bad());
-            }
-            AppendEntriesResponse::HigherVote(v)
-        }
-        3 => {
-            let i = b.opt()?;
-            if i != req.prev_log_id && !req.entries.iter().any(|e| Some(e.log_id) == i) {
-                return Err(bad());
-            }
-            AppendEntriesResponse::PartialSuccess(i)
+            if !v.partial_cmp(&req.vote).is_some_and(|o| o.is_gt()) { return Err(bad()); }
+            Err(AppendError::HigherVote(v))
         }
         _ => return Err(bad()),
     };
     b.done()?;
-    Ok(r)
+    Ok(reply)
 }
 
 #[cfg(test)]
@@ -495,7 +486,7 @@ mod tests {
                 .await
                 .is_err());
         }
-        let lid = |t, i| Id::new(CommittedLeaderId::new(t, 0), i);
+        let lid = |t, i| Id::new(CommittedLeaderIdOf::<Types>::new(t), i);
         let req = AppendEntriesRequest::<Types> {
             vote: Vote::new_committed(9, 1),
             prev_log_id: Some(lid(4, 5)),
@@ -506,9 +497,7 @@ mod tests {
             leader_commit: Some(lid(4, 5)),
         };
         for (term, index, ok) in [(4, 5, true), (9, 6, true), (4, 6, false), (9, 7, false)] {
-            let b = app_resp(AppendEntriesResponse::PartialSuccess(Some(lid(
-                term, index,
-            ))));
+            let b = app_resp(Ok(Some(lid(term, index))));
             assert_eq!(get_app_resp(&b, &req).is_ok(), ok);
         }
         let mut b = append_req(&d, &req).unwrap();

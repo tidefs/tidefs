@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use openraft::{storage::RaftLogStorageExt, CommittedLeaderId, EntryPayload, Membership};
+use openraft::{storage::RaftLogStorageExt, type_config::alias::CommittedLeaderIdOf, EntryPayload, Membership};
 use std::fs;
 use tidefs_delegation_rpc::{
     authority::{EnrolledHolder, WriteStatus},
@@ -60,7 +60,7 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
         },
         leaf: vec![8; 64].into(),
     };
-    let log_id = |index| Id::new(CommittedLeaderId::new(u64::from(index != 0), 1), index);
+    let log_id = |index| Id::new(CommittedLeaderIdOf::<Types>::new(u64::from(index != 0)), index);
     let normal = |index, payload| E {
         log_id: log_id(index),
         payload: EntryPayload::Normal(Record {
@@ -85,7 +85,7 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     ]);
     let genesis = E {
         log_id: log_id(0),
-        payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], nodes)),
+        payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], nodes).unwrap()),
     };
     // An empty, truncated or duplicated slot must not be interpreted as
     // a reclaimable member. Exercise the shared wire and journal codec.
@@ -105,7 +105,7 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     bad.copy_from_slice(&raw);
     bad[header + 32..header + FilesystemSeat::LEN].copy_from_slice(&(u64::MAX - 1).to_le_bytes());
     assert!(decode(&bad).is_err());
-    machine.project([genesis.clone()]).unwrap();
+    machine.project(genesis.clone()).unwrap();
     let acquire = normal(
         1,
         machine.inspect(|t| {
@@ -114,14 +114,14 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
                 .log_payload()
         }),
     );
-    let [Decision::Waiting(ticket)] = machine.project([acquire.clone()]).unwrap()[..] else {
+    let Decision::Waiting(ticket) = machine.project(acquire.clone()).unwrap() else {
         panic!("writer not queued")
     };
     let activate = normal(
         2,
         machine.inspect(|t| t.activate_writer(ticket).log_payload()),
     );
-    let [Decision::Offered(offer)] = machine.project([activate.clone()]).unwrap()[..] else {
+    let Decision::Offered(offer) = machine.project(activate.clone()).unwrap() else {
         panic!("writer not activated")
     };
     let payload = |op: u64, old, new, from, to| {
@@ -184,7 +184,7 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     assert_eq!(m.filesystem_cursor().count(), 1);
     let applied = fs::read(&path).unwrap();
     store.save_committed(Some(log_id(5))).await.unwrap();
-    let decisions = m.project([retry, conflict]).unwrap();
+    let decisions = [retry, conflict].map(|entry| m.project(entry).unwrap());
     assert!(
         matches!(decisions[0], Decision::Write(r) if r.status == WriteStatus::Written && r.index.get() == 3 && r.root == successor)
     );
@@ -208,8 +208,8 @@ async fn committed_filesystem_rename_replays_once_and_ignores_durable_suffix() {
     let (mut store, mut m) = recover_filesystem(&dir, &d, 1, &path, id, false).unwrap();
     replay_canonical(&mut store, &mut m).await.unwrap();
     store.save_committed(Some(log_id(8))).await.unwrap();
-    let decisions = m.project([refusal, chosen_differently, changed_request]).unwrap();
-    let [Decision::Write(refused), Decision::Write(repeated), Decision::Write(changed)] = decisions[..] else {
+    let decisions = [refusal, chosen_differently, changed_request].map(|entry| m.project(entry).unwrap());
+    let [Decision::Write(refused), Decision::Write(repeated), Decision::Write(changed)] = decisions else {
         panic!("expected capacity decisions");
     };
     assert_eq!((refused.index.get(), refused.count, refused.root, refused.status),

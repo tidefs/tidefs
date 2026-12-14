@@ -3,15 +3,16 @@
 //! Addresses route packets; the committed identity and incarnation identify
 //! the peer. Neither EOF nor TLS success is a Raft reply.
 pub(crate) mod wire;
-use crate::{block_learner::{LEARNER, MAX_LEAF}, tls::{self, ServerRole::Consensus}, BlockLearner, BlockRoster, Domain, LearnerFrontier, LogNode, Types, Voter};
+use crate::{block_learner::{LEARNER, MAX_LEAF}, tls::{self, ServerRole::Consensus}, BlockLearner, BlockRoster, Domain, LearnerFrontier, LogNode, Types, Vote, Voter};
 use openraft::{
-    error::{InstallSnapshotError, RPCError, RaftError, Timeout, Unreachable},
-    network::{RPCOption, RaftNetwork, RaftNetworkFactory},
+    errors::{RPCError, ReplicationClosed, StreamingError, Timeout, Unreachable},
+    network::{NetSnapshot, RPCOption, RaftNetworkV2, RaftNetworkFactory},
+    type_config::alias::SnapshotOf,
     raft::*,
-    RPCTypes,
+    OptionalSend, RPCTypes,
 };
 use std::{
-    io,
+    future::Future, io,
     net::SocketAddr,
     num::NonZeroU64,
     sync::{
@@ -37,7 +38,7 @@ use tokio_rustls::{
 };
 use wire::{Sender, Stamp};
 // Different connection framing from the unreleased one-call transport.
-pub const ALPN: &[u8] = b"tidefs-voter/3";
+pub const ALPN: &[u8] = b"tidefs-voter/4";
 const CALL_LIMIT: Duration = Duration::from_secs(2);
 const INGRESS: usize = 24;
 // Cache for less than the server's idle deadline. Idle expiry grants no
@@ -113,7 +114,7 @@ pub struct Peer {
     pub leaf: CertificateDer<'static>,
 }
 /// A canonical block transport supplies the exact seal of its admission roster.
-pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
+pub trait CanonicalNetwork: RaftNetworkFactory<Types, Network: NetSnapshot<Types, SnapshotData = ()>> {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
     fn genesis_seal(&self) -> Option<[u8; 32]> { None }
     fn learner_identity(&self) -> Option<&BlockLearner> { None }
@@ -457,6 +458,9 @@ impl VoterNet {
                     wire::VOTE => {
                         wire::vote_resp(&v.vote(from.id, wire::get_vote(&body, stamp.term)?).await?)
                     }
+                    wire::PRE_VOTE => {
+                        wire::vote_resp(&v.pre_vote(from.id, wire::get_vote(&body, stamp.term)?).await?)
+                    }
                     wire::APPEND => wire::app_resp(
                         v.append(from.id, wire::get_append(d, &body, stamp.term)?)
                             .await?,
@@ -595,8 +599,8 @@ impl RaftNetworkFactory<Types> for VoterNet {
     }
 }
 impl Link {
-    fn check_returned_vote(&self, vote: openraft::Vote<u64>) -> io::Result<()> {
-        if (self.to == LEARNER || vote.leader_id.voted_for() == Some(LEARNER))
+    fn check_returned_vote(&self, vote: Vote) -> io::Result<()> {
+        if (self.to == LEARNER || vote.leader_id.voted_for == LEARNER)
             && !self.net.0.candidate_voting.get().is_some_and(|allows| allows())
         { return Err(denied()); }
         Ok(())
@@ -696,7 +700,7 @@ impl Link {
         action: RPCTypes,
         budget: Duration,
         error: io::Error,
-    ) -> RPCError<u64, LogNode, RaftError<u64>> {
+    ) -> RPCError<Types> {
         if error.kind() == io::ErrorKind::TimedOut {
             // Match OpenRaft's outer deadline whichever timer fires first.
             // Unreachable would instead back off subsequent replication.
@@ -711,15 +715,17 @@ impl Link {
         }
     }
 }
-fn failed(e: io::Error) -> Unreachable {
+fn failed(e: io::Error) -> Unreachable<Types> {
     Unreachable::new(&e)
 }
-impl RaftNetwork<Types> for Link {
+impl RaftNetworkV2<Types> for Link {
+    type SnapshotData = ();
+
     async fn append_entries(
         &mut self,
         msg: AppendEntriesRequest<Types>,
         opt: RPCOption,
-    ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
+    ) -> Result<AppendResult<Types>, RPCError<Types>> {
         let b = wire::append_req(&self.net.0.domain, &msg).map_err(failed)?;
         let lane = if msg.entries.is_empty() {
             Lane::Heartbeat
@@ -734,7 +740,7 @@ impl RaftNetwork<Types> for Link {
             opt,
             |reply, _| {
                 let result = wire::get_app_resp(reply, &msg)?;
-                if let AppendEntriesResponse::HigherVote(vote) = result {
+                if let Err(AppendError::HigherVote(vote)) = result {
                     self.check_returned_vote(vote)?;
                 }
                 Ok(result)
@@ -743,34 +749,31 @@ impl RaftNetwork<Types> for Link {
         .await
         .map_err(|e| self.call_error(RPCTypes::AppendEntries, budget, e))
     }
-    async fn vote(
-        &mut self,
-        msg: VoteRequest<u64>,
-        opt: RPCOption,
-    ) -> Result<VoteResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
+    async fn vote(&mut self, msg: VoteRequest<Types>, opt: RPCOption) -> Result<VoteResponse<Types>, RPCError<Types>> {
+        self.send_vote(msg, opt, wire::VOTE, RPCTypes::Vote).await
+    }
+    async fn pre_vote(&mut self, msg: VoteRequest<Types>, opt: RPCOption) -> Result<VoteResponse<Types>, RPCError<Types>> {
+        self.send_vote(msg, opt, wire::PRE_VOTE, RPCTypes::PreVote).await
+    }
+    async fn full_snapshot(
+        &mut self, _: Vote, _: SnapshotOf<Types, ()>,
+        _: impl Future<Output = ReplicationClosed> + OptionalSend + 'static, _: RPCOption,
+    ) -> Result<SnapshotResponse<Types>, StreamingError<Types>> {
+        Err(failed(io::ErrorKind::Unsupported.into()).into())
+    }
+}
+impl Link {
+    async fn send_vote(&self, msg: VoteRequest<Types>, opt: RPCOption, kind: u16, action: RPCTypes)
+        -> Result<VoteResponse<Types>, RPCError<Types>>
+    {
         let budget = CALL_LIMIT.min(opt.hard_ttl());
         self.call(
-            (wire::VOTE, msg.vote.leader_id.term),
-            Lane::Election,
-            wire::vote_req(&msg),
-            opt,
+            (kind, msg.vote.leader_id.term), Lane::Election, wire::vote_req(&msg).map_err(failed)?, opt,
             |reply, _| {
                 let reply = wire::get_vote_resp(reply)?;
                 if reply.vote > msg.vote { self.check_returned_vote(reply.vote)?; }
                 Ok(reply)
             },
-        )
-        .await
-        .map_err(|e| self.call_error(RPCTypes::Vote, budget, e))
-    }
-    async fn install_snapshot(
-        &mut self,
-        _: InstallSnapshotRequest<Types>,
-        _: RPCOption,
-    ) -> Result<
-        InstallSnapshotResponse<u64>,
-        RPCError<u64, LogNode, RaftError<u64, InstallSnapshotError>>,
-    > {
-        Err(failed(io::ErrorKind::Unsupported.into()).into())
+        ).await.map_err(|e| self.call_error(action, budget, e))
     }
 }

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use openraft::{
-    network::RaftNetworkFactory,
-    raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse},
+    async_runtime::watch::WatchReceiver,
+    network::{NetSnapshot, RaftNetworkFactory},
+    raft::{AppendEntriesRequest, AppendResult, ReadPolicy, VoteRequest, VoteResponse},
     storage::{RaftLogStorage, RaftStateMachine},
-    Config, Raft, RaftLogReader, RaftMetrics, SnapshotPolicy,
+    Config, Membership, Precondition, Raft, RaftLogReader, RaftMetrics, SnapshotPolicy,
 };
 use std::num::NonZeroU64 as Nz;
 use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
@@ -64,7 +65,7 @@ pub struct Voter {
     roster: Option<[u8; 32]>,
     genesis_seal: Option<[u8; 32]>,
     volume_journal_id: Option<[u8; 32]>,
-    core: Raft<Types>,
+    core: Raft<Types, Machine>,
     applied: Machine,
     read_checks: Arc<ReadChecks>,
     witness_io: Arc<Semaphore>,
@@ -79,7 +80,7 @@ impl Voter {
         dir: &Path,
         domain: Domain,
         node: u64,
-        network: impl RaftNetworkFactory<Types>,
+        network: impl RaftNetworkFactory<Types, Network: NetSnapshot<Types, SnapshotData = ()>>,
     ) -> io::Result<Self> {
         if domain.filesystem || domain.canonical_volume() || !domain.valid_mode() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -99,7 +100,7 @@ impl Voter {
         dir: &Path,
         domain: Domain,
         node: u64,
-        network: impl RaftNetworkFactory<Types>,
+        network: impl RaftNetworkFactory<Types, Network: NetSnapshot<Types, SnapshotData = ()>>,
     ) -> io::Result<Self> {
         if domain.filesystem || domain.canonical_volume() || !domain.valid_mode() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -221,14 +222,12 @@ impl Voter {
     async fn start(
         domain: Domain,
         node: u64,
-        network: impl RaftNetworkFactory<Types>,
+        network: impl RaftNetworkFactory<Types, Network: NetSnapshot<Types, SnapshotData = ()>>,
         store: LogStore,
         applied: Machine,
         fresh: bool,
     ) -> io::Result<Self> {
-        // OpenRaft 0.9 samples once per engine and checks every 1.5
-        // heartbeats. After a split, keep repeat intervals apart on the
-        // fixed filesystem roster (QuorumCut.filesystem_repeat_gap).
+        // Keep the existing per-seat election and heartbeat settings.
         let (heartbeat_interval, election_timeout_min) = match (domain.filesystem, node) {
             (true, 2) => (138, 660),
             (true, 3) => (150, 500),
@@ -238,6 +237,8 @@ impl Voter {
             // Also the deadline for a TLS AppendEntries and durable sync.
             heartbeat_interval,
             enable_elect: node != block_learner::LEARNER || applied.candidate_can_lead(),
+            enable_pre_vote: Some(true),
+            enable_leader_restore: Some(false),
             election_timeout_min,
             election_timeout_max: 720,
             max_payload_entries: crate::MAX_BATCH as u64,
@@ -294,18 +295,18 @@ impl Voter {
                 (2, LogNode::Filesystem(b)),
                 (3, LogNode::Filesystem(c)),
             ]);
-            return self.core.initialize(nodes).await.map_err(io::Error::other);
+            return self.core.initialize(Membership::new(vec![BTreeSet::from([1, 2, 3])], nodes).map_err(io::Error::other)?).await.map_err(io::Error::other);
         }
         self.core
-            .initialize(BTreeSet::from([1, 2, 3]))
+            .initialize(Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], []))
             .await
             .map_err(io::Error::other)
     }
     pub fn inspect<T>(&self, f: impl FnOnce(&Reservations) -> T) -> T {
         self.applied.inspect(f)
     }
-    pub fn metrics(&self) -> RaftMetrics<u64, LogNode> {
-        self.core.metrics().borrow().clone()
+    pub fn metrics(&self) -> RaftMetrics<Types> {
+        self.core.metrics().borrow_watched().clone()
     }
     pub async fn barrier(&self) -> io::Result<()> {
         self.run_read_check(ReadCheck::Control).await
@@ -399,10 +400,30 @@ impl Voter {
                 return Ok(None);
             }
         }
-        // Pass the same explicit set on restart. OpenRaft skips to the uniform
-        // set when the matching joint configuration is already committed.
-        self.core.change_membership(intent.seat.successor().map(|m| m.0), false)
-            .await.map_err(io::Error::other)?;
+        // The maintenance contract always requires an applied joint entry.
+        // Do not let an intersecting-quorum optimization skip it.
+        loop {
+            let (phase, saved) = self.applied.replacement();
+            if saved.as_ref().is_none_or(|(_, plan)| plan != &intent) {
+                return Ok(None);
+            }
+            let next = match phase {
+                BlockVoting::Original => BlockVoting::Joint(intent.seat),
+                BlockVoting::Joint(seat) if seat == intent.seat => BlockVoting::Successor(seat),
+                BlockVoting::Successor(seat) if seat == intent.seat => break,
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            };
+            let candidate = self.admitted_block_candidate().ok_or(io::ErrorKind::InvalidData)?;
+            let (phase_at_frontier, last_membership_log_id) = self.applied.voting_frontier();
+            if phase_at_frontier != phase {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.core.append_membership(
+                block_replacement::member_record(next, candidate),
+                openraft::EntryPayload::Blank,
+                [Precondition::LastMembershipLogId { last_membership_log_id }],
+            ).await.map_err(io::Error::other)?;
+        }
         Ok(self.published_replacement().and_then(|(index, saved)| (saved == intent).then_some(index)))
     }
 
@@ -464,7 +485,7 @@ impl Voter {
     }
 
     async fn run_read_check(&self, check: ReadCheck) -> io::Result<()> {
-        use openraft::error::{CheckIsLeaderError, RaftError};
+        use openraft::errors::{LinearizableReadError, RaftError};
         let admission = match check {
             ReadCheck::Control => &self.read_checks.control,
             ReadCheck::Data | ReadCheck::FilesystemEdit => &self.read_checks.data,
@@ -488,13 +509,13 @@ impl Voter {
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                let result = self.core.ensure_linearizable().await;
+                let result = self.core.ensure_linearizable(ReadPolicy::ReadIndex).await;
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
                 match result {
                     Ok(_) => return Ok(()),
-                    Err(RaftError::APIError(CheckIsLeaderError::QuorumNotEnough(e))) => {
+                    Err(RaftError::APIError(LinearizableReadError::QuorumNotEnough(e))) => {
                         if max_rechecks.is_some_and(|maximum| rechecks >= maximum) {
                             return Err(io::Error::new(io::ErrorKind::WouldBlock, e));
                         }
@@ -763,8 +784,8 @@ impl Voter {
         self.applied.holds_service(self.node)
     }
 
-    fn peer(&self, id: u64, vote: openraft::Vote<u64>) -> io::Result<()> {
-        if id == self.node || vote.leader_id.voted_for() != Some(id)
+    fn peer(&self, id: u64, vote: Vote) -> io::Result<()> {
+        if id == self.node || vote.leader_id.voted_for != id
             || !(1..=block_learner::LEARNER).contains(&id)
             || (id == block_learner::LEARNER && !self.applied.admits_candidate_sender())
         {
@@ -772,8 +793,7 @@ impl Voter {
         }
         Ok(())
     }
-    /// `from` is authenticated by the transport, never copied from the body.
-    pub async fn vote(&self, from: u64, msg: VoteRequest<u64>) -> io::Result<VoteResponse<u64>> {
+    fn admit_election(&self, from: u64, msg: &VoteRequest<Types>) -> io::Result<()> {
         if (from == block_learner::LEARNER && !self.applied.candidate_can_lead())
             || (self.node == block_learner::LEARNER && !self.applied.candidate_can_vote())
             || self.applied.retired_voter(self.node)
@@ -792,13 +812,23 @@ impl Voter {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
+        Ok(())
+    }
+    /// `from` is authenticated by the transport, never copied from the body.
+    pub async fn vote(&self, from: u64, msg: VoteRequest<Types>) -> io::Result<VoteResponse<Types>> {
+        self.admit_election(from, &msg)?;
         self.core.vote(msg).await.map_err(io::Error::other)
+    }
+    /// A pre-vote asks about eligibility and does not change the durable vote.
+    pub async fn pre_vote(&self, from: u64, msg: VoteRequest<Types>) -> io::Result<VoteResponse<Types>> {
+        self.admit_election(from, &msg)?;
+        self.core.pre_vote(msg).await.map_err(io::Error::other)
     }
     pub async fn append(
         &self,
         from: u64,
         msg: AppendEntriesRequest<Types>,
-    ) -> io::Result<AppendEntriesResponse<u64>> {
+    ) -> io::Result<AppendResult<Types>> {
         self.peer(from, msg.vote)?;
         for entry in &msg.entries {
             if !self.domain.valid_entry(entry) {
@@ -836,10 +866,10 @@ impl Voter {
         // Bound follower lag without waiting for entries that need this
         // reply to commit. Let Raft reconcile conflicts and advance commit
         // first. The transport deadline can abandon the wait, not the log.
-        if let (Some(index), AppendEntriesResponse::Success) = (floor, &reply) {
+        if let (Some(index), Ok(_)) = (floor, &reply) {
             self.core
-                .data_metrics()
-                .wait_for(|m| m.last_applied.is_some_and(|id| id.index >= index))
+                .wait(None)
+                .applied_index_at_least(Some(index), "filesystem follower apply floor")
                 .await
                 .map_err(io::Error::other)?;
         }
@@ -910,7 +940,9 @@ async fn replay_canonical(store: &mut LogStore, applied: &mut Machine) -> io::Re
     while start < end {
         let entries = replay_batch(store, start, end).await?;
         start += entries.len() as u64;
-        applied.apply(entries).await.map_err(io::Error::other)?;
+        for entry in entries {
+            applied.project(entry)?;
+        }
     }
     if let Some((mut member, prefix_charge)) = deferred {
         let frames = applied.suffix_charge(prefix_charge)?;

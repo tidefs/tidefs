@@ -2,8 +2,7 @@
 //! One durable voter boundary and one log. Bytes beyond the published end are
 //! not entries, including a complete append whose publication never happened.
 use super::invalid;
-use crate::{transport::wire, Domain, Id, E};
-use openraft::Vote;
+use crate::{transport::wire, Domain, Id, Vote, E};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -37,7 +36,7 @@ pub(super) struct Boundary {
     /// Local binding identity and the fixed authenticated block admission roster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_journal: Option<VolumeJournal>,
-    pub vote: Option<Vote<u64>>,
+    pub vote: Option<Vote>,
     pub committed: Option<Id>,
     pub end: u64,
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use openraft::{
-    storage::{LogFlushed, RaftLogStorage},
-    ErrorVerb, LogState, OptionalSend, RaftLogReader, Vote,
+    storage::{IOFlushed, RaftLogStorage},
+    ErrorVerb, LogState, OptionalSend, RaftLogReader,
 };
 use rustix::fs::{flock, FlockOperation};
 use std::{
@@ -300,7 +300,7 @@ impl LogStore {
                 .get(usize::try_from(index).map_err(|_| invalid())?)
                 .ok_or_else(invalid)?;
             let entry = journal::entry_at(entries, boundary, binding, row)?;
-            machine.project([entry]).map_err(io::Error::other)?;
+            machine.project(entry)?;
             let cursor = machine.filesystem_cursor();
             if cursor.count() == count {
                 return Ok(machine);
@@ -340,12 +340,11 @@ impl LogStore {
             fenced: false,
         })))
     }
-    #[allow(clippy::result_large_err)]
     fn access<T>(
         &self,
         verb: ErrorVerb,
         f: impl FnOnce(&mut Disk) -> io::Result<T>,
-    ) -> Result<T, ErrStore> {
+    ) -> Result<T, io::Error> {
         let mut d = self.0.lock().map_err(|_| failure(verb, "poisoned"))?;
         if d.fenced {
             return Err(failure(verb, "fenced"));
@@ -357,10 +356,13 @@ impl LogStore {
     }
 }
 impl RaftLogReader<Types> for LogStore {
+    async fn read_vote(&mut self) -> Result<Option<Vote>, io::Error> {
+        self.access(ErrorVerb::Read, |d| Ok(d.boundary.vote))
+    }
     async fn try_get_log_entries<R: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: R,
-    ) -> Result<Vec<E>, ErrStore> {
+    ) -> Result<Vec<E>, io::Error> {
         self.access(ErrorVerb::Read, |d| {
             let start = match range.start_bound() {
                 Bound::Unbounded => 0,
@@ -385,7 +387,7 @@ impl RaftLogReader<Types> for LogStore {
 }
 impl RaftLogStorage<Types> for LogStore {
     type LogReader = Self;
-    async fn get_log_state(&mut self) -> Result<LogState<Types>, ErrStore> {
+    async fn get_log_state(&mut self) -> Result<LogState<Types>, io::Error> {
         self.access(ErrorVerb::Read, |d| {
             Ok(LogState {
                 last_purged_log_id: None,
@@ -396,7 +398,7 @@ impl RaftLogStorage<Types> for LogStore {
     async fn get_log_reader(&mut self) -> Self {
         self.clone()
     }
-    async fn save_vote(&mut self, vote: &Vote<u64>) -> Result<(), ErrStore> {
+    async fn save_vote(&mut self, vote: &Vote) -> Result<(), io::Error> {
         self.access(ErrorVerb::Write, |d| {
             if d.boundary
                 .vote
@@ -411,13 +413,10 @@ impl RaftLogStorage<Types> for LogStore {
             })
         })
     }
-    async fn read_vote(&mut self) -> Result<Option<Vote<u64>>, ErrStore> {
-        self.access(ErrorVerb::Read, |d| Ok(d.boundary.vote))
-    }
-    async fn read_committed(&mut self) -> Result<Option<Id>, ErrStore> {
+    async fn read_committed(&mut self) -> Result<Option<Id>, io::Error> {
         self.access(ErrorVerb::Read, |d| Ok(d.boundary.committed))
     }
-    async fn save_committed(&mut self, id: Option<Id>) -> Result<(), ErrStore> {
+    async fn save_committed(&mut self, id: Option<Id>) -> Result<(), io::Error> {
         self.access(ErrorVerb::Write, |d| {
             if d.boundary.committed.map(|i| i.index) > id.map(|i| i.index)
                 || id.is_some_and(|i| d.id_at(i.index) != Some(i))
@@ -430,23 +429,32 @@ impl RaftLogStorage<Types> for LogStore {
             })
         })
     }
-    async fn append<I>(&mut self, entries: I, cb: LogFlushed<Types>) -> Result<(), ErrStore>
+    async fn append<I>(&mut self, entries: I, cb: IOFlushed<Types>) -> Result<(), io::Error>
     where
         I: IntoIterator<Item = E> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
         let res = self.access(ErrorVerb::Write, |d| d.append(entries));
-        cb.log_io_completed(
+        cb.io_completed(
             res.as_ref()
                 .map(|_| ())
                 .map_err(|e| io::Error::other(e.to_string())),
         );
         res
     }
-    async fn truncate(&mut self, id: Id) -> Result<(), ErrStore> {
-        self.access(ErrorVerb::Delete, |d| d.truncate(id.index))
+    async fn truncate_after(&mut self, keep: Option<Id>) -> Result<(), io::Error> {
+        self.access(ErrorVerb::Delete, |d| {
+            let first_removed = match keep {
+                None => 0,
+                Some(id) if d.id_at(id.index) == Some(id) => {
+                    id.index.checked_add(1).ok_or_else(invalid)?
+                }
+                Some(_) => return Err(invalid()),
+            };
+            d.truncate(first_removed)
+        })
     }
-    async fn purge(&mut self, _: Id) -> Result<(), ErrStore> {
+    async fn purge(&mut self, _: Id) -> Result<(), io::Error> {
         Err(failure(
             ErrorVerb::Delete,
             "no checkpoint in full-log profile",
@@ -457,7 +465,7 @@ impl RaftLogStorage<Types> for LogStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openraft::{storage::RaftLogStorageExt, CommittedLeaderId, EntryPayload, Membership};
+    use openraft::{storage::RaftLogStorageExt, type_config::alias::CommittedLeaderIdOf, EntryPayload, Membership};
     use std::collections::BTreeSet;
 
     #[tokio::test]
@@ -467,13 +475,13 @@ mod tests {
         let dir = t.path().join("voter");
         let domain = crate::test_volume_domain();
         let (mut s, identity) = LogStore::create_volume(&dir, domain.clone(), 1, [1; 32]).unwrap();
-        let id = |term, index| Id::new(CommittedLeaderId::new(term, 0), index);
+        let id = |term, index| Id::new(CommittedLeaderIdOf::<Types>::new(term), index);
         s.blocking_append([
             E {
                 log_id: id(0, 0),
-                payload: EntryPayload::Membership(Membership::new(
+                payload: EntryPayload::Membership(Membership::new_with_defaults(
                     vec![BTreeSet::from([1, 2, 3])],
-                    (),
+                    [],
                 )),
             },
             E {
@@ -535,10 +543,10 @@ mod tests {
         };
         let mut s = LogStore::create_node(&dir, domain.clone(), 1).unwrap();
         assert!(LogStore::reopen_node(&dir, &domain, 1).is_err());
-        let id = |term, index| Id::new(CommittedLeaderId::new(term, 1), index);
+        let id = |term, index| Id::new(CommittedLeaderIdOf::<Types>::new(term), index);
         let gen = E {
             log_id: id(0, 0),
-            payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+            payload: EntryPayload::Membership(Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], [])),
         };
         let entry = |i| E {
             log_id: id(1, i),
@@ -547,8 +555,8 @@ mod tests {
         s.save_vote(&Vote::new_committed(1, 1)).await.unwrap();
         s.blocking_append([gen, entry(1), entry(2)]).await.unwrap();
         s.save_committed(Some(id(1, 1))).await.unwrap();
-        s.truncate(id(1, 2)).await.unwrap();
-        assert!(s.truncate(id(1, 1)).await.is_err());
+        s.truncate_after(Some(id(1, 1))).await.unwrap();
+        assert!(s.truncate_after(Some(id(0, 0))).await.is_err());
         drop(s);
         let mut s = LogStore::reopen_node(&dir, &domain, 1).unwrap();
         assert_eq!(s.get_log_state().await.unwrap().last_log_id, Some(id(1, 1)));

@@ -57,6 +57,44 @@ Theorem joint_commit_requires_matching_majorities matched index :
   ~ matched_quorum Joint matched index.
 Proof. apply joint_refuses_old_or_new_minority. Qed.
 
+(* This is election admission, not authority to commit or serve a read.
+   A reply is counted at most once, by its authenticated voter slot. *)
+Record pre_vote_reply := PreVoteReply {
+  pre_vote_round : nat;
+  pre_vote_candidate : slot;
+  pre_vote_term : nat;
+  pre_vote_granted : bool
+}.
+
+Definition willing round candidate term (reply : option pre_vote_reply) : Prop :=
+  reply = Some (PreVoteReply round candidate term true).
+
+Definition permitted_campaign p round candidate term replies :=
+  quorum p (fun voter => voter = candidate \/ willing round candidate term (replies voter)).
+
+Theorem isolated_cannot_campaign p round candidate term replies :
+  (forall voter, voter <> candidate -> replies voter = None) ->
+  ~ permitted_campaign p round candidate term replies.
+Proof.
+  intros H.
+  assert (only_self : forall voter,
+    voter = candidate \/ willing round candidate term (replies voter) -> voter = candidate).
+  { intros voter [E|E]; [exact E|].
+    destruct (slot_eq_dec voter candidate) as [Y|N]; [exact Y|].
+    unfold willing in E. rewrite (H voter N) in E. discriminate. }
+  assert (not_majority : forall members,
+    ~ majority members (fun voter => voter = candidate \/ willing round candidate term (replies voter))).
+  { intros members (a & b & NE & _ & _ & A & B).
+    apply NE. now rewrite (only_self a A), (only_self b B). }
+  destruct p; simpl; try apply not_majority.
+  intros [Q _]. now apply (not_majority old).
+Qed.
+
+Theorem stale_pre_vote_is_not_counted old_round round candidate term :
+  old_round <> round -> ~ willing round candidate term
+    (Some (PreVoteReply old_round candidate term true)).
+Proof. unfold willing. intros NE E. inversion E. contradiction. Qed.
+
 Theorem old_quorum_can_be_disjoint_from_new_quorum :
   exists a b : slot -> Prop, majority old a /\ majority next b /\
     (forall s, a s -> ~ b s).

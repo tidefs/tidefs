@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use tidefs_pool_log::LogNode;
 use openraft::{
-    network::{RPCOption, RaftNetwork, RaftNetworkFactory},
+    network::{RPCOption, RaftNetworkV2, RaftNetworkFactory},
     raft::{AppendEntriesRequest, VoteRequest},
     ServerState, Vote,
 };
@@ -156,6 +156,7 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
     conflicting[2].leaf = creds[3].cert.clone();
     let mut sender = net(0, conflicting, services.clone(), vec![]);
     let mut link = sender.new_client(2, &LogNode::default()).await;
+    assert!(link.pre_vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_err());
     assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_err());
     assert!(link.append_entries(AppendEntriesRequest {
         vote: Vote::new_committed(11, 1), prev_log_id: None, entries: vec![], leader_commit: None,
@@ -171,6 +172,12 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
 
     let mut sender = net(0, peers, services, vec![]);
     let mut link = sender.new_client(2, &LogNode::default()).await;
+    let image = dir.path().join("voter/image");
+    let before = std::fs::read(&image).unwrap();
+    let request = || VoteRequest::new(Vote::new(11, 1), None);
+    assert!(link.pre_vote(request(), opt()).await.unwrap().vote_granted);
+    assert_eq!(voter.metrics().current_term, 0);
+    assert_eq!(std::fs::read(&image).unwrap(), before);
     assert!(link.vote(VoteRequest::new(Vote::new(11, 1), None), opt()).await.is_ok());
     serve.abort();
     voter.stop().await.unwrap();
@@ -525,7 +532,7 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
     )
     .await
     .unwrap();
-    assert!(matches!(timed, Err(openraft::error::RPCError::Timeout(e))
+    assert!(matches!(timed, Err(openraft::errors::RPCError::Timeout(e))
         if e.action == openraft::RPCTypes::AppendEntries && e.id == 1 && e.target == 2 && e.timeout == delay));
     type Stream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
     async fn request(tls: &mut Stream) -> (u64, Vec<u8>) {
@@ -538,9 +545,9 @@ async fn follower_stream_reuses_only_complete_correlated_append_replies() {
         let round = u64::from_le_bytes(req[60..68].try_into().unwrap());
         let mut reply = req[..132].to_vec();
         reply[8] = 4;
-        reply[16..20].copy_from_slice(&49u32.to_le_bytes());
+        reply[16..20].copy_from_slice(&50u32.to_le_bytes());
         reply[36] = 2;
-        reply.push(0);
+        reply.extend([0, 0]);
         (round, reply)
     }
     async fn respond(tls: &mut Stream, mut reply: Vec<u8>, fault: u8) {

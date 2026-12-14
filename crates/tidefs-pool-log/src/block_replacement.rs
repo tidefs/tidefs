@@ -151,7 +151,7 @@ pub(crate) fn member_record(voting: BlockVoting, candidate: BlockLearner) -> Mem
         (LEARNER, LogNode::Learner(candidate)),
     ]);
     if let BlockVoting::Successor(seat) = voting { nodes.remove(&seat.retiring().0); }
-    Membership::new(build_sets(voting), nodes)
+    Membership::new(build_sets(voting), nodes).expect("fixed replacement roster includes every voter")
 }
 
 pub(crate) fn voting_of(m: &Members) -> Option<BlockVoting> {

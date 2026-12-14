@@ -219,7 +219,7 @@ impl Canonical {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openraft::{storage::{RaftLogStorage, RaftLogStorageExt}, EntryPayload, LogId, Membership};
+    use openraft::{storage::{RaftLogStorage, RaftLogStorageExt}, type_config::alias::CommittedLeaderIdOf, EntryPayload, Membership};
     use std::{collections::BTreeSet, path::PathBuf};
     use tidefs_dataset_catalog::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -305,8 +305,8 @@ mod tests {
         let dir = seed.dir.path().join("voter");
         let (mut store, _) = LogStore::create_volume(&dir, seed.domain.clone(), 1, [1; 32]).unwrap();
         store.blocking_append([crate::E {
-            log_id: LogId::default(),
-            payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+            log_id: crate::Id::new(CommittedLeaderIdOf::<crate::Types>::new(0), 0),
+            payload: EntryPayload::Membership(Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], [])),
         }]).await.unwrap();
         drop(store);
         let image = fs::read(dir.join("image")).unwrap();
@@ -321,10 +321,10 @@ mod tests {
         let seed = Seed::new();
         let dir = seed.dir.path().join("voter");
         let (mut store, identity) = LogStore::create_volume(&dir, seed.domain.clone(), 1, [1; 32]).unwrap();
-        let genesis = LogId::default();
+        let genesis = crate::Id::new(CommittedLeaderIdOf::<crate::Types>::new(0), 0);
         store.blocking_append([crate::E {
             log_id: genesis,
-            payload: EntryPayload::Membership(Membership::new(vec![BTreeSet::from([1, 2, 3])], ())),
+            payload: EntryPayload::Membership(Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], [])),
         }]).await.unwrap();
         drop(store);
 

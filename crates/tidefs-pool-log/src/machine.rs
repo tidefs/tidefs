@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use openraft::{
-    storage::RaftStateMachine, EntryPayload, ErrorVerb, OptionalSend,
-    RaftSnapshotBuilder, Snapshot, SnapshotMeta, StoredMembership,
+    storage::{EntryResponder, RaftStateMachine},
+    type_config::alias::{SnapshotMetaOf, SnapshotOf, StoredMembershipOf},
+    EntryPayload, ErrorVerb, OptionalSend, RaftSnapshotBuilder,
 };
+use futures_util::{Stream, TryStreamExt};
 use std::{
     num::NonZeroU64 as Nz,
     sync::{Arc, Mutex},
@@ -11,7 +13,7 @@ use std::{
 use tidefs_delegation_rpc::authority::{LogPosition, Reservations};
 use tidefs_membership_epoch::{block_cutover::BlockVoting, MemberId};
 use crate::block_replacement::{self, Replacement};
-type Members = StoredMembership<u64, LogNode>;
+type Members = StoredMembershipOf<Types>;
 struct Applied {
     domain: Domain,
     last: Option<Id>,
@@ -106,169 +108,162 @@ impl Machine {
             table,
         })))
     }
-    pub(super) fn project(
-        &self,
-        entries: impl IntoIterator<Item = E>,
-    ) -> Result<Vec<Decision>, ErrStore> {
+    pub(super) fn project(&self, e: E) -> io::Result<Decision> {
         let mut s = self.0.lock().unwrap();
-        let mut out = Vec::new();
-        for e in entries {
-            let id = e.log_id;
-            if s.last.map_or(0, |p| p.index + 1) != id.index || !s.domain.valid_entry(&e) {
-                return Err(failure(
-                    ErrorVerb::Write,
-                    "invalid or nonconsecutive committed entry",
-                ));
+        let id = e.log_id;
+        if s.last.map_or(0, |p| p.index + 1) != id.index || !s.domain.valid_entry(&e) {
+            return Err(failure(
+                ErrorVerb::Write,
+                "invalid or nonconsecutive committed entry",
+            ));
+        }
+        let rec = match e.payload {
+            EntryPayload::Membership(m) => {
+                if let Some(fs) = &mut s.filesystem {
+                    fs.limit = FilesystemSeat::limit(&m).ok_or_else(|| {
+                        failure(ErrorVerb::Write, "invalid filesystem roster")
+                    })?;
+                }
+                let slot = block_learner::LEARNER;
+                let voting = block_replacement::voting_of(&m)
+                    .ok_or_else(|| failure(ErrorVerb::Write, "invalid voting sets"))?;
+                if let Some(old) = s.members.membership().get_node(&slot) {
+                    if m.get_node(&slot) != Some(old) {
+                        return Err(failure(ErrorVerb::Write, "learner identity changed"));
+                    }
+                } else if m.get_node(&slot).is_some() && voting == BlockVoting::Original {
+                    s.learner_admission = Some(id);
+                }
+                if voting != s.voting {
+                    let allowed = s.replacement.as_ref().is_some_and(|(_, plan)| {
+                        s.voting.permits(voting, plan.seat)
+                            && s.table.maintenance().hold == Some(plan.ready.hold)
+                    });
+                    if !allowed {
+                        return Err(failure(ErrorVerb::Write, "membership change without exact held intent"));
+                    }
+                    s.epoch = Nz::new(id.index).and_then(|i| voting.epoch(i))
+                        .and_then(|e| Nz::new(e.0))
+                        .ok_or_else(|| failure(ErrorVerb::Write, "invalid membership epoch"))?;
+                    s.voting = voting;
+                }
+                s.members = Members::new(Some(id), m);
+                None
             }
-            let rec = match e.payload {
-                EntryPayload::Membership(m) => {
-                    if let Some(fs) = &mut s.filesystem {
-                        fs.limit = FilesystemSeat::limit(&m).ok_or_else(|| {
-                            failure(ErrorVerb::Write, "invalid filesystem roster")
-                        })?;
-                    }
-                    let slot = block_learner::LEARNER;
-                    let voting = block_replacement::voting_of(&m)
-                        .ok_or_else(|| failure(ErrorVerb::Write, "invalid voting sets"))?;
-                    if let Some(old) = s.members.membership().get_node(&slot) {
-                        if m.get_node(&slot) != Some(old) {
-                            return Err(failure(ErrorVerb::Write, "learner identity changed"));
-                        }
-                    } else if m.get_node(&slot).is_some() && voting == BlockVoting::Original {
-                        s.learner_admission = Some(id);
-                    }
-                    if voting != s.voting {
-                        let allowed = s.replacement.as_ref().is_some_and(|(_, plan)| {
-                            s.voting.permits(voting, plan.seat)
-                                && s.table.maintenance().hold == Some(plan.ready.hold)
-                        });
-                        if !allowed {
-                            return Err(failure(ErrorVerb::Write, "membership change without exact held intent"));
-                        }
-                        s.epoch = Nz::new(id.index).and_then(|i| voting.epoch(i))
-                            .and_then(|e| Nz::new(e.0))
-                            .ok_or_else(|| failure(ErrorVerb::Write, "invalid membership epoch"))?;
-                        s.voting = voting;
-                    }
-                    s.members = Members::new(Some(id), m);
-                    None
+            EntryPayload::Blank => None,
+            EntryPayload::Normal(r) => {
+                if r.domain != s.domain {
+                    return Err(failure(ErrorVerb::Write, "foreign domain"));
                 }
-                EntryPayload::Blank => None,
-                EntryPayload::Normal(r) => {
-                    if r.domain != s.domain {
-                        return Err(failure(ErrorVerb::Write, "foreign domain"));
-                    }
-                    Some(r)
-                }
+                Some(r)
+            }
+        };
+        let d = if id.index == 0 {
+            if s.members.log_id() != &Some(id) {
+                return Err(failure(ErrorVerb::Write, "missing genesis"));
+            }
+            Decision::NoChange
+        } else {
+            let pos = LogPosition {
+                index: Nz::new(id.index).unwrap(),
+                term: Nz::new(id.leader_id.term)
+                    .ok_or_else(|| failure(ErrorVerb::Write, "zero term"))?,
+                config: s.epoch,
             };
-            let d = if id.index == 0 {
-                if s.members.log_id() != &Some(id) {
-                    return Err(failure(ErrorVerb::Write, "missing genesis"));
-                }
-                Decision::NoChange
-            } else {
-                let pos = LogPosition {
-                    index: Nz::new(id.index).unwrap(),
-                    term: Nz::new(id.leader_id.term)
-                        .ok_or_else(|| failure(ErrorVerb::Write, "zero term"))?,
-                    config: s.epoch,
-                };
-                let lock_hold = s.replacement.is_some() && !matches!(s.voting, BlockVoting::Successor(_));
-                let mut new_intent = None;
-                let replacement = if let Some(r) = rec.as_ref().filter(|r| r.payload.starts_with(block_replacement::MAGIC)) {
-                    let intent = Replacement::decode(&r.payload).map_err(|e| failure(ErrorVerb::Write, e))?;
-                    Some(if let Some((index, old)) = &s.replacement {
-                        if old == &intent { Decision::MaintenanceHeld(*index) } else { Decision::Stale }
-                    } else if s.voting == BlockVoting::Original
-                        && s.held_learner(intent.ready.hold).is_some_and(|(candidate, frontier)| intent.matches_candidate(&candidate) && frontier == intent.ready)
-                    {
-                        new_intent = Some(intent);
-                        Decision::MaintenanceHeld(pos.index)
-                    } else {
-                        Decision::Stale
-                    })
+            let lock_hold = s.replacement.is_some() && !matches!(s.voting, BlockVoting::Successor(_));
+            let mut new_intent = None;
+            let replacement = if let Some(r) = rec.as_ref().filter(|r| r.payload.starts_with(block_replacement::MAGIC)) {
+                let intent = Replacement::decode(&r.payload).map_err(|e| failure(ErrorVerb::Write, e))?;
+                Some(if let Some((index, old)) = &s.replacement {
+                    if old == &intent { Decision::MaintenanceHeld(*index) } else { Decision::Stale }
+                } else if s.voting == BlockVoting::Original
+                    && s.held_learner(intent.ready.hold).is_some_and(|(candidate, frontier)| intent.matches_candidate(&candidate) && frontier == intent.ready)
+                {
+                    new_intent = Some(intent);
+                    Decision::MaintenanceHeld(pos.index)
                 } else {
-                    None
-                };
-                let Applied {
+                    Decision::Stale
+                })
+            } else {
+                None
+            };
+            let Applied {
+                domain,
+                table,
+                volume,
+                filesystem,
+                filesystem_member,
+                ..
+            } = &mut *s;
+            let root = if let Some(fs) = filesystem.as_ref() {
+                fs.cursor.root()
+            } else {
+                volume.as_ref().map_or(domain.root, volume::Volume::root)
+            };
+            let decision = if let Some(decision) = replacement {
+                table.apply_committed(pos, root, None)
+                    .map_err(|e| failure(ErrorVerb::Write, format_args!("invalid replacement position: {e:?}")))?;
+                decision
+            } else if lock_hold && rec.as_ref().is_some_and(|r| ReservationCommand::is_maintenance_resume_payload(&r.payload)) {
+                table.apply_committed(pos, root, None)
+                    .map_err(|e| failure(ErrorVerb::Write, format_args!("invalid locked hold position: {e:?}")))?;
+                Decision::Busy
+            } else if let Some((fs, record)) =
+                filesystem.as_mut().zip(rec.as_ref()).filter(|(_, record)| {
+                    filesystem_apply::RecordEdit::decode(domain, &record.payload).is_some()
+                })
+            {
+                table.apply_committed(pos, root, None).map_err(|e| {
+                    failure(
+                        ErrorVerb::Write,
+                        format_args!("invalid filesystem position: {e:?}"),
+                    )
+                })?;
+                fs.apply(
                     domain,
                     table,
-                    volume,
-                    filesystem,
-                    filesystem_member,
-                    ..
-                } = &mut *s;
-                let root = if let Some(fs) = filesystem.as_ref() {
-                    fs.cursor.root()
-                } else {
-                    volume.as_ref().map_or(domain.root, volume::Volume::root)
-                };
-                let decision = if let Some(decision) = replacement {
-                    table.apply_committed(pos, root, None)
-                        .map_err(|e| failure(ErrorVerb::Write, format_args!("invalid replacement position: {e:?}")))?;
-                    decision
-                } else if lock_hold && rec.as_ref().is_some_and(|r| ReservationCommand::is_maintenance_resume_payload(&r.payload)) {
-                    table.apply_committed(pos, root, None)
-                        .map_err(|e| failure(ErrorVerb::Write, format_args!("invalid locked hold position: {e:?}")))?;
-                    Decision::Busy
-                } else if let Some((fs, record)) =
-                    filesystem.as_mut().zip(rec.as_ref()).filter(|(_, record)| {
-                        filesystem_apply::RecordEdit::decode(domain, &record.payload).is_some()
-                    })
-                {
-                    table.apply_committed(pos, root, None).map_err(|e| {
-                        failure(
-                            ErrorVerb::Write,
-                            format_args!("invalid filesystem position: {e:?}"),
-                        )
-                    })?;
-                    fs.apply(
-                        domain,
-                        table,
-                        pos,
-                        &record.payload,
-                        filesystem_member.as_mut(),
+                    pos,
+                    &record.payload,
+                    filesystem_member.as_mut(),
+                )
+                .map_err(|e| failure(ErrorVerb::Write, e))?
+            } else if let Some(record) = rec.as_ref().filter(|r| r.payload.starts_with(b"TWRT"))
+            {
+                table.apply_committed(pos, root, None).map_err(|e| {
+                    failure(
+                        ErrorVerb::Write,
+                        format_args!("invalid write position: {e:?}"),
                     )
-                    .map_err(|e| failure(ErrorVerb::Write, e))?
-                } else if let Some(record) = rec.as_ref().filter(|r| r.payload.starts_with(b"TWRT"))
-                {
-                    table.apply_committed(pos, root, None).map_err(|e| {
-                        failure(
-                            ErrorVerb::Write,
-                            format_args!("invalid write position: {e:?}"),
-                        )
-                    })?;
-                    volume
-                        .as_mut()
-                        .ok_or_else(|| failure(ErrorVerb::Write, "no volume genesis"))?
-                        .apply(domain, table, pos.index, pos.term.get(), &record.payload)
-                        .map_err(|e| failure(ErrorVerb::Write, e))?
-                } else {
-                    match rec {
-                        Some(r) => table.apply_committed_payload(pos, root, &r.payload),
-                        None => table.apply_committed(pos, root, None),
-                    }
-                    .map_err(|e| {
-                        failure(
-                            ErrorVerb::Write,
-                            format_args!("invalid reservation apply: {e:?}"),
-                        )
-                    })?
-                };
-                if let Some(plan) = new_intent {
-                    s.replacement = Some((pos.index, plan));
-                }
-                decision
-            };
-            if let Some(volume) = &s.volume {
+                })?;
                 volume
-                    .after_apply(id.index)
-                    .map_err(|e| failure(ErrorVerb::Write, e))?;
+                    .as_mut()
+                    .ok_or_else(|| failure(ErrorVerb::Write, "no volume genesis"))?
+                    .apply(domain, table, pos.index, pos.term.get(), &record.payload)
+                    .map_err(|e| failure(ErrorVerb::Write, e))?
+            } else {
+                match rec {
+                    Some(r) => table.apply_committed_payload(pos, root, &r.payload),
+                    None => table.apply_committed(pos, root, None),
+                }
+                .map_err(|e| {
+                    failure(
+                        ErrorVerb::Write,
+                        format_args!("invalid reservation apply: {e:?}"),
+                    )
+                })?
+            };
+            if let Some(plan) = new_intent {
+                s.replacement = Some((pos.index, plan));
             }
-            s.last = Some(id);
-            out.push(d);
+            decision
+        };
+        if let Some(volume) = &s.volume {
+            volume
+                .after_apply(id.index)
+                .map_err(|e| failure(ErrorVerb::Write, e))?;
         }
-        Ok(out)
+        s.last = Some(id);
+        Ok(d)
     }
     pub(super) fn learner_admission(&self) -> Option<(Id, BlockLearner)> {
         let s = self.0.lock().unwrap();
@@ -316,6 +311,11 @@ impl Machine {
     pub(super) fn replacement(&self) -> (BlockVoting, Option<(Nz, Replacement)>) {
         let s = self.0.lock().unwrap();
         (s.voting, s.replacement.clone())
+    }
+
+    pub(super) fn voting_frontier(&self) -> (BlockVoting, Option<Id>) {
+        let s = self.0.lock().unwrap();
+        (s.voting, *s.members.log_id())
     }
 
     pub(super) fn candidate_consensus(&self) -> Option<(BlockLearner, crate::transport::LearnerPhase)> {
@@ -634,41 +634,43 @@ impl Machine {
         Ok(MaintenanceReply::Status(index, s.table.maintenance(), replacement))
     }
 }
-fn unsupported() -> ErrStore {
+fn unsupported() -> io::Error {
     failure(ErrorVerb::Read, "snapshots disabled; retain complete log")
 }
 impl RaftSnapshotBuilder<Types> for Machine {
-    async fn build_snapshot(&mut self) -> Result<Snapshot<Types>, ErrStore> {
+    type SnapshotData = ();
+
+    async fn build_snapshot(&mut self) -> io::Result<SnapshotOf<Types, ()>> {
         Err(unsupported())
     }
 }
 impl RaftStateMachine<Types> for Machine {
+    type SnapshotData = ();
     type SnapshotBuilder = Self;
-    async fn applied_state(&mut self) -> Result<(Option<Id>, Members), ErrStore> {
+
+    async fn applied_state(&mut self) -> io::Result<(Option<Id>, Members)> {
         let s = self.0.lock().unwrap();
         Ok((s.last, s.members.clone()))
     }
-    async fn apply<I>(&mut self, entries: I) -> Result<Vec<Decision>, ErrStore>
+    async fn apply<S>(&mut self, mut entries: S) -> io::Result<()>
     where
-        I: IntoIterator<Item = E> + OptionalSend,
-        I::IntoIter: OptionalSend,
+        S: Stream<Item = io::Result<EntryResponder<Types>>> + Unpin + OptionalSend,
     {
-        self.project(entries)
+        while let Some((entry, respond)) = entries.try_next().await? {
+            let decision = self.project(entry)?;
+            if let Some(respond) = respond {
+                respond.send(decision);
+            }
+        }
+        Ok(())
     }
     async fn get_snapshot_builder(&mut self) -> Self {
         self.clone()
     }
-    async fn begin_receiving_snapshot(&mut self) -> Result<Box<Cursor<Vec<u8>>>, ErrStore> {
+    async fn install_snapshot(&mut self, _: &SnapshotMetaOf<Types>, _: ()) -> io::Result<()> {
         Err(unsupported())
     }
-    async fn install_snapshot(
-        &mut self,
-        _: &SnapshotMeta<u64, LogNode>,
-        _: Box<Cursor<Vec<u8>>>,
-    ) -> Result<(), ErrStore> {
-        Err(unsupported())
-    }
-    async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot<Types>>, ErrStore> {
+    async fn get_current_snapshot(&mut self) -> io::Result<Option<SnapshotOf<Types, ()>>> {
         Ok(None)
     }
 }

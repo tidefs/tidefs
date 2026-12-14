@@ -2,14 +2,15 @@
 //! Three independently persisted Raft nodes, with a controllable in-process
 //! message transport. This test never chooses a term, log index or commit cut.
 use openraft::{
-    error::{InstallSnapshotError, RPCError, RaftError, Unreachable},
-    network::{RPCOption, RaftNetwork, RaftNetworkFactory},
+    errors::{RPCError, ReplicationClosed, StreamingError, Unreachable},
+    network::{RPCOption, RaftNetworkV2, RaftNetworkFactory},
+    type_config::alias::{SnapshotOf, VoteOf},
     raft::*,
-    ServerState,
+    OptionalSend, ServerState,
 };
 use std::{
     collections::BTreeMap,
-    io,
+    future::Future, io,
     num::NonZeroU64 as Nz,
     path::Path,
     sync::{Arc, Mutex},
@@ -33,6 +34,7 @@ struct Bus {
     last_commit_notice: Option<u64>,
     refuse_next_probes: BTreeMap<(u64, u64), usize>,
     refused_probes: BTreeMap<(u64, u64), usize>,
+    pre_votes_sent: BTreeMap<(u64, u64), usize>,
 }
 #[derive(Clone)]
 struct Factory {
@@ -42,7 +44,7 @@ struct Factory {
 struct Link {
     f: Factory,
     to: u64,
-    refuse_probe: bool,
+    heartbeat: bool,
 }
 impl tidefs_pool_log::transport::CanonicalNetwork for Factory {
     fn roster_for(&self, _: &Domain, slot: u64) -> io::Result<[u8; 32]> {
@@ -53,22 +55,15 @@ impl tidefs_pool_log::transport::CanonicalNetwork for Factory {
 
 impl RaftNetworkFactory<Types> for Factory {
     type Network = Link;
-    async fn new_client(&mut self, target: u64, _: &LogNode) -> Link {
-        // The settled leader's existing replication links are unaffected.
-        // OpenRaft 0.9.24 creates a new Link for each target of a read check.
-        let mut b = self.bus.lock().unwrap();
-        let remaining = b.refuse_next_probes.entry((self.me, target)).or_default();
-        let refuse_probe = *remaining > 0;
-        *remaining = remaining.saturating_sub(1);
-        Link {
-            f: self.clone(),
-            to: target,
-            refuse_probe,
-        }
+    async fn new_client(&mut self, to: u64, _: &LogNode) -> Link {
+        Link { f: self.clone(), to, heartbeat: false }
+    }
+    async fn new_heartbeat_client(&mut self, to: u64, _: &LogNode) -> Link {
+        Link { f: self.clone(), to, heartbeat: true }
     }
 }
 impl Link {
-    fn peer(&self) -> Result<Engine, Unreachable> {
+    fn peer(&self) -> Result<Engine, Unreachable<Types>> {
         let b = self.f.bus.lock().unwrap();
         if b.cut != Some(self.f.me) && b.cut != Some(self.to) {
             if let Some(n) = b.nodes.get(&self.to) {
@@ -78,27 +73,28 @@ impl Link {
         Err(Unreachable::new(&io::Error::other("disconnected")))
     }
 }
-impl RaftNetwork<Types> for Link {
+impl RaftNetworkV2<Types> for Link {
+    type SnapshotData = ();
+
     async fn append_entries(
         &mut self,
         msg: AppendEntriesRequest<Types>,
         _: RPCOption,
-    ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
+    ) -> Result<AppendResult<Types>, RPCError<Types>> {
         // Drop the whole message, never modify the leader's commit index.
         let limit = self.f.bus.lock().unwrap().last_commit_notice;
         if matches!((limit, msg.leader_commit), (Some(n), Some(id)) if id.index > n) {
             return Err(Unreachable::new(&io::Error::other("commit notice lost")).into());
         }
-        if self.refuse_probe && msg.entries.is_empty() {
-            *self
-                .f
-                .bus
-                .lock()
-                .unwrap()
-                .refused_probes
-                .entry((self.f.me, self.to))
-                .or_default() += 1;
-            return Err(Unreachable::new(&io::Error::other("read probe refused")).into());
+        if self.heartbeat {
+            let mut bus = self.f.bus.lock().unwrap();
+            let key = (self.f.me, self.to);
+            let remaining = bus.refuse_next_probes.entry(key).or_default();
+            if *remaining != 0 {
+                *remaining -= 1;
+                *bus.refused_probes.entry(key).or_default() += 1;
+                return Err(Unreachable::new(&io::Error::other("read heartbeat refused")).into());
+            }
         }
         self.peer()?
             .append(self.f.me, msg)
@@ -107,22 +103,22 @@ impl RaftNetwork<Types> for Link {
     }
     async fn vote(
         &mut self,
-        msg: VoteRequest<u64>,
+        msg: VoteRequest<Types>,
         _: RPCOption,
-    ) -> Result<VoteResponse<u64>, RPCError<u64, LogNode, RaftError<u64>>> {
+    ) -> Result<VoteResponse<Types>, RPCError<Types>> {
         self.peer()?
             .vote(self.f.me, msg)
             .await
             .map_err(|e| Unreachable::new(&e).into())
     }
-    async fn install_snapshot(
-        &mut self,
-        _: InstallSnapshotRequest<Types>,
-        _: RPCOption,
-    ) -> Result<
-        InstallSnapshotResponse<u64>,
-        RPCError<u64, LogNode, RaftError<u64, InstallSnapshotError>>,
-    > {
+    async fn pre_vote(&mut self, msg: VoteRequest<Types>, _: RPCOption) -> Result<VoteResponse<Types>, RPCError<Types>> {
+        *self.f.bus.lock().unwrap().pre_votes_sent.entry((self.f.me, self.to)).or_default() += 1;
+        self.peer()?.pre_vote(self.f.me, msg).await.map_err(|e| Unreachable::new(&e).into())
+    }
+    async fn full_snapshot(
+        &mut self, _: VoteOf<Types>, _: SnapshotOf<Types, ()>,
+        _: impl Future<Output = ReplicationClosed> + OptionalSend + 'static, _: RPCOption,
+    ) -> Result<SnapshotResponse<Types>, StreamingError<Types>> {
         Err(Unreachable::new(&io::Error::other("no snapshot profile")).into())
     }
 }
@@ -191,6 +187,52 @@ async fn live_leader(nodes: &BTreeMap<u64, Engine>, exclude: Option<u64>) -> u64
         )
     })
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn isolated_follower_rejoins_without_advancing_its_durable_vote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bus = Arc::new(Mutex::new(Bus::default()));
+    let d = Domain { pool: [1; 16], dataset: [2; 16], root: [3; 32], filesystem: false, volume_bytes: 0 };
+    let mut nodes = BTreeMap::new();
+    for id in 1..=3 {
+        nodes.insert(id, start(id, &bus, &d, tmp.path(), false).await);
+    }
+    nodes[&1].bootstrap().await.unwrap();
+    let leader = live_leader(&nodes, None).await;
+    let follower = (1..=3).find(|&n| n != leader).unwrap();
+    let term = nodes[&leader].metrics().current_term;
+    let committed = nodes[&leader].metrics().last_applied;
+    let follower_metrics = || nodes[&follower].metrics();
+    timeout(Duration::from_secs(3), async {
+        while !follower_metrics().vote.committed || follower_metrics().last_applied != committed {
+            sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let image = tmp.path().join(follower.to_string()).join("image");
+    let before = std::fs::read(&image).unwrap();
+    {
+        let mut b = bus.lock().unwrap();
+        b.pre_votes_sent.clear();
+        b.cut = Some(follower);
+    }
+    // Observe at least two actual failed rounds, not a sleep assumed to exceed the timeout.
+    timeout(Duration::from_secs(8), async {
+        while bus.lock().unwrap().pre_votes_sent.get(&(follower, leader)).copied().unwrap_or(0) < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(follower_metrics().current_term, term);
+    assert_eq!(std::fs::read(image).unwrap(), before);
+    nodes[&leader].barrier().await.unwrap();
+    bus.lock().unwrap().cut = None;
+    nodes[&leader].barrier().await.unwrap();
+    assert_eq!(nodes[&leader].metrics().current_term, term);
+    bus.lock().unwrap().cut = Some(leader);
+    let successor = live_leader(&nodes, Some(leader)).await;
+    assert!(nodes[&successor].metrics().current_term > term);
+    bus.lock().unwrap().nodes.clear();
+    for (_, node) in nodes { node.stop().await.unwrap(); }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn recheck_needs_a_new_quorum_on_the_same_voter() {
     let tmp = tempfile::tempdir().unwrap();
@@ -274,7 +316,7 @@ async fn volume_trio(dir: &Path, bus: &Arc<Mutex<Bus>>) -> (Domain, BTreeMap<u64
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn canonical_read_check_recovers_after_two_complete_failures() {
+async fn canonical_read_check_recovers_after_two_lost_heartbeats_per_peer() {
     let tmp = tempfile::tempdir().unwrap();
     let bus = Arc::new(Mutex::new(Bus::default()));
     let (_, nodes) = volume_trio(tmp.path(), &bus).await;
@@ -288,7 +330,7 @@ async fn canonical_read_check_recovers_after_two_complete_failures() {
     bus.lock().unwrap().refuse_next_probes = refused.clone();
     let reply = node.barrier().await;
     assert_eq!(bus.lock().unwrap().refused_probes, refused);
-    reply.expect("a complete third round on the same leader");
+    reply.expect("fresh heartbeats recover on the same leader");
     assert_eq!(node.metrics().current_term, term);
 
     bus.lock().unwrap().cut = Some(leader);
