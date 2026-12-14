@@ -5588,11 +5588,13 @@ filesystem readable, and deleted the requested target after repair.
 **Filesystem destroy refuses an unreadable selected reclaim index.** Linux
 confirmed that offline `--force` now refuses without member writes. The exact
 root and index remained selected, and deletion worked after restoring the
-index bytes. This checks the selected index, not its pages or space reuse.
+index bytes.
 
-**Taken — session e384, refuse filesystem destruction with an unreadable selected reclaim page.**
-Exercise a readable index with a damaged page on an exported Pool. This is
-destruction admission, not ordinary queue turnover or space reuse.
+**Filesystem destroy also verifies the pages named by the selected index.**
+On Linux, a readable index no longer let `--force` discard a damaged page.
+Refusal made no member writes. Restoring the page let deletion proceed, and
+the sibling kept its identity. The check reads one page at a time; it does
+not change legacy queues or return space to the Pool.
 
 **Taken — session e384, recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
