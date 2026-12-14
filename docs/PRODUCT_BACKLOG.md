@@ -4168,6 +4168,11 @@ appears on the reopened member instead of returning an owner receipt. The
 owner, import claim, and both images stay unchanged. Active and exported
 labels still identify the same owner. Reopened members must agree on state.
 
+**Taken — snajpagent bb61, verify commit-group agreement on reopened members before live dispatch.**
+Apply the existing commit-group agreement check to the reopened labels.
+Matching groups on the supplied labels remain enough; do not compare them
+to the live owner's current transaction.
+
 **Explicit dataset commands check reopened member identity before live dispatch.**
 On Linux, replacing a selected path with a same-size blank file after discovery
 previously returned the live inventory and let `volume create` change the
