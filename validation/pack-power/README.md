@@ -612,6 +612,41 @@ boundaries. The reader waits for a complete console marker before a cut.
 | Seven published carrier cases | `7e3ab7209c0d4d23cd6a572cfee38a8d18e4113fbc1f780b11c19d9cddc27e1a` |
 | Published Rocq and generated rule checks | `e29501b61d06c4873894556953e22cef63dce2637be6231bf2e7869d0a763191` |
 
+## Refuse an ext4 journal on the serving ublk disk
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL ext4-self-journal`.
+The ext4 data device is independent, but the mount overrides its external
+journal with a copy on the original serving ublk device. With a recursive
+journal, `tidefs/tidefs@8e3160c8f` entered live configure and returned an
+unknown result after timing out. The mount's directory device did not
+identify the journal.
+
+`tidefs/tidefs@25a78d2cc` asks the held ext4 mount for its live journal with
+`GETFSMAP`, then adds it to the same bounded block dependency walk as the
+data device. An incomplete observation refuses before Pool admission.
+The result depends on the kernel reporting the mounted journal and on
+keeping the mount and block graph stable. Rocq rechecked the roster
+closure and shared budget in `VolumeHandleRetirement.v`; it does not
+verify kernel device discovery.
+
+The Linux `7.0.0-44-generic` integration build `tidefs/tidefs@b7ad2c34f`
+refused the recursive backing and its bind alias without selecting a
+pack directory or adding entries. Still on the original descriptor, it
+configured independent backing, moved a pack, and synced a new write.
+`ext4-independent-journal`, `placement`, and `loop-backing` also passed.
+After each whole-VM kill, a fresh guest matched all 64 MiB of the live
+volume and all 64 MiB of the saved snapshot and refused the stale
+attachment instance. No format or foreground write policy changed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock recursive-journal console | `c91019bdff012b52a4c1a74e8bf7cb33e4b984f3ef9a26b4691000db69b0abf1` |
+| Integration release CLI | `d5d348c8f45bbe6d65982a47f536ef509ff20a4eb0cc0465c060c32b69393f4d` |
+| Recursive override write console | `c4767f6eab9a72e56735338e64bad0a408ea11bc3906bfaedb3b3a6b3da8d97d` |
+| Recursive override cold console | `de40513a1f10ca2451f2e43ea1a4bdfad00e062a35babb53376e0f2cd604866c` |
+| Independent journal write console | `06b0b4711a92e56ead4d83e92c72ba7bcc7f95c54b06acb2bc66e7204a678bbb` |
+| Independent journal cold console | `a8ea69ae60995d44872ce646abec80556d6fb4a8882d9fbb27537bcffab5f6e7` |
+
 ## Refuse an unidentified loop source
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`
