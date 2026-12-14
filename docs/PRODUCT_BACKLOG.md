@@ -5553,6 +5553,11 @@ later healthy owner. It now checks the opened file, reports the invalid
 record, and keeps the healthy Pool row. A real headless owner still passed
 inventory and export.
 
+**Taken — snajpagent deeb, one local live-owner request read deadline.**
+Use the existing five-second budget for the complete incoming frame, not
+for each read. Verify partial progress cannot extend it on a headless Pool.
+Do not time out admitted operations or change their reply sizes.
+
 **Local live-owner request frames have a 1 MiB limit.**
 The daemon accepts an exact fit including the newline and rejects one byte
 more before decoding. The CLI checks the same limit before it sends any
