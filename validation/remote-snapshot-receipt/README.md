@@ -28,7 +28,9 @@ or paths relative to the daemon's working directory. Omit both fields to start
 without snapshot trust. The daemon rejects an incomplete pair instead of
 starting without trust. The test checks both launch modes.
 
-With stdout redirected to `/dev/full`, the snapshot sender
+With stdout redirected to `/dev/full`, the storage-node receive client must
+exit 1 and print the complete receipt on stderr. The receiver must still reopen
+with the exact data. Under the same condition, the snapshot sender
 must exit 1, report the receiver's acknowledgement on stderr, and still write
 the requested local copy. If the local file already exists, the sender must
 leave it unchanged and also report the copy error. The source member must be

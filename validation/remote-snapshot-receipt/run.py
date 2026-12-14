@@ -121,12 +121,16 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
                        "--transport-trusted-peer-identity", pin or receiver_identity,
                        "--devices", member]
             if stream_file is not None:
-                result = sp.run([node, "client", "--node-id", "1", "--server-node-id", "2",
-                                 "--connect", address,
-                                 "--transport-node-credential", sender_credential,
-                                 "--transport-trusted-peer-identity", pin or receiver_identity,
-                                 "receive", "--file", stream_file],
-                                capture_output=True, timeout=30)
+                receive = [node, "client", "--node-id", "1", "--server-node-id", "2",
+                           "--connect", address,
+                           "--transport-node-credential", sender_credential,
+                           "--transport-trusted-peer-identity", pin or receiver_identity,
+                           "receive", "--file", stream_file]
+                if full:
+                    with open("/dev/full", "wb") as sink:
+                        result = sp.run(receive, stdout=sink, stderr=sp.PIPE, timeout=30)
+                else:
+                    result = sp.run(receive, capture_output=True, timeout=30)
             elif full:
                 with open("/dev/full", "wb") as sink:
                     result = ctl(*request, stdout=sink)
@@ -141,6 +145,7 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
     if not trust or pin is not None or client is not None:
         assert result.returncode == 1 and not result.stdout, (case, result.returncode, result.stderr)
         assert b"handshake" in result.stderr, result.stderr
+        assert b"imported_records:" not in result.stderr, result.stderr
         assert not received.exists() and not (directory / ".received.receive-staging").exists()
         assert not local.exists()
         print(f"{case}: refused without receiver or local publication", flush=True)
@@ -159,9 +164,17 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
                     environment=receiver_env))
 
     if stream_file is not None:
-        assert b"destination_root_reauthentication: yes" in success(result), result
-        print(f"{case}: receiver reopened with exact payload and its own key", flush=True)
-        return None
+        assert result.returncode == int(full), (case, result.returncode, result.stderr)
+        if full:
+            diagnostic, _, report = result.stderr.partition(b"\n")
+            assert f"receive committed at {address}".encode() in diagnostic, diagnostic
+            assert b"failed to write receipt to stdout" in diagnostic, diagnostic
+        else:
+            report = result.stdout
+        assert b"destination_root_reauthentication: yes" in report, report
+        print(f"{case}: receiver reopened with exact payload; client exited {result.returncode}",
+              flush=True)
+        return report
 
     report = result.stderr if full else result.stdout
     assert result.returncode == int(full), (case, result.returncode, report)
@@ -214,7 +227,8 @@ reject_config("json-wrong-local-id", b"expected configured storage node 2",
               transport_trusted_peer_identities=[str(sender_identity)])
 stream_file = work / "normal" / "copy.vfs2"
 push("file-receive-unprovisioned", trust=False, stream_file=stream_file)
-push("file-receive", stream_file=stream_file)
+receive_report = push("file-receive", stream_file=stream_file)
+assert push("file-receive-full-stdout", full=True, stream_file=stream_file) == receive_report
 assert push("full-stdout", full=True) == normal
 assert push("full-stdout-existing-copy", full=True, overwrite=True) == b"existing local copy"
 assert digest(member) == before
