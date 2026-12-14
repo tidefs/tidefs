@@ -124,6 +124,23 @@ Proof. reflexivity. Qed.
 Print Assumptions offline_integrity_success_requires_verdict_release_and_delivery.
 Print Assumptions offline_integrity_output_failure_preserves_verdict_and_release.
 
+(* The canonical text report carries the exact selected stamp and copy
+   finding. A failed stream retains both and cannot deliver a passing exit. *)
+Definition canonical_integrity_text_delivery {Stamp Copies : Type}
+    (stamp : Stamp) (copies : Copies) outcome written flushed :=
+  let delivered := stdout_report_succeeded true written flushed in
+  (integrity_exit_ok outcome true delivered,
+   if delivered then None else Some (stamp, copies)).
+
+Theorem failed_canonical_integrity_text_preserves_stamp_and_copies
+    {Stamp Copies : Type} (stamp : Stamp) (copies : Copies) outcome written flushed :
+  written = false \/ flushed = false ->
+  canonical_integrity_text_delivery stamp copies outcome written flushed =
+    (false, Some (stamp, copies)).
+Proof. destruct written, flushed, outcome; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_canonical_integrity_text_preserves_stamp_and_copies.
+
 (* Snapshot capture owns a Pool borrow. Once the bytes have been captured,
    publishing them needs neither that borrow nor the FUSE engine lock. *)
 Definition may_write_on_mount captured pool_borrowed engine_locked :=

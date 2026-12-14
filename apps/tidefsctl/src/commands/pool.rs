@@ -3769,10 +3769,10 @@ fn check_canonical_integrity(
     };
     let pass = view.missing_root_copies == Some(0);
     let digest = blake3::Hash::from_bytes(view.stamp.digest).to_hex();
+    let generation = view.stamp.generation.get();
     if json {
         let pool = pool.to_ascii_lowercase();
         let member = member.to_ascii_lowercase();
-        let generation = view.stamp.generation.get();
         let report = serde_json::json!({
             "pool": pool,
             "member_id": member,
@@ -3796,15 +3796,17 @@ fn check_canonical_integrity(
             |stdout| writeln!(stdout, "{report}"),
         );
     } else {
-        println!(
-            "Verified retained data at generation {} ({digest}) on member {member}",
-            view.stamp.generation
+        let verified = format!("Verified retained data at generation {generation} ({digest}) on member {member}");
+        let copies = match view.missing_root_copies {
+            Some(0) => "Root descriptor copies agree".to_owned(),
+            Some(n) => format!("Root descriptor copies missing: {n}"),
+            None => "Root descriptor rotation incomplete".to_owned(),
+        };
+        write_pool_stdout(
+            "integrity-check",
+            Some(format_args!("{verified}\n{copies}")),
+            |stdout| writeln!(stdout, "{verified}\n{copies}"),
         );
-        match view.missing_root_copies {
-            Some(0) => println!("Root descriptor copies agree"),
-            Some(n) => println!("Root descriptor copies missing: {n}"),
-            None => println!("Root descriptor rotation incomplete"),
-        }
     }
     if !pass {
         process::exit(1);
