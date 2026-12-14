@@ -1054,10 +1054,11 @@ evidence that it used combined file preparation.
     the proposed fault budget. A witness written during prepare does not
     add a third difference. Reject a faster layout if any required route
     sees identical evidence at both cuts.
-    **Taken — session 926a, isolated ublk prepare with one erased choice:**
-    check the same pending or acknowledged overwrite on each original
-    survivor after either single normal selector erasure. Verify the
-    whole live volume and saved snapshot after rebuilding on a blank mate.
+    The [matched ublk cuts and erasures](../validation/split-replacement-root/README.md#distinguish-prepare-from-acknowledgement-after-one-erasure)
+    now cover the same single overwrite before selection and after success.
+    The witness was identical at both cuts. Either normal copy sufficed on
+    either survivor. Eight rebuilds preserved the exact prior or successor
+    volume as appropriate, plus the same seeded snapshot.
     On the installed `0c2830283` build, [both intact survivors and four
     single-selector erasures](../validation/power-cut/README.md#one-missing-member-and-one-erased-selector-after-mixed-syncs)
     recovered from one acknowledged mixed cut. All six rebuilds verified

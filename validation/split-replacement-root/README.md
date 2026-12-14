@@ -94,6 +94,34 @@ acknowledged-volume checks read all 16,384 pages, plus the 64 MiB snapshot.
 Evidence and cut image manifest, `m2-signed-restore-control.9Av8sV`:
 `69b09be2cfebbc123bbc648087c64e849385d2ca7ad8f82cdbbbab2a2ecc4953`.
 
+## Distinguish prepare from acknowledgement after one erasure
+
+Append `erasure` to the command above. The runner forks one seed and
+submits the same direct 4 KiB overwrite and `fdatasync` to both copies.
+It kills one guest after both members finish prepare, before either
+normal selector changes. It kills the other after `fdatasync` returns,
+while the descriptor remains open. On each member the prepare witness
+must match byte for byte between the two histories. Both normal copies
+must keep the prior choice at the first cut and match the new choice at
+the second.
+
+For each cut and each original member, erase the first or the second
+normal choice on a separate copy. Boot with only that survivor for
+read-only inspection and verify its image hash does not change. Rebuild
+onto a blank replacement and boot the rebuilt pair. Read every page of
+the 64 MiB volume and of a clone made from its seeded snapshot. The
+prepare-only arms recover the old bytes; the acknowledged arms recover
+the overwrite. All eight arms retain the same exact snapshot bytes.
+
+All eight arms passed in KVM on Linux `7.0.0-44-generic` with the release
+CLI from `tidefs/tidefs@5d0fde431` (SHA-256
+`e91233cab537b7c511316c513e5d380b88c57544095eefbbd5279de12f1d458f`).
+The normal choices stayed at generation 39, birth 435 at the prepare
+cut; both members' witnesses already held generation 40, birth 448.
+This exercises the [two differing locations in the checked model](../../proofs/local-root/MirrorCheckpointPrepare.v)
+through real ublk and rebuild. It does not qualify loss of both normal
+choices, a different publisher, physical power loss or write speed.
+
 ## Rebuild from either member after 12,288 writes
 
 Append `sustained` instead of `controls` to test the acknowledged cut
