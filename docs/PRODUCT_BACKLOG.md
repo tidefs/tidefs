@@ -29089,6 +29089,11 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+**Taken — snajpagent a013, current destination `O_APPEND` on local Linux FUSE copies.**
+Compare partial `copy_file_range` after setting and clearing append on the
+same destination descriptor. Preserve positioned copy semantics and leave
+the owned whole-file clone optimization unchanged.
+
 **Partial mounted copies honor source `O_NOATIME` at open.**
 On strict-atime Linux FUSE, partial `copy_file_range` previously advanced
 source atime for descriptors opened with `O_NOATIME`. The
