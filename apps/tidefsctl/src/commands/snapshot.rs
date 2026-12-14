@@ -2939,7 +2939,22 @@ fn change_snapshot_hold(
     if let Some(target) = qualified {
         info.snapshot_name = target;
     }
-    println!("{info} {reply}");
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{info} {reply}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let target = match pool.as_deref() {
+            Some(pool) => format!("{pool}/{filesystem}@{name}"),
+            None => name,
+        };
+        let count = info.hold_count;
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tidefsctl snapshot {operation}: hold count committed for '{target}' (holds={count}); failed to write receipt to stdout: {error}"
+        );
+        process::exit(1);
+    }
 }
 
 fn inspect_snapshot_hold_change(

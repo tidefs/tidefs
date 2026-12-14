@@ -146,3 +146,18 @@ Proof. reflexivity. Qed.
 
 Theorem stdout_extract_still_reaches_owner : may_request_extract None = true.
 Proof. reflexivity. Qed.
+
+(* Delivery cannot change a confirmed hold count. In particular, a
+   confirmed zero is distinct from a refused mutation. *)
+Definition local_hold_receipt (confirmed : option nat) formatted written flushed :=
+  (confirmed, match confirmed with
+  | Some _ => stdout_report_succeeded formatted written flushed
+  | None => false
+  end).
+
+Theorem local_hold_stdout_failure_keeps_confirmed_count count formatted written flushed :
+  stdout_report_succeeded formatted written flushed = false ->
+  local_hold_receipt (Some count) formatted written flushed = (Some count, false).
+Proof. unfold local_hold_receipt. now intros ->. Qed.
+
+Print Assumptions local_hold_stdout_failure_keeps_confirmed_count.
