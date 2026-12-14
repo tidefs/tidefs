@@ -2422,6 +2422,23 @@ fn parse_live_snapshot_property_report(
     {
         return Err(malformed("live snapshot property report did not confirm the requested snapshot"));
     }
+    let Some(LivePoolAdminArg::String(property)) = route.args.0.get("property") else {
+        return Err(malformed("missing requested snapshot property"));
+    };
+    let matches_selector = if property == "all" {
+        value["items"].as_array().is_some_and(|rows| {
+            !rows.is_empty() && rows.iter().all(|row| {
+                row["property"].as_str().is_some_and(|name| !name.is_empty()) && row.get("value").is_some()
+            })
+        }) && value.get("property").is_none() && value.get("value").is_none()
+    } else {
+        value["property"].as_str() == Some(property.as_str())
+            && value.get("value").is_some()
+            && value.get("items").is_none()
+    };
+    if !matches_selector {
+        return Err(malformed("live snapshot property report did not confirm the requested property selection"));
+    }
     Ok(value)
 }
 

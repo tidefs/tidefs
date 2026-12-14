@@ -1109,19 +1109,34 @@ Qed.
 
 Print Assumptions live_snapshot_scrub_requires_exact_target_and_verdict.
 
-Definition live_snapshot_property_report expected reply legacy_name (target reported : nat) :=
-  live_pool_scrub_report expected reply legacy_name && Nat.eqb target reported.
+(* None is the all-property selector. A report must have the requested
+   shape (a nonempty row array, or a single named property with a value). *)
+Definition live_snapshot_property_report expected reply legacy_name (target reported : nat)
+    (requested returned : option nat) (valid_shape : bool) :=
+  live_pool_scrub_report expected reply legacy_name && Nat.eqb target reported &&
+  match requested, returned with
+  | None, None => valid_shape
+  | Some property, Some actual => Nat.eqb property actual && valid_shape
+  | _, _ => false
+  end.
 
-Theorem live_snapshot_property_report_requires_selected_pool_and_target
-    expected reply legacy_name target reported :
-  live_snapshot_property_report expected reply legacy_name target reported = true ->
-  reply = Some expected /\ legacy_name = fst expected /\ target = reported.
+Theorem live_snapshot_property_report_requires_exact_pool_target_and_selection
+    expected reply legacy_name target reported requested returned valid_shape :
+  live_snapshot_property_report expected reply legacy_name target reported
+    requested returned valid_shape = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ target = reported /\
+  requested = returned /\ valid_shape = true.
 Proof.
-  unfold live_snapshot_property_report. rewrite andb_true_iff, Nat.eqb_eq.
-  intros [Pool Target]. apply live_scrub_findings_require_matching_identity in Pool. tauto.
+  unfold live_snapshot_property_report. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[Pool Target] Shape].
+  apply live_scrub_findings_require_matching_identity in Pool as [Identity Legacy].
+  destruct requested, returned; try discriminate.
+  - apply andb_true_iff in Shape as [Property Shape]. apply Nat.eqb_eq in Property.
+    subst. intuition congruence.
+  - intuition congruence.
 Qed.
 
-Print Assumptions live_snapshot_property_report_requires_selected_pool_and_target.
+Print Assumptions live_snapshot_property_report_requires_exact_pool_target_and_selection.
 
 (* The Pool name appears in both the structured identity and the report
    subject. A single property and an all-property report are distinct. *)
