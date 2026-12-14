@@ -92,6 +92,24 @@ def stage(opts, power, dst):
         sp.run(['gzip', '-1', dst / 'boot.cpio'], check=True, timeout=45)
 
 
+def file_offer_result(rows, period_us, syscall_p95_ms):
+    marker = 'M2:mixed-file-offers '
+    matches = [row[len(marker):] for row in rows if row.startswith(marker)]
+    if not period_us:
+        if matches:
+            raise RuntimeError('unexpected paced file samples')
+        return {}
+    if len(matches) != 1:
+        raise RuntimeError('missing or duplicate paced file samples')
+    count, period, p95, dispatch, missed = map(int, matches[0].split())
+    if not (count == 1536 and period == period_us * 1000 and 0 <= dispatch <= p95
+            and p95 / 1e6 >= syscall_p95_ms and 0 <= missed <= count
+            and (p95 > period) == (missed > count - (count * 95 + 99) // 100)):
+        raise RuntimeError(f'invalid paced file samples: {matches[0]}')
+    return dict(file_period_us=period_us, file_offer_p95_ms=p95 / 1e6,
+                file_dispatch_p95_ms=dispatch / 1e6, file_deadline_misses=missed)
+
+
 def measure(opts, power, dst, arm, run):
     out = dst / f'{run}-{arm}'
     out.mkdir()
@@ -110,6 +128,8 @@ def measure(opts, power, dst, arm, run):
     def boot(action, seconds, **requirements):
         mode = f'{arm}-{action}'
         cmdline = f'bench_profile={opts.profile}'
+        if opts.mixed_file_period_us and action == 'write':
+            cmdline += f' bench_file_period_us={opts.mixed_file_period_us}'
         if opts.member_trace and action == 'write':
             cmdline += ' bench_member_trace=1'
         argv = power['guest_command'](opts.kernel, dst / 'boot.cpio.gz', mode, media[0], media[1:],
@@ -123,6 +143,7 @@ def measure(opts, power, dst, arm, run):
         writes = boot('write', 1500, expect=markers)
         cold = boot('reopen', 240, expect=('M2:mixed-sustained-cold-exact',))
         result = dict(arm=arm, trial=run, **power['report_mixed_sync'](writes, cold))
+        result.update(file_offer_result(writes, opts.mixed_file_period_us, result['file_p95_ms']))
         if opts.mounted_flush_phases or opts.mounted_prepare_phases:
             result.update(trace['read_flush_trace'](capture, writes, opts.mounted_prepare_phases,
                                                     opts.mounted_prepare_sync))
@@ -206,6 +227,8 @@ def main():
     parser.add_argument('--profile', choices=('sustained', 'smoke', 'mixed'), default='sustained')
     parser.add_argument('--zvol-id', type=lambda s: Path(s).resolve(),
                         help='matching OpenZFS zvol_id helper for --profile mixed')
+    parser.add_argument('--mixed-file-period-us', type=int,
+                        help='pace file offers in the mixed comparison; diagnostic only')
     parser.add_argument('--phase-breakdown', action='store_true',
                         help='time each syscall for diagnosis, not performance acceptance')
     parser.add_argument('--member-trace', action='store_true',
@@ -222,6 +245,10 @@ def main():
     phases.add_argument('--mounted-checkpoint-phases', action='store_true',
                         help='attribute checkpoint subphases on the recorded 29a174f2f build')
     opts = parser.parse_args()
+    if opts.mixed_file_period_us is not None and (
+            opts.profile != 'mixed' or not 1 <= opts.mixed_file_period_us <= 100000
+            or opts.mounted_write_trace):
+        parser.error('--mixed-file-period-us needs untraced --profile mixed and 1–100000 µs')
     if opts.mounted_prepare_sync and not opts.mounted_prepare_phases:
         parser.error('--mounted-prepare-sync requires --mounted-prepare-phases')
     if opts.mounted_checkpoint_phases:
@@ -258,6 +285,9 @@ def main():
     for run, arms in enumerate(orders[:1] if opts.profile == 'smoke' else orders, 1):
         for arm in arms:
             samples[arm].append(measure(opts, power, opts.artifacts, arm, run))
+    if opts.mixed_file_period_us:
+        print('MIRRORED-PACED-FILE-EXACT (not timed acceptance)')
+        return 0
     if opts.phase_breakdown:
         print('MIRRORED-WRITE-PHASES-EXACT (not timed acceptance)')
         return 0

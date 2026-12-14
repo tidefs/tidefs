@@ -42090,10 +42090,12 @@ arms recovered exact bytes. Keep durable debt and verified handoff;
 test any reduced foreground work through capacity pressure and cold
 recovery. Checkpoint publication remains a separate cost.
 
-**Taken — snajpagent: measure mixed mirror latency from scheduled offers.**
-Extend the matched FUSE/ublk and OpenZFS file/zvol comparison to expose
-lateness before syscall entry, without skipping delayed writes or changing
-their sync and recovery checks. This is separate from changing reclaim.
+**Measured — scheduled file offers expose mixed mirror backlog.** In one
+[loop-backed pair](../validation/sustained-mirror-zvol/README.md#same-guest-loop-device-check),
+TideFS missed all 1,536 file deadlines at a 10 ms period; OpenZFS missed
+none. Both recovered exact bytes and saved views. This diagnostic keeps
+one sync per write and is separate from unpaced performance acceptance
+and reclaim changes.
 
 **Taken — session four: reuse the same commit's selected reclaim queue.**
 Test removing the foreground drain's separate queue preparation and

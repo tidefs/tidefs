@@ -88,6 +88,51 @@ identify the publisher's internal work or change the acceptance metrics.
 Keep the 16 MiB space-reuse control separate. This larger geometry does
 not by itself establish that either implementation reached reuse.
 
+### Measure latency from scheduled file offers
+
+Add `--mixed-file-period-us 10000` to the mixed command to schedule one
+file write every 10 ms while the volume writer runs without pacing. Each
+writer still has at most one operation in flight, and every write keeps
+its own `fsync`. A late writer processes the next scheduled write without
+skipping it or resetting its deadline. The workload still verifies clean
+reopen, both saved views, and volume rollback.
+
+The runner reports file p95 from the scheduled offer to syscall entry
+and from the scheduled offer to `fsync` return. A reply is late if it
+returns after the next scheduled offer (one period after its own offer).
+The existing syscall-only p95 remains in the output. These percentiles
+cannot be added or subtracted to attribute time inside TideFS. In
+particular, the pre-syscall time includes earlier requests and client
+scheduling, not just Pool admission. The paced run is diagnostic and
+does not replace the unpaced acceptance run.
+
+#### Same-guest loop-device check
+
+One run per arm used a pair of disposable 256 MiB tmpfs-backed Linux loop
+devices, Linux `7.0.0-44-generic`, block-enabled `tidefs/tidefs@9dced56f8`,
+and OpenZFS userspace `2.2.2-0ubuntu9.5` with module `2.4.1-1ubuntu5.1`.
+The host ran the same consumer on the live mounts and block devices. Both
+arms completed all writes and verified the file, volume, clone, saved
+file, untouched ranges, and rollback after export and reimport.
+
+| Metric | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| File p95, syscall entry to reply | 138.560 ms | 0.649 ms |
+| File p95, offer to syscall entry | 125.010 s | 0.173 ms |
+| File p95, offer to reply | 125.110 s | 0.816 ms |
+| File replies past the 10 ms deadline | 1,536 of 1,536 | 0 of 1,536 |
+| Volume replies after the last file sync | 10,791 | 0 |
+| Joint writes/s through export | 32.293 | 896.491 |
+
+TideFS accumulated client backlog, then still had a long volume tail.
+Pacing alone cannot fix either service deficit. This check did not run
+the nested guest harness, estimate run-to-run noise, or qualify disk
+durability. For attribution, correlate syscall entry and reply with the
+owner's eligibility, issue and durable selection timestamps before
+changing admission policy. Logs (SHA-256): TideFS
+`e37de1218566dcb1badb83cfda4f0c7ed14893e9760d2e90fbfd9631a9d1e806`;
+OpenZFS `e0597ec70c547cdd840ba0500444d6042674f15c3fa18cb6a70373ddf3182e17`.
+
 ### Three matched mixed trials on 0c2830283
 
 **Clean recovery passed. Performance failed.** All six fresh mirrors

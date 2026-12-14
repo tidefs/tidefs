@@ -10,12 +10,13 @@ exec </dev/console >/dev/console 2>&1
 trap 'rc=$?; if [ -f /owner.log ]; then cat /owner.log; fi; echo "M2:exit=$rc"; poweroff -f' EXIT
 mount -t proc proc /proc
 mount -t sysfs sys /sys
-mode= profile= member_trace=
+mode= profile= member_trace= file_period=
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         tidefs_m2=*) [ -z "$mode" ]; mode=${arg#*=};;
         bench_profile=*) [ -z "$profile" ]; profile=${arg#*=};;
         bench_member_trace=1) [ -z "$member_trace" ]; member_trace=1;;
+        bench_file_period_us=*) [ -z "$file_period" ]; file_period=${arg#*=};;
     esac
 done
 case "$profile" in sustained|smoke|mixed) ;; *) exit 2;; esac
@@ -28,6 +29,10 @@ for name in vda vdb; do
 done
 action=${mode#*-}
 case "$action" in seed|write|reopen) ;; *) exit 2;; esac
+if [ -n "$file_period" ]; then
+    [ "$profile:$action" = mixed:write ]
+    export M2_FILE_PERIOD_US="$file_period"
+fi
 pool=tidebench
 if [ "$profile" = mixed ]; then
     case "$mode" in

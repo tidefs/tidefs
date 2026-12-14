@@ -307,6 +307,14 @@ static uint64_t now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+static void wait_until(uint64_t ns) {
+    if (now_ns() >= ns) return;
+    struct timespec when = { .tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000 };
+    int rc;
+    do { rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &when, NULL); } while (rc == EINTR);
+    if (rc) { errno = rc; fail("wait for scheduled offer"); }
+}
+
 struct write_timing {
     uint64_t write_start, sync_start, reply;
 };
@@ -343,9 +351,13 @@ static int compare_ns(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+static uint64_t nearest_p95(uint64_t *samples, unsigned count) {
+    qsort(samples, count, sizeof(*samples), compare_ns);
+    return samples[(count * 95 + 99) / 100 - 1];
+}
+
 static void report_stream(const char *name, struct stream *s) {
-    qsort(s->samples, s->count, sizeof(*s->samples), compare_ns);
-    uint64_t p95 = s->samples[(s->count * 95 + 99) / 100 - 1];
+    uint64_t p95 = nearest_p95(s->samples, s->count);
     printf("M2:mixed-%s %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
            name, s->count, s->first, s->last, p95, s->max_gap);
 }
@@ -387,6 +399,8 @@ struct file_churn {
     unsigned count;
     atomic_uint synced;
     struct stream timing;
+    uint64_t offer_start, period, *offer_samples, *dispatch_samples;
+    unsigned missed;
     int allow_refusal, refused;
     atomic_int stop;
 };
@@ -396,10 +410,18 @@ static void *churn_file(void *arg) {
     unsigned char data[PAGE] __attribute__((aligned(PAGE)));
     for (unsigned i = 0; i < file->count; ++i) {
         if (file->allow_refusal && atomic_load(&file->stop)) break;
+        uint64_t offer = file->offer_start + i * file->period;
+        if (file->period) wait_until(offer);
         if (churn_put(file->fd, data, 0, 0x20000 + i, &file->timing, file->allow_refusal)) {
             file->refused = 1;
             atomic_store(&file->stop, 1);
             break;
+        }
+        if (file->period) {
+            uint64_t elapsed = file->timing.last - offer;
+            file->offer_samples[i] = elapsed;
+            file->dispatch_samples[i] = elapsed - file->timing.samples[i];
+            if (elapsed > file->period) ++file->missed;
         }
         atomic_store(&file->synced, i + 1);
     }
@@ -547,6 +569,13 @@ static int sustained(int argc, char **argv) {
         const int pinned_to_cut = getenv("M2_PINNED_TO_CUT") != NULL;
         sustained_check_saved_disk(clone);
         struct file_churn file = { .fd = f, .count = count / 8, .allow_refusal = refusal };
+        const char *period = getenv("M2_FILE_PERIOD_US");
+        if (period) {
+            if (!clean || !*period || strspn(period, "0123456789") != strlen(period)) return 2;
+            unsigned long us = strtoul(period, NULL, 10);
+            if (!us || us > 1000000) return 2;
+            file.period = us * UINT64_C(1000);
+        }
         struct stream volume = {0};
         uint64_t start = 0;
         pthread_t writer;
@@ -559,10 +588,19 @@ static int sustained(int argc, char **argv) {
                 volume.samples = vs;
                 volume.write_timings = writes;
                 file.timing.samples = fs;
-                start = volume.last = file.timing.last = now_ns();
+                start = now_ns();
+                if (file.period) {
+                    static uint64_t offers[SHORT_WRITES / 8], dispatch[SHORT_WRITES / 8];
+                    start += 50000000; // Allow both writers to start before the common offer.
+                    file.offer_start = start;
+                    file.offer_samples = offers;
+                    file.dispatch_samples = dispatch;
+                }
+                volume.last = file.timing.last = start;
             }
             int rc = pthread_create(&writer, NULL, churn_file, &file);
             if (rc) { errno = rc; fail("start file writer"); }
+            if (file.period) wait_until(start);
         }
         unsigned writes = 0;
         int volume_refused = 0;
@@ -625,6 +663,12 @@ static int sustained(int argc, char **argv) {
                 report_volume_tail(&volume, file.timing.last);
                 report_stream("volume-sync", &volume);
                 report_stream("file-sync", &file.timing);
+                if (file.period) {
+                    uint64_t p95 = nearest_p95(file.offer_samples, file.count);
+                    uint64_t dispatch = nearest_p95(file.dispatch_samples, file.count);
+                    printf("M2:mixed-file-offers %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %u\n",
+                           file.count, file.period, p95, dispatch, file.missed);
+                }
                 return fflush(stdout) != 0;
             }
             if (pinned_to_cut && system("/release-cursor held-scrub")) fail("scrub not held at cut");
