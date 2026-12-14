@@ -288,8 +288,9 @@ without closing the block device. Use an existing, absolute directory that
 only the Pool owner can write, on a filesystem that supports fs-verity.
 Use a dedicated directory and let only TideFS change its contents. Keep the
 directory mounted at that path for future imports. The Pool refuses a
-backing filesystem whose block graph contains ublk or a Linux Network Block
-Device (NBD). This includes another ublk attachment of the same Pool.
+backing filesystem whose block graph contains ublk, a Linux Network Block
+Device (NBD), or a disk from a Linux iSCSI session. This includes another ublk
+attachment of the same Pool.
 
 ```sh
 tidefsctl block local-packs tank/data --json status

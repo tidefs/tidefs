@@ -839,8 +839,12 @@ Proof. destruct observed; simpl; intros done; [eauto | discriminate]. Qed.
 Redirect "named-pack-external-log-required" Eval vm_compute in "require_log && observed.is_none()"%string.
 Print Assumptions completed_required_pack_log_is_observed.
 
-(* Apply the closed graph rule to opaque block frontends such as ublk and
-   NBD, whose server storage is not enumerated by the kernel block graph. *)
+(* Opaque frontends include ublk, NBD and SCSI disks below a Linux
+   iSCSI session. Their server storage is not in the kernel block graph.
+   The iSCSI transport names its session device session%u and scans SCSI
+   targets below it. The refinement requires stable canonical sysfs paths;
+   a decimal session component is conservatively opaque even without opening
+   a device or enumerating the host's session list. *)
 Theorem admitted_pack_roster_excludes_opaque_frontends {Key : Type}
     (opaque : Key -> bool) edges observed roots :
   (forall key, In key roots -> In key observed) ->
@@ -861,6 +865,11 @@ Redirect "named-pack-ublk-dependency" Eval vm_compute in
   "dependencies.iter().any(|node| node.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b""ublkb"")))"%string.
 Redirect "named-pack-nbd-dependency" Eval vm_compute in
   "dependencies.iter().any(|node| node.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b""nbd"")))"%string.
+Redirect "named-pack-iscsi-dependency" Eval vm_compute in
+  "dependencies.iter().any(|node| node.components().any(|part| {
+    part.as_os_str().as_encoded_bytes().strip_prefix(b""session"")
+        .is_some_and(|id| !id.is_empty() && id.iter().all(u8::is_ascii_digit))
+}))"%string.
 Print Assumptions admitted_pack_roster_excludes_opaque_frontends.
 
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(&serving)"%string.
