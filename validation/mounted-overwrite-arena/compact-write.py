@@ -4,6 +4,7 @@
 
 import argparse
 import errno
+from functools import partial
 import os
 import pathlib
 import runpy
@@ -647,6 +648,85 @@ def prepaid_full_listener(case, held, prepaid):
     exact(case.read(peer, "beta"), b"C" * GRAIN)
     case.stop(peer, cold)
     print(f"PASS held Pool {peer}: full WRITE listener refuses before posting; retry keeps exact first birth",
+          flush=True)
+
+
+def prepaid_publisher_after_broker_death(case, held, prepaid, *, damage=False):
+    assert prepaid
+    peer = 1 - held
+    case.lane("read")
+    broker = case.lane("write", held_pool=held, prepaid=True)
+    owner = case.mount(held, cut="before-witness", generation=4, separate=True, prepaid=True)
+    survivor = case.mount(peer, separate=True, prepaid=True)
+    predecessor = case.choices(held)
+    peer_before = case.choices(peer)
+    assert case.head(held) == case.head(peer) == (3, 11, 2, 0)
+
+    (case.path / "arm").touch(exist_ok=False)
+    alpha = case.alpha(held, ord("X"))
+    until((case.path / "cut-ready").exists, "publisher did not reach the witness after WRITE completion")
+    trace = case.path / "write.rows"
+    wire = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+    until(lambda: trace.stat().st_size >= wire["BROKER"].size, "exact WRITE receipt missing before broker death")
+    receipt, = wire["broker_rows"](trace)
+    check_width_receipt(receipt, case.ids[held], owner.pid, 1, 3, 2, 1)
+    case.grain(held, 3, ord("X"))
+    case.grain(held, 4, ord("x"))
+    assert alpha.poll() is None and case.choices(held) == predecessor
+
+    assert broker.poll() is None
+    broker.kill()
+    assert broker.wait(timeout=4) == -signal.SIGKILL
+    endpoint = case.sockets / "arena-write.sock"
+    assert endpoint.is_socket()
+    endpoint.unlink()
+    assert alpha.poll() is None and case.choices(held) == predecessor
+    exact(case.read(peer, "beta"), b"C" * GRAIN)
+
+    # There is no WRITE broker to consult. Its prior success must not
+    # substitute for reading and verifying the staged bytes.
+    if damage:
+        helpers["mutate"](case.members[held], DATA + 4 * GRAIN)
+    (case.path / "cut-release").touch(exist_ok=False)
+    if damage:
+        fails(alpha, errno.EIO)
+        observed = case.choices(held)
+        assert observed[:2] == predecessor[:2] and observed[2] != predecessor[2]
+        assert case.choices(peer) == peer_before
+        case.stop(held, owner, clean=False)
+        case.stop(peer, survivor)
+        cold = case.mount(held, writable=False)
+        case.check_alpha(held, ord("A"), selected=False)
+        exact(case.read(held, "beta"), b"C" * GRAIN)
+        case.stop(held, cold)
+        assert case.choices(held) == observed and not endpoint.exists()
+        print(f"PASS Pool {held}: damaged second grain refuses publication after broker death", flush=True)
+        return
+
+    exact(alpha, b"")
+    assert not endpoint.exists() and owner.poll() is None
+    assert case.head(held) == (4, 15, 2, 3)
+    selected = case.choices(held)
+    assert selected[0] == selected[1] == selected[2] and selected != predecessor
+    case.check_alpha(held, ord("X"))
+
+    # The same mount has no right to submit new work to a new broker.
+    case.lane("write", held_pool=held, trace_file="replacement.rows", prepaid=True)
+    fails(case.write(held, "beta", ord("U")), errno.EIO)
+    assert (case.path / "replacement.rows").stat().st_size == 0
+    assert case.choices(held) == selected and case.choices(peer) == peer_before
+    case.grain(held, 5, 0)
+    case.check_wire(held, [2 * GRAIN, GRAIN])
+    case.stop(held, owner, clean=False)
+    case.stop(peer, survivor)
+    cold = case.mount(held, writable=False)
+    case.check_alpha(held, ord("X"))
+    exact(case.read(held, "beta"), b"C" * GRAIN)
+    for grain, original in enumerate(b"ABC"):
+        case.grain(held, grain, original)
+    case.stop(held, cold)
+    assert case.choices(held) == selected
+    print(f"PASS Pool {held}: received WRITE survives broker death; stale grant cannot start another write",
           flush=True)
 
 
@@ -1316,8 +1396,11 @@ def main():
         if width_trial:
             entries = ("hold-a", "hold-b")
         if args.prepaid:
-            entries = tuple(f"{mode}-{role}" for mode in ("saturation", "backlog", "turnover", "restart")
-                            for role in ("a", "b"))
+            prepaid_cases = {"saturation": prepaid_saturation, "backlog": prepaid_full_listener,
+                             "turnover": protected_owner_death, "restart": queued_offer_restart,
+                             "publisher": prepaid_publisher_after_broker_death,
+                             "damage": partial(prepaid_publisher_after_broker_death, damage=True)}
+            entries = tuple(f"{mode}-{role}" for mode in prepaid_cases for role in ("a", "b"))
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
@@ -1327,9 +1410,7 @@ def main():
             try:
                 if args.prepaid:
                     mode, role = entry.split("-")
-                    run = {"saturation": prepaid_saturation, "backlog": prepaid_full_listener,
-                           "turnover": protected_owner_death, "restart": queued_offer_restart}[mode]
-                    run(case, held=int(role == "b"), prepaid=True)
+                    prepaid_cases[mode](case, held=int(role == "b"), prepaid=True)
                 elif args.queued_offer_restart:
                     queued_offer_restart(case, held=int(entry == "hold-b"))
                 elif args.protected_owner_death:

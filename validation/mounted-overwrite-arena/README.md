@@ -217,10 +217,16 @@ The other Pool can publish while selection is parked. The backlog case
 fills the live WRITE listener with idle connections. It requires a local
 `EAGAIN`, continued READ, and a successful retry on the same mount with
 its original birth sequence after the listener drains. The restart case
-leaves a WRITE unread. The surviving mount must reject a
-WRITE after losing its old grant. Reopen it before testing a fresh
-registration. The trial assumes cooperating compact mounts. It does
-not bound arbitrary descriptor traffic or measure throughput.
+leaves a WRITE unread. The surviving mount must reject a new WRITE
+until it reopens and registers again. A separate case kills the broker
+after a successful body result and before the publisher writes the
+witness. The same publisher must finish that WRITE without a broker.
+The mount must reject a new WRITE after the replacement starts, and a
+cold reopen must recover the committed bytes. If the fixture damages
+one staged grain after the broker dies, publication must fail. A cold
+reopen must then return the predecessor. The trial assumes cooperating
+compact mounts. It does not bound arbitrary descriptor traffic or
+measure throughput.
 
 Use `compact-write.py --queued-offer-restart` to park the protected
 WRITE broker after it observes a readable mount connection and before
