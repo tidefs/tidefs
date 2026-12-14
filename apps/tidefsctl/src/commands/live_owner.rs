@@ -1967,7 +1967,7 @@ fn print_live_owner_response(
             } else if matches!(
                 (route.command, route.operation),
                 ("pool", "set")
-                    | ("dataset", "defrag" | "rename" | "set-strategy" | "upgrade")
+                    | ("dataset", "defrag" | "destroy" | "rename" | "set-strategy" | "upgrade")
                     | ("snapshot", "create" | "destroy" | "prune" | "rollback")
                     | ("snapshot", "bookmark create" | "bookmark delete")
                     | ("snapshot", "clone-create" | "clone-promote" | "clone-delete")
