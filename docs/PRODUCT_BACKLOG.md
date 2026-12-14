@@ -3558,9 +3558,10 @@ repair` before they reach the storage handler of a directly mounted local
 owner. Linux QA verified that removing the cover restores normal dispatch.
 Managed-root and rebuild-only admission are unchanged.
 
-**Taken — snajpagent deeb, require an exact live Pool destroy refusal.**
-Refuse success-shaped live replies and check structured refusal identity and
-request flags before reporting teardown guidance. Offline destroy is unchanged.
+**The CLI rejects success replies to live Pool destroy.**
+A live owner only refuses destruction. The CLI checks the Pool identity,
+operation, flags, and absence of teardown before printing structured refusal
+fields. Plain errors still work. Offline destruction is unchanged.
 
 **Linux Pool destroy refusals distinguish headless and mounted imports.**
 A live Pool still refuses destruction. Its JSON and text now distinguish
