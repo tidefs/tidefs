@@ -5025,6 +5025,10 @@ impl PoolDatasetOwner {
             self.store.pool(),
             &anchor,
             |record, offset, length| self.range_in_materialized_content(record, offset, length),
+            |record, offset, expected| {
+                let selected = self.read_committed_content_range(record.inode_id, record, offset, expected.len())?;
+                Ok(selected == expected)
+            },
         )?;
         self.filesystem.read_only_overwrites = projection;
         Ok(())

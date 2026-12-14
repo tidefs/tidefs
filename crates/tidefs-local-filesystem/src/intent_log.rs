@@ -3485,6 +3485,7 @@ pub(crate) fn read_only_overwrite_projection(
     pool: &Pool,
     committed_base: &IntentLogRootAnchor,
     mut allocated: impl FnMut(&InodeRecord, u64, usize) -> Result<bool>,
+    mut matches_committed: impl FnMut(&InodeRecord, u64, &[u8]) -> Result<bool>,
 ) -> Result<BTreeMap<InodeId, crate::write_buffer::WriteBuffer>> {
     use crate::root_authentication_wire::{ORDINARY_SYNC_RANGE_BYTES, ORDINARY_SYNC_RANGE_ENTRIES};
     use crate::write_buffer::{WriteBuffer, WriteBufferConfig};
@@ -3496,29 +3497,43 @@ pub(crate) fn read_only_overwrite_projection(
     if log.entries.len() > ORDINARY_SYNC_RANGE_ENTRIES || log.pending_flush_count() != 0 {
         return Err(unsupported());
     }
-    let target = state.inodes.values().map(|inode| inode.data_version)
-        .max().unwrap_or(0).max(committed_base.generation)
-        .checked_add(1).ok_or_else(unsupported)?;
-    for entry in &log.entries {
-        match &entry.entry_kind {
-            IntentLogEntryKind::SyncWriteRange { data_version, length, .. }
-                if &entry.root_anchor == committed_base
-                    && *data_version == target
-                    && (1..=ORDINARY_SYNC_RANGE_BYTES as u64).contains(length)
-                    && entry.timestamp_ns <= i64::MAX as u64 => {}
-            // In particular, do not treat an older root's log as covered
-            // based on generation alone. Require writable recovery for it.
-            _ => return Err(unsupported()),
-        }
+    let Some(first) = log.entries.first() else { return Ok(BTreeMap::new()); };
+    let prior = &first.root_anchor;
+    let pending = prior == committed_base;
+    let IntentLogEntryKind::SyncWriteRange { data_version: target, .. } = &first.entry_kind else {
+        return Err(unsupported());
+    };
+    let target = *target;
+    if pending {
+        let next = state.inodes.values().map(|inode| inode.data_version)
+            .max().unwrap_or(0).max(committed_base.generation)
+            .checked_add(1).ok_or_else(unsupported)?;
+        if target != next { return Err(unsupported()); }
+    } else if prior.transaction_id == 0 || prior.generation == 0
+        || prior.transaction_id < prior.generation
+        || prior.transaction_id >= committed_base.transaction_id
+        || prior.manifest_checksum.is_zero() || prior.generation >= target
+        || target > committed_base.generation
+    {
+        return Err(unsupported());
     }
-    let selected: Vec<_> = log.entries.iter().collect();
-    plan_pool_replay(&selected, state, committed_base)?;
 
+    let mut bases = BTreeMap::new();
     let mut projection = BTreeMap::new();
-    for entry in selected {
-        let IntentLogEntryKind::SyncWriteRange { inode_id, offset, length, payload_digest, .. }
-            = &entry.entry_kind else { return Err(unsupported()); };
-        let record = &state.inodes[inode_id]; // checked by the shared replay planner
+    for entry in &log.entries {
+        let IntentLogEntryKind::SyncWriteRange {
+            inode_id, offset, length, payload_digest, base_data_version, data_version,
+        } = &entry.entry_kind else { return Err(unsupported()); };
+        if &entry.root_anchor != prior || *data_version != target
+            || *base_data_version >= target
+            || !(1..=ORDINARY_SYNC_RANGE_BYTES as u64).contains(length)
+            || entry.timestamp_ns > i64::MAX as u64
+            || bases.insert(*inode_id, *base_data_version).is_some_and(|base| base != *base_data_version)
+        {
+            return Err(unsupported());
+        }
+        let record = state.inodes.get(inode_id).ok_or_else(unsupported)?;
+        if !pending && record.data_version < target { return Err(unsupported()); }
         if record.kind() != NodeKind::File || record.mode & 0o6000 != 0
             || state.corrupted_inodes.contains(inode_id)
             || !allocated(record, *offset, *length as usize)?
@@ -3530,7 +3545,26 @@ pub(crate) fn read_only_overwrite_projection(
             .or_insert_with(|| WriteBuffer::new(WriteBufferConfig::default()))
             .ingest(&data, *offset);
     }
-    Ok(projection)
+    if pending {
+        let selected: Vec<_> = log.entries.iter().collect();
+        plan_pool_replay(&selected, state, committed_base)?;
+        return Ok(projection);
+    }
+
+    // The selected root must serve the last byte of every overlapping
+    // overwrite. Older versions and admissible geometry alone do not prove
+    // coverage. Never install a patch over a selected successor.
+    for (inode, bytes) in projection {
+        let record = &state.inodes[&inode];
+        for (start, expected) in bytes.segments() {
+            if !matches_committed(record, start, expected)? {
+                return Err(FileSystemError::CorruptState {
+                    reason: "selected root disagrees with final covered overwrite bytes",
+                });
+            }
+        }
+    }
+    Ok(BTreeMap::new())
 }
 
 /// Replay mounted intents newer than the selected committed root. Content is
