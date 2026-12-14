@@ -224,3 +224,11 @@ both copies back exactly. A process kill or failed call may still leave
 one readable copy. Cold recovery can serve that view, but the submitter
 will not append behind a partial pair. These checks do not model power
 loss or enable mounted inline writes.
+
+`inline-fold.py` fills both inline positions and runs `inline-fold`
+against the same private stamp. A fold selects a canonical checkpoint
+and leaves the old intent bank untouched. Before selection, cold open
+reads the inline prefix. After selection, it reads the checkpoint and
+reports zero replayed intents. The test cuts both publication waits,
+cuts a retry, and verifies that a retry must sync even if the selector
+copies already agree. The fixture does not retire or reuse the bank.

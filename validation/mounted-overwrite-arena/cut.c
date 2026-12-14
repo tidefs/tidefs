@@ -78,7 +78,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     if (written != FRAME || count != FRAME || !arm || !member || !stage ||
         (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
         memcmp(buf, "TIDERNG1", 8) || !selected_generation(buf) || access(arm, F_OK) || !selected_member(fd, member)) return written;
-    if (offset == WITNESS && !strcmp(stage, "witness")) cut_sync_fd = fd;
+    if ((offset == WITNESS && !strcmp(stage, "witness")) ||
+        (offset != WITNESS && !strcmp(stage, "normal-stable"))) cut_sync_fd = fd;
     if ((offset == WITNESS && !strcmp(stage, "witness-sync")) ||
         (offset != WITNESS && !strcmp(stage, "normal-sync"))) {
         cut_sync_fd = fd;
@@ -94,6 +95,12 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(193);
+    const char *stage = getenv("TIDEFS_ARENA_QA_STAGE");
+    const char *member = getenv("TIDEFS_ARENA_QA_MEMBER");
+    if (stage && member && !strcmp(stage, "retry-sync") && selected_member(fd, member)) {
+        errno = EIO;
+        return -1;
+    }
     if (fd != cut_sync_fd) return real(fd);
     cut_sync_fd = -1;
     int before = cut_before_sync;
