@@ -1535,6 +1535,26 @@ It does not test killing that holder during release.
 | CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
 | Successful lost-release log | `f8c70a4526057da79fdeda1fd3d730986ee65c0741a461ae51cb01470ebaf327` |
 
+#### Recover a committed release after the holder dies
+
+With OpenRaft `0.10.2`, the fixture withheld the release reply during
+unmount, killed the holder, and stopped all three voters before the
+reply reached the holder. Voter 1 had committed recall 10 and release 11
+for grant 2 in term 4. Only voters 2 and 3 restarted. They committed a
+new term and retained the exact release from voter 1's stopped journal.
+
+A successor mounted with both the original holder and leader absent,
+read the exact contents of `renamed`, and returned its own grant. The
+cold pair agreed on the original journal prefix and appended only the
+successor's acquire, recall, and release. The member bytes did not
+change. This checks an already committed release, not recovery of a
+grant whose release never committed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Cold handback log | `922e224629fcb6c0c87c2ca16425a4f90aa5fe2da7aebf0cb1eb1cc32f8b0375` |
+
 #### Distinguish a failed reservation status request
 
 After a `Busy` refusal, the CLI reports `status request failed` if the
