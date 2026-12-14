@@ -3450,6 +3450,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, visible root mountpoint in live Pool status.**
+Do not report a managed Linux FUSE root path or its carrier capacity when
+another mount covers that path or Linux has detached it. Keep owner status,
+import reuse, and unmount/export authority unchanged.
+
 **Explicit Linux FUSE filesystem mounts report the selected access.**
 `filesystem mount --json` includes `read_only`, and text output names the
 mode. Linux checks confirmed `EROFS` for a read-only request, a read-only
