@@ -248,10 +248,11 @@ static void finish_wake(struct wake_probe *w, pthread_t thread, uint64_t begin, 
     atomic_store_explicit(&w->stop, 1, memory_order_relaxed);
     int rc = pthread_join(thread, NULL);
     if (rc) { errno = rc; fail("join wake probe", FIRST); }
+    const uint64_t period = WAKE_MS * NS_PER_MS;
     unsigned due = 0, seen = 0, late10 = 0, late50 = 0;
     uint64_t max = 0;
     for (unsigned i = 0; i < WAKE_SLOTS; ++i) {
-        uint64_t release = w->epoch + i * WAKE_MS * NS_PER_MS;
+        uint64_t release = w->epoch + i * period;
         if (release < begin) continue;
         if (release >= end) break;
         ++due;
