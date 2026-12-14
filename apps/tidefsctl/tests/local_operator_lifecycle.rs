@@ -4966,6 +4966,11 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         original.commit_group,
         original.commit_group + 1,
     );
+    let divergent_group = PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() };
+    assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
+    let divergent_features = PoolLabelV1 { features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED, ..label.clone() };
+    let feature_words = [original.features_compat, divergent_features.features_compat]
+        .map(|word| format!("compat=0x{word:016x}"));
     let refuse_before_launch = |label, expected: &[&str]| {
         write_second_label(label);
         let before = fingerprints();
@@ -4977,7 +4982,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             assert_eq!(report["ok"], false, "{report}");
             assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
             let error = report["error"].as_str().unwrap();
-            assert!(expected.iter().all(|message| error.contains(message)), "{report}");
+            assert!(expected.iter().all(|&message| error.contains(message)), "{report}");
             assert!(!claim.exists() && !pool.mount.exists());
             assert_eq!(fingerprints(), before);
         }
@@ -4995,9 +5000,10 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         &["device_class", "HDD", "SSD"],
     );
     refuse_before_launch(
-        PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() },
+        divergent_group.clone(),
         &[commit_group_error, &stale_group_report],
     );
+    refuse_before_launch(divergent_features.clone(), &["feature_flags", &feature_words[0], &feature_words[1]]);
 
     fs::create_dir(&pool.mount).unwrap();
     let owner = json(&mut import(members));
@@ -5095,10 +5101,10 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
         assert_eq!(fingerprints(), before);
         assert_eq!(fs::read(&claim).unwrap(), held);
     };
+    write_second_label(divergent_group);
     refuse(commit_group_error);
     refuse_snapshot(commit_group_error);
-    assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
-    write_second_label(PoolLabelV1 { features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED, ..label });
+    write_second_label(divergent_features);
     refuse("feature_flags");
     refuse_snapshot("feature_flags");
     let mut label = decode_label(&second).unwrap();
