@@ -461,9 +461,11 @@ pub fn handle_block(cmd: BlockCommand) {
         }
         #[cfg(target_os = "linux")]
         BlockCommand::Reclaim(args) => {
+            use std::io::{self, Write};
+
             let _guard = super::authz::require_local_only("block reclaim");
             if let Err(e) = reclaim::client(args) {
-                eprintln!("tidefsctl block reclaim: {e}");
+                let _ = writeln!(io::stderr().lock(), "tidefsctl block reclaim: {e}");
                 process::exit(1)
             }
         }

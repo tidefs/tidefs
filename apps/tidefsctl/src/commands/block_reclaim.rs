@@ -444,18 +444,32 @@ pub(super) fn client(args: Args) -> io::Result<()> {
     let volume = hex(&b[64..80]);
     let word = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
     let (dispatches, slots, available, generation) = (word(80), word(88), word(96), word(104));
-    if args.json {
-        println!(
-            "{}",
-            serde_json::json!({"source":"live-canonical-ublk","pool_id":pool,"member_id":member,"volume_id":volume,"owner_pid":pid,"instance":instance,"state":state,"paused":paused,"dispatches":dispatches,"slots_examined":slots,"available_frames":available,"generation":generation})
-        );
-    } else {
-        println!("Live reclaim on {pool}/{volume} (member {member})\nOwner PID: {pid}\nAttachment instance: {instance}\nJob: {state}, paused: {paused}\nDispatches: {dispatches}, slots examined: {slots}\nAvailable reuse slots: {available} at generation {generation}");
-    }
-    if !args.json && state == "fenced" {
-        println!("Generation is the last confirmed head, not a recovery result.");
-    }
-    Ok(())
+    let delivery = (|| {
+        let mut stdout = io::stdout().lock();
+        if args.json {
+            writeln!(
+                stdout,
+                "{}",
+                serde_json::json!({"source":"live-canonical-ublk","pool_id":pool,"member_id":member,"volume_id":volume,"owner_pid":pid,"instance":instance,"state":state,"paused":paused,"dispatches":dispatches,"slots_examined":slots,"available_frames":available,"generation":generation})
+            )?;
+        } else {
+            writeln!(stdout, "Live reclaim on {pool}/{volume} (member {member})\nOwner PID: {pid}\nAttachment instance: {instance}\nJob: {state}, paused: {paused}\nDispatches: {dispatches}, slots examined: {slots}\nAvailable reuse slots: {available} at generation {generation}")?;
+            if state == "fenced" {
+                writeln!(stdout, "Generation is the last confirmed head, not a recovery result.")?;
+            }
+        }
+        stdout.flush()
+    })();
+    delivery.map_err(|error| {
+        let message = if matches!(args.action, Op::Status) {
+            format!("failed to write live reclaim status to stdout: {error}")
+        } else {
+            let action = clap::ValueEnum::to_possible_value(&args.action);
+            let action = action.as_ref().map_or("change", |value| value.get_name());
+            format!("failed to write live reclaim receipt to stdout: {error}; owner confirmed {action} on {pool}/{volume} (member {member}, instance {instance}): job {state}, paused: {paused}, generation {generation}; inspect `block reclaim status` on the same socket before retrying")
+        };
+        io::Error::new(error.kind(), message)
+    })
 }
 
 #[path = "block_live_snapshot.rs"]

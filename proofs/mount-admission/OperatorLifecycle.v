@@ -210,6 +210,20 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_mutation_text_delivery_failure_preserves_receipt.
 
+(* The reclaim client only falls back to a mutation receipt after the exact
+   owner confirms the request. A status observation is not a change. *)
+Definition live_reclaim_delivery {Receipt : Type}
+    (confirmed_change : option Receipt) written flushed :=
+  if written && flushed then (0, None) else (1, confirmed_change).
+
+Theorem live_reclaim_output_failure_preserves_only_confirmed_change {Receipt : Type}
+    (confirmed_change : option Receipt) written flushed :
+  written = false \/ flushed = false ->
+  live_reclaim_delivery confirmed_change written flushed = (1, confirmed_change).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions live_reclaim_output_failure_preserves_only_confirmed_change.
+
 (* A dataset property edit can succeed without its human receipt reaching
    stdout. Fallback retains the subject and action, not the assigned value. *)
 Definition live_dataset_set_text_delivery {Subject Value : Type}
