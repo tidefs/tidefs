@@ -4122,10 +4122,11 @@ owner's catalog. Both now refuse without changing the catalog, import claim,
 or replacement file. Exact members still work for live requests and exported
 inventory. Name-only routing is unchanged.
 
-**Taken — snajpagent deeb, exact live Pool export completion receipt.**
-Check the selected name and UUID and confirm that the owner completed
-shutdown before reporting success in text or JSON. Keep offline and kernel
-export unchanged.
+**Live Pool export verifies the owner's completion receipt.**
+The old CLI accepted an export receipt with the wrong Pool name. It now
+checks the name, UUID, and completed shutdown before reporting success in
+text or JSON. A real headless owner still exported and released its import
+claim through both output modes. Offline and kernel export are unchanged.
 
 **Pool export exposes JSON results in the selected route.** On Linux, an
 unmanaged child mount returned a JSON refusal and left both sibling mounts
