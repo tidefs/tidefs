@@ -22967,6 +22967,10 @@ file and loop tests match the exact ordered rows for an existing empty
 file and reject wrong inode, reorder, and same-length substitution.
 The join stays test-only until unrelated signed state is compared.
 
+**Taken — snajpagent: require unchanged signed state for closed ingest coverage.**
+Start with a bounded, single-file diagnostic. Refuse features that need
+broader comparison; do not select the successor or grant writes.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
