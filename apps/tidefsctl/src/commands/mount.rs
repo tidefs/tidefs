@@ -1069,7 +1069,11 @@ fn start_userspace(
         mount_options.push("rebuild-only".to_string());
     }
 
-    println!("mounting pool at {}", mountpoint.display(),);
+    if mount {
+        println!("mounting pool at {}", mountpoint.display());
+    } else {
+        println!("preparing Pool owner without mounting a filesystem");
+    }
     if !mount_options.is_empty() {
         println!("  options: {}", mount_options.join(","));
     }

@@ -74,6 +74,17 @@ End NativeOwner.
 Module ForegroundImportReport.
 Inductive progress := ImportClaimAcquired | OwnerReady.
 
+Inductive startup_plan := PrepareMount | PrepareUnmountedOwner.
+
+Definition startup_report (mount : bool) :=
+  if mount then PrepareMount else PrepareUnmountedOwner.
+
+Theorem headless_startup_reports_no_mount :
+  startup_report false = PrepareUnmountedOwner.
+Proof. reflexivity. Qed.
+
+Print Assumptions headless_startup_reports_no_mount.
+
 Definition claim_progress (claim_acquired : bool) : option progress :=
   if claim_acquired then Some ImportClaimAcquired else None.
 
