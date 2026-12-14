@@ -6480,6 +6480,11 @@ capacity, and both hashes stayed unchanged. Valid growth from 8 MiB to
 16 MiB survived a cold reopen. The recovered writer still validates
 geometry. Live resize and mapped-tail admission are unchanged.
 
+**Taken — snajpagent ba0690, distinguish offline dataset creation and volume resize from failed claim release.**
+Reuse the label-export distinction from offline rename and destroy. Verify
+committed creation, committed resize, and unchanged resize without reporting
+a success receipt. Leave canonical, live, and property-update paths unchanged.
+
 **Ordinary offline volume resize preserves the result when stdout fails.**
 On Linux, undeliverable text and JSON receipts left the selected size and
 generations on stderr. The new capacity reopened from the exported Pool with
