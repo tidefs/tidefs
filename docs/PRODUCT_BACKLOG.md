@@ -5365,9 +5365,11 @@ same-named live Pools and verified that exported property reads did not write
 members. The CLI rejects live reports for another Pool or snapshot. Text and
 property values are unchanged.
 
-**Taken — snajpagent 326b, exact property selection for live snapshot get JSON.**
-Reject answers for a different property, or an `all` report in place of a
-single property (and vice versa). Leave text and exported inspection unchanged.
+**Live snapshot property JSON checks the requested property.** The old CLI
+accepted `state.generation` when asked for `snapshot.source_generation`.
+The CLI now rejects a different property or a report with the wrong shape.
+Linux tests verified single-property and `all` reports from live owners.
+Text and exported inspection are unchanged.
 
 **Live snapshot properties require a readable captured filesystem root.**
 On Linux FUSE, damaging only the captured root left the current file readable
