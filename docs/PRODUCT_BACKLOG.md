@@ -21539,9 +21539,10 @@ one READ service across Pools and recovered exact bytes after service
 loss. The private writable mount passed aligned single-grain writes,
 three checkpoint folds, selector process cuts, and a lost WRITE
 completion. The private mount also passed whole two-grain WRITE and
-recovery through a checkpoint switch. Mixed concurrent writers on
-one Pool and matched performance remain open. Include checkpoint
-costs in the comparison.
+recovery through a checkpoint switch. Single-client compact writes,
+including folds, ran 13–33% faster than immediate-tree TideFS and
+10–22% slower than same-size OpenZFS. Keep the runtime experimental.
+Test bounded same-Pool overlap and preserve the singleton baseline.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

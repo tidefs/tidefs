@@ -2787,12 +2787,51 @@ the second grain. Losing the pair's terminal reply fenced the live
 mount. One Pool still admits only one write at a time; the experiment
 does not qualify mixed concurrent writers on the same Pool.
 
-Compare full write, fold, sync, and reopen cycles against the
-immediate-tree control and matched OpenZFS. Require exact retained and
-live bytes, no added barrier, and lower metadata I/O over complete
-cycles. Count checkpoint turns in latency and account for lost or
-refused work. If the design saves bytes without improving the measured
-bottleneck, keep it off the runtime path.
+#### Matched single-client write results
+
+Compact increased throughput by 13–33% over immediate-tree TideFS. It
+still trailed same-size OpenZFS by 10–22%. Keep the compact runtime on
+the experiment branch.
+
+Each cell is the median of three rotated release-build runs. Each run
+used 32 warmups and 192 timed `pwrite` and `fsync` pairs, including 24
+compact folds. Each arm started with the same files and retained view on
+an equal-length, preallocated file member on the same disposable ext4
+disk. Both TideFS arms used direct FUSE writes and the same host worker
+limits. OpenZFS used `sync=standard`, 128 KiB records, BLAKE3, and no
+compression or deduplication. Reopen checked byte-for-byte live and
+retained contents in every arm.
+
+| Data capacity (grains) | Request (KiB) | Immediate tree | Compact | OpenZFS, same-size member | OpenZFS, filled to match headroom |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 128 | 30.86 / 5.04 | 35.50 / 3.92 | 39.60 / 3.60 | 14.20 / 10.55 |
+| 64 | 256 | 49.39 / 5.60 | 55.63 / 4.99 | 71.41 / 4.01 | 28.74 / 9.92 |
+| 256 | 128 | 27.78 / 5.44 | 36.85 / 3.72 | 40.94 / 3.77 | 43.18 / 3.41 |
+| 256 | 256 | 44.98 / 6.53 | 57.23 / 5.00 | 71.87 / 4.10 | 73.80 / 3.96 |
+
+Performance cells show MiB/s and p95 write-plus-sync latency in ms.
+The filled OpenZFS control added verified incompressible data outside
+the retained snapshot. At 64 grains it sustained 574 device flushes
+per run, compared with 192 for its same-size control. At 256 grains
+both OpenZFS controls sustained 192. These are different operating
+points, not interchangeable baselines. Both TideFS controls sustained
+384 device flushes per run. Fresh import and live reads took 17–18 ms
+for both TideFS paths and 96–105 ms for OpenZFS. These times include
+mount or import overhead and do not measure uncached media latency.
+
+Separate publisher traces recorded 264 staged metadata pages for
+compact and 1,344–1,359 for immediate tree, excluding the selector
+copies. Compact used 1,632 metadata reads in the publisher per run,
+including replay, versus 3,264–4,195 for immediate tree. These are
+publisher calls, not physical device reads. Both paths verified one
+new body per grain submitted. Compact's measured fold-turn p95 was
+3.68–5.13 ms, compared with 3.71–4.94 ms on its delta turns.
+
+The improvement warrants testing bounded, disjoint same-Pool body
+preparation under one selector. Keep the singleton comparison as a
+control. Test whether overlap improves throughput without adding
+barriers, delaying an idle write, or weakening exact recovery. These
+runs do not qualify power-loss behavior or a product runtime.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2831,6 +2870,9 @@ bottleneck, keep it off the runtime path.
 | Compact pair WRITE and Linux recovery harness | `4266fb48ac3fed32aa5f7573a997e5431b6528e7` |
 | Mounted Linux cases, second-grain verification control, and regressions | `ba80c4dc40ca6987e3ff55dd8ddf0077ddd83db9a55986b374cedd1fbeb7ed6b` |
 | Rocq checkpoint and whole-pair checks | `028c8f49fbae48ce3d2157c4fc70e7365ec811a36aa2f6ea05708feed1750ce6` |
+| Matched compact comparison runner and seed | `71b36bb3b012473ddc8f9b73f80ae22fa85cee53` |
+| Manifest for 48 clean runs, 24 trace runs, and regression evidence | `3d42fad68cc7a51752956aa2320f11004b9b14844e7d653d5ed70b35a5527bf8` |
+| Compact comparison result summary | `aa3def024e31d62cd6930e34d01ec6168cc8cd1c2032063d1daee5307bccc993` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
