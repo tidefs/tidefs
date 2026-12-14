@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,6 +105,13 @@ static void check_tree(int readback) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "discard")) {
+        int disk = open("/dev/vda", O_RDWR);
+        uint64_t span[2] = { 15 * 4096, 4096 };
+        CHECK(disk >= 0 && ioctl(disk, BLKDISCARD, span) == 0);
+        CHECK(fsync(disk) == 0 && close(disk) == 0);
+        return 0;
+    }
     static unsigned char page[4096] __attribute__((aligned(4096)));
     static unsigned char result[4096] __attribute__((aligned(4096)));
     unsigned long long bytes = 0;

@@ -76,26 +76,45 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux recovered both devices after lost serial admission'
     exit 0 ;;
-*\ tidefs-shrink-seed\ *|*\ tidefs-shrink-read\ *)
+*\ tidefs-shrink-seed\ *|*\ tidefs-shrink-read\ *|*\ tidefs-discard-seed\ *|*\ tidefs-discard-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
     $bb dd if=/bin/busybox of=/edge bs=4096 skip=1 count=1
-    if $bb grep -qw tidefs-shrink-seed /proc/cmdline; then
+    if $bb grep -Eqw "tidefs-(shrink|discard)-seed" /proc/cmdline; then
         [ "$( $bb cat /sys/block/vda/size )" = 256 ]
         $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        if $bb grep -qw tidefs-discard-seed /proc/cmdline; then
+            $bb dd if=/prefix of=/dev/vda bs=4096 seek=14 count=1 conv=fsync
+        fi
         $bb dd if=/edge of=/dev/vda bs=4096 seek=15 count=1 conv=fsync
         $bb cp /prefix /mnt/retained
         $bb sync /mnt/retained
         $bb sync /mnt
+        if $bb grep -qw tidefs-discard-seed /proc/cmdline; then
+            [ "$( $bb cat /sys/block/vda/queue/discard_max_bytes )" = 131072 ]
+            /bin/probe discard
+            $bb dd if=/dev/vda of=/observed bs=4096 skip=15 count=1
+            $bb dd if=/dev/zero of=/hole bs=4096 count=1
+            $bb cmp /hole /observed
+            $bb dd if=/dev/vda of=/observed bs=4096 skip=14 count=1
+            $bb cmp /prefix /observed
+        fi
         finish_pair
         echo 'PASSED Linux synced both shrink sources'
     else
-        [ "$( $bb cat /sys/block/vda/size )" = 128 ]
+        pages=16
+        if $bb grep -qw tidefs-discard-read /proc/cmdline; then pages=15; fi
+        [ "$( $bb cat /sys/block/vda/size )" = "$((pages * 8))" ]
         $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
         $bb cmp /prefix /observed
-        $bb dd if=/dev/vda of=/observed bs=4096 skip=15 count=1
-        $bb cmp /edge /observed
-        $bb dd if=/dev/vda of=/observed bs=4096 skip=16 count=1
+        if [ "$pages" = 16 ]; then
+            $bb dd if=/dev/vda of=/observed bs=4096 skip=15 count=1
+            $bb cmp /edge /observed
+        else
+            $bb dd if=/dev/vda of=/observed bs=4096 skip=14 count=1
+            $bb cmp /prefix /observed
+        fi
+        $bb dd if=/dev/vda of=/observed bs=4096 skip="$pages" count=1
         [ ! -s /observed ]
         $bb cmp /prefix /mnt/retained
         finish_pair
