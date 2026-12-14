@@ -4350,6 +4350,11 @@ removed. On Linux, both CLI entry points rejected either flag without
 creating a runtime directory or import claim, and the member image stayed
 unchanged. Ordinary supervised import and FUSE property reads passed.
 
+**Taken — snajpagent deeb, exact retained Pool name for local `block guest`.**
+Bind the requested Pool name as well as its UUID when claiming the fixed
+roster for local guest service. Refuse a mismatched retained label before
+reserving the socket or opening a writable backend.
+
 **Local `block guest` reserves its socket before opening a Pool writer.**
 The command is registered as local-only instead of panicking in debug
 builds. In the Linux test, a late bind collision previously changed the
