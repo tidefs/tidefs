@@ -4422,9 +4422,10 @@ Kernel `pool import` and `filesystem mount` reject `--read-only` combined with
 refusal identifies the kernel owner and requested target. Linux checks also
 confirmed that each flag alone reaches the existing native route.
 
-**Taken — snajpagent bb61, report conflicting Pool import mount options.**
-When import gets both `--no-mount` and `--mountpoint`, report the refusal in
-the requested format before scanning devices or contacting an owner.
+**Conflicting Pool import mount options preserve JSON output.**
+Userspace and kernel import reject `--no-mount` combined with `--mountpoint`
+before scanning members or contacting an owner. The Linux tests also
+confirmed that valid headless and mounted userspace imports still work.
 
 **Background Pool import refuses unused paths before owner reuse.** On
 Linux, a live member plus a blank image used to return `already_owned: true`.
