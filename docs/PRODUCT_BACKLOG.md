@@ -17327,11 +17327,13 @@ and cleanup on ENOSPC passed. Root metadata and deduplication keys still use
 memory, and copying to FUSE requires temporary host space. Incremental,
 VFSSEND2, offline, and remote send are unchanged.
 
-**Taken — snajpagent a013, bounded live incremental VFSSEND1 file sends.**
-Use the full send's private stage for incremental VFSSEND1 without changing
-base-root admission, retained root order, or verification of omitted content.
-Preserve the wire bytes and same-mount publication. Other formats and offline
-carriers are outside this slice.
+**Live incremental VFSSEND1 file sends stage verified records on Linux.**
+An 80 MiB delta raised the old owner's peak RSS by about 241 MiB. The staged
+writer kept the increase below 64 MiB with the same workload. Output matched
+the collecting encoder; the mount produced an identical stream and an unknown
+base refused without creating a file. The owner still verifies unchanged
+content before omitting it and retains metadata and base keys in memory.
+VFSSEND2, offline file output, and transport do not use the stage.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
