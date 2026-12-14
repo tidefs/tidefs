@@ -771,6 +771,22 @@ Check that the resolved set is exactly the required closure; a successful
 check of a subset is not enough. Keep a bound on dependency count and
 framed bytes so an untrusted descriptor cannot enlarge the verification.
 
+Closed Runtime inspection now tests this binding with a fixture-only
+envelope around the typed composition. Pool first authenticates the
+selected root and receipt. Runtime then checks the envelope's Pool,
+member, topology, semantic generation, and enclosing record births. It
+uses the encoded range and ordered dependencies, not caller inputs. The
+dependency batch is limited to 64 rows, 256 positioned requests, and
+8 MiB of framed bytes; the envelope cannot raise those limits. They do
+not bound the preceding Store replay or the typed composition checks.
+
+The Linux file and loop-device tests accepted exact selected evidence
+and refused an incorrect enclosing birth, dependency receipt digest,
+or appendable workspace. Ordinary Runtime open refused the envelope.
+Closed inspection did not change the image. This verifies the encoded
+list; no publisher yet proves that the list covers the frozen head. The
+envelope also does not reserve the range or authorize a write.
+
 The assigned workspace is different: its addresses are part of the
 contract, not a lookup result. Moving a dependency does not move the
 workspace, and spare bytes elsewhere do not replace it. If the previous

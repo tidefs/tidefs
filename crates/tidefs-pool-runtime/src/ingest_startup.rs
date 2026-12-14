@@ -59,3 +59,145 @@ pub(super) fn decode_selected(pool: &Pool, identity: IngestStartupRootIdentity, 
     pool.verify_ingest_startup_dependencies(&dependencies, &mut budget)?;
     Ok(root)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::{canonical_pool_root_key, encode_pool_root, tests::runtime, DeviceIoClass, StoreOptions};
+    use std::{fs, io::Read, os::unix::fs::FileExt};
+    use tidefs_local_object_store::pool::{AdmittedPoolMember, AdmittedPoolOpen, PoolProperties};
+    use tidefs_local_object_store::pool_label::POOL_LABEL_SIZE;
+
+    #[test]
+    fn closed_ingest_uses_only_the_selected_envelope() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut owner = if let Some(path) = std::env::var_os("TIDEFS_TEST_INGEST_ENVELOPE_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = std::path::PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            crate::PoolRuntime::open_block_devices(scratch.path(), &[path], "tank",
+                Default::default(), &StoreOptions::default()).unwrap()
+        } else {
+            runtime(scratch.path())
+        };
+        let key = ObjectKey::from_name(b"one exact drain dependency");
+        let (body, placement) = owner.pool.put_with_receipt(DeviceIoClass::Data, key, b"retained dependency").unwrap();
+        let location = owner.pool.raw_primary_store().list_keys_including_internal().into_iter()
+            .filter(|key| key.as_bytes().starts_with(b"TFSPRCPT"))
+            .filter_map(|key| owner.pool.raw_primary_store().location_of(key))
+            .find(|receipt| receipt.sequence == body.sequence + 1).unwrap();
+        let receipt_wire = owner.pool.raw_primary_store().get_at_location(location).unwrap();
+        let digest = *blake3::hash(&receipt_wire).as_bytes();
+        let member = placement.targets[0].device_guid;
+        let pool_id = owner.pool.pool_guid();
+        let topology = owner.pool.placement_epoch();
+        let config = owner.pool.config().clone();
+        let path = config.devices[0].path.clone();
+        let options = StoreOptions::default();
+        let inspect = || {
+            let file = fs::File::open(&path).unwrap();
+            let mut selected_label = vec![0; POOL_LABEL_SIZE];
+            file.read_exact_at(&mut selected_label, 0).unwrap();
+            Pool::open_admitted(config.clone(), PoolProperties::default(), &options,
+                AdmittedPoolOpen::IngestStartupInspection,
+                [(path.clone(), AdmittedPoolMember { file, selected_label })].into()).unwrap()
+        };
+
+        let mut composition = owner.root.clone();
+        composition.generation = 1;
+        let canonical = canonical_pool_root_key();
+        let inner = encode_pool_root(&composition);
+        owner.pool.put(DeviceIoClass::Data, canonical, &inner).unwrap();
+
+        // Create two large gaps separated by a live record. The selected
+        // checkpoint can reuse only one as its exclusive append window.
+        let data = vec![0x75; 1 << 20];
+        let mut retired = Vec::new();
+        let mut at = 0;
+        for i in 0..56_u64 {
+            let key = ObjectKey::from_name(i.to_le_bytes());
+            if i < 32 {
+                owner.pool.put_with_receipt(DeviceIoClass::Data, key, &data).unwrap();
+                retired.push(key);
+            } else {
+                owner.pool.raw_primary_store_mut().put(key, &data).unwrap();
+            }
+            if i == 0 {
+                at = owner.pool.raw_primary_store().location_of(key).unwrap().record_offset.next_multiple_of(4096) + (1 << 20);
+            }
+        }
+        owner.pool.sync_all().unwrap();
+        assert!(owner.pool.has_raw_checkpoint_work_for_files());
+        let (installed, omitted) = owner.pool.checkpoint_one_raw_member_online_with_retirement(
+            None, &retired, |_, body| body == data.as_slice(),
+        ).unwrap();
+        assert!(installed > 0);
+        assert_eq!(omitted.len(), retired.len());
+        owner.pool.sync_all().unwrap();
+        let cold = inspect();
+        let tail = 62 << 20;
+        let (excluded, appendable) = match (
+            cold.verify_ingest_startup_workspace(at..at + 4096).is_ok(),
+            cold.verify_ingest_startup_workspace(tail..tail + 4096).is_ok(),
+        ) {
+            (true, false) => (at, tail),
+            (false, true) => (tail, at),
+            result => panic!("expected one excluded and one appendable range: {result:?}"),
+        };
+        drop(cold);
+        let image = || {
+            let mut file = fs::File::open(&path).unwrap().take(64 << 20);
+            let mut digest = blake3::Hasher::new();
+            let mut buf = [0; 65536];
+            loop {
+                let count = file.read(&mut buf).unwrap();
+                if count == 0 { break; }
+                digest.update(&buf[..count]);
+            }
+            digest.finalize()
+        };
+        let mut publish = |wrong_birth: bool, wrong_digest: bool, range: u64| {
+            let next = owner.pool.raw_member_next_records()[&member];
+            let mut encoded = INSPECTION_MAGIC.to_vec();
+            encoded.extend_from_slice(&pool_id);
+            encoded.extend_from_slice(&member);
+            for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1, range, range + 4096] {
+                encoded.extend_from_slice(&value.to_le_bytes());
+            }
+            encoded.extend_from_slice(&1_u16.to_le_bytes());
+            encoded.extend_from_slice(&(inner.len() as u32).to_le_bytes());
+            encoded.extend_from_slice(key.as_bytes());
+            encoded.extend_from_slice(&body.sequence.to_le_bytes());
+            encoded.extend_from_slice(&location.sequence.to_le_bytes());
+            let mut digest = digest;
+            digest[0] ^= u8::from(wrong_digest);
+            encoded.extend_from_slice(&digest);
+            encoded.extend_from_slice(&inner);
+            let root = owner.pool.put(DeviceIoClass::Data, canonical, &encoded).unwrap();
+            assert_eq!(root.sequence, next);
+            owner.pool.sync_all().unwrap();
+        };
+        for (birth, digest, range, error) in [
+            (true, false, excluded, Some("invalid closed ingest inspection envelope")),
+            (false, true, excluded, Some("exact receipted dependency")),
+            (false, false, appendable, Some("excluded from a settled raw checkpoint")),
+            (false, false, excluded, None),
+        ] {
+            publish(birth, digest, range);
+            let before = image();
+            let opened = crate::PoolRuntime::open(inspect());
+            if let Some(reason) = error {
+                let Err(error) = opened else { panic!("accepted {reason}"); };
+                assert!(error.to_string().contains(reason), "{error}");
+            } else {
+                let opened = opened.unwrap();
+                assert_eq!(opened.generation(), composition.generation);
+                assert!(opened.ingest_startup_root_identity().is_some());
+                assert!(opened.raw_canonical_selection.is_none());
+                let ordinary = Pool::open_read_only_existing(config.clone(), PoolProperties::default(), &options).unwrap();
+                assert!(matches!(crate::PoolRuntime::open(ordinary), Err(PoolRuntimeError::CorruptRoot("bad Pool-root header"))));
+            }
+            assert_eq!(image(), before);
+        }
+    }
+}

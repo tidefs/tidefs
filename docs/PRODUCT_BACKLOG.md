@@ -20442,9 +20442,10 @@ Linux file and loop checks distinguish a range outside the settled
 inventory from the ordinary append window and retained records. No
 reservation or write authority is granted.
 
-**Taken — snajpagent: bind the closed ingest checks to a selected descriptor.**
-Exercise a typed cold read that derives dependency membership and workspace
-from the selected composition, without adding a publisher or enabling ingest.
+**Closed ingest Runtime checks the selected envelope.**
+On Linux file and loop members, the cold read uses only the selected
+typed envelope's workspace and dependency list. A production publisher,
+complete frozen-head membership, and a durable reservation remain open.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
