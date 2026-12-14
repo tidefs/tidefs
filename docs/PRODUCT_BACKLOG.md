@@ -7597,6 +7597,10 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, unused writer return with full stderr.**
+After a committed grant and a pre-allocation Linux refusal, a full stderr
+pipe retained the writer grant. Check exact return without draining stderr.
+
 **Fixed — a full stderr pipe no longer strands an unused block reader grant.**
 In the [installed Linux check](../validation/clustered-ublk-cut/README.md#unused-reader-return-with-a-full-stderr-pipe),
 the prior CLI blocked in a pipe write and quorum still reported its read
