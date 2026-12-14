@@ -666,6 +666,22 @@ Qed.
 
 Print Assumptions live_import_reuse_requires_exact_receipt.
 
+(* An exported-state report requires a receipt for the selected Pool and
+   completion of shutdown, not merely acceptance of the request. *)
+Definition live_pool_export_receipt success expected reply export_result requested completed :=
+  lists_pool success expected reply && export_result && requested && completed.
+
+Theorem live_export_requires_matching_completed_receipt success expected reply export_result requested completed :
+  live_pool_export_receipt success expected reply export_result requested completed = true ->
+  success = true /\ reply = Some expected /\ export_result = true /\ requested = true /\ completed = true.
+Proof.
+  unfold live_pool_export_receipt. rewrite !andb_true_iff.
+  intros [[[Matches Exported] Requested] Completed].
+  apply pool_list_requires_matching_live_identity in Matches. tauto.
+Qed.
+
+Print Assumptions live_export_requires_matching_completed_receipt.
+
 (* Startup needs identity on the reply as well as the child PID, carrier
    and mountpoint. Matching process attributes do not identify a Pool. *)
 Definition launched_pool_ready success expected reply pid carrier mountpoint :=

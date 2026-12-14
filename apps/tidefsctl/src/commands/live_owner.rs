@@ -1150,9 +1150,18 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
-    if exit_code == 0 && (route.command, route.operation) == ("pool", "import") {
-        print_live_import_receipt(&response.body, route)?;
-        return Ok(exit_code);
+    if exit_code == 0 {
+        match (route.command, route.operation) {
+            ("pool", "import") => {
+                print_live_import_receipt(&response.body, route)?;
+                return Ok(exit_code);
+            }
+            ("pool", "export") => {
+                print_live_export_receipt(&response.body, route)?;
+                return Ok(exit_code);
+            }
+            _ => {}
+        }
     }
     let checked_status = if exit_code == 0
         && matches!((route.command, route.operation), ("pool" | "device", "status"))
@@ -1620,14 +1629,55 @@ fn print_live_import_receipt(
     Ok(())
 }
 
+fn print_live_export_receipt(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<(), LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON Pool export receipt"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) {
+        return Err(malformed(
+            "live export receipt did not confirm the requested Pool name and UUID",
+        ));
+    }
+    if value["operation"].as_str() != Some("export")
+        || value["state"].as_str() != Some("Exported")
+        || value["shutdown_requested"].as_bool() != Some(true)
+        || value["shutdown_completed"].as_bool() != Some(true)
+    {
+        return Err(malformed("live export receipt did not confirm completed shutdown and export"));
+    }
+    let (Some(kind), Some(pid), Some(mountpoint)) = (
+        value["owner_kind"].as_str(),
+        value["pid"].as_u64(),
+        value["mountpoint"].as_str(),
+    ) else {
+        return Err(malformed("live export receipt is missing owner details"));
+    };
+    if route.json {
+        println!("{value:#}");
+    } else {
+        println!(
+            "pool exported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  action:     live owner shutdown and Pool export completed",
+            route.pool,
+        );
+    }
+    Ok(())
+}
+
 fn live_owner_request(
     route: &LivePoolRoute<'_>,
 ) -> Result<LivePoolAdminRequest, LiveOwnerRequestError> {
     let command = LivePoolAdminCommand::from_parts(route.command, route.operation)
         .map_err(live_admin_error_to_request_error)?;
     let mut request = LivePoolAdminRequest::new(command, route.pool);
-    // Request the same structured import receipt for both CLI projections.
-    request.output = if route.json || command == LivePoolAdminCommand::PoolImport {
+    // Both output modes need a structured lifecycle receipt.
+    request.output = if route.json
+        || matches!(command, LivePoolAdminCommand::PoolImport | LivePoolAdminCommand::PoolExport)
+    {
         LivePoolAdminOutput::MachineJson
     } else {
         LivePoolAdminOutput::Human
