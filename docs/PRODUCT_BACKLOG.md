@@ -51794,11 +51794,30 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — session b851, signed card owner installation.**
-Include the existing Linux `tidefs-card-owner` worker in the offline host
-profile. Verify the signed receiver installs that exact executable and
-use it in the card fixture. This covers packaging and installed launch,
-not card handback changes, firmware or physical board acceptance.
+**Signed offline installation includes the existing card owner.**
+`fab4c5b3ac05` installs `bin/tidefs-card-owner` and checks that
+it resolves to the signed workspace output before publishing the profile.
+The QA-signed build tested source `dad0a4a7e30b35eeea6266add4f523c64444ffef`
+on Linux 7.3.8. A second disconnected empty store installed the same
+bundle. The unprivileged Linux manager started the installed owner and
+used the installed CLI to provision the file and block Pools. Both passed
+the disconnect, concurrent-owner and unresolved or invalid restart refusal
+checks over private sockets. Under the new installer, the earlier QA-signed
+`b8d0189b026d` bundle passed signature and closure checks but could not
+publish a profile without the executable.
+
+Guest b851 `m6-card-owner-signed.rLpm2i`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `f6114e1dc098d58b5721a12110e1d7015126983b37ad4c1a6934ccaea80c1fae` |
+| Runtime transfer (77,979,445 bytes) | `523b947c3a0c7f9c562e748a38dd5c20de00402512007fe1e076dddb62bae6cd  -` |
+| Installed card owner | `aef761dc28de11c85aa19fbac5e34e7fb9b9e31bc9f3cdb3282e119b82b8584f` |
+| Build and disconnected install evidence | `f0cff502ceed8b4efa2b93777aba8fafee99bd384a44d07dbd7c42072ffaa990` |
+| Independent receiver and manager evidence | `b1e2dfe56ac8dcac24a821ee80aee7c93b7b889107be618f95fd5eb69c835c32` |
+
+This closes worker packaging. It does not change handback recovery or
+qualify card DMA, firmware, physical reset, or a mixed cluster.
 
 **Taken — FPGA gateware maintainer: recover an interrupted card handback.**
 An owner exit without a drain leaves the manager's attachment record busy.
