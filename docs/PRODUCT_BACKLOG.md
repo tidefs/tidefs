@@ -7783,6 +7783,12 @@ also recovered exactly in all six arms, but TideFS reached 22.647 writes/s
 through export versus 179.905 for OpenZFS. Both arms exceeded the noise
 bound under CPU scheduling contention. Repeat on stable resources; this
 is not a cross-revision regression estimate or a packaged-kernel result.
+The [shared-kernel repeat on the signed reclaim candidate](../validation/sustained-mirror-zvol/README.md#signed-reclaim-candidate-on-shared-linux-738)
+also recovered exactly in all six arms. TideFS reached 43.426 writes/s
+through export versus 324.650 for OpenZFS. Both arms missed the stability
+bound, and TideFS still spent 51.615–98.555 s inside volume sync after
+the file writer finished. This is not a packaged-kernel result or a
+cross-revision regression estimate.
 The [isolated file syscall partition](../validation/sustained-mirror-zvol/README.md#where-the-isolated-file-writer-spent-its-time)
 put more than 99% of TideFS's consumer write interval inside `fsync`.
 It does not assign that cost to an internal stage.
