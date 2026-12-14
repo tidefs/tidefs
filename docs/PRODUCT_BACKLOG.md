@@ -7556,6 +7556,11 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
+**Taken — session nine, unused reader return with full stderr.**
+On Linux the reader waiting for its stderr pipe kept its committed read grant
+after the pre-device source check refused. Remove the diagnostic dependency
+from the return path without changing drain or quorum requirements.
+
 **Fixed — a full stderr pipe no longer stops the clustered block frame source.**
 The block voter and its source use the existing nonblocking pipe writer.
 Missing log lines do not grant authority or substitute for committed return.
