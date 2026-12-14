@@ -159,3 +159,20 @@ private tmpfs on `/run` first. Compare clean timings separately from
 these instrumented rows. The trace counts publisher I/O, not total
 member reads. The runner verifies live and retained contents after a
 fresh import in both modes.
+
+### Overlap two disjoint writes on one Pool
+
+Use `compact-write.py --overlap` to run a two-grain write to `alpha`
+against a one-grain write to `beta` on the same mount. The runner holds
+the head body or publisher and checks that the tail body reaches the
+member without becoming readable or acknowledged. It cuts both
+publications and checks the exact selected prefix after reopen. This
+mode uses the private mount option `--write-overlap`; `--write` still
+admits only one flight.
+
+Use `--compare-compact mixed` to compare this workload against
+immediate-tree TideFS and both OpenZFS controls. Use `--compare-compact
+idle` with each `--compact-width` to compare one writer on the same
+compact binaries with and without overlap enabled. Keep the two
+results separate: the mixed comparison does not isolate the benefit
+of overlap from the compact format change.

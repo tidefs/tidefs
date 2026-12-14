@@ -40,6 +40,15 @@ static void park(void)
     while (access(release, F_OK)) nanosleep(&(const struct timespec){ .tv_nsec = 1000000 }, NULL);
 }
 
+static int selected_generation(const unsigned char *buf)
+{
+    const char *wanted = getenv("TIDEFS_ARENA_QA_GENERATION");
+    if (!wanted) return 1;
+    unsigned long long generation = 0;
+    for (int i = 47; i >= 40; --i) generation = (generation << 8) | buf[i];
+    return generation == strtoull(wanted, NULL, 10);
+}
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
@@ -58,7 +67,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         }
     }
     if (count == FRAME && offset == WITNESS && arm && member && stage &&
-        !strcmp(stage, "before-witness") && !memcmp(buf, "TIDERNG1", 8) &&
+        !strcmp(stage, "before-witness") && !memcmp(buf, "TIDERNG1", 8) && selected_generation(buf) &&
         !access(arm, F_OK) && selected_member(fd, member)) {
         park();
         const char *fail = getenv("TIDEFS_ARENA_QA_FAIL");
@@ -67,7 +76,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     ssize_t written = real(fd, buf, count, offset);
     if (written != FRAME || count != FRAME || !arm || !member || !stage ||
         (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
-        memcmp(buf, "TIDERNG1", 8) || access(arm, F_OK) || !selected_member(fd, member)) return written;
+        memcmp(buf, "TIDERNG1", 8) || !selected_generation(buf) || access(arm, F_OK) || !selected_member(fd, member)) return written;
     if (!strcmp(stage, "witness") && offset == WITNESS) witness_fd = fd;
     // Do not add a barrier here. This cut tests process death, with the
     // kernel retaining the just-written normal copy, not loss of power.

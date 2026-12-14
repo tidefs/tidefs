@@ -349,7 +349,7 @@ def compact_phases(path, window, compact, grains_per_write):
 def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False, compact_compare=False):
     size = DATA + grains * GRAIN + 256 * 1024
     arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole")
-    compact = kind == "compact"
+    compact = kind in ("compact", "compact-overlap")
     tidefs = arena or compact
     live_grains = 3 if wide or compact_compare else 2
     write_size = (2 if wide else 1) * GRAIN
@@ -397,7 +397,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 options.update(LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log))
             executable = binaries / ("tidefs-compact-qa-mount" if compact else "tidefs-arena-mount")
             owner = launch(executable, member, target, locks, sockets, name, *ids,
-                           *(["--write"] if compact else []), data=KEY, proc_env=options, title=f"tidefsd {name}")
+                           *(["--write-overlap" if kind == "compact-overlap" else "--write"] if compact else []),
+                           data=KEY, proc_env=options, title=f"tidefsd {name}")
         else:
             owner = launch(stock, "pool", "import", name, "--foreground", "--mountpoint", target,
                            "-o", "noatime", "--devices", member)
@@ -480,7 +481,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         def start_headroom_measurement():
             nonlocal before, timing_use, pad_size, pad_digest
             if compact:
-                timing_use = compact_use(member, grains, write_size)
+                timing_use = compact_use(member, grains, sum(sizes))
             elif arena:
                 timing_use = arena_use(member, grains, births=initial_births, live_grains=live_grains)
                 if headroom:
@@ -489,7 +490,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 assert timing_use["retained_retirement_bytes"] == sum(sizes)
             else:
                 if kind == "zfs-compact-filled":
-                    target_headroom = (grains - live_grains) * GRAIN - write_size
+                    target_headroom = (grains - live_grains) * GRAIN - sum(sizes)
                     pad_size, pad_digest = fill_zfs_headroom(name, pad, target_headroom, 64 << 20)
                 elif capacity or kind == "zfs-roomy":
                     # Observe the same drained boundary as the filled arm.
@@ -506,12 +507,12 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
 
         row, window = timed(target, clients, workload, warm=warm,
                             before_timing=start_headroom_measurement if headroom or capacity else None, sizes=sizes,
-                            direct=compact_compare and tidefs, fold_tails=compact)
+                            direct=compact_compare and tidefs, fold_tails=compact and clients == 1)
         after = disk_stat()
         if compact:
-            final_use = compact_use(member, grains, write_size)
+            final_use = compact_use(member, grains, sum(sizes))
             row["publications"] = final_use["generation"] - timing_use["generation"]
-            assert row["publications"] == STEPS
+            assert row["publications"] == clients * STEPS
             assert final_use["effective_headroom"] == timing_use["effective_headroom"]
         elif arena:
             final_births = {}
@@ -643,7 +644,7 @@ def main():
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
-    modes.add_argument("--compare-compact", choices=("clean", "trace"))
+    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle"))
     parser.add_argument("--compact-width", type=int, choices=(1, 2), default=1)
     parser.add_argument("--compact-grid", type=int, choices=(64, 256))
     parser.add_argument("--compact-trace", type=pathlib.Path)
@@ -652,7 +653,7 @@ def main():
     compact_compare = args.compare_compact is not None
     if (args.compare_compact == "trace") != (args.compact_trace is not None):
         parser.error("compact trace mode requires --compact-trace")
-    if compact_compare and args.compact_width == 2:
+    if compact_compare and (args.compact_width == 2 or args.compare_compact == "mixed"):
         args.compare_wide = True
     wide = args.compare_wide or args.compare_mixed or args.compare_whole
     grids = (64, 256) if wide else CAPACITY_GRIDS
@@ -703,12 +704,17 @@ def main():
     if args.compare_whole:
         workloads = {"sync": ("arena-mixed", "arena-whole", "zfs")}
     if compact_compare:
-        workloads = {"sync": ("arena-whole", "compact") +
-                     (("zfs", "zfs-compact-filled") if args.compare_compact == "clean" else ())}
+        arms = {
+            "clean": ("arena-whole", "compact", "zfs", "zfs-compact-filled"),
+            "trace": ("arena-whole", "compact"),
+            "mixed": ("arena-whole", "compact-overlap", "zfs", "zfs-compact-filled"),
+            "idle": ("compact", "compact-overlap"),
+        }
+        workloads = {"sync": arms[args.compare_compact]}
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
-            for clients in (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
+            for clients in (2,) if args.compare_compact == "mixed" else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
                     order = idx % len(arms)

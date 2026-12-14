@@ -34,8 +34,9 @@ except OSError as e:
 
 
 class Case:
-    def __init__(self, path, bins, shim, wire, pair):
+    def __init__(self, path, bins, shim, wire, pair, overlap=False):
         self.path, self.bins, self.shim, self.wire, self.pair = path, bins, shim, wire, pair
+        self.overlap = overlap
         self.sockets, self.locks = [path / name for name in ("sockets", "locks")]
         for directory in (self.sockets, self.locks):
             directory.mkdir(mode=0o700)
@@ -62,7 +63,7 @@ class Case:
     def lane(self, lane, hold=False, stage=None):
         # The first writable epoch leaves grain 3 as the first free row.
         gate = (*self.ids[0][:2], 3, self.path) if hold else ()
-        cap = 1 if self.pair and lane == "write" else 2
+        cap = 1 if self.pair and not self.overlap and lane == "write" else 2
         env = self.cut_env(0, stage) if stage else None
         worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gate, env=env)
         until(lambda: (self.sockets / f"arena-{lane}.sock").exists(), f"{lane} lane startup")
@@ -76,15 +77,17 @@ class Case:
                     TIDEFS_ARENA_QA_RELEASE=str(self.path / "cut-release"),
                     TIDEFS_ARENA_QA_FAIL=str(self.path / "cut-fail"))
 
-    def mount(self, idx, writable=True, cut=None):
+    def mount(self, idx, writable=True, cut=None, generation=None):
         target = self.targets[idx]
         env = self.cut_env(idx, cut) if cut else None
+        if generation is not None:
+            env["TIDEFS_ARENA_QA_GENERATION"] = str(generation)
         if writable and self.pair:
             env = dict(os.environ) if env is None else env
             preload = env.get("LD_PRELOAD")
             env["LD_PRELOAD"] = f"{preload}:{self.wire}" if preload else str(self.wire)
             env["TIDEFS_ARENA_QA_WRITE_FLAGS"] = str(self.path / f"wire-{idx}")
-        flags = ("--write",) if writable else ()
+        flags = (("--write-overlap" if self.overlap else "--write"),) if writable else ()
         proc = self.launch("tidefs-compact-qa-mount", self.members[idx], target,
                            self.locks, self.sockets, f"compact-qa-{idx}", *self.ids[idx],
                            *flags, key=True, env=env)
@@ -139,9 +142,12 @@ class Case:
         assert choices[0][:8] == b"TIDERNG1"
         return struct.unpack_from("<QQQQ", choices[0], 40)
 
-    def grain(self, idx, number, value):
+    def physical(self, idx, number):
         with self.members[idx].open("rb", buffering=0) as f:
-            assert os.pread(f.fileno(), GRAIN, DATA + number * GRAIN) == bytes([value]) * GRAIN
+            return os.pread(f.fileno(), GRAIN, DATA + number * GRAIN)
+
+    def grain(self, idx, number, value):
+        assert self.physical(idx, number) == bytes([value]) * GRAIN
 
     def close(self):
         for proc in reversed(self.procs):
@@ -332,12 +338,86 @@ def lost_terminal(case):
     print(f"PASS admitted {'pair ' if case.pair else ''}WRITE socket EOF fences live owner; reopen keeps old selection", flush=True)
 
 
+
+def overlap(case, cut=None, generation=None, die=False, lost=False):
+    case.lane("read")
+    # Hold the first body unless the first publisher is the intended gate.
+    body_gate = generation != 4
+    worker = case.lane("write", hold=body_gate)
+    owner = case.mount(0, cut=cut, generation=generation)
+    old = case.head(0)
+    if cut:
+        (case.path / "arm").touch()
+    alpha = case.alpha(0, ord("X"))
+    gate = "started" if body_gate else "cut-ready"
+    until(lambda: (case.path / gate).exists(), "missing first flight gate")
+    beta = case.write(0, "beta", ord("Y"))
+    until(lambda: case.physical(0, 5) == b"Y" * GRAIN or beta.poll() is not None,
+          "disjoint beta never staged")
+    case.grain(0, 5, ord("Y"))
+    assert alpha.poll() is None and beta.poll() is None
+    # The complete second body is unreachable; neither original body is free.
+    for i, original in enumerate(b"ABC"):
+        case.grain(0, i, original)
+    if body_gate:
+        assert case.head(0) == old
+        case.grain(0, 3, 0)
+        case.grain(0, 4, 0)
+    else:
+        case.grain(0, 3, ord("X"))
+        case.grain(0, 4, ord("X") + 32)
+    case.check_wire(0, [2 * GRAIN, GRAIN])
+    if lost:
+        worker.kill()
+        worker.wait(timeout=4)
+        fails(alpha, errno.EIO)
+        fails(beta, errno.EIO)
+        assert owner.poll() is None
+        fails(case.read(0, "alpha"), errno.EIO)
+        case.stop(0, owner, clean=False)
+        newer_alpha, newer_beta = False, False
+    elif die:
+        if generation == 5:
+            (case.path / "release").touch()
+            exact(alpha, b"")
+            until(lambda: (case.path / "cut-ready").exists(), "missing second publication cut")
+            assert beta.poll() is None
+        frames = case.choices(0)
+        assert (frames[0] != frames[1]) == (cut == "one-normal")
+        case.kill(0, owner)
+        for write in (alpha, beta):
+            if write.returncode is None:
+                write.communicate(timeout=4)
+                assert write.returncode != 0
+        newer_alpha = generation == 5 or cut == "one-normal"
+        newer_beta = generation == 5 and cut == "one-normal"
+    else:
+        (case.path / ("release" if body_gate else "cut-release")).touch()
+        if cut:
+            (case.path / "arm").unlink()
+        exact(alpha, b"")
+        exact(beta, b"")
+        assert case.head(0) == (5, 16, 2, 5)
+        case.stop(0, owner)
+        newer_alpha, newer_beta = True, True
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("X" if newer_alpha else "A"), selected=newer_alpha)
+    exact(case.read(0, "beta"), (b"Y" if newer_beta else b"C") * GRAIN)
+    for i, original in enumerate(b"ABC"):
+        case.grain(0, i, original)
+    case.stop(0, owner)
+    label = "lost terminal" if lost else f"generation {generation} {cut}" if die else f"held {'body' if body_gate else 'publisher'}"
+    print(f"PASS overlap {label}: cold alpha {'new' if newer_alpha else 'old'}, beta {'new' if newer_beta else 'old'}", flush=True)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
     parser.add_argument("--disposable-host", required=True)
     parser.add_argument("--pair", action="store_true", help="exercise one two-grain host job per WRITE")
+    parser.add_argument("--overlap", action="store_true", help="exercise ordered same-Pool body overlap")
     args = parser.parse_args()
+    if args.overlap:
+        args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
         directory = pathlib.Path(temp)
@@ -350,12 +430,24 @@ def main():
         entries = ["progress", "before-witness", "witness", "one-normal", "staged-damage", "lost-terminal"]
         if args.pair:
             entries.extend(("last-worker", "short-second", "fold-witness", "fold-one-normal"))
+        if args.overlap:
+            entries = ("held-body", "held-publisher", "first-witness", "first-normal", "second-witness", "second-normal", "first-eof")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
-            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair)
+            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap)
             try:
-                if entry == "progress":
+                if args.overlap:
+                    if entry == "held-body":
+                        overlap(case)
+                    elif entry == "held-publisher":
+                        overlap(case, "before-witness", 4)
+                    elif entry == "first-eof":
+                        overlap(case, lost=True)
+                    else:
+                        stage = "witness" if entry.endswith("witness") else "one-normal"
+                        overlap(case, stage, 4 if entry.startswith("first-") else 5, die=True)
+                elif entry == "progress":
                     progress(case)
                 elif entry == "last-worker":
                     last_worker(case)
