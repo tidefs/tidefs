@@ -3977,6 +3977,9 @@ fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_roo
 fn live_snapshot_hold_inventory_includes_visible_secondary_filesystems() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "secondary-hold-list");
+    let parent = work.path().join("parent");
+    let named_mount = parent.join("named");
+    fs::create_dir_all(&named_mount).unwrap();
     json(pool.create().arg("--no-mount"));
     pool.mount_again(&[]);
     let root_snapshot = format!("{}@saved", pool.name);
@@ -4009,6 +4012,13 @@ fn live_snapshot_hold_inventory_includes_visible_secondary_filesystems() {
     check(&["first@saved", "saved", "second@saved"]);
 
     let first = format!("{}/first", pool.name);
+    success(ctl().args(["filesystem", "unmount", &first]).output().unwrap());
+    json(ctl().args(["filesystem", "mount", &first]).arg(&named_mount));
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!named_mount.exists());
+    check(&["saved", "second@saved"]);
+    drop(cover);
+    check(&["first@saved", "saved", "second@saved"]);
     let second = format!("{}/second@saved", pool.name);
     success(ctl().args(["filesystem", "unmount", &first]).output().unwrap());
     check(&["saved", "second@saved"]);
@@ -4040,6 +4050,9 @@ fn check_exported_holds(pool: &Pool<'_>, expected: &[u8]) {
 fn live_snapshot_list_includes_visible_secondary_filesystems() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "secondary-snapshot-list");
+    let parent = work.path().join("parent");
+    let named_mount = parent.join("named");
+    fs::create_dir_all(&named_mount).unwrap();
     json(pool.create().arg("--no-mount"));
     pool.mount_again(&[]);
     let target = |path| format!("{}/{}", pool.name, path);
@@ -4102,6 +4115,19 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
     for explicit in [false, true] {
         check(explicit, &["saved", "anchor", "first@saved", "second@saved"]);
     }
+    success(ctl().args(["filesystem", "unmount", &target("first")]).output().unwrap());
+    json(ctl().args(["filesystem", "mount", &target("first")]).arg(&named_mount));
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!named_mount.exists());
+    for explicit in [false, true] {
+        let report = list_json(explicit);
+        let rows = report["snapshots"].as_array().unwrap();
+        assert!(!rows.iter().any(|row| row["name"] == "first@saved"), "inventory listed a covered filesystem: {report}");
+        assert_eq!(report["volume_snapshots"], live_json["volume_snapshots"]);
+        check(explicit, &["saved", "anchor", "second@saved"]);
+    }
+    drop(cover);
+    assert_eq!(list_json(false), live_json);
     success(ctl().args(["filesystem", "unmount", &target("first")]).output().unwrap());
     for explicit in [false, true] {
         check(explicit, &["saved", "anchor", "second@saved"]);
