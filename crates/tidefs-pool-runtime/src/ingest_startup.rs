@@ -223,6 +223,7 @@ mod tests {
             digest.finalize()
         };
         let hold = excluded..excluded + 2 * 4096;
+        let landing = hold.end..hold.end + 2 * 4096;
         let terminal = |stream: u64, base: DatasetRootRef, width: u64, rows: &[MappingRow]| {
             let mut encoded = TERMINAL_MAGIC.to_vec();
             encoded.extend_from_slice(base.dataset_id.as_bytes());
@@ -244,12 +245,14 @@ mod tests {
         let write_head = |pool: &mut Pool, stream, base, width, rows: &[MappingRow]| {
             write_dependency(pool, terminal_key(dataset, stream), &terminal(stream, base, width, rows)).0
         };
-        let publish = |pool: &mut Pool, wrong_birth: bool, range: std::ops::Range<u64>, stream: u64, head: MappingRow| {
+        let publish_with_landing = |pool: &mut Pool, wrong_birth: bool, range: std::ops::Range<u64>,
+                                    landing: std::ops::Range<u64>, stream: u64, head: MappingRow| {
             let next = pool.raw_member_next_records()[&member];
             let mut encoded = INSPECTION_MAGIC.to_vec();
             encoded.extend_from_slice(&pool_id);
             encoded.extend_from_slice(&member);
-            for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1, range.start, range.end] {
+            for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1,
+                range.start, range.end, landing.start, landing.end] {
                 encoded.extend_from_slice(&value.to_le_bytes());
             }
             encoded.extend_from_slice(dataset.as_bytes());
@@ -262,6 +265,9 @@ mod tests {
             assert_eq!(root.sequence, next);
             pool.sync_all().unwrap();
         };
+        let publish = |pool: &mut Pool, wrong_birth, range, stream, head| {
+            publish_with_landing(pool, wrong_birth, range, landing.clone(), stream, head);
+        };
         let bad_hold = "must match the installed hold";
         let head = write_head(&mut owner.pool, 1, base, head_bytes, &[first, second]);
         publish(&mut owner.pool, false, hold.clone(), 1, head);
@@ -272,7 +278,7 @@ mod tests {
         assert!(error.to_string().contains(bad_hold), "{error}");
         assert_eq!(image(), before);
 
-        owner.pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone()).unwrap();
+        owner.pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone(), Some(landing.clone())).unwrap();
         let bad_envelope = Some("invalid closed ingest inspection envelope");
         let bad_head = Some("invalid closed ingest terminal record");
         let bad_dependency = Some("exact receipted dependency");
@@ -325,6 +331,26 @@ mod tests {
         }
 
         let open_closed = || crate::PoolRuntime::open(open_closed_pool()?);
+        let bound_head = write_head(&mut owner.pool, 24, base, head_bytes, &[first, second]);
+        let store = owner.pool.raw_primary_store();
+        let retained = store.location_of(first.0).unwrap().record_offset / 4096 * 4096;
+        let active = store.location_of(bound_head.0).unwrap().record_offset.next_multiple_of(4096);
+        let bad_shape = "two disjoint aligned slots";
+        let not_excluded = "must be excluded from a settled raw checkpoint";
+        for (invalid, reason) in [
+            (hold.clone(), bad_shape),
+            (landing.start..landing.end - 4096, bad_shape),
+            (u64::MAX - 4095..u64::MAX, bad_shape),
+            (landing.start + 1..landing.end + 1, not_excluded),
+            (retained..retained + 8192, not_excluded),
+            (active..active + 8192, not_excluded),
+        ] {
+            publish_with_landing(&mut owner.pool, false, hold.clone(), invalid, 24, bound_head);
+            let before = image();
+            let Err(error) = open_closed() else { panic!("accepted an invalid landing range"); };
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(image(), before);
+        }
         let predecessor = write_head(&mut owner.pool, 22, base, head_bytes, &[first, second]);
         publish(&mut owner.pool, false, hold.clone(), 22, predecessor);
         let selected = open_closed().unwrap().ingest_startup_root_identity().unwrap();

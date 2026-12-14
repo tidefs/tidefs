@@ -13096,7 +13096,9 @@ impl LocalObjectStore {
     /// Fixture setup for the closed Runtime consumer, not a hold installer.
     #[cfg(any(test, feature = "ingest-test-fixture"))]
     #[doc(hidden)]
-    pub fn install_ingest_hold_for_test(&mut self, hold: std::ops::Range<u64>) -> Result<()> {
+    pub fn install_ingest_hold_for_test(
+        &mut self, hold: std::ops::Range<u64>, landing: Option<std::ops::Range<u64>>,
+    ) -> Result<()> {
         self.ensure_writable("install fixture workspace")?;
         self.ensure_pool_raw_mutation_allowed()?;
         self.verify_ingest_workspace_exclusion(hold.clone())?;
@@ -13107,6 +13109,10 @@ impl LocalObjectStore {
         let limit = self.capacity_bytes();
         let mut occupied = self.raw_checkpoint_locations(&self.history)?;
         occupied.push(hold.clone());
+        if let Some(landing) = landing {
+            self.check_ingest_workspace_exclusion(&landing)?;
+            occupied.push(landing);
+        }
         let staging = active.checkpoint_staging_gaps(self.current_offset, limit, occupied.clone())?;
         let mut payload = raw_inventory::encode(
             raw_inventory::Layout::for_member(limit), &self.index.read().unwrap(), &self.history,

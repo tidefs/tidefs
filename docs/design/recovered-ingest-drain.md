@@ -785,11 +785,16 @@ Closed Runtime inspection now tests this binding with a fixture-only
 envelope around the typed composition. Pool first authenticates the
 selected root and receipt. Runtime then checks the envelope's Pool,
 member, topology, semantic generation, and enclosing record births. It
-uses the encoded range and exact terminal-record reference, not caller
-inputs. The terminal record sits under the dataset and stream birth's key
-and binds the selected filesystem root's key, digest and generation. Its
-payload and receipt births must precede the enclosing root. Only that
-record supplies the byte map. Each row names one whole receipted object
+uses the encoded hold, landing range and exact terminal-record reference,
+not caller inputs. It checks that the landing has two aligned slots outside
+the hold, append window, inventory metadata and every retained frame. The
+check walks the already recovered history in memory, then rereads the fixed
+selectors once for both ranges. This admits only a closed predecessor
+with an unoccupied landing; it does not authorize an install or recognize
+an installed completion. The terminal record sits under the dataset and
+stream birth's key and binds the filesystem root's key, digest and
+generation. Its payload and receipt births must precede the enclosing
+root. Only that record supplies the byte map. Each row names one whole receipted object
 that predates the terminal record; its offset follows the previous row.
 The reader checks the declared width and each object's exact length,
 verifies identical repeats once, and rejects conflicting identities.

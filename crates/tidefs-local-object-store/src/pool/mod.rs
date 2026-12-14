@@ -27178,7 +27178,7 @@ mod tests {
         let hold = [at, 62 << 20].into_iter().map(|pos| pos..pos + 4096)
             .find(|range| pool.raw_primary_store().verify_ingest_workspace_exclusion(range.clone()).is_ok())
             .expect("one checkpoint gap outside replay");
-        pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone()).unwrap();
+        pool.raw_primary_store_mut().install_ingest_hold_for_test(hold.clone(), None).unwrap();
         pool.put(IoClass::Data, root, b"selected composition").unwrap();
         pool.fail_post_deletion_publication_cleanup_once = true;
         assert!(pool.delete(IoClass::Data, victim).unwrap());
