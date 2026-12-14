@@ -84,7 +84,7 @@ pool=packtest
 target=$pool/data
 ctl() { /bin/tidefsctl "$@"; }
 packs() (
-    if [ "$pack_case" != cold-nbd-backing ]; then
+    if [ "$pack_case" != cold-nbd-backing ] && [ "$pack_case" != volatile-backing ]; then
         ctl block local-packs "$target" --json "$@"
         exit
     fi
@@ -158,7 +158,7 @@ write)
         while :; do sleep 60; done
     fi
     case "$pack_case" in
-    placement|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|volatile-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -494,6 +494,51 @@ write)
         umount /iscsi
         timeout 20 iscsiadm --mode node --targetname "$target_iqn" --portal 127.0.0.1:3260 --logout
     fi
+    if [ "$pack_case" = volatile-backing ]; then
+        insmod /brd.ko rd_nr=1 rd_size=16384
+        [ "$(readlink -f /sys/block/ram0)" = /sys/devices/virtual/block/ram0 ]
+        dd if=/volatile.raw of=/dev/ram0 bs=1048576 conv=fsync
+        dm_linear volatile /dev/ram0 "$(cat /sys/block/ram0/size)"
+        ram_map=$(dm_path volatile)
+        [ "$(readlink -f "/sys/block/${ram_map##*/}/slaves/ram0")" = /sys/devices/virtual/block/ram0 ]
+        mkdir /volatile
+        mount -t ext4 "$ram_map" /volatile
+        mkdir -m 700 /volatile/packs
+        echo "PACK-VOLATILE-STACK $ram_map diskseq=$seq1"
+        if packs configure /volatile/packs --instance "$inst" >/tmp/refused 2>&1; then
+            cat /tmp/refused
+            head -c 65536 /dev/urandom >/tmp/volatile.bytes
+            fd-check write 2097152 /tmp/volatile.bytes
+            packs move 2 --instance "$inst" | tee /tmp/moved
+            grep -q '"moved":[[:space:]]*true' /tmp/moved
+            [ "$(ls /volatile/packs/.selected | wc -l)" = 1 ]
+            fd-check read 2097152 /tmp/volatile.bytes
+            fd-check read "$guard_offset" /tmp/first
+            [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+            volume_image_digest >/backing/live.sha
+            touch /backing/volatile-selected
+            sync
+            echo PACK-VOLATILE-SELECTED-ON-RAM
+            echo "PACK-LIVE-CUT diskseq=$seq1"
+            while :; do sleep 60; done
+        fi
+        cat /tmp/refused
+        grep -q 'pack directory depends on a volatile RAM block device' /tmp/refused
+        [ -z "$(ls -A /volatile/packs)" ]
+        umount /volatile
+        dmsetup --noudevsync --noudevrules remove volatile
+        mount -t ext4 /dev/ram0 /volatile
+        if packs configure /volatile/packs --instance "$inst" >/tmp/refused 2>&1; then
+            cat /tmp/refused
+            exit 69
+        fi
+        cat /tmp/refused
+        grep -q 'pack directory depends on a volatile RAM block device' /tmp/refused
+        [ -z "$(ls -A /volatile/packs)" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        umount /volatile
+        echo "PACK-VOLATILE-BACKING-REFUSED diskseq=$seq1"
+    fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
@@ -614,6 +659,42 @@ cold)
         sync
         echo PACK-COLD-CUSTODY-REFUSED
     fi
+    if [ "$pack_case" = volatile-backing ] && [ -f /backing/volatile-selected ]; then
+        insmod /brd.ko rd_nr=1 rd_size=16384
+        dd if=/volatile.raw of=/dev/ram0 bs=1048576 conv=fsync
+        dm_linear volatile /dev/ram0 "$(cat /sys/block/ram0/size)"
+        mkdir /volatile
+        mount -t ext4 "$(dm_path volatile)" /volatile
+        mkdir -m 700 /volatile/packs
+        if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then
+            cat /tmp/custody-refused; exit 70
+        fi
+        cat /tmp/custody-refused
+        grep -q 'named pack I/O.*No such file or directory' /tmp/custody-refused
+        [ ! -e /dev/ublkb0 ]
+        echo PACK-VOLATILE-SELECTED-BYTES-LOST
+        exit 69
+    fi
+    if [ "$pack_case" = volatile-backing ]; then
+        before=$(member_digest)
+        # Copy the whole filesystem to RAM, retaining the exact sealed pack
+        # and path. Missing bytes must not be the reason this open refuses.
+        umount /backing
+        insmod /brd.ko rd_nr=1 rd_size=131072
+        dd if=/dev/vdb of=/dev/ram0 bs=1048576 conv=fsync
+        mount -t ext4 /dev/ram0 /backing
+        [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+        if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then
+            cat /tmp/custody-refused; exit 69
+        fi
+        cat /tmp/custody-refused
+        grep -q 'pack directory depends on a volatile RAM block device' /tmp/custody-refused
+        [ ! -e /dev/ublkb0 ]
+        [ "$(member_digest)" = "$before" ]
+        umount /backing
+        mount -t ext4 /dev/vdb /backing
+        echo PACK-COLD-VOLATILE-BACKING-REFUSED
+    fi
     attach
     [ "$(volume_image_digest)" = "$(cat /backing/live.sha)" ]
     if [ "$pack_case" = sibling-backing ]; then
@@ -638,7 +719,7 @@ cold)
     elif [ "$pack_case" = nbd-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
         echo PACK-NBD-COLD-OK
-    elif [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
+    elif [ "$pack_case" = placement ] || [ "$pack_case" = volatile-backing ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
             [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
             [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ] ||
             [ "$pack_case" = f2fs-loop-backing ] || [ "$pack_case" = sibling-backing ]; then

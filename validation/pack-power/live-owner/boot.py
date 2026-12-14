@@ -82,6 +82,8 @@ try:
                 assert re.search(r'PACK-SIBLING-BACKING-REFUSED diskseq=\d+', log)
             if pack_case == 'iscsi-backing':
                 assert re.search(r'PACK-ISCSI-BACKING-REFUSED diskseq=\d+', log)
+            if pack_case == 'volatile-backing':
+                assert re.search(r'PACK-VOLATILE-(?:BACKING-REFUSED diskseq=\d+|SELECTED-ON-RAM)', log)
             if pack_case == 'nbd-backing':
                 assert re.search(r'PACK-NBD-BACKING-REFUSED diskseq=\d+', log)
             if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
@@ -158,7 +160,9 @@ try:
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
     if pack_case == 'sibling-backing':
         assert log.count('PACK-SIBLING-COLD-OK') == 1
-    if pack_case == 'cold-custody':
+    if pack_case == 'volatile-backing':
+        assert log.count('PACK-COLD-VOLATILE-BACKING-REFUSED') == 1
+    elif pack_case == 'cold-custody':
         assert log.count('PACK-COLD-CUSTODY-REFUSED') == 1
     elif pack_case == 'cold-nbd-backing':
         assert log.count('PACK-COLD-NBD-BACKING-REFUSED') == 1
@@ -186,7 +190,7 @@ try:
         assert 'PACK-UNBOUND-COLD-OK' in log
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
-    elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
+    elif pack_case not in ('placement', 'volatile-backing', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
                            'btrfs-loop-backing', 'ext4-self-journal', 'ext4-loop-journal', 'ext4-independent-journal', 'xfs-self-log', 'xfs-loop-log', 'xfs-independent-log', 'f2fs-loop-backing', 'sibling-backing'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
