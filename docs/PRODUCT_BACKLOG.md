@@ -50159,11 +50159,24 @@ power-cut result.
 | Installed CLI | `35c0bf07d9eba4ab57deb0dfc2c4435c9ecb80bb68d36609226ee5b1c17d0735` |
 | Both candidate cut consoles | `83ea27a5b904f1b11c306596cd2c3d2e7bebd25fad4eda7cafd69498358cca9a` |
 
-**Taken — session nine, confirm an installed block seed after a lost receipt.**
-Cut after both label syncs but before the success report. Allow `--resume`
-to return the report without writing when both label regions and the
-entire synced payload exactly match the held verified source. Keep
-mismatched and reverse-order label states refused. No enrollment change.
+**Fixed — confirm an installed block seed after a lost receipt.**
+Before enrollment, rerun `cluster volume-install-seed --resume` with the
+same offline source, trusted report, and dedicated target. If both label
+regions and the entire synced payload match, TideFS returns the original
+report without writing the disk. Changed label or payload bytes and a
+primary without its backup still refuse. Installation without `--resume`
+still requires a blank target.
+
+The [installed Linux receipt-cut check](../validation/clustered-ublk-cut/README.md#clustered-ublk-all-voter-machine-cut)
+killed the CLI after the primary sync but before stdout, then rebooted
+with the same disk. The previous build refused despite an exact member.
+The candidate returned the report without writing and passed both earlier
+cuts. These are process cuts and reboots, not a physical power-loss test.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `5374ffffa6957fdbfad8c2db14f9032f1c51d9093772cf359ed4a03946e75a16` |
+| Three candidate cut consoles | `c7636763f87ff5d627b189ca1a2d6136470f0344bb3050805f490886f2c7d9c0` |
 
 `11a860247` adds `cluster volume-create-deployment`: publish the checked
 public bundle without reading private keys or replacing an existing name.

@@ -627,7 +627,7 @@ class Lab:
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
                     f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}'
                     + (' tfs_rx_route_cut=1' if self.opts.first_rx_route_cut and mode == 'read-minority' else '')
-                    + (' tfs_seed_backup_cut=1' if self.opts.seed_install_interrupt == 'backup' else '')
+                    + (f' tfs_seed_cut={self.opts.seed_install_interrupt}' if mode in ('seed-interrupt', 'seed-resume') else '')
                     + (f' tfs_test_expiry={self.guest_expiry_window[0]}:{self.guest_expiry_window[1]}'
                        if self.guest_expiry_window is not None else ''),
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
@@ -3843,8 +3843,8 @@ def main():
     parser.add_argument('--geometry-local', action='store_true', help='check offline local resize and snapshot refusal and original quorum recovery')
     parser.add_argument('--linux-zeroout', action='store_true',
                         help='check Linux discard refusal and zeroout across a cold voter restart')
-    parser.add_argument('--seed-install-interrupt', nargs='?', const='payload', choices=('payload', 'backup'),
-                        help='cut the installed seed CLI at payload sync or after the backup label')
+    parser.add_argument('--seed-install-interrupt', nargs='?', const='payload', choices=('payload', 'backup', 'receipt'),
+                        help='cut the installed seed CLI at payload sync, after the backup label, or before the receipt')
     parser.add_argument('--rxe-root', type=Path, help='guest tree with RXE provider, userspace tools and any required modules')
     parser.add_argument('--rxe-driver', choices=['module', 'builtin'], default='module',
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')

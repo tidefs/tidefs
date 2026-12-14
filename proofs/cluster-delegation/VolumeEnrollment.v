@@ -324,9 +324,8 @@ Theorem volume_status_never_releases_grants writer operator expected sealed barr
   snd (inspect_only writer operator expected sealed barrier view) = view.
 Proof. reflexivity. Qed.
 
-(* Resume never writes payload. A missing primary can be published after
-   checking the synced payload and either publishing a blank backup region
-   or verifying the entire existing backup against the held source. *)
+(* Resume never writes payload. It either publishes missing labels in order
+   or confirms the complete seed without any new label publication. *)
 Record seed_install := SeedInstall {
   blank : bool;
   verified_payload : bool;
@@ -335,50 +334,62 @@ Record seed_install := SeedInstall {
 }.
 
 Inductive install_step (source_verified exclusive exact_disjoint resume : bool)
-    (primary_zero durable payload_exact backup_exact : bool) : seed_install -> seed_install -> Prop :=
+    (primary_zero durable payload_exact backup_exact primary_exact : bool) : seed_install -> seed_install -> Prop :=
 | WritePayload : source_verified = true -> exclusive = true -> exact_disjoint = true ->
     resume = false ->
-    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact
+    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact primary_exact
       (SeedInstall true false false false) (SeedInstall false false false false)
 | ReadBack : forall backup,
     source_verified = true -> exclusive = true -> exact_disjoint = true ->
     primary_zero = true -> durable = true -> payload_exact = true ->
     (backup = true -> resume = true /\ backup_exact = true) ->
-    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact
+    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact primary_exact
       (SeedInstall false false backup false) (SeedInstall false true backup false)
+| ConfirmComplete :
+    resume = true -> source_verified = true -> exclusive = true -> exact_disjoint = true ->
+    durable = true -> payload_exact = true -> backup_exact = true -> primary_exact = true ->
+    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact primary_exact
+      (SeedInstall false false true true) (SeedInstall false true true true)
 | PublishBackup :
-    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact
+    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact primary_exact
       (SeedInstall false true false false) (SeedInstall false true true false)
 | PublishPrimary :
-    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact
+    install_step source_verified exclusive exact_disjoint resume primary_zero durable payload_exact backup_exact primary_exact
       (SeedInstall false true true false) (SeedInstall false true true true).
 
-Theorem seed_install_write_needs_verified_blank_target s e d r z u x y a b :
-  install_step s e d r z u x y a b -> blank a = true -> s = true /\ e = true /\ d = true.
+Theorem seed_install_write_needs_verified_blank_target s e d r z u x y q a b :
+  install_step s e d r z u x y q a b -> blank a = true -> s = true /\ e = true /\ d = true.
 Proof. intros H. inversion H; simpl; intuition discriminate. Qed.
 
-Theorem seed_install_selected_label_implies_exact_payload s e d r z u x y a b :
-  install_step s e d r z u x y a b -> primary_label b = true -> verified_payload b = true.
+Theorem seed_install_selected_label_implies_exact_payload s e d r z u x y q a b :
+  install_step s e d r z u x y q a b -> primary_label b = true -> verified_payload b = true.
 Proof. intros H. now inversion H. Qed.
 
-Theorem seed_install_resume_never_writes_payload s e d z u x y a b :
-  install_step s e d true z u x y a b -> blank a = false.
+Theorem seed_install_resume_never_writes_payload s e d z u x y q a b :
+  install_step s e d true z u x y q a b -> blank a = false.
 Proof. intro H. inversion H; subst; simpl in *; intuition discriminate. Qed.
 
-Theorem seed_install_readback_needs_verified_durable_exact_payload s e d r z u x y backup :
-  install_step s e d r z u x y
+Theorem seed_install_readback_needs_verified_durable_exact_payload s e d r z u x y q backup :
+  install_step s e d r z u x y q
     (SeedInstall false false backup false) (SeedInstall false true backup false) ->
   s = true /\ e = true /\ d = true /\ z = true /\ u = true /\ x = true /\
   (backup = true -> r = true /\ y = true).
 Proof. intros H. inversion H; subst; intuition discriminate. Qed.
 
-Theorem seed_install_existing_backup_is_not_rewritten s e d r z u x y a b :
-  install_step s e d r z u x y a b -> backup_label a = true ->
+Theorem seed_install_existing_backup_is_not_rewritten s e d r z u x y q a b :
+  install_step s e d r z u x y q a b -> backup_label a = true ->
   b = SeedInstall false true true false \/ b = SeedInstall false true true true.
 Proof. intros H. inversion H; subst; simpl; intros E; try discriminate.
 - left. now subst backup.
 - now right.
+- now right.
 Qed.
+
+Theorem seed_install_confirm_complete_needs_exact_seed s e d r z u x y q b :
+  install_step s e d r z u x y q (SeedInstall false false true true) b ->
+  b = SeedInstall false true true true /\
+  r = true /\ s = true /\ e = true /\ d = true /\ u = true /\ x = true /\ y = true /\ q = true.
+Proof. intro H. inversion H; subst; repeat split; reflexivity. Qed.
 
 (* The public bundle stages the report and exact copied pins off-path.
    Validation sees the same relative files that the operator will distribute.

@@ -96,6 +96,12 @@ boot verifies the exact backup and blank primary. Resume refuses a changed
 backup or payload, then writes only the primary once both regions match
 their expected state. The test compares the full member with the seed.
 
+Use `--seed-install-interrupt receipt --blocks 1 --member-mib 192` to kill
+the installer after the primary label sync but before it prints the report.
+After reboot, the retry must return the same report without writing the
+member. This also checks refusal when the payload, either label, or the
+required write order does not match the seed.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the
@@ -326,14 +332,14 @@ offline regular image. The installer holds an exclusive kernel claim and
 verifies the payload before writing either Pool label. It does not enroll
 the voter.
 
-If installation stops before writing the primary Pool label, rerun the
-same command with `--resume`. This mode requires a blank primary region,
-a blank or exact backup region, and a synced payload that matches the
-verified source byte for byte. It writes only the missing labels. If it refuses,
-do not clear the disk or enroll it. Seed discovery alone does not establish
-that both labels were written. If you cannot confirm that the original
-install completed, use a blank target. Resume does not repair missing
-payload or torn labels.
+If installation is interrupted or the report is lost, rerun the same
+command with `--resume` before enrollment. It verifies the synced payload
+and both label regions against the source. It reports an exact already
+installed seed without writing, or publishes missing labels in order if
+the primary region is blank and the backup is blank or exact. Resume does
+not repair missing payload or torn labels. If it refuses, do not clear or
+enroll that disk; use a blank target. Seed discovery alone does not establish
+that both labels were written.
 
 Generate one public deployment bundle from the trusted report and issued
 certificates. Use the actual addresses and exact certificate SANs of your
