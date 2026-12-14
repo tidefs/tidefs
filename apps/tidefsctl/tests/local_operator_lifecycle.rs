@@ -5363,6 +5363,15 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 
 #[test]
 fn offline_filesystem_destroy_preserves_an_unreadable_reclaim_index() {
+    check_offline_filesystem_destroy_preserves_an_unreadable_reclaim_object(false);
+}
+
+#[test]
+fn offline_filesystem_destroy_preserves_an_unreadable_reclaim_page() {
+    check_offline_filesystem_destroy_preserves_an_unreadable_reclaim_object(true);
+}
+
+fn check_offline_filesystem_destroy_preserves_an_unreadable_reclaim_object(corrupt_page: bool) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::os::unix::fs::FileExt;
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -5394,39 +5403,69 @@ fn offline_filesystem_destroy_preserves_an_unreadable_reclaim_index() {
     let members = std::slice::from_ref(&pool.member);
     let policy = PoolRedundancyPolicy::replicated(1);
     let options = StoreOptions::default();
-    let index = filesystem_reclaim_index::MAGIC;
+    // One extent entry: object key, signed delta -1, queue family 0.
+    let mut page = [0; 42];
+    page[..32].copy_from_slice(blake3::hash(b"reclaim-destroy-fixture").as_bytes());
+    page[32..40].copy_from_slice(&(-1i64).to_le_bytes());
+    let digest = blake3::hash(&page);
+    let mut index = filesystem_reclaim_index::MAGIC.to_vec();
+    if corrupt_page {
+        index.extend_from_slice(&1u16.to_le_bytes());
+        index.extend_from_slice(digest.as_bytes());
+    }
     let inspect = || {
         PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
             .unwrap()
     };
-    let (id, index_key, victim_root, sibling_id) = {
+    let (id, index_key, page_key, victim_root, sibling_id) = {
         let mut runtime =
             PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options)
                 .unwrap();
         let id = runtime.dataset_catalog().lookup("victim").unwrap();
+        let page_key = filesystem_reclaim_index::page_key(id, digest.as_bytes());
+        let pages = corrupt_page.then(|| (page_key, page.to_vec()));
         runtime
             .publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
                 dataset_id: id,
-                index,
-                pages: &[],
+                index: &index,
+                pages: pages.as_slice(),
             })
             .unwrap();
         let key = runtime.filesystem_reclaim_index_reference(id).unwrap().0;
         (
             id,
             key,
+            page_key,
             *runtime.dataset_root(id).unwrap(),
             runtime.dataset_catalog().lookup("sibling").unwrap(),
         )
     };
-    let offset = record_payload_offset(&pool.member, &index_key.as_bytes32(), index);
+    let (key, payload) = if corrupt_page {
+        (page_key, page.as_slice())
+    } else {
+        (index_key, index.as_slice())
+    };
+    let offset = record_payload_offset(&pool.member, &key.as_bytes32(), payload);
     let raw = File::options().write(true).open(&pool.member).unwrap();
-    raw.write_all_at(&[index[0] ^ 1], offset).unwrap();
+    raw.write_all_at(&[payload[0] ^ 1], offset).unwrap();
     raw.sync_all().unwrap();
-    let index_failure = inspect()
-        .filesystem_reclaim_index(id)
-        .unwrap_err()
-        .to_string();
+    let reclaim_failure = if corrupt_page {
+        let runtime = inspect();
+        assert_eq!(
+            runtime.filesystem_reclaim_index(id).unwrap(),
+            Some(index.clone())
+        );
+        runtime
+            .pool()
+            .get_with_current_receipt(tidefs_local_object_store::DeviceIoClass::Data, page_key)
+            .unwrap_err()
+            .to_string()
+    } else {
+        inspect()
+            .filesystem_reclaim_index(id)
+            .unwrap_err()
+            .to_string()
+    };
     let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
     inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
     let destroy = |name| {
@@ -5448,16 +5487,16 @@ fn offline_filesystem_destroy_preserves_an_unreadable_reclaim_index() {
         inotify::Reader::new(&watch, &mut buffer).next(),
         Err(rustix::io::Errno::WOULDBLOCK)
     );
-    raw.write_all_at(&index[..1], offset).unwrap();
+    raw.write_all_at(&payload[..1], offset).unwrap();
     raw.sync_all().unwrap();
     assert_eq!(
         refused.status.code(),
         Some(1),
-        "destroy discarded an unreadable reclaim index: {refused:?}"
+        "destroy discarded an unreadable reclaim object: {refused:?}"
     );
     assert!(refused.stdout.is_empty(), "{refused:?}");
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains(&index_failure),
+        String::from_utf8_lossy(&refused.stderr).contains(&reclaim_failure),
         "{refused:?}"
     );
     assert!(no_write, "refused destroy wrote to the Pool member");
