@@ -71,6 +71,24 @@ Theorem empty_replicated_orphan_marker_uses_receipt_deletion :
   clear_marker true true true true = DeletePoolReceipt.
 Proof. reflexivity. Qed.
 
+(* Reopen can find a selected receipt without a primary marker payload.
+   Reconciled means the selected root no longer requires orphan cleanup,
+   post-replay state is clean, and no intent remains. Pool deletion, not
+   the discovery hint, verifies and selects the receipt's handoff. *)
+Definition clear_stranded_on_reopen writable complete reconciled primary present :=
+  if writable && complete && reconciled && negb primary && present
+  then DeletePoolReceipt else KeepMarker.
+
+Theorem stranded_receipt_removal_requires_write_authority_and_reconciliation
+    writable complete reconciled primary present :
+  clear_stranded_on_reopen writable complete reconciled primary present = DeletePoolReceipt ->
+  writable = true /\ complete = true /\ reconciled = true /\ primary = false /\ present = true.
+Proof. destruct writable, complete, reconciled, primary, present; simpl; intuition discriminate. Qed.
+
+Theorem missing_primary_does_not_strand_selected_receipt :
+  clear_stranded_on_reopen true true true false true = DeletePoolReceipt.
+Proof. reflexivity. Qed.
+
 (* Rollback can queue the current index before publication. A queued ID is
    only a hint: the selected inode state still authorizes each removal. *)
 Definition retire_queued_marker (selected queued zero_link : bool) :=

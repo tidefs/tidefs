@@ -7894,8 +7894,28 @@ impl PoolDatasetOwner {
                 self.do_commit()?;
                 self.store.pool_mut().sync_all()?;
             }
+            self.clear_stranded_mirror_orphan_receipt()?;
         }
 
+        Ok(())
+    }
+
+    fn clear_stranded_mirror_orphan_receipt(&mut self) -> Result<()> {
+        let pool = self.store.pool();
+        let marker = self.object_keyspace().orphan_index();
+        if !pool.has_complete_raw_protection_mirror()
+            || pool.raw_primary_store().location_of(marker).is_some()
+            || !self.filesystem.orphan_index.lock().unwrap().is_empty()
+            || self.mounted_mutation_quiescence_failure().is_some()
+            || pool.placement_receipt_for_key(DeviceIoClass::Data, marker)?.is_none()
+        {
+            return Ok(());
+        }
+        // The signed inode state has already been reconciled and any
+        // changes selected. The lookup only discovers work; Pool deletion
+        // checks the current receipt and selects its durable removal.
+        self.ensure_mutation_allowed("clear stranded mirror orphan receipt")?;
+        self.store.pool_mut().delete(DeviceIoClass::Data, marker)?;
         Ok(())
     }
 
