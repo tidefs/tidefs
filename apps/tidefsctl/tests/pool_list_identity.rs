@@ -3,8 +3,8 @@
 
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::thread;
@@ -80,6 +80,19 @@ fn serve_raw_reply(
     mode: LivePoolAdminOutput,
     reply: String,
 ) -> thread::JoinHandle<()> {
+    serve_owner(root, name, uuid, expected_command, mode, move |mut stream| {
+        stream.write_all(reply.as_bytes()).unwrap();
+    })
+}
+
+fn serve_owner(
+    root: &Path,
+    name: &'static str,
+    uuid: &str,
+    expected_command: LivePoolAdminCommand,
+    mode: LivePoolAdminOutput,
+    reply: impl FnOnce(UnixStream) + Send + 'static,
+) -> thread::JoinHandle<()> {
     let directory = root.join(uuid);
     fs::create_dir(&directory).unwrap();
     let socket = directory.join("owner.sock");
@@ -97,7 +110,7 @@ fn serve_raw_reply(
     thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            let (mut stream, _) = loop {
+            let (stream, _) = loop {
                 match listener.accept() {
                     Ok(connection) => break connection,
                     Err(error)
@@ -123,7 +136,7 @@ fn serve_raw_reply(
             assert_eq!(request.output, mode);
             assert_eq!(request.pool, name);
             assert_eq!(request.pool_uuid.as_deref(), Some(uuid.as_str()));
-            stream.write_all(reply.as_bytes()).unwrap();
+            reply(stream);
             return;
         }
     })
@@ -735,6 +748,51 @@ fn pool_list_refuses_a_fifo_manifest_and_keeps_healthy_rows() {
     let error = errors[0].as_str().unwrap();
     assert!(error.contains(&format!("{FIFO}/owner.json")), "{error}");
     assert!(error.contains("manifest must be a regular file"), "{error}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn direct_status_does_not_wait_for_a_late_partial_reply() {
+    for (surface, command, mode) in [
+        ("pool", LivePoolAdminCommand::PoolStatus, LivePoolAdminOutput::MachineJson),
+        ("device", LivePoolAdminCommand::DeviceStatus, LivePoolAdminOutput::Human),
+    ] {
+        let json = mode == LivePoolAdminOutput::MachineJson;
+        let root = tempfile::tempdir().unwrap();
+        let server = serve_owner(root.path(), "exact", EXACT, command, mode, |mut stream| {
+            stream.write_all(b" ").unwrap();
+            thread::sleep(Duration::from_secs(3));
+            stream.write_all(b" ").unwrap();
+            // Both gaps are below five seconds. A per-read timeout, or no
+            // timeout, would let this otherwise valid reply reach stdout.
+            stream.set_read_timeout(Some(Duration::from_millis(3250))).unwrap();
+            match stream.read(&mut [0]) {
+                Ok(0) => (),
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    let response = LivePoolAdminResponse::ok_machine_json(
+                        json!({"pool_name": "exact", "pool_uuid": EXACT, "state": "Active", "text": "state: Active"}).to_string(),
+                    );
+                    writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+                }
+                other => panic!("expected a closed or waiting status client, got {other:?}"),
+            }
+        });
+        let output = run_command(root.path(), &[surface, "status", "exact"], json);
+        server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reason = "did not finish its status reply within five seconds";
+        if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], EXACT, "{report}");
+            assert!(report.get("state").is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        }
+    }
 }
 
 #[test]
