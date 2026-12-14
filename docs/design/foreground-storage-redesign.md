@@ -2352,6 +2352,48 @@ used space, or insert a wait just to collect more writes.
 | Five opt-in mounted cases on Linux `7.0.0-44-generic` | `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
 | Default mounted regression; focused library suite | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `2932f8e4e716eba0edf0d902dcf492d00579164ae30c44a2c8a9a8f0c1568f2d` |
 
+#### Separate usable headroom from physical occupancy
+
+A pressure control matched the arena's effective data headroom and
+OpenZFS dataset `available` to a 3.5 MiB target within two 128 KiB
+records. It kept the equal-length files and the same backed guest disk.
+After warmup, each arena had two free grains. With two clients, another
+26 retired grains could be reclaimed, while two were snapshot-pinned.
+That makes 3.5 MiB of effective headroom, but only 256 KiB immediately
+available for placement. The arena reused addresses at new births.
+Both arena modes still issued two guest flushes per timed overwrite.
+
+All 24 arms reopened with exact live and retained bytes. The OpenZFS
+arms also verified their filler, which occupied about 27.3 MiB. In the
+two-client write-plus-`fsync` loop, the default arena reached 39.42 MiB/s
+at 7.00 ms p95, and the early-reply arena reached 47.45 MiB/s at 5.82 ms.
+Filled OpenZFS `sync=standard` reached 20.18 MiB/s at 18.07 ms. The two
+arena arms had the same publication and flush counts, so the early
+reply did not remove durable work.
+
+A separate 12-arm control isolated the fill on OpenZFS. With two
+clients, the same standard-sync workload dropped from 58.26 MiB/s
+without filler to 17.63 MiB/s with filler. Timed flushes rose from
+192 to 762–793. The control drained setup work before starting the
+clock. It measures the cost of the fill on this small file-backed
+fixture; it does not identify which OpenZFS path issued those flushes.
+
+Keep both the roomy and filled results. Equal headroom does not make
+this an equal-content comparison: only OpenZFS held the filler. The
+next capacity series should keep the same live and retained payload in
+both filesystems, then vary usable size and report the resulting free
+headroom. Count live, retained, reclaimable and immediately free space
+separately where the allocator exposes them. Disclose metadata and
+recovery reserves, and keep repaying retirement work in the timing
+window. Use the same write and `fsync` boundaries at each capacity.
+Do not promote the early-reply runtime based on this pressure control.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Pressure and fill controls on `experiment/arena-live-write` | `c2151b5eca880184a550238b3e08ec2587f2fcbe` |
+| 24 pressure arms on Linux `7.0.0-44-generic` | `154817445503517baa38baa13daf2ae23db317164a2c4ab51bc7f962e5560197` |
+| 12 filled and roomy OpenZFS arms | `4aeb234457c54ad30c18d870f6b95ed7c3a4c3f5945ba22b624f0488527c052b` |
+
 #### Check a split write on every required target
 
 An 8 KiB mirrored payload needs all 8 KiB on both members. Suppose A
