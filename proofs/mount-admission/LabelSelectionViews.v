@@ -120,6 +120,17 @@ End RetainedSegmentEvidence.
 
 Print Assumptions retained_segment_read_uses_selected_member_and_label.
 
+(* Label inventory can describe a Pool that the current reader cannot interpret.
+   Only agreeing, supported feature words permit a deeper diagnostic read. *)
+Definition diagnostic_features_admitted agree supported := andb agree supported.
+
+Theorem diagnostic_root_read_requires_feature_agreement_and_support agree supported :
+  diagnostic_features_admitted agree supported = true ->
+  agree = true /\ supported = true.
+Proof. apply Bool.andb_true_iff. Qed.
+
+Print Assumptions diagnostic_root_read_requires_feature_agreement_and_support.
+
 (* A failed selection contributes no evidence and leaves the other Pool
    results in place. Input identity must already be unambiguous. *)
 Section DiagnosticPoolFailures.

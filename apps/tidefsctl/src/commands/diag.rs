@@ -193,8 +193,7 @@ fn pool_summary_from_label_group(
 
     let labels = selected.labels();
     let has_store_layout = !labels.device_layouts().is_empty();
-    let encrypted = labels.conflicting_features().is_none()
-        && labels.features.incompat & ENCRYPTION_INCOMPAT != 0;
+    let encrypted = labels.features.incompat & ENCRYPTION_INCOMPAT != 0;
     let entries = &labels.entries;
     let selected_count = entries.len();
 
@@ -230,12 +229,18 @@ fn pool_summary_from_label_group(
     };
 
     if states_agree && state == Some(PoolState::Exported) {
-        // Discovery can rule out keyless Store inspection before custody.
-        // Successful discovery still needs the checks on the retained members.
+        // Label inventory does not imply that this build can read the root.
+        // Store inspection still revalidates the roster under its own claim.
         let refusal = match PoolAssembler::assemble(entries, Some(pool_guid)) {
             Err(_) => Some("exported-label-only-roster-rejected"),
             Ok(config) if has_store_layout && !config.is_complete() => {
                 Some("exported-label-only-roster-incomplete")
+            }
+            Ok(_) if tidefs_pool_import::verify_selected_label_features(&labels.features).is_err() => {
+                Some("exported-label-only-unsupported-features")
+            }
+            Ok(_) if tidefs_pool_import::verify_selected_label_feature_agreement(labels).is_err() => {
+                Some("exported-label-only-conflicting-features")
             }
             Ok(_) if has_store_layout && encrypted => {
                 Some("exported-label-only-encryption-key-required")
