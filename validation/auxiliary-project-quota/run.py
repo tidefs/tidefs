@@ -22,6 +22,7 @@ import time
 import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
+MAP_RAM = sys.argv[4:] == ['map-ram']
 RACE = sys.argv[4:] == ['race']
 HOLE_REFILL = sys.argv[4:] in (['hole-refill'], ['hole-refill-control'])
 HOLE_CONTROL = sys.argv[4:] == ['hole-refill-control']
@@ -3566,6 +3567,52 @@ def pack_start_refusal(volume):
     print('PASS: late refusal allocated nothing; fresh carrier reused quota and reopened exact', flush=True)
 
 
+def shared_map_ram(left, right):
+    slot = Path('/run/tidefs/cache-ram/slot-0')
+
+    def ranges():
+        inode = slot.stat().st_ino
+        return [r for line in Path('/proc/locks').read_text().splitlines()
+                if (r := line.split())[1:4] == ['OFDLCK', 'ADVISORY', 'WRITE']
+                and int(r[5].rsplit(':', 1)[-1]) == inode]
+
+    with slot.open('rb') as blocker:
+        fcntl.flock(blocker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with left.attached('ram-full', follow=True) as (disk, log):
+            write(disk, 0x55)
+            exact(disk, 0x55)
+            if 'auxiliary pack map RAM: bypassed' not in log.read_text():
+                installed(left, disk, 0x55)
+                raise RuntimeError('full host slot did not prevent placement map retention')
+            assert not left.packs() and quota(left.project) == BLOCK and not ranges()
+    print('MAP-RAM full node: exact writes and no auxiliary map', flush=True)
+
+    with left.attached('ram-first', follow=True) as (a, alog), \
+            right.attached('ram-sibling', follow=True) as (b, blog):
+        old = installed(left, a, 0x55)
+        sibling = installed(right, b, 0x32)
+        assert 'auxiliary pack map RAM: reserved' in alog.read_text()
+        assert 'auxiliary pack map RAM: reserved' in blog.read_text()
+        assert len(ranges()) == 4, ranges()
+        seq = left.diskseq, right.diskseq
+        sibling_charge = quota(right.project)
+        write(a, 0x67)
+        installed(left, a, 0x67, old=old)
+        assert_pack_reads(sibling, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq and len(ranges()) == 4
+        assert right.packs() == {sibling} and quota(right.project) == sibling_charge
+        blocked = sp.run([CLI, 'pool', 'cache-ram-slots', '0'],
+                         capture_output=True, text=True, timeout=30)
+        assert blocked.returncode != 0 and 'held by a carrier' in blocked.stderr
+    assert not ranges()
+    sp.run([CLI, 'pool', 'cache-ram-slots', '0'], check=True, timeout=30)
+    with left.attached('ram-cold-left', readonly=True) as (a, _), \
+            right.attached('ram-cold-right', readonly=True) as (b, _):
+        exact(a, 0x67)
+        exact(b, 0x32)
+    print('PASS: shared node cells across two pack workers; exact refresh, drain and cold data', flush=True)
+
+
 left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or SHARED_INODES or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
@@ -3578,6 +3625,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
         if REMOVED_PACK and v is left:
             write(disk, 0x42, 4 * BLOCK)
             exact(disk, 0x42, 4 * BLOCK)
+
+if MAP_RAM:
+    shared_map_ram(left, right)
+    sys.exit(0)
 
 if INTERRUPT:
     interrupted_wait(left, right)
