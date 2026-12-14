@@ -257,6 +257,54 @@ fn aggregate_pool_status_checks_text_delivery_without_losing_owner_errors() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn aggregate_dataset_inventory_checks_text_delivery_without_losing_owner_errors() {
+    for surface in ["filesystem", "volume"] {
+        let delivery = [(0, false, true), (1, false, true), (2, true, true), (2, false, false)]
+            .map(|(count, bad_manifest, full_stdout)| {
+                let root = tempfile::tempdir().unwrap();
+                let owners: Vec<_> = [("first", EXACT), ("second", WRONG_NAME)]
+                    .into_iter().take(count).map(|(name, uuid)| {
+                        serve_reply(root.path(), name, uuid, LivePoolAdminCommand::DatasetList,
+                            LivePoolAdminOutput::Human,
+                            LivePoolAdminResponse::ok_text(format!("NAME\n{name}/fixture-row")))
+                    }).collect();
+                if bad_manifest {
+                    // This entry sorts after both owner responses, so a failed
+                    // write or separator must not prevent its diagnosis.
+                    let directory = root.path().join(WRONG_UUID);
+                    fs::create_dir(&directory).unwrap();
+                    fs::write(directory.join("owner.json"), json!({
+                        "pool_name": "unconfirmed", "pool_uuid": NO_STATUS, "owner_kind": "fuse",
+                    }).to_string()).unwrap();
+                }
+                let mut command = inventory_command(root.path(), &[surface, "list"], false);
+                if full_stdout {
+                    let full = fs::File::options().write(true).open("/dev/full").unwrap();
+                    command.stdout(Stdio::from(full));
+                }
+                let output = command.output().unwrap();
+                for owner in owners {
+                    owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+                }
+                (bad_manifest, full_stdout, output)
+            });
+        for (bad_manifest, full_stdout, output) in &delivery {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(i32::from(*full_stdout)), "{surface}: {delivery:?}");
+            if *full_stdout {
+                assert_eq!(stderr.matches("dataset list: failed to write live inventory text to stdout:").count(), 1, "{stderr}");
+                assert_eq!(stderr.contains(&format!("invalid live-owner manifest identity for {WRONG_UUID}")), *bad_manifest, "{stderr}");
+                assert!(!stderr.contains("panicked") && !stderr.contains("fixture-row"), "{stderr}");
+            } else {
+                assert!(stderr.is_empty(), "{stderr}");
+                assert_eq!(output.stdout, b"NAME\nfirst/fixture-row\n\nNAME\nsecond/fixture-row\n");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn aggregate_live_inventory_json_reports_stdout_failure_without_panicking() {
     for (surface, operation, request) in [
         ("pool", "list", LivePoolAdminCommand::PoolStatus),
