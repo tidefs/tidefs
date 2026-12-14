@@ -102,3 +102,13 @@ Proof. destruct renamed, synced; simpl; intuition discriminate. Qed.
 
 Print Assumptions failed_parent_sync_reports_publication_without_confirmation.
 Print Assumptions confirmed_receipt_requires_rename_and_sync.
+
+(* An existing directory is not evidence that receive owns it. A published
+   directory no longer has the marker that licenses resume and cleanup. *)
+Definition admits_staging_reuse (directory owned : bool) := andb directory owned.
+
+Theorem unowned_staging_is_never_reused directory :
+  admits_staging_reuse directory false = false.
+Proof. destruct directory; reflexivity. Qed.
+
+Print Assumptions unowned_staging_is_never_reused.

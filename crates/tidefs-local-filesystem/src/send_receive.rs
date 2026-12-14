@@ -1803,6 +1803,7 @@ pub(crate) fn receive_changed_records_into_empty_root(
     // Try to resume from an interrupted prior attempt.
     let completed = match staging.symlink_metadata() {
         Ok(metadata) if metadata.is_dir() => {
+            require_owned_receive_staging(&staging)?;
             let export_id = compute_export_identity(export);
             match try_load_checkpoint_for_resume(&staging, &options, export_id, prepared.total_records) {
                 Ok(Some(cp)) => Some(cp.completed_keys),
@@ -1824,8 +1825,7 @@ pub(crate) fn receive_changed_records_into_empty_root(
     let skip_keys = match completed {
         Some(keys) => keys,
         None => {
-            fs::create_dir(&staging)
-                .map_err(|error| fs_io_error("create receive staging", &staging, error))?;
+            create_receive_staging(&staging)?;
             BTreeSet::new()
         }
     };
@@ -2638,6 +2638,51 @@ fn require_absent_receive_target(target: &Path) -> Result<()> {
     }
 }
 
+const RECEIVE_STAGING_MARKER: &str = ".tidefs-receive-staging-v1";
+const RECEIVE_STAGING_MAGIC: &[u8] = b"TideFS full receive staging v1\n";
+
+fn create_receive_staging(path: &Path) -> Result<()> {
+    use std::io::Write as _;
+
+    fs::create_dir(path)
+        .map_err(|error| fs_io_error("create receive staging", path, error))?;
+    let marker = path.join(RECEIVE_STAGING_MARKER);
+    fs::OpenOptions::new().write(true).create_new(true).open(&marker)
+        .and_then(|mut file| {
+            file.write_all(RECEIVE_STAGING_MAGIC)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::File::open(path)?.sync_all())
+        .map_err(|error| fs_io_error("mark receive staging", &marker, error))
+}
+
+fn require_owned_receive_staging(path: &Path) -> Result<()> {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::io::Read as _;
+
+    let marker = path.join(RECEIVE_STAGING_MARKER);
+    let unowned = || FileSystemError::Unsupported {
+        operation: "send/receive import",
+        reason: "receive staging directory has no valid ownership marker; inspect it before retrying",
+    };
+    let file = match open(&marker, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty()) {
+        Ok(fd) => fs::File::from(fd),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Err(unowned()),
+        Err(error) => return Err(fs_io_error("open receive staging marker", &marker, error.into())),
+    };
+    let metadata = file.metadata().map_err(|error| fs_io_error("inspect receive staging marker", &marker, error))?;
+    if !metadata.is_file() || metadata.len() != RECEIVE_STAGING_MAGIC.len() as u64 {
+        return Err(unowned());
+    }
+    let mut contents = [0; RECEIVE_STAGING_MAGIC.len()];
+    file.take(contents.len() as u64).read_exact(&mut contents)
+        .map_err(|error| fs_io_error("read receive staging marker", &marker, error))?;
+    if contents != RECEIVE_STAGING_MAGIC {
+        return Err(unowned());
+    }
+    Ok(())
+}
+
 fn publish_receive_directory(parent: &fs::File, staging: &Path, target: &Path) -> Result<()> {
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
@@ -3217,6 +3262,10 @@ fn receive_changed_records_into_staging_with_skip(
     remove_receive_checkpoint(runtime.pool_mut().raw_primary_store_mut())?;
     drop(runtime);
 
+    // A published filesystem directory must not authorize later staging cleanup.
+    fs::remove_file(staging_root.join(RECEIVE_STAGING_MARKER))
+        .and_then(|()| fs::File::open(staging_root)?.sync_all())
+        .map_err(|error| fs_io_error("retire receive staging marker", staging_root, error))?;
     publish_receive_directory(parent, staging_root, target_root)?;
 
     Ok((
@@ -4469,7 +4518,7 @@ mod tests {
         //    checkpoint them, and normalize their receipt generations without
         //    publishing a committed root.
         let staging = receive_staging_root(&target_root).expect("staging root");
-        std::fs::create_dir_all(&staging).expect("create staging dir");
+        create_receive_staging(&staging).expect("create owned staging dir");
         let all_keys: BTreeSet<ObjectKey> = all_content.iter().map(|(k, _)| *k).collect();
         let sender_manifest = prepared
             .roots
@@ -4712,7 +4761,7 @@ mod tests {
         // Pre-populate a staging directory with a checkpoint that has a WRONG
         // export identity (different from the real export).
         let staging = receive_staging_root(&target_root).expect("staging root");
-        std::fs::create_dir_all(&staging).expect("create staging dir");
+        create_receive_staging(&staging).expect("create owned staging dir");
         {
             let mut store = LocalObjectStore::open_with_options(&staging, opts.clone())
                 .expect("open staging store");

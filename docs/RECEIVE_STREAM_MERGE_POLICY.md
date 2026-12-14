@@ -84,10 +84,13 @@ publishing the received root. During that import, the receiver persists a
 - the expected changed-object record count;
 - the object keys already persisted into staging.
 
-On retry, if the staging directory exists and contains a checkpoint matching
-the current export identity, the receiver skips completed keys and resumes. If
-there is no usable checkpoint or the checkpoint belongs to a different export,
-the receiver removes the stale staging directory and starts fresh.
+The receiver marks a staging directory it creates and removes that marker
+before publishing the destination. On retry it checks the marker before opening
+the checkpoint or deleting stale staging. An unmarked directory, including
+staging left by an older build, is left untouched for the operator to inspect.
+Keep the destination parent under receiver control. If marked staging has a
+matching checkpoint, the receiver skips completed keys and resumes. If marked
+staging has no usable checkpoint, it is removed and the receiver starts fresh.
 
 This is local staging resume. It is not cross-host distributed replication
 resume, and it only survives while the staging directory remains available.
