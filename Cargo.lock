@@ -3142,6 +3142,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tidefs-background-scheduler",
+ "tidefs-cache-core",
  "tidefs-canonical-frame",
  "tidefs-linux-fsverity",
  "zstd",

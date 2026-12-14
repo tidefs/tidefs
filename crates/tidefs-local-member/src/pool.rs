@@ -471,6 +471,7 @@ impl Retained {
         let wanted = |p: &FramePlacement| !data_only || p.frame.key.kind == Kind::Data;
         let mut frames = self.places.values().filter(|p| wanted(p)).peekable();
         let mut bytes = Vec::new();
+        let mut limit = None;
         while let Some(first) = frames.next() {
             let mut last = first.offset;
             while let Some(p) = frames.peek() {
@@ -491,7 +492,8 @@ impl Retained {
                     reader.verify_frame(p)?;
                 } else {
                     let at = (p.offset - first.offset) as usize;
-                    images.verify(p, &bytes[at..at + FRAME_BYTES])?;
+                    let limit = *limit.get_or_insert_with(|| images.resident_limit(reader.identity.pool));
+                    images.verify(p, &bytes[at..at + FRAME_BYTES], limit)?;
                 }
             }
         }

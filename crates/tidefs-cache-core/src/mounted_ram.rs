@@ -308,8 +308,8 @@ pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
     Ok(Admission::Full)
 }
 
-/// Host-local retained-cache allowance for one managed clustered block reader.
-/// Keep it alive until the attachment has discarded its retained frames.
+/// One host-local retained-cache cell. Keep it alive until the attachment
+/// has discarded its retained frames.
 pub struct PeerReadReservation {
     state: Admission,
     _dataset: Option<File>,
@@ -328,6 +328,13 @@ impl PeerReadReservation {
                 Self::without_slot(Admission::Full)
             }
         }
+    }
+
+    /// Pool-wide verification templates use the same host cells as peer
+    /// readers. The self-key cannot alias a valid dataset of this Pool.
+    #[must_use]
+    pub fn for_pool_verification_on_host(pool: [u8; 16]) -> Self {
+        Self::on_host(pool, pool)
     }
 
     #[must_use]

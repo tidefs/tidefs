@@ -506,11 +506,32 @@ fn read_labels(
 #[derive(Default)]
 struct FrameImages {
     slots: std::collections::BTreeMap<u64, (FramePlacement, Box<[u8]>)>,
+    #[cfg(target_os = "linux")]
+    reservation: Option<tidefs_cache_core::PeerReadReservation>,
 }
 impl FrameImages {
     const LIMIT: usize = 2048;
 
-    fn verify(&mut self, p: &FramePlacement, bytes: &[u8]) -> Result<(), Error> {
+    fn resident_limit(&mut self, _pool: [u8; 16]) -> usize {
+        #[cfg(target_os = "linux")]
+        {
+            use tidefs_cache_core::PeerReadReservation;
+            let admission = self.reservation.get_or_insert_with(|| {
+                PeerReadReservation::for_pool_verification_on_host(_pool)
+            });
+            // Charge a full extra sector per entry for its placement and
+            // index. This bounds logical occupancy, not process RSS.
+            if !admission.permits_retention() {
+                return 0;
+            }
+            if admission.status() == "reserved" {
+                return PeerReadReservation::RESIDENT_BYTES / (2 * FRAME_BYTES);
+            }
+        }
+        Self::LIMIT
+    }
+
+    fn verify(&mut self, p: &FramePlacement, bytes: &[u8], limit: usize) -> Result<(), Error> {
         let same_binding = self.slots.get(&p.offset).filter(|(prior, _)| prior == p);
         if let Some((_, image)) = same_binding {
             // Use the canonical error path on any difference. Different bytes
@@ -518,7 +539,7 @@ impl FrameImages {
             return check_verified_image(&p.frame, image, bytes);
         }
         verify(&p.frame, bytes)?;
-        if self.slots.len() < Self::LIMIT || self.slots.contains_key(&p.offset) {
+        if limit != 0 && (self.slots.len() < limit || self.slots.contains_key(&p.offset)) {
             self.slots.insert(p.offset, (*p, bytes.into()));
         }
         Ok(())
