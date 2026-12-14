@@ -3716,6 +3716,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve cached-owner and ACTIVE-label JSON refusals when stdout fails.**
+Keep the full refusal on stderr when a cached owner or an ACTIVE label blocks
+an offline command. Leave owner selection and admission unchanged.
+
 **Live owner routing preserves JSON refusals when stdout fails.**
 Linux verified that an unavailable or ambiguous owner still yields exit
 status 1 and the full refusal on stderr, including both Pool IDs when a name
