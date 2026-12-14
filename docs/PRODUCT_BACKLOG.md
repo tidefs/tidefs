@@ -6484,14 +6484,15 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
-**Taken — session nine, first cold read between the route reply and READY.**
-After all three original voters restart, the installed Linux reader has
-returned `EIO` during initial cache seeding, before any injected fault.
-The source sent its frame route reply but received no READY. Diagnose
-the reader's TLS framing and provider setup through the first original
-ublk read. Scope: `tidefs-rdma-stage` frame control on the current source
-route; not source pair/witness routing, standby selection or Raft rejoin.
-Require exact first-read bytes and no replay after any receive or SEND.
+**Fixed — transient RXE route loss before READY on the first cold read.**
+A traced restart reproduced `ENETUNREACH` during reader queue-pair setup,
+after the authenticated frame route reply and before either work request.
+[Restoring the IPv6 route after that error](../validation/clustered-ublk-cut/README.md#restore-the-first-cold-reads-rxe-route)
+still left the old build returning `EIO`; the fixed installed reader returned
+exact bytes on its original read. Only an endpoint confirmed still in INIT
+can repeat route setup, once, within the original control deadline. The
+reason for the spontaneous kernel routing error remains unknown. The
+separate post-minority refusal at the source read-pair lookup is still open.
 
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
@@ -6512,8 +6513,8 @@ original deadline. No witness is accepted without fresh quorum authority.
 returned `EIO` after voters reported a fresh majority. The switch saw no
 new frame-source connection. Three traced controls passed and did not
 identify the cause of the original failure. The injected stream cut does
-not account for this failure or for the separate source TLS closure while
-seeding the warm guard, before minority or any injected witness cut.
+not account for this failure. A separate TLS closure while seeding the
+warm guard was traced to the RXE route error described above.
 
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the

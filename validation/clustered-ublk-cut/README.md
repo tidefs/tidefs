@@ -965,9 +965,31 @@ model checks that the second pass needs one exact authenticated reply and
 cannot follow a checked rejection.
 
 One run on each build failed separately during initial cache seeding, before
-minority or the witness cut, with a frame-source TLS EOF before SEND. This
-test does not explain that failure, the uncontrolled warm failure above, or
-qualify signed rejoin or physical RDMA.
+minority or the witness cut, with a frame-source TLS EOF before SEND. A
+separate instrumented run traced that symptom to the RXE route error below.
+The uncontrolled warm failure remains unexplained. Neither test qualifies
+signed rejoin or physical RDMA.
+
+### Restore the first cold read's RXE route
+
+Pass `--rxe-root RXE_TREE --minority-read --first-rx-route-cut --blocks 2
+--member-mib 192 --switch-trace NEW_FILE` to the full-restart runner. The
+reader guest withholds its IPv6 route to the source GID and restores it
+after the kernel's RDMA resolver returns `ENETUNREACH`. The IPv4 control
+stream and Raft remain connected. This uses Linux tracefs, RDMA kretprobes,
+and IPv6 policy routing in the guest (`7.0.0-44-generic` in the test).
+
+The diagnostic baseline returned `EIO` at sector 16392 even though the
+route was restored. The installed fix repeated setup only while the same
+queue pair was confirmed in INIT. The original first read returned exact
+bytes over RXE without retrying the device read or a posted receive or SEND.
+The runner then checked minority refusal, recovery of warm and cold reads
+on the same descriptor, and a distinct writer after both grants returned.
+`PeerFrame.v` checks the idle-state and deadline conditions for retry and the
+existing rule that SEND needs matching READY after a posted receive.
+
+This does not explain why the route was briefly unreachable on an uncut
+boot or qualify signed rejoin, physical RDMA, or a permanent route outage.
 
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
 metadata on the voter, holder, and RDMA frame control ports. The trace lists
