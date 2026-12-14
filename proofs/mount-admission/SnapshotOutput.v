@@ -1,6 +1,29 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool List.
 
+(* The create and rollback confirmation describes a root verified by readback.
+   A failed sink changes delivery status, not the selected root. A refusal
+   supplies no verified root to report. *)
+Definition deliver_canonical_snapshot {Target Root : Type}
+    (verified : option (Target * Root)) (written flushed : bool) :=
+  if written && flushed then
+    (match verified with Some _ => true | None => false end, None)
+  else (false, verified).
+
+Theorem failed_canonical_snapshot_confirmation_keeps_verified_root
+    {Target Root : Type} (target : Target) (root : Root) written flushed :
+  written = false \/ flushed = false ->
+  deliver_canonical_snapshot (Some (target, root)) written flushed =
+    (false, Some (target, root)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Theorem refused_canonical_snapshot_has_no_confirmation {Target Root : Type}
+    written flushed :
+  @deliver_canonical_snapshot Target Root None written flushed = (false, None).
+Proof. destruct written, flushed; reflexivity. Qed.
+
+Print Assumptions failed_canonical_snapshot_confirmation_keeps_verified_root.
+
 (* The requested path is separate from the privately staged file. Commit
    checks the destination again after writing and syncing; a successful
    commit is not a guarantee of lasting directory state after power loss. *)

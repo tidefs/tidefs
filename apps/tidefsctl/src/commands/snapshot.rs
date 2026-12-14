@@ -1325,7 +1325,7 @@ enum CanonicalSnapshotOp {
     Create,
     Rollback,
 }
-fn canonical_snapshot(
+fn publish_canonical_snapshot(
     op: CanonicalSnapshotOp,
     target: &NamedSnapshotTarget,
     devices: Option<&[PathBuf]>,
@@ -1367,26 +1367,45 @@ fn canonical_snapshot(
     })
 }
 
+fn handle_canonical_snapshot(
+    op: CanonicalSnapshotOp,
+    target: &NamedSnapshotTarget,
+    devices: Option<&[PathBuf]>,
+    member: &str,
+    options: &CanonicalSnapshotMember,
+) {
+    let (operation, confirmation) = match op {
+        CanonicalSnapshotOp::Create => ("create", "Snapshot created at verified generation"),
+        CanonicalSnapshotOp::Rollback => ("rollback", "Volume snapshot rollback: verified generation"),
+    };
+    let stamp = publish_canonical_snapshot(op, target, devices, member, options)
+        .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    let generation = stamp.generation;
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{confirmation} {generation}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr,
+            "tidefsctl snapshot {operation}: {confirmation} {generation} for '{}/{}' on member {member}, root digest {digest}; failed to write stdout: {error}",
+            target.pool, target.target,
+        );
+        process::exit(1);
+    }
+}
+
 fn handle_create(args: SnapshotCreateArgs) {
     let _guard = super::authz::require_local_only("snapshot create");
     if let Some(member) = &args.canonical.canonical_member {
-        let result = canonical_snapshot(
+        handle_canonical_snapshot(
             CanonicalSnapshotOp::Create,
             &args.target,
             args.devices.as_deref(),
             member,
             &args.canonical,
         );
-        match result {
-            Ok(stamp) => println!(
-                "Snapshot created at verified generation {}",
-                stamp.generation
-            ),
-            Err(e) => {
-                eprintln!("tidefsctl snapshot create: {e}");
-                process::exit(1);
-            }
-        }
         return;
     }
     handle_snapshot_create(args.target, args.devices.as_deref());
@@ -3350,23 +3369,13 @@ fn handle_destroy(args: SnapshotDestroyArgs) {
 fn handle_rollback(args: SnapshotRollbackArgs) {
     let _guard = super::authz::require_local_only("snapshot rollback");
     if let Some(member) = &args.canonical.canonical_member {
-        let result = canonical_snapshot(
+        handle_canonical_snapshot(
             CanonicalSnapshotOp::Rollback,
             &args.target,
             args.devices.as_deref(),
             member,
             &args.canonical,
         );
-        match result {
-            Ok(stamp) => println!(
-                "Volume snapshot rollback: verified generation {}",
-                stamp.generation
-            ),
-            Err(e) => {
-                eprintln!("tidefsctl snapshot rollback: {e}");
-                process::exit(1);
-            }
-        }
         return;
     }
     handle_snapshot_restore(args.target, args.devices.as_deref());
