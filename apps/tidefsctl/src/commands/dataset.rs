@@ -1127,7 +1127,11 @@ fn exit_dataset_error(surface: &str, message: impl Into<String>, json: bool) -> 
             "operation": operation,
             "error": message,
         });
-        print_json_or_exit(out);
+        if operation == "list" {
+            write_dataset_list_stdout(surface, &encode_json_or_exit(&out), Some(&message));
+        } else {
+            print_json_or_exit(out);
+        }
     } else {
         eprintln!("tidefsctl {surface}: {message}");
     }
@@ -1135,8 +1139,12 @@ fn exit_dataset_error(surface: &str, message: impl Into<String>, json: bool) -> 
 }
 
 fn print_json_or_exit(value: serde_json::Value) {
-    match serde_json::to_string_pretty(&value) {
-        Ok(text) => println!("{text}"),
+    println!("{}", encode_json_or_exit(&value));
+}
+
+fn encode_json_or_exit(value: &serde_json::Value) -> String {
+    match serde_json::to_string_pretty(value) {
+        Ok(text) => text,
         Err(err) => {
             eprintln!("tidefsctl: failed to encode JSON output: {err}");
             process::exit(1);
@@ -1359,13 +1367,14 @@ fn dataset_rows_from_catalog(
         .collect()
 }
 
-fn print_dataset_rows(pool: Option<&str>, rows: &[DatasetListRow], json: bool) {
+fn print_dataset_rows(surface: &str, pool: &str, rows: &[DatasetListRow], json: bool) {
     if json {
-        print_json_or_exit(serde_json::json!({
+        let report = serde_json::json!({
             "ok": true,
             "pool": pool,
             "items": dataset_rows_json(rows),
-        }));
+        });
+        write_dataset_list_stdout(surface, &encode_json_or_exit(&report), None);
         return;
     }
 
@@ -1378,7 +1387,24 @@ fn print_dataset_rows(pool: Option<&str>, rows: &[DatasetListRow], json: bool) {
             mountpoint: row.mountpoint.as_deref(),
         }
     }), crate::output::units());
-    println!("{table}");
+    write_dataset_list_stdout(surface, &table, None);
+}
+
+fn write_dataset_list_stdout(surface: &str, report: &str, refusal: Option<&str>) {
+    use std::io::{self, Write};
+
+    let result = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = result {
+        let mut stderr = io::stderr().lock();
+        if let Some(reason) = refusal {
+            let _ = writeln!(stderr, "tidefsctl {surface}: {reason}");
+        }
+        let _ = writeln!(stderr, "tidefsctl {surface}: failed to write stdout: {error}");
+        process::exit(1);
+    }
 }
 
 fn dataset_rows_json(rows: &[DatasetListRow]) -> Vec<serde_json::Value> {
@@ -1867,7 +1893,7 @@ fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
         object_type,
         DatasetCapacityProjection::default(),
     );
-    print_dataset_rows(Some(&pool), &rows, args.json);
+    print_dataset_rows(command, &pool, &rows, args.json);
 }
 
 fn volume_size_or_exit(command: &str, size: tidefs_vfs_engine::ByteSize, json: bool) -> u64 {
