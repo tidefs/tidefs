@@ -5333,9 +5333,12 @@ writes. The read-only check now refuses without writes and keeps the snapshot
 selected. After repair, deletion survived cold reopen and preserved the live
 file. Mounted prune is unchanged.
 
-**Taken — session e384, preserve a mounted mirror snapshot when its retained manifest is unreadable.**
-Exercise explicit live `snapshot destroy`, checking whether a reclaim failure
-can select deletion before returning an error. Scheduled and manual prune are separate.
+**Live filesystem snapshot deletion checks its retained manifest before selection.**
+On a Linux mirror, `snapshot destroy` previously returned a reclaim error
+after removing the snapshot. It now refuses an unreadable retained manifest
+before removing the snapshot. Export and reopen kept the exact snapshot root;
+repairing the manifest allowed deletion without changing the live file.
+The coupled singleton path and prune are unchanged.
 
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
