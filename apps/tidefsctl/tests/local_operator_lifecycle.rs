@@ -1252,6 +1252,10 @@ fn foreground_import_checks_key_before_claiming_the_pool() {
         .arg(&pool.member).env(KEY, "43".repeat(32)).output().unwrap();
     assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("root authentication code does not validate root commit"), "{wrong:?}");
+    let progress = String::from_utf8(wrong.stdout).unwrap();
+    assert!(progress.lines().any(|line| line == "preparing Pool owner without mounting a filesystem"), "{progress}");
+    assert!(!progress.contains("mounting pool at"), "{progress}");
+    assert!(progress.contains("import claim acquired; starting owner"), "{progress}");
     assert!(!claim.exists());
     assert_eq!(digest(), before);
 }
