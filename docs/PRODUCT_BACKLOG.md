@@ -29790,6 +29790,11 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
+**Taken — snajpagent cache goal: enforce configured node RAM on clustered FUSE directory captures.**
+Integrate the verified hard-limit fix on current master; full node RAM
+must not block sync-only recovery or permit stale listings. This is a
+resource-bound correction, not a performance or cluster-budget claim.
+
 **Verified experimentally — local snapshots and clustered directory captures share one node limit.**
 [Both Linux FUSE runs](../validation/clustered-filesystem/README.md#share-the-last-node-ram-cell)
 kept at most one holder of the last 128 KiB cell. An unmount or the last
