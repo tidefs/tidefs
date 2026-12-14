@@ -20374,6 +20374,10 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
+**Taken — snajpagent bb61, retain local snapshot send file confirmations when stdout fails.**
+Report the published stream path, size, and format on stderr. Leave remote
+push, live-owner routing, and stream publication unchanged.
+
 **Name-only snapshot send refuses ambiguous live ownership.** With two
 same-name Linux FUSE Pools reachable, the command refused without creating
 a stream. Explicit members still selected the first Pool, and after export
