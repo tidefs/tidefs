@@ -6772,7 +6772,10 @@ marker and its receipt are absent. Refusal kept the selected roots and
 the member write cursor unchanged. Writable recovery removed the inode,
 and the next destroy removed only the requested filesystem.
 
-**Open — recover space after destroying a named filesystem.**
+**Taken — snajpagent a013, recover space after destroying a named filesystem.**
+Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
+local filesystem retirement worker. Verify cold recovery and reusable bytes
+without touching raw placement geometry or mounted refill admission.
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
 than keeping it. The root's control file was exact in both runs. Follow the
