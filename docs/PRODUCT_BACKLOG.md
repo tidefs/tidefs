@@ -41937,6 +41937,22 @@ which COW pages the same transaction requires. Try one immutable plan for
 the exact tree and payloads, with no fixed lane or changed reserve. This
 is on the private mapped singleton, not the shared serial or mirror planner.
 
+The page-first trial selected 265,814,016 bytes and 63 full files on
+first fill. The five 264,765,440-byte refills had 55, 54, 54, 54 and
+53 full files. The named writer stopped at `ENOSPC` after 1,649 flushes.
+Cold recovery was exact. The first short full-file offer had 4,280,320
+bytes free, but its selected successor failed the 64 KiB floor. Do not
+ship this placement order. Linux log SHA-256:
+`a59684e1322f2025364493e965a8529168816e9ae8d07926f687445a2bebc272`.
+
+**Taken — session three, store exact mapped object receipts in the
+placement leaf.** Replace the independent receipt allocation for eligible
+ordinary object/receipt pairs on the private mapped singleton. Preserve the
+exact sealed receipt, current body and owner checks, and the canonical root
+receipt. Compare whole-sector occupancy, required writes, six mixed passes
+and cold recovery at unchanged durability. No change to serial or mirror
+imports, receipt policy, or the native namespace work.
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and

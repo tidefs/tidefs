@@ -131,6 +131,36 @@ fixture, both profiles, and recovery of the previous and next roots at
 selector cuts. If all staging fits but the next-turn floor still fails
 at the same lengths, this layout change does not meet the release gate.
 
+The page-first order did not fix the working-space limit. Strict filled
+265,814,016 bytes and all five refills stayed short at 264,765,440 bytes.
+When the first full replacement failed, both placement plans fit the
+staged bodies but neither left the unchanged 64 KiB floor. Named writes
+also stopped partway through the third refill. The observed cold bytes
+were exact. Do not carry this allocator order into the next trial.
+
+**Keep each mapped object's exact receipt in its selected leaf.** An ordinary
+singleton pair currently spends a separate physical allocation and locator on
+its compact sealed receipt. Bind the receipt bytes and the body reference
+under one authenticated leaf. Derive the receipt route only for that exact
+body and treat its storage as a subrange of the page, not another reusable
+range. Do not synthesize a receipt from current policy or recompute its seal.
+Use the normal generation, target, replay and body checks. The canonical
+root receipt used by election and unrelated or unrepresentable records stay
+on their existing paths. Serial and mirror formats do not change.
+
+Page COW must carry surviving receipts unchanged. An older leaf or a held
+read keeps custody of the old bytes until existing protection releases it;
+retiring a receipt by itself must not free a subrange of a selected leaf.
+Keep both publication barriers. This mechanism removes a body write and a
+locator, but moving bytes into leaves can use more page sectors or make a
+single update rewrite more neighbors. Reject it if it cannot pass the same
+first fill and all five mixed refills with named progress in both profiles,
+including exact cold reopen and a cut on each side of selection. Damage the
+receipt, wrong subject, stale birth and its selected body independently;
+a failed verification must not recover older data. Compare actual sectors,
+member writes and OpenZFS with the same durability, including drain, before
+delivery. No additional foreground search or fixed receipt lane.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
