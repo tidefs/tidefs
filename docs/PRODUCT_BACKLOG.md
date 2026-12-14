@@ -39653,9 +39653,12 @@ read-only inspection confirmed that the orphan and its live allocation charge
 were absent, the linked file had its captured bytes, and the saved snapshot
 still selected its exact root. This does not reclaim snapshot-owned payloads.
 
-**Taken — session e384, retire obsolete orphan markers during live filesystem rollback.**
-On a Linux mirror, keep a file descriptor open across unlink and rollback,
-then inspect the selected root and its marker receipt without writable recovery.
+**Live filesystem rollback retires obsolete orphan markers on a mirror.**
+On Linux, rollback removed the open-unlinked inode but used to leave its
+marker receipt selected. The commit now rechecks and retires the marker
+after selecting the replacement. After killing the owner, cold read-only
+inspection found neither the inode nor its marker, and unrelated bytes
+were unchanged. This does not reclaim snapshot-owned payloads.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
