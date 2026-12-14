@@ -356,7 +356,11 @@ its committed manifest if the buffer is one contiguous extent shorter
 than one chunk from an aligned base EOF. The new suffix may span the
 rest of that chunk and at most one more. Recheck the base and geometry
 after the read; never carry dirty bytes, space credit, or an append
-offset across the unlock.
+offset across the unlock. A clean whole-chunk hole punch or in-bounds
+keep-size zero range can verify the same mirror manifest off-lock without
+fetching boundary data. Punch may clip to live EOF to cover a whole short
+tail. Recheck the live inode and whole-chunk geometry in the stored layout;
+partial chunks and zero ranges extending past EOF stay guarded.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.
