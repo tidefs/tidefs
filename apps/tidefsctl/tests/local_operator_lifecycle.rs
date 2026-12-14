@@ -13731,6 +13731,38 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_property_receipts_match_set_and_clear() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-receipts");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let uuid = ready_pool_status(&pool.name)["pool_uuid"].clone();
+    let volume = format!("{}/vol", pool.name);
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+    for (kind, target, name, key, set, expected) in [
+        ("filesystem", pool.name.as_str(), "root", "space.quota", "space.quota=1MiB", serde_json::json!(1 << 20)),
+        ("volume", volume.as_str(), "vol", "access.readonly", "access.readonly=on", serde_json::json!(true)),
+    ] {
+        let receipt = json(ctl().args([kind, "set", target, set]));
+        assert_eq!(receipt["pool_uuid"], uuid, "{receipt}");
+        assert_eq!(receipt["pool_name"], pool.name, "{receipt}");
+        assert_eq!(receipt["name"], name, "{receipt}");
+        assert_eq!(receipt["type"], kind, "{receipt}");
+        assert_eq!(receipt["property"], key, "{receipt}");
+        assert_eq!(receipt["value"], expected, "{receipt}");
+        assert_eq!(receipt["clear"], false, "{receipt}");
+        let get = || json(ctl().args([kind, "get", target, key]));
+        assert_eq!(get()["value"], expected);
+        let cleared = json(ctl().args([kind, "set", target, &format!("{key}=-")]));
+        assert_eq!(cleared["pool_uuid"], uuid, "{cleared}");
+        assert_eq!(cleared["clear"], true, "{cleared}");
+        assert_eq!(cleared.get("value"), Some(&Value::Null), "{cleared}");
+        assert_ne!(get()["value"], expected);
+    }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_rollback_refuses_a_snapshot_above_the_selected_quota() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
