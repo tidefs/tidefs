@@ -334,3 +334,77 @@ Qed.
 Print Assumptions newer_unrelated_root_blocks_a_stale_quote.
 Print Assumptions rechecked_half_can_retry_after_unrelated_root_advance.
 Print Assumptions rechecked_recovery_refuses_live_or_inexact_slots.
+
+(* A retired typed dependency can recur at the same key. Physical slots on
+   one member do not establish which lifetime a historical reference is
+   nominating. A matched omission completes the old retirement; it cannot
+   be reused as authority for the unmatched pair. The latter requires an
+   exact typed digest, current append locations, the checked peer vacancy,
+   and the current semantic graph and hold checks. Refusal and deferral
+   do not advance the old nomination or return any file queue credit. *)
+Inductive named_pick := OrdinaryPair | OmitOld | AbandonPrepare | HoldNamed | RejectNamed.
+Definition choose_named (one_side old_witness typed exact_append recent live_or_held : bool) :=
+  if live_or_held then HoldNamed else
+  if negb one_side then OrdinaryPair else
+  if old_witness then OmitOld else
+  if typed && exact_append && recent then AbandonPrepare else RejectNamed.
+
+Theorem unpaired_named_abandonment_requires_independent_evidence half old typed exact recent held :
+  choose_named half old typed exact recent held = AbandonPrepare ->
+  half = true /\ old = false /\ typed = true /\ exact = true /\ recent = true /\ held = false.
+Proof. destruct half, old, typed, exact, recent, held; simpl; intuition discriminate. Qed.
+
+Theorem old_omission_never_authorizes_discard_of_new_append typed exact recent :
+  choose_named true true typed exact recent false = OmitOld.
+Proof. reflexivity. Qed.
+
+Definition checkpoint_selected choice verified payable :=
+  match choice with
+  | OrdinaryPair | OmitOld | AbandonPrepare => verified && payable
+  | HoldNamed | RejectNamed => false
+  end.
+Definition named_file_credit choice verified payable :=
+  match choice with AbandonPrepare => false | _ => checkpoint_selected choice verified payable end.
+
+Theorem abandoned_prepare_needs_funded_verified_checkpoint verified payable :
+  checkpoint_selected AbandonPrepare verified payable = true ->
+  verified = true /\ payable = true /\ named_file_credit AbandonPrepare verified payable = false.
+Proof. simpl. now rewrite andb_true_iff. Qed.
+
+Theorem cut_before_prepared_inventory_selection_preserves_root v side root window slots t b a g free hold retry :
+  let after := recover_typed_prepare v side root window slots t b a g free hold retry in
+  predecessor after = predecessor v /\
+  (reachable v = true -> after = v).
+Proof.
+  cbn zeta. unfold recover_typed_prepare.
+  destruct (abandon_preserves_root_and_respects_live_authority
+    v side root window slots (t && b && a && g) free hold retry) as [R Keep].
+  split; [exact R | intro Live; apply Keep; now left].
+Qed.
+
+Print Assumptions unpaired_named_abandonment_requires_independent_evidence.
+Print Assumptions old_omission_never_authorizes_discard_of_new_append.
+Print Assumptions abandoned_prepare_needs_funded_verified_checkpoint.
+Print Assumptions cut_before_prepared_inventory_selection_preserves_root.
+
+(* Inventory framing and alignment consume free staging. Preserve funded
+   commitments on the successor, not every unclaimed byte in the old tail.
+   This is physical release only, not a quote for a subsequent write. *)
+Definition funded_abandonment choice verified successor committed :=
+  checkpoint_selected choice verified (committed <=? successor).
+
+Theorem unclaimed_tail_can_shrink_during_verified_abandonment prior successor committed :
+  committed <= successor -> successor < prior ->
+  funded_abandonment AbandonPrepare true successor committed = true /\
+  named_file_credit AbandonPrepare true true = false.
+Proof. intros Floor _. apply Nat.leb_le in Floor. split; [exact Floor | reflexivity]. Qed.
+
+Theorem unpayable_abandonment_selects_nothing choice verified successor committed :
+  successor < committed -> funded_abandonment choice verified successor committed = false.
+Proof.
+  intro H. apply Nat.leb_gt in H. unfold funded_abandonment. rewrite H.
+  destruct choice, verified; reflexivity.
+Qed.
+
+Print Assumptions unclaimed_tail_can_shrink_during_verified_abandonment.
+Print Assumptions unpayable_abandonment_selects_nothing.

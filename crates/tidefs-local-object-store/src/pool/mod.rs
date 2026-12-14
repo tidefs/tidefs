@@ -5177,12 +5177,21 @@ pub struct RawNamedRetirement<'pool> {
     older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
 }
 
+/// Typed reclaim dependencies nominated by a complete historical graph scan
+/// and excluded by the current graph and all semantic holds.
+pub struct NamedReclaimPrepares<'a> {
+    pub digests: &'a BTreeMap<ObjectKey, [u8; 32]>,
+    pub selected_frontiers: &'a BTreeMap<[u8; 16], u64>,
+    pub held_append_bytes: u64,
+}
+
 impl RawNamedRetirement<'_> {
     /// A complete semantic scan may nominate immutable keys. File queue
     /// acknowledgements are returned independently of named retirement.
     pub fn select<E: From<StoreError>>(
         self,
         named: &BTreeSet<ObjectKey>,
+        prepares: Option<NamedReclaimPrepares<'_>>,
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
@@ -5196,7 +5205,7 @@ impl RawNamedRetirement<'_> {
             // The mirror does not remove older births of the mutable legacy
             // file queue. It may retire independently verified immutable keys.
             self.pool.select_raw_mirror_named_retirement(
-                self.canonical, self.older_replacements, self.birth_pressure, named, files, permits_file_payload,
+                self.canonical, self.older_replacements, self.birth_pressure, named, prepares, files, permits_file_payload,
             ).map_err(Into::into)
         }
     }
@@ -20086,12 +20095,86 @@ impl Pool {
         Ok(Some((receipt, bytes)))
     }
 
+    /// Reconcile an exact typed append before an old nomination can mistake
+    /// it for the retired birth. Leave all nomination history intact.
+    fn checkpoint_named_reclaim_prepares(
+        &mut self,
+        canonical: &crate::store::RawPoolCheckpointProjection,
+        named: &BTreeSet<ObjectKey>,
+        prepares: NamedReclaimPrepares<'_>,
+    ) -> Result<Option<u64>> {
+        if !self.raw_checkpoint_roster_ready()
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.replacement_evidence.is_some() || self.missing_member_rebuild_active
+        {
+            return Ok(None);
+        }
+        let invalid = || StoreError::InvalidOptions {
+            reason: "named mirror reclaim prepare does not match the typed dependency",
+        };
+        let mut slots = [Vec::new(), Vec::new()];
+        let mut count = 0;
+        for (&key, expected) in prepares.digests {
+            if !named.contains(&key) { continue; }
+            let Some((idx, body, copy)) = self.raw_mirror_dependency_members(key, prepares.selected_frontiers).next() else {
+                continue;
+            };
+            let Some(&next) = prepares.selected_frontiers.get(&self.device_guid_for_index(idx)) else {
+                return Err(invalid());
+            };
+            if body.sequence < next { continue; }
+            let receipt = placement_receipt_object_key(key);
+            if self.devices.iter().any(|member| [key, receipt].into_iter()
+                .any(|slot| member.store().raw_named_birth_held(slot)))
+            {
+                return Ok(Some(0));
+            }
+            if copy.is_some() {
+                let (actual, _) = self.read_raw_mirror_pair(idx, key)?.ok_or_else(invalid)?;
+                if let Some((_, witness)) = self.raw_mirror_split_omission(key) {
+                    if digest32(&actual.encode()?) == witness { continue; }
+                }
+                if actual.epoch != canonical.epoch || actual.generation <= canonical.generation
+                    || actual.payload_digest != *expected
+                {
+                    return Err(invalid());
+                }
+            } else if digest32(&self.devices[idx].store().get_at_location(body)?) != *expected {
+                return Err(invalid());
+            }
+            count += 1;
+            if count > 64 { return Ok(Some(0)); }
+            slots[idx].push((body, copy));
+        }
+        if count == 0 { return Ok(None); }
+        let mut plans = Vec::new();
+        for (idx, slots) in slots.iter().enumerate() {
+            if slots.is_empty() { continue; }
+            let store = self.devices[idx].store_mut();
+            if !store.settle_raw_omission_authority()? { return Ok(Some(0)); }
+            // The inventory takes its space from the unclaimed tail. Keep
+            // funded commitments and the Store's recovery reserve, not every
+            // free byte of the predecessor. This buys no subsequent write.
+            let Some(plan) = store.plan_raw_checkpoint_abandon_prepares(slots, prepares.held_append_bytes)? else {
+                return Ok(Some(0));
+            };
+            plans.push((idx, plan));
+        }
+        let mut bytes = 0u64;
+        for (idx, plan) in plans {
+            bytes = bytes.saturating_add(self.devices[idx].store_mut()
+                .install_raw_checkpoint(plan, &mut Vec::new(), None)?.0);
+        }
+        Ok(Some(bytes))
+    }
+
     fn select_raw_mirror_named_retirement(
         &mut self,
         mut canonical: crate::store::RawPoolCheckpointProjection,
         older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
         birth_pressure: bool,
         named: &BTreeSet<ObjectKey>,
+        prepares: Option<NamedReclaimPrepares<'_>>,
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
     ) -> Result<(u64, Vec<ObjectKey>)> {
@@ -20099,6 +20182,13 @@ impl Pool {
             && !crate::store::is_pool_pending_deletion_key(key);
         if !named.iter().copied().all(admissible) {
             return Ok((0, Vec::new()));
+        }
+        if let Some(prepares) = prepares {
+            if let Some(bytes) = self.checkpoint_named_reclaim_prepares(&canonical, named, prepares)? {
+                // No historical retirement or file-queue acknowledgement took
+                // place. The next publication makes an independent space claim.
+                return Ok((bytes, Vec::new()));
+            }
         }
         let files: BTreeSet<_> = files.iter().copied().filter(|&key| admissible(key)).collect();
         let mut candidates = Vec::new();
@@ -24106,7 +24196,7 @@ mod tests {
         let receipt = pool.get_with_current_receipt(IoClass::Data, bridge).unwrap().unwrap().1;
         let (progress, _) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"current"), None, |_, _| Ok(())).unwrap().unwrap()
-            .select(&BTreeSet::from([before, after]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
+            .select(&BTreeSet::from([before, after]), None, None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(progress > 0, "verified retirement must reopen the fragmented window");
         drop(pool);
@@ -24202,10 +24292,10 @@ mod tests {
             assert!(saw_old);
             if matches!(history, History::RetiredNamedAndFile | History::RetiredFileOnly) {
                 let named = if matches!(history, History::RetiredNamedAndFile) { BTreeSet::from([obsolete]) } else { BTreeSet::new() };
-                let (progress, ack) = selection.select(&named, None, &[obsolete], |_, _| panic!("retired bytes must not count as a file payload"), |_| Ok::<(), StoreError>(())).unwrap();
+                let (progress, ack) = selection.select(&named, None, None, &[obsolete], |_, _| panic!("retired bytes must not count as a file payload"), |_| Ok::<(), StoreError>(())).unwrap();
                 if !named.is_empty() { assert_eq!(progress, 0); }
                 assert!(ack.is_empty());
-            } else { selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap(); }
+            } else { selection.select(&BTreeSet::from([obsolete]), None, None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap(); }
             if matches!(history, History::Rebuilt) {
                 // The replacement is quiet. The survivor cannot retire the
                 // shared pair yet, even with its own obsolete suffix.
@@ -24221,7 +24311,7 @@ mod tests {
                 assert!(pool.devices.iter().all(Device::raw_online_checkpoint_due));
                 let selection = pool.begin_raw_named_retirement::<StoreError>(16,
                     digest32(b"current root"), None, |_, _| Ok(())).unwrap().unwrap();
-                let (progress, _) = selection.select(&BTreeSet::from([obsolete]), None, &[],
+                let (progress, _) = selection.select(&BTreeSet::from([obsolete]), None, None, &[],
                     |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
                 assert!(progress > 0);
             }
@@ -24234,7 +24324,7 @@ mod tests {
                 let before = store.version_locations(copy)[0];
                 let wire = store.get_at_location(before).unwrap();
                 let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), None, |_, _| Ok(())).unwrap().unwrap();
-                let (_, ack) = selection.select(&BTreeSet::new(), None, &[obsolete], |_, _| panic!("no indexed file payload"), |_| Ok::<(), StoreError>(())).unwrap();
+                let (_, ack) = selection.select(&BTreeSet::new(), None, None, &[obsolete], |_, _| panic!("no indexed file payload"), |_| Ok::<(), StoreError>(())).unwrap();
                 assert!(ack.is_empty());
                 // Inventory compaction may move the frame. The birth and
                 // receipt bytes, not its old physical offset, must survive.
@@ -29825,7 +29915,24 @@ mod tests {
             assert!(matches!(cold.abandon_raw_mirror_dependency_prepares(digest, &selected,
                 &entries, &entries, 7, 64 << 20), Err(StoreError::NoSpace)));
             assert_eq!(cold.raw_member_next_records(), frontiers);
-            cold.abandon_raw_mirror_dependency_prepares(digest, &selected, &entries, &entries, 7, 0).unwrap();
+            let nominated = BTreeSet::from([page]);
+            let wrong_digest = BTreeMap::from([(page, digest32(b"not the page"))]);
+            let typed_digest = BTreeMap::from([(page, digest32(payload))]);
+            let checkpoint = |pool: &mut Pool, digests, held_append_bytes| {
+                let authority = pool.begin_raw_named_retirement::<StoreError>(
+                    16, digest, None, |_, _| Ok(()),
+                )?.unwrap();
+                authority.select(&nominated, Some(NamedReclaimPrepares {
+                    digests, selected_frontiers: &selected, held_append_bytes,
+                }), None, &[page], |_, _| panic!("a paired prepare is not a file"), |_| Ok::<(), StoreError>(()))
+            };
+            assert_invalid_options_reason_contains(checkpoint(&mut cold, &wrong_digest, 0), "typed dependency");
+            assert_eq!(checkpoint(&mut cold, &typed_digest, 64 << 20).unwrap(), (0, Vec::new()));
+            assert_eq!(cold.raw_member_next_records(), frontiers);
+            assert!(cold.get_with_current_receipt(IoClass::Data, page).is_err());
+            let (bytes, files) = checkpoint(&mut cold, &typed_digest, 0).unwrap();
+            assert_ne!(bytes, 0);
+            assert!(files.is_empty());
             assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), None);
             assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
             let new = cold.ensure_prepublication_data_object_with_receipt(page, payload).unwrap();
@@ -30009,7 +30116,7 @@ mod tests {
             assert_eq!(pool.devices[1 - roomy].raw_online_checkpoint_due(), !quiet);
             let (bytes, ack) = pool.begin_raw_named_retirement::<StoreError>(16,
                 digest32(b"current"), None, |_, _| Ok(())).unwrap().unwrap()
-                .select(&BTreeSet::from([page]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
+                .select(&BTreeSet::from([page]), None, None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
                 .unwrap();
             assert!(ack.is_empty());
             assert_eq!(bytes, 0, "one missing quote must preserve both named copies");
@@ -30052,7 +30159,7 @@ mod tests {
         let lease = source.pin_shared().unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"root"), None, |_, _| Ok(())).unwrap().unwrap()
-            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
+            .select(&BTreeSet::new(), None, None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
         assert!(acknowledged.is_empty());
@@ -30065,7 +30172,7 @@ mod tests {
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"root"), None, |_, _| Ok(())).unwrap().unwrap()
-            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
+            .select(&BTreeSet::new(), None, None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
         assert_eq!(acknowledged.into_iter().collect::<BTreeSet<_>>(), retired.iter().copied().collect());
@@ -40210,7 +40317,7 @@ mod tests {
             assert_eq!(bytes, b"historical witness");
             Ok(())
         }).unwrap().unwrap();
-        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[file], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, None, &[file], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
         assert!(bytes > 0);
         assert_eq!(retired_files, vec![file]);
         drop(pool);
@@ -40231,7 +40338,7 @@ mod tests {
             Ok(())
         }).unwrap().unwrap();
         assert!(saw_witness);
-        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
         assert!(bytes > 0);
         assert!(retired_files.is_empty());
         let store = pool.devices[0].store();

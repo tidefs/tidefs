@@ -368,8 +368,11 @@ fn select(
             Err(error) => return Err(error.into()),
         }
     }
-    let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+    let mirror = runtime.pool.has_complete_raw_protection_mirror();
     let mut historical = DatasetRetirementGraph::new(MAX_GRAPH_KEYS);
+    historical.reclaim_digests = mirror.then(BTreeMap::new);
+    let held = if mirror { runtime.held_administrative_payload_bytes()? } else { 0 };
+    let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
     let generation = runtime.root.generation;
     let selection = runtime.pool.begin_raw_named_retirement_with_pressure(
         root_birth_limit,
@@ -387,7 +390,14 @@ fn select(
     let Some(selection) = selection else { return Ok(None); };
     historical.keys.retain(|key| include!("named_raw_candidate.inc"));
     let files: Vec<_> = files.iter().copied().filter(|key| !protected.keys.contains(key)).collect();
-    Ok(Some(selection.select(&historical.keys, latest, &files, permits_file_payload, |pool| -> RetirementScanResult<()> {
+    let prepares = historical.reclaim_digests.as_ref().map(|digests| {
+        tidefs_local_object_store::pool::NamedReclaimPrepares {
+            digests,
+            selected_frontiers: &runtime.root.member_next_records,
+            held_append_bytes: held,
+        }
+    });
+    Ok(Some(selection.select(&historical.keys, prepares, latest, &files, permits_file_payload, |pool| -> RetirementScanResult<()> {
         if detached.is_empty() {
             protected.verify_pack_ranges(pool)?;
         }
@@ -454,6 +464,7 @@ struct DatasetRetirementGraph {
     keys: BTreeSet<ObjectKey>,
     volume_roots: BTreeSet<ObjectKey>,
     seen: BTreeMap<ObjectKey, [u8; 32]>,
+    reclaim_digests: Option<BTreeMap<ObjectKey, [u8; 32]>>,
     packs: BTreeSet<(ObjectKey, u16, u16, [u8; 32])>,
 }
 
@@ -462,6 +473,7 @@ impl DatasetRetirementGraph {
         Self {
             key_limit, named_pack_target: None, named_pack_reachable: false,
             keys: BTreeSet::new(),
+            reclaim_digests: None,
             volume_roots: BTreeSet::new(), seen: BTreeMap::new(), packs: BTreeSet::new(),
         }
     }
@@ -490,10 +502,13 @@ impl DatasetRetirementGraph {
             let Some(index) = self.metadata(pool, key, digest, historical)? else {
                 continue;
             };
+            if let Some(digests) = &mut self.reclaim_digests { digests.insert(key, digest); }
             // A selected index marks every page, even a page shared across
             // many publications. Only exact receipt-backed pairs can be omitted.
             for (_, digest) in filesystem_reclaim_index::rows(&index)? {
-                self.nominate(filesystem_reclaim_index::page_key(id, digest))?;
+                let key = filesystem_reclaim_index::page_key(id, digest);
+                self.nominate(key)?;
+                if let Some(digests) = &mut self.reclaim_digests { digests.insert(key, *digest); }
             }
         }
         for r in root.dataset_roots.values().copied() {
