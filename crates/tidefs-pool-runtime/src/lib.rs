@@ -5004,13 +5004,13 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     (Some((_, left)), Some((_, right))) => self.volume.prepare_two_leaf_payload(
                         pool, self.within, right_len, [left, right], [None, None], defer_pair_receipt,
                     )?,
-                    (Some((_, left)), None) => self.volume.prepare_single_padded_payload(
+                    (Some((_, left)), None) if defer_pair_receipt => self.volume.prepare_single_padded_payload(
                         pool, left, self.within, first_len, ReadPadding { before: 0, after: right_len },
                     )?,
-                    (None, Some((_, right))) => self.volume.prepare_single_padded_payload(
+                    (None, Some((_, right))) if defer_pair_receipt => self.volume.prepare_single_padded_payload(
                         pool, right, 0, right_len, ReadPadding { before: first_len, after: 0 },
                     )?,
-                    (None, None) => None,
+                    _ => None,
                 };
                 if read.is_some() || !defer_pair_receipt {
                     return Ok(read.map(LocalExportBlockRead::Detached));
@@ -5798,10 +5798,8 @@ impl PoolVolume {
             && runtime.dataset_root(self.dataset_id) == Some(&self.committed_reference)
         {
             pool.prepare_mirror_map_pair([Some((map.object_key, map.digest)), None])?.map(PinnedVolumeLeafPaths::Mirror)
-        } else if standalone || second_chunk.is_none() {
-            pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(PinnedVolumeLeafPaths::Singleton)
         } else {
-            None
+            pool.prepare_published_member_node_walk(map.object_key, map.digest)?.map(PinnedVolumeLeafPaths::Singleton)
         };
         let Some(read) = read else { return Ok(None); };
         Ok(Some(PreparedVolumeMapRead { volume: self, chunk, second_chunk, level, within, len, read }))
@@ -12773,9 +12771,12 @@ mod tests {
         volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         assert_eq!(volume.root.geometry.map_level(), PreparedMemberNodeWalk::MAX_PATH_LEVEL);
-        assert!(volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, false).unwrap().is_none());
-        // No allocation covers either half; the verified map proves the hole.
-        let missing = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, true)
+        let start = u64::from(BLOCKS) - 1;
+        let missing = volume.prepare_volume_map_read(&pool, start, 2, false)
+            .unwrap().unwrap().read().unwrap();
+        assert!(missing.finish(&pool, false).unwrap().is_none());
+        // The standalone route can return the verified hole without another read.
+        let missing = volume.prepare_volume_map_read(&pool, start, 2, true)
             .unwrap().unwrap().read().unwrap();
         let Some(LocalExportBlockRead::Complete(bytes)) = missing.finish(&pool, true).unwrap() else {
             panic!("expected a verified cross-leaf hole");
@@ -12818,15 +12819,16 @@ mod tests {
         let bytes = [[3; BLOCK], [4; BLOCK]].concat();
         volume.write_blocks(&pool, start, &bytes).unwrap();
         volume.flush(&mut pool).unwrap();
-        assert!(volume.prepare_volume_map_read(&pool, start, 2, false).unwrap().is_none());
-        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+        let map = volume.prepare_volume_map_read(&pool, start, 2, false)
             .unwrap().unwrap().read().unwrap();
         assert_eq!(map.singleton_path().interior.iter().flatten().count(), PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR);
         assert!(map.singleton_path().leaves.iter().all(Option::is_some));
-        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, false).unwrap() else {
             panic!("expected data from both verified leaves");
         };
+        assert!(!read.defers_range_receipt());
         assert_eq!(read.read().unwrap().unwrap(), bytes);
+        assert!(volume.prepare_volume_map_read(&pool, start - 16, 17, false).unwrap().is_none());
 
         let level = volume.root.geometry.map_level();
         let mut right = volume.root.map_root.unwrap();
@@ -12834,10 +12836,10 @@ mod tests {
             let node = load_immutable_ref(pool.pool(), right).unwrap();
             right = select_volume_map_child(&node, depth, u8::from(depth == level)).unwrap().unwrap();
         }
-        let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+        let map = volume.prepare_volume_map_read(&pool, start, 2, false)
             .unwrap().unwrap().read().unwrap();
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, right.object_key, b"other bytes").unwrap();
-        assert!(map.finish(&pool, true).unwrap().is_none());
+        assert!(map.finish(&pool, false).unwrap().is_none());
     }
 
     #[test]

@@ -1199,21 +1199,6 @@ Proof.
   tauto.
 Qed.
 
-(* Mounted singleton admission keeps the one-leaf and request-size
-   limits, independently of the committed map's depth. *)
-Definition mounted_single_leaf_walk len cap level budget crosses root leaf interior :=
-  (len <=? cap) && negb crosses && bounded_volume_walk_current level budget root leaf interior.
-
-Theorem mounted_single_leaf_walk_requires_all_births len cap level budget crosses root leaf interior :
-  mounted_single_leaf_walk len cap level budget crosses root leaf interior = true ->
-  len <= cap /\ crosses = false /\ level <= budget /\ root = true /\ leaf = true /\
-  (forall node, In node interior -> node = true).
-Proof.
-  unfold mounted_single_leaf_walk.
-  rewrite !andb_true_iff, Nat.leb_le, negb_true_iff.
-  intros [[Hsize Hedge] Hwalk]. apply bounded_volume_walk_checks_all_observed_births in Hwalk. tauto.
-Qed.
-
 (* The two-path plan is a refinement only when both leaves and all their
    observed ancestors are current. Otherwise the guarded reader decides. *)
 Definition two_leaf_payload_admission used budget root interior left right :=
@@ -1227,6 +1212,23 @@ Proof.
   unfold two_leaf_payload_admission. intros H.
   apply bounded_volume_walk_checks_all_observed_births in H.
   destruct H as (A & B & C & LR). apply andb_true_iff in LR. tauto.
+Qed.
+
+(* The mounted singleton metadata walk may cover two leaves. It
+   changes neither the byte cap nor receipt admission: only a supported
+   payload pair with both receipts checked under the owner can detach. *)
+Definition mounted_split_read len cap used budget root interior left right pair receipts :=
+  (len <=? cap) && two_leaf_payload_admission used budget root interior left right
+  && pair && receipts.
+
+Theorem mounted_split_read_requires_births_and_receipts len cap used budget root interior left right pair receipts :
+  mounted_split_read len cap used budget root interior left right pair receipts = true ->
+  len <= cap /\ used <= budget /\ root = true /\ (forall node, In node interior -> node = true) /\
+  left = true /\ right = true /\ pair = true /\ receipts = true.
+Proof.
+  unfold mounted_split_read. rewrite !andb_true_iff, Nat.leb_le.
+  intros [[[Hsize Hwalk] Hpair] Hreceipts].
+  apply two_leaf_payload_admission_requires_both_leaves in Hwalk. tauto.
 Qed.
 
 (* The local zero/discard plan spans at most a leaf's worth of blocks,
