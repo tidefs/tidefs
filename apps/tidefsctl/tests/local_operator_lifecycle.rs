@@ -13125,6 +13125,25 @@ fn live_qualified_bookmarks_change_only_the_mounted_child() {
     assert_eq!(list(), with_bookmark);
 
     let unmount = || success(ctl().args(["filesystem", "unmount", &child]).output().unwrap());
+    let parent = work.path().join("bookmark-parent");
+    let explicit_child = parent.join("child");
+    fs::create_dir_all(&explicit_child).unwrap();
+    unmount();
+    json(ctl().args(["filesystem", "mount", &child]).arg(&explicit_child));
+    let cover = TestTmpfs::mount(&parent, "1m");
+    assert!(!explicit_child.exists(), "parent cover did not hide the child");
+    let create = edit("create", &child, "new", false);
+    let delete = edit("delete", &child, "anchor", true);
+    drop(cover);
+    assert_eq!(
+        [create.status.code(), delete.status.code()],
+        [Some(1), Some(1)],
+        "bookmark edit admitted a covered filesystem: {create:?}; {delete:?}"
+    );
+    refused(create, "not mounted");
+    refused(delete, "not mounted");
+    assert_eq!(list(), with_bookmark);
+
     let child_mount = pool.mount.join("child");
     unmount();
     refused(edit("create", &child, "new", false), "not mounted");
