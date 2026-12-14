@@ -936,9 +936,17 @@ Proof.
   intros H member. specialize (H (left, right) member). now apply andb_true_iff in H.
 Qed.
 
-Theorem mirror_pair_work_bounded left right :
-  left <= 8 -> right <= 8 -> 2 * (1 + left + (1 + right)) <= 36.
-Proof. lia. Qed.
+Theorem mirror_pair_work_bounded left_paths right_paths left right :
+  left <= mounted_pin_budget left_paths -> right <= mounted_pin_budget right_paths ->
+  2 * (1 + left + (1 + right)) <= 44.
+Proof.
+  unfold mounted_pin_budget, mounted_pinned_flush_descendants, mounted_guarded_flush_descendants.
+  destruct (left_paths <=? 2), (right_paths <=? 2); lia.
+Qed.
+
+Theorem mirror_pair_wide_side_keeps_eight_paths paths descendants :
+  2 < paths -> descendants <= mounted_pin_budget paths -> descendants <= 8.
+Proof. apply mounted_wide_pin_preserves_capture_budget. Qed.
 
 (* The serial permit is not conferred by the mirror pins. No permit means
    the guarded path, even if the bounded map fits. *)
@@ -949,8 +957,8 @@ Theorem serial_mirror_needs_permit_and_pins permit pins :
 Proof. apply andb_true_iff. Qed.
 
 (* A serial mirror shares the two-path verifier with the mounted pass.
-   The extra two descendants are not available to three-path scans or
-   a ready pair; only one pack holds this serial permit. *)
+   The extra two descendants are not available to three-path scans;
+   only one pack holds this serial permit. *)
 Theorem serial_mirror_work_bounded paths descendants :
   descendants <= mounted_pin_budget paths -> 2 * (1 + descendants) <= 22.
 Proof. unfold mounted_pin_budget, mounted_pinned_flush_descendants, mounted_guarded_flush_descendants. destruct (_ <=? _); lia. Qed.

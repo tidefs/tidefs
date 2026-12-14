@@ -7029,7 +7029,7 @@ impl PoolVolume {
         true
     }
 
-    /// Whether a published predecessor fits the mounted two-path pin.
+    /// Whether a published predecessor fits the bounded two-path pin.
     /// A pin still requires a supported live member and preparation credit.
     pub fn can_pin_two_path_flush_map(&self) -> bool {
         let level = self.root.geometry.map_level();
@@ -7074,11 +7074,7 @@ impl PoolVolume {
     /// Either declined side can fall back alone.
     pub fn pin_local_flush_map_pair(&self, other: &Self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMapPair> {
         let singleton = runtime.can_protect_ordinary_root();
-        let limit = if singleton {
-            PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS
-        } else {
-            PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS
-        };
+        let limit = PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS;
         let plans = [self, other].map(|volume| volume.plan_local_flush_map(runtime, limit).ok().flatten());
         let maps = std::array::from_fn(|side| plans[side].as_ref().map(|p| (p.map.object_key, p.map.digest)));
         let walks = if singleton {
@@ -7162,7 +7158,7 @@ impl PoolVolume {
         self.export_pin.is_some()
             && !self.export_read_only()
             && self.can_prepare_local_flush()
-            && self.local_flush_map_fits(self.root.geometry.map_level())
+            && (self.can_pin_two_path_flush_map() || self.local_flush_map_fits(self.root.geometry.map_level()))
     }
 
     /// An empty predecessor needs no member reads before preparing its map.
@@ -13990,7 +13986,7 @@ mod tests {
         volume.flush_standalone(&mut pool).unwrap();
         let update = [[3; BLOCK], [4; BLOCK]].concat();
         volume.write_blocks(&pool, start, &update).unwrap();
-        assert!(!volume.can_offer_standalone_flush_pair());
+        assert!(volume.can_offer_standalone_flush_pair());
         let read = volume.pin_coupled_local_flush_map(&pool).unwrap().unwrap().read().unwrap();
         assert_eq!(read.children.len(), PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS);
         read.prepare(&mut volume).unwrap().flush_standalone(&mut pool).unwrap();
@@ -13999,6 +13995,7 @@ mod tests {
 
         volume.write_blocks(&pool, start, &[[1; BLOCK], [2; BLOCK]].concat()).unwrap();
         volume.write_blocks(&pool, 0, &[6; BLOCK]).unwrap();
+        assert!(!volume.can_offer_standalone_flush_pair());
         assert!(volume.pin_coupled_local_flush_map(&pool).unwrap().is_none());
     }
 
@@ -14106,7 +14103,7 @@ mod tests {
         assert_eq!(volume.dirty_ranges.len(), 1);
         volume.write_blocks(&owner, 256 * 256 * 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
         assert!(!volume.can_capture_local_flush_map());
-        assert!(!volume.can_offer_standalone_flush_pair());
+        assert!(volume.can_offer_standalone_flush_pair());
         assert!(volume.pin_local_flush_map(&owner).unwrap().is_some());
         volume.write_blocks(&owner, 256 * u64::from(BLOCKS), &[4; BLOCK]).unwrap();
         assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
