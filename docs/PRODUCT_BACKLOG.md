@@ -4216,9 +4216,11 @@ return an `already_owned` receipt. Explicit-device reuse now checks the label
 on the handle it measures. The replacement is refused without disturbing
 the running owner or changing the file. An intact copy still works.
 
-**Taken — snajpagent bb61, keep explicit member paths local during live Pool import.**
-Do not serialize member paths in the owner request. The CLI still checks
-the original paths before dispatch, and the owner uses its held members.
+**Live Pool import keeps explicit member paths local.**
+On Linux, a valid non-UTF-8 member path still identifies the same owner, and
+a blank file with the same lossy spelling is refused locally. The CLI no
+longer sends member paths, and the daemon rejects the retired `devices`
+argument. The daemon continues to use its held members.
 
 **Explicit-device requests check the reopened Pool name before live dispatch.**
 Linux tests verify that `pool import` and `pool status` refuse a reopened
