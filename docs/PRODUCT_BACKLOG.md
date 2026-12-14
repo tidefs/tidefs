@@ -28445,6 +28445,11 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery: match the competing range reader's issue rate.**
+Use the existing two-reader ublk fixture. Count offered, issued, and
+completed slots over the measured sibling's exact interval. Do not
+change voter or cache admission policy.
+
 **Measured — range reuse did not qualify for sibling latency isolation.**
 In the [two-reader carrier test](../validation/clustered-ublk-cut/README.md#measure-a-warm-sibling-during-range-reuse),
 median sibling p95 under overlap was 59.15 ms with reuse and 50.78 ms
