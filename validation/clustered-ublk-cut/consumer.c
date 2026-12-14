@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,6 +202,95 @@ static int read_window(const char *disk, unsigned long populated, int wide, size
         for (unsigned i = 0; i < samples; i++) printf(" %llu", (unsigned long long)ns[i]);
         putchar('\n');
     }
+    return fflush(stdout) == EOF;
+}
+/* Both readers use the same guest clock. A missed release is not queued. */
+enum { NS_PER_MS = 1000000, LOAD_SLACK_MS = 5, LOAD_MIN_MS = 10,
+       LOAD_MAX_MS = 50, LOAD_SLOTS = 45000 / LOAD_MIN_MS };
+struct load_event { uint64_t issue, done; };
+struct paced_load {
+    atomic_bool stop;
+    int fd;
+    uint64_t epoch, period;
+    const unsigned char *want;
+    struct load_event events[LOAD_SLOTS];
+};
+static void sleep_until(uint64_t ns) {
+    struct timespec ts = { .tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000 };
+    int rc;
+    do { rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL); } while (rc == EINTR);
+    if (rc) { errno = rc; fail("sleep until load release", FIRST); }
+}
+static void *pace_load(void *arg) {
+    struct paced_load *load = arg;
+    _Alignas(BLOCK) unsigned char page[8 * BLOCK];
+    const off_t offset = (FIRST - 1) * BLOCK;
+    for (unsigned slot = 0; slot < LOAD_SLOTS; ++slot) {
+        uint64_t release = load->epoch + slot * load->period;
+        sleep_until(release);
+        if (atomic_load_explicit(&load->stop, memory_order_relaxed)) return NULL;
+        memset(page, 0x55, sizeof(page));
+        uint64_t issued = monotonic_ns();
+        if (issued - release >= LOAD_SLACK_MS * NS_PER_MS) {
+            // Skip every release we already missed, rather than catch up.
+            slot = (issued - load->epoch) / load->period;
+            continue;
+        }
+        if (pread(load->fd, page, sizeof(page), offset) != sizeof(page))
+            fail("paced sibling load read", FIRST);
+        load->events[slot] = (struct load_event){ issued, monotonic_ns() };
+        if (memcmp(page, load->want, sizeof(page))) { errno = EILSEQ; fail("paced load bytes", FIRST); }
+    }
+    errno = ETIMEDOUT;
+    fail("paced load exhausted its slot budget", FIRST);
+    return NULL;
+}
+static int paced_window(const char *load_disk, const char *probe_disk, const char *arg) {
+    char *end;
+    unsigned long ms = strtoul(arg, &end, 10);
+    if (*end || ms < LOAD_MIN_MS || ms > LOAD_MAX_MS) return 2;
+    _Alignas(BLOCK) unsigned char page[WINDOW_BYTES];
+    unsigned char want[WINDOW_BYTES];
+    uint64_t ns[WINDOW_SAMPLES];
+    expected_window(want, 2);
+    int load_fd = open(load_disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    int probe_fd = open(probe_disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (load_fd < 0 || probe_fd < 0) fail("open paced sibling devices", FIRST);
+    const uint64_t epoch = monotonic_ns() + 50 * NS_PER_MS;
+    struct paced_load load = { .fd = load_fd, .epoch = epoch, .period = ms * NS_PER_MS, .want = want };
+    pthread_t thread;
+    int rc = pthread_create(&thread, NULL, pace_load, &load);
+    if (rc) { errno = rc; fail("start paced load", FIRST); }
+    sleep_until(epoch + 100 * NS_PER_MS);
+    uint64_t begin = monotonic_ns();
+    for (unsigned i = 0; i < WINDOW_SAMPLES; ++i)
+        ns[i] = window_sample(probe_fd, page, want, WINDOW_BYTES, WINDOW_BYTES);
+    uint64_t end_ns = monotonic_ns();
+    atomic_store_explicit(&load.stop, 1, memory_order_relaxed);
+    rc = pthread_join(thread, NULL);
+    if (rc) { errno = rc; fail("wait for paced load", FIRST); }
+    if (close(probe_fd) || close(load_fd)) fail("close paced sibling devices", FIRST);
+    unsigned offered = 0, issued = 0, completed = 0, carry = 0;
+    uint64_t max_delay = 0;
+    for (unsigned slot = 0; slot < LOAD_SLOTS; ++slot) {
+        const uint64_t release = epoch + slot * load.period;
+        const struct load_event ev = load.events[slot];
+        if (release >= end_ns) break;
+        if (release < begin) {
+            carry += ev.issue && ev.done > begin;
+            continue;
+        }
+        ++offered;
+        if (!ev.issue || ev.issue >= end_ns) continue;
+        ++issued;
+        completed += ev.done <= end_ns;
+        if (ev.issue - release > max_delay) max_delay = ev.issue - release;
+    }
+    printf("CUT-SIBLING-PACE %lu %u %u %u %u %llu\n", ms, offered, issued, completed, carry,
+           (unsigned long long)max_delay);
+    printf("CUT-WIDE-BATCH %u %llu", WINDOW_SAMPLES, (unsigned long long)(end_ns - begin));
+    for (unsigned i = 0; i < WINDOW_SAMPLES; ++i) printf(" %llu", (unsigned long long)ns[i]);
+    putchar('\n');
     return fflush(stdout) == EOF;
 }
 /* Keep one QD1 reader active until the sibling batch ends or recall refuses
@@ -653,6 +743,8 @@ int main(int argc, char **argv) {
                            (range ? 8 : 32) * BLOCK,
                            !strcmp(argv[1], "time-wide") ? WINDOW_SAMPLES : 1);
     }
+    if (argc == 5 && !strcmp(argv[1], "sibling-paced"))
+        return paced_window(argv[2], argv[3], argv[4]);
     if (argc == 4 && !strcmp(argv[1], "sibling-load"))
         return sibling_load(argv[2], argv[3], 0);
     if (argc == 4 && !strcmp(argv[1], "sibling-recall"))

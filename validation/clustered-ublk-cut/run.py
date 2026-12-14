@@ -460,6 +460,7 @@ def stage(opts, report, tmp):
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
                                       f'source_route_expiry={opts.source_route_expiry or ""}\n'
+                                      f'sibling_period_ms={opts.stream_sibling_period_ms}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram or opts.stream_sibling else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
@@ -2129,11 +2130,23 @@ def stream_sibling(lab, source):
         require(count == len(samples) == 64 and min(samples) > 0 and sum(samples) <= duration,
                 'partial or invalid timed sibling batch')
         loads = [line.split()[1:] for line in lab.lines[6][at:] if line.startswith('CUT-SIBLING-LOAD-DONE ')]
-        if kind == 'OVERLAP':
+        pace = [line.split()[1:] for line in lab.lines[6][at:] if line.startswith('CUT-SIBLING-PACE ')]
+        if kind == 'OVERLAP' and lab.opts.stream_sibling_period_ms:
+            [(period, offered, issued, completed, carry, delay)] = [list(map(int, row)) for row in pace]
+            require(not loads and period == lab.opts.stream_sibling_period_ms and 0 <= completed <= issued <= offered
+                    and abs(duration - offered * period * 1_000_000) <= period * 1_000_000 and 0 <= carry <= 1
+                    and 0 <= issued - completed <= 1 and 0 <= delay < 5_000_000,
+                    'invalid measured load accounting')
+            exact = str(completed)
+            matched = offered >= 16 and (offered - completed) * 100 <= 5 * offered
+            print(f'SIBLING-PACE {batch} {period} {offered} {issued} {completed} {carry} {delay} '
+                  f'coverage={"matched" if matched else "missed"}', flush=True)
+        elif kind == 'OVERLAP':
+            require(not pace, 'unexpected paced load')
             [(exact, rejected)] = loads
             require(int(exact) >= 8 and rejected == '0', 'load did not continue alongside the probe')
         else:
-            require(not loads, 'unexpected load in solo probe')
+            require(not loads and not pace, 'unexpected load in solo probe')
             exact = '0'
         dials = len(lab.range_flows - flows)
         require((0 < dials < int(exact)) if kind == 'OVERLAP' and lab.opts.stream_sibling == 'stream'
@@ -4042,6 +4055,8 @@ def main():
                         help='stop the reader while its pre-device source check is pending')
     parser.add_argument('--stream-sibling', choices=['control', 'stream'],
                         help='time a warm sibling next to one QD1 reader, then recall both')
+    parser.add_argument('--stream-sibling-period-ms', type=int, default=0, metavar='MS',
+                        help='offer one QD1 load read per absolute slot (10–50 ms), skipping misses')
     parser.add_argument('--stream-sibling-reverse', action='store_true',
                         help='start with the overlapping sibling window')
     parser.add_argument('--same-dataset-peer-ram', action='store_true',
@@ -4122,6 +4137,9 @@ def main():
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires RXE and --blocks 2 without other scenario or cache options')
         opts.reader_host_ram = 'free'
+    require(opts.stream_sibling_period_ms == 0 or
+            (opts.stream_sibling and 10 <= opts.stream_sibling_period_ms <= 50),
+            '--stream-sibling-period-ms needs a sibling run and a period from 10 to 50 ms')
     require(not opts.stream_sibling_reverse or opts.stream_sibling, '--stream-sibling-reverse needs a sibling run')
     if opts.stream_sibling:
         require(opts.blocks == 2 and opts.rxe_root and opts.reader_host_ram == 'none' and

@@ -1477,18 +1477,23 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
                 SIBLING-SOLO|SIBLING-OVERLAP)
-                    load=
-                    if [ "$action" = SIBLING-OVERLAP ]; then
-                        rm -f /run/sibling-stop
-                        consumer sibling-load /dev/ublkb0 /run/sibling-stop >/load.log 2>&1 & load=$!
-                        wait_load "$load" /load.log
-                    fi
-                    consumer time-wide /dev/ublkb1 "$count" || { cat /sibling.log; fail 'exact sibling batch'; }
-                    if [ -n "$load" ]; then
-                        kill -0 "$load" || { cat /load.log; fail 'load ended before timed batch'; }
-                        : >/run/sibling-stop
-                        wait "$load" || { cat /load.log; fail 'overlap failed'; }
-                        cat /load.log
+                    if [ "$action" = SIBLING-OVERLAP ] && [ "${sibling_period_ms:-0}" != 0 ]; then
+                        consumer sibling-paced /dev/ublkb0 /dev/ublkb1 "$sibling_period_ms" ||
+                            { cat /holder.log /sibling.log; fail 'exact paced sibling batch'; }
+                    else
+                        load=
+                        if [ "$action" = SIBLING-OVERLAP ]; then
+                            rm -f /run/sibling-stop
+                            consumer sibling-load /dev/ublkb0 /run/sibling-stop >/load.log 2>&1 & load=$!
+                            wait_load "$load" /load.log
+                        fi
+                        consumer time-wide /dev/ublkb1 "$count" || { cat /sibling.log; fail 'exact sibling batch'; }
+                        if [ -n "$load" ]; then
+                            kill -0 "$load" || { cat /load.log; fail 'load ended before timed batch'; }
+                            : >/run/sibling-stop
+                            wait "$load" || { cat /load.log; fail 'overlap failed'; }
+                            cat /load.log
+                        fi
                     fi
                     kill -0 "$pid" && kill -0 "$sibling" &&
                         [ "$(cat /sys/class/block/ublkb0/diskseq)" = "$a_seq" ] &&
