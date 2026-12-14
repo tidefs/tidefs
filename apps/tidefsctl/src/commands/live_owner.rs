@@ -723,6 +723,8 @@ fn exit_owner_error(
         annotate_live_owner_status_refusal_json(&route, detail, &mut out);
         if is_direct_status_route(&route) {
             write_live_report_json_or_exit(&route, &out, "status", Some(message));
+        } else if (command, operation) == ("block", "local-packs") {
+            write_live_report_json_or_exit(&route, &out, "local-pack refusal", Some(message));
         } else if is_property_read_route(&route) {
             write_live_report_json_or_exit(&route, &out, "property", Some(message));
         } else if is_scoped_inventory_route(&route) {
@@ -1491,6 +1493,9 @@ fn print_live_owner_response(
     let exit_code = response.exit_code;
     let command = route.command;
     let operation = route.operation;
+    if (command, operation) == ("block", "local-packs") && exit_code == 0 {
+        return deliver_local_pack_report(&response.body, route);
+    }
     let snapshot_file_operation = match (command, operation) {
         ("snapshot", "extract") => true,
         ("snapshot", "send") => !matches!(route.args.0.get("target_addr"), Some(LivePoolAdminArg::String(_))),
@@ -2200,6 +2205,40 @@ fn print_live_owner_response(
             Err(LiveOwnerRequestError::Owner { exit_code, message, detail })
         }
     }
+}
+
+fn deliver_local_pack_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<i32, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let Some(LivePoolAdminArg::String(action)) = route.args.0.get("action") else {
+        return Err(malformed("missing local-pack report action"));
+    };
+    let (format, report) = match body {
+        LivePoolAdminResponseBody::Text(text) if !route.json && !text.is_empty() => {
+            ("text", std::borrow::Cow::Borrowed(text.as_str()))
+        }
+        LivePoolAdminResponseBody::MachineJson(encoded) if route.json => {
+            let value = parse_live_owner_machine_json(encoded)?;
+            ("JSON", std::borrow::Cow::Owned(format!("{value:#}")))
+        }
+        _ => return Err(malformed("local-pack reply does not contain the requested report")),
+    };
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "tidefsctl block local-packs: failed to write live {action} {format} report to stdout: {error}");
+        if matches!(action.as_str(), "configure" | "move" | "coalesce" | "retire") {
+            let _ = writeln!(stderr, "tidefsctl block local-packs: owner reported {action}: {report}");
+            let _ = writeln!(stderr, "tidefsctl block local-packs: inspect status before retrying");
+        }
+        return Ok(1);
+    }
+    Ok(0)
 }
 
 fn named_block_close_confirmation<'a>(

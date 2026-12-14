@@ -224,6 +224,22 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions live_reclaim_output_failure_preserves_only_confirmed_change.
 
+(* Pack receipts can describe a no-op or say publication requires reopening.
+   Preserve the owner's observation exactly rather than inferring a commit.
+   An undelivered status report is not a mutation receipt. *)
+Definition live_local_pack_delivery {Observation : Type}
+    (mutation : bool) (observed : Observation) written flushed :=
+  live_reclaim_delivery (if mutation then Some observed else None) written flushed.
+
+Theorem live_local_pack_output_failure_keeps_mutation_observation {Observation : Type}
+    (observed : Observation) mutation written flushed :
+  written = false \/ flushed = false ->
+  live_local_pack_delivery mutation observed written flushed =
+    (1, if mutation then Some observed else None).
+Proof. apply live_reclaim_output_failure_preserves_only_confirmed_change. Qed.
+
+Print Assumptions live_local_pack_output_failure_keeps_mutation_observation.
+
 (* A dataset property edit can succeed without its human receipt reaching
    stdout. Fallback retains the subject and action, not the assigned value. *)
 Definition live_dataset_set_text_delivery {Subject Value : Type}
