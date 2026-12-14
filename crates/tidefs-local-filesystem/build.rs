@@ -120,9 +120,12 @@ fn main() {
             continue;
         }
 
+        // The outer build's --locked or --frozen flag doesn't reach this
+        // process. Inspect its resolution without rewriting Cargo.lock.
         let output = Command::new("cargo")
             .args([
                 "tree",
+                "--locked",
                 "-p",
                 kp_crate,
                 "--no-dedupe",

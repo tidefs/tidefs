@@ -121,13 +121,27 @@ all eight cases. Every ID, typed root and receipt matched its pre-edit
 value. The pending write reopened exactly on both Pools. This measures
 metadata publication, not the placement of a later payload.
 
-**Build condition.** With Rust 1.88.0 and an external target directory,
-the frozen build ran the [dependency check](../../crates/tidefs-local-filesystem/build.rs)
-on writable sources. Its nested `cargo tree` reordered `rustix` before
-`rustls` in `Cargo.lock` for `tidefs-delegation-rpc`. With the original
-lockfile and read-only sources the edit diagnostic failed to build at that
-step (exit 101). Keep this separate from the owner failures (exit 1).
-Require the dependency check to run without updating the lockfile.
+### Build without changing the lockfile
+
+On Linux with Cargo 1.88.0, use a read-only checkout, cached dependencies
+and a fresh external target directory. Build both consumers:
+
+```sh
+cargo build --frozen -p tidefs-local-filesystem --example placement_refusal
+cargo build --frozen -p tidefsctl --bin tidefsctl --features block-volume
+```
+
+At `b6a5217e1` both builds exited 101. The [dependency check](../../crates/tidefs-local-filesystem/build.rs)
+ran `cargo tree` without the outer build's lock constraint. On writable
+sources it could reorder `rustix` before `rustls` in `Cargo.lock` for
+`tidefs-delegation-rpc`. On a read-only mount the write failed.
+
+With `cargo tree --locked` both builds passed with the original lockfile.
+The compiled guard still refused a stale lockfile and, with the lockfile
+updated in a disposable copy, a dependency on `tidefs-block-volume-adapter-core`.
+The example itself exited 1 after verifying reopen on both widths. That
+exit reports the [owner failures](#check-placement-at-the-owner), not a
+build error.
 
 ## Flush before any other publication
 
@@ -189,7 +203,7 @@ widths. The original rows came from library creates, not CLI creates.
 
 To repeat on Linux, use the same source revision for the library and CLI.
 This run used Rust 1.88.0 dev builds with `tidefsctl/block-volume`, not an
-installed release. The [lockfile reorder](#edit-placement-after-an-ordinary-create)
+installed release. The [lockfile reorder](#build-without-changing-the-lockfile)
 also occurred here.
 
 1. Use a fresh Pool for each route and width. Give each Pool two 128 MiB
@@ -287,7 +301,7 @@ Repeat the [two-Pool comparison](#where-mounted-writes-landed-after-owner-creati
 with two writes to offset zero. Use the same library setup, not the CLI,
 to supply the unsupported property. This run used Linux `7.0.0-44-generic`,
 libfuse 3.17.4 and a Rust 1.88 dev build of `tidefsctl` with `block-volume`
-and the [lockfile reorder](#edit-placement-after-an-ordinary-create).
+and the [lockfile reorder](#build-without-changing-the-lockfile).
 
 1. Name the filesystems `fsomit`, `fsone`, `fstwo` and the volumes
    `volomit`, `volone`, `voltwo`. Use 4,096 bytes of SHAKE256 over `old:`
