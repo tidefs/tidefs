@@ -26321,6 +26321,11 @@ changing a same-named root snapshot. The hold survived remount. A read-only
 mount allowed inspection but not changes; an unmounted child refused all
 three commands. Bare operands and offline hold behavior are unchanged.
 
+**Taken — snajpagent 326b, explicit live Pool selection for qualified holds.**
+Use the admitted `--devices` UUID for `hold`, `holds` and `release` on a
+mounted named filesystem. Refuse an unavailable owner without an offline
+hold mutation or a request to another Pool of the same name.
+
 **Name-only snapshot destroy and rollback require a unique live Pool.** Linux
 reproduced deletion from one of two same-name live Pools. Both operations now
 refuse before contacting either owner. The two inventories and live files stay
