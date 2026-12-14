@@ -6449,9 +6449,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, reject duplicate live snapshot inventory rows.**
-Check filesystem snapshot selectors and volume snapshot paths and IDs for
-uniqueness before printing JSON. Text and exported inventory stay unchanged.
+**Live snapshot list JSON rejects duplicate inventory entries.**
+Filesystem snapshot selectors, volume snapshot paths, and volume snapshot IDs
+must each be unique in the reply. Distinct sources can still use the same
+snapshot leaf name. Text and exported inventory are unchanged.
 
 **Live snapshot list JSON checks every row before printing.**
 The CLI rejects the whole report if a filesystem or volume snapshot row is
