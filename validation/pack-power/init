@@ -47,7 +47,9 @@ case "$TIDEFS_TEST_PACK_POWER" in
     readonly-catalog-ram)
         busybox chmod 0755 /run
         test=read_only_catalog_obeys_host_ram;;
-    readonly-mirror) test=read_only_device_serves_damaged_mirror_without_repair_or_takeover;;
+    readonly-mirror)
+        export TMPDIR=/member
+        test=read_only_device_serves_damaged_mirror_without_repair_or_takeover;;
     native-budget) test=replayable_power::native_indexed_checkpoint_budget;;
     replayable-full-tail|replayable-full-tail-repair) test=replayable_power::replayable_takeover_after_unsealed_tail;;
     *) test=authority_move::power::two_disk_power;;
