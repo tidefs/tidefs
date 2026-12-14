@@ -1335,3 +1335,29 @@ clustered elections. The QA signer is not the release signer.
 | FUSE and ublk cut and corruption | `b5ca063ce9c5043922eaacfcb7c1e87eef1e24428bc7f79f520fd0ac818eaa29` |
 | Native filesystem cut | `f7c125f61d48f6836c35e9176bf75628e682be8c33910105fd9129ea88ae26ba` |
 | Native ublk index-growth cut | `7d4b975a6cc4eb5d5e4a9cfdc5baaf274260deab43582f099df73bf2db210b13` |
+
+<a id="offline-verified-3c99cf487"></a>
+
+### Signed receiver on the shipped mirror reclaim fix
+
+On December 14, 2026, the disconnected receiver installed
+`tidefs/tidefs@3c99cf487b3498975773e6dd6a8c1bf051338387` with a QA key,
+verified 28 closure paths and both native modules, and exercised local
+FUSE, named ublk, native VFS and native block on packaged Linux 7.3.8.
+The native block recovery checked 2,048 blocks. The receiver refused
+all eight invalid inputs: changed archive, closure and roots; a signed
+wrong closure; swapped native modules under a valid signature; missing
+signature; wrong signer; and wrong revision.
+
+The same installation also passed [mounted recovery from prepared mirror
+stops](../power-cut/README.md#repeat-on-the-exact-shipped-revision) and
+[clustered FUSE lost-reply recovery](../clustered-filesystem/README.md#signed-syncfs-lost-reply-repeat-on-3c99cf487).
+A QA signature does not establish a release signer or qualify other
+administrative operations.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `96f234992b33da2022984fed02c5083cedfb5c267535db557ca414e5c73e7826` |
+| Installed CLI | `7bea910b4b2d9713f6dfd988cbe61c8265d753170ac8b5d03a5f3d8f9d36fd80` |
+| Packaged kernel | `9ed1256dc154bdec51d9f72f67e0a58ac463c1002cfe88697d7b4503f7cfafed` |
+| Offline install and local recovery log | `24812c28857dfdda85ab958c39051ca4beb20372df32011bbd2f7a4487599e07` |

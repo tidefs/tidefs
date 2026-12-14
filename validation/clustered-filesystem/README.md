@@ -3051,6 +3051,21 @@ or wall time. The three voter processes shared one host; the healthy
 | Mounted checks | `676ebf628a0142af5a921069c16581985ff5e2c761047d0acb20ce4a9de006b2` |
 | Rocq and `rocqchk` | `794faf8d517003679d4debeac894e79ee0992d3bc13932d8248fe7a40439939b` |
 
+#### Signed `syncfs` lost-reply repeat on `3c99cf487`
+
+The [exact offline install](../offline-transfer/README.md#offline-verified-3c99cf487)
+passed the mounted `syncfs` lost-reply gate for a committed overwrite and
+a committed rename on packaged Linux 7.3.8. The original descriptors
+recovered without republishing either edit. A minority refused with
+`EIO`; after all three voter processes restarted, the fixture verified
+exact data and committed grant handback. The rename also passed the
+directory capture check.
+
+All three voters ran in one KVM guest. This did not test independent
+machine losses, a network partition across hosts, or sustained load.
+The installed run log SHA-256 is
+`f56a4c741247c9c4f83a059655b82c8594c4e9364a07e736d3eb1053c7c9ba6d`.
+
 <a id="late-observation-on-offline-5466ee2c"></a>
 
 Two independent mounted trials used the [disconnected installed CLI
