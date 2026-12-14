@@ -169,6 +169,11 @@ admission requires the expected interface and MAC, exact protocol, whole
 frames and suppression of outgoing copies. It assumes the kernel reports
 the binding correctly and the supervisor keeps it stable.
 
+`PacketBootstrap.launch_after_capability_drop` checks that the direct
+startup transition requires both sockets, a non-root service account,
+no retained capabilities, and a barrier against privilege gain. The
+carrier checks the resulting process credentials, not the kernel itself.
+
 `FileAccess.restricted_file_grant` combines the session restriction with
 resolved catalog access. Under either restriction, the [mount model](../mount-admission/MountLabelActivation.v)
 allows neither a writable reopen nor label writes on export. Correct catalog

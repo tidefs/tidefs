@@ -310,6 +310,18 @@ Proof.
 Qed.
 End HostPacket.
 
+Module PacketBootstrap.
+(* The launcher may only cross into deployment after both interface
+   opens, removal of its capabilities and prevention of privilege gain. *)
+Definition launch first second unprivileged dropped sealed :=
+  first && second && unprivileged && dropped && sealed.
+
+Theorem launch_after_capability_drop first second unprivileged dropped sealed :
+  launch first second unprivileged dropped sealed = true ->
+  first = true /\ second = true /\ unprivileged = true /\ dropped = true /\ sealed = true.
+Proof. unfold launch. rewrite !Bool.andb_true_iff. intuition. Qed.
+End PacketBootstrap.
+
 (* The Wishbone slave checks the sequence and the link checks the session.
    Here a commit may have taken effect even when the bus master has no
    confirmation. Neither a missing generation word nor a later failed

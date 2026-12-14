@@ -180,6 +180,8 @@ def launch(config, fences):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('config', type=Path, help='trusted deployment JSON; no secrets')
+    parser.add_argument('--open-ports', action='store_true',
+                        help='open the two configured Ethernet ports, then drop CAP_NET_RAW')
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit('run SUME with an unprivileged owner')
@@ -189,7 +191,12 @@ def main():
 
     signal.signal(signal.SIGTERM, stopped)
     try:
-        launch(json.loads(args.config.read_bytes()), 0)
+        config = json.loads(args.config.read_bytes())
+        with ExitStack() as stack:
+            if args.open_ports:
+                from packet_bootstrap import open_then_drop
+                open_then_drop(stack, config)
+            launch(config, 0)
     except LaunchRefused as error:
         raise SystemExit(f'SUME launcher refused: {error}') from None
     except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error, sp.TimeoutExpired) as error:

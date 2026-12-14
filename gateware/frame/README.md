@@ -331,8 +331,12 @@ interfaces up without IP addresses or external peers. Pass seven inherited
 descriptors as a comma-separated `TIDEFS_TEST_PACKET_FDS` value: the four
 interfaces in that order, then an unbound socket, an `fspool` socket with
 the wrong EtherType, and an `fspool` socket with outgoing copies enabled.
-[packet.py](linux/packet.py) contains the socket setup. This is a virtual
-Ethernet test, not a physical SFP+ qualification.
+[packet.py](linux/packet.py) contains the socket setup. Alternatively, run
+`--open-ports` with the same two `veth` pairs and start the check as a
+non-root user with only `CAP_NET_RAW`. This mode needs no inherited frame
+descriptors. It checks the launcher and both owner process trees for zero
+capabilities and `NoNewPrivs`, then exercises both guest devices across a
+cold reattach. Neither test qualifies physical SFP+.
 
 Run `--bridge-loss` in that same private namespace with a fresh rule
 dropping stable block write replies for sector 32 on the card-facing TAP:
@@ -839,8 +843,29 @@ TideFS. Don't rebind the sockets or repurpose the interfaces while the
 owners are active. An already connected local `SOCK_SEQPACKET` peer can
 still carry frames in fixtures.
 
-For a TAP,
-set `frame_tap` to the expected kernel interface name. Use distinct TAP
+To have the launcher open both raw interfaces itself, set `frame_interface`
+and omit `frame_fd` in both port objects, and use `--open-ports`. Run the
+installed launcher and its modules from a trusted path, not a checkout
+writable by other users. For example, from a trusted supervisor that
+already holds the fence stream and the filesystem key pipe:
+
+```sh
+/usr/bin/setpriv --reuid="$TIDEFS_UID" --regid="$TIDEFS_GID" --init-groups \
+    --bounding-set=-all,+net_raw --inh-caps=-all,+net_raw \
+    --ambient-caps=-all,+net_raw --no-new-privs \
+    /usr/bin/python3 -E -s -B /opt/tidefs/linux/sume_launch.py \
+    --open-ports /etc/tidefs/sume.json
+```
+
+Use a non-root service account that can access the serial port, private
+histories and Pool members. Only the launcher starts with `CAP_NET_RAW`.
+It closes any partial set of sockets on failure. After opening both ports,
+it clears its ambient, effective, permitted and inheritable capabilities
+before it opens the serial port or starts an owner. The inherited frame
+sockets still carry data; the owner cannot create another raw socket. The
+fence stream, root key pipe, and board recovery procedure are unchanged.
+
+For a TAP, set `frame_tap` to the expected kernel interface name. Use distinct TAP
 names without packet information, vnet headers, or multiple queues. The
 launcher checks the inherited TAP binding before starting either owner;
 the supervisor is responsible for the frame format and network topology.
