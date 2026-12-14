@@ -2703,17 +2703,17 @@ fn handle_qualified_bookmark(raw: &str, source: Option<&str>, devices: Option<&[
             &target.pool, &target.source, devices, operation, args,
             |fs| fs.check_bookmark_create(bookmark, source).map(ControlFlow::Continue).map_err(|error| error.to_string()),
             |fs, admitted| create_admitted_bookmark(fs, bookmark, source, admitted),
-            |_| None,
+            |summary| Some(bookmark_created_receipt(&target.target, &summary)),
         ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
-        print_bookmark_created(Some(&target.pool), &target.target, &summary);
+        write_bookmark_receipt("create", Some(&target.pool), &bookmark_created_receipt(&target.target, &summary));
     } else {
         let summary = change_exported_filesystem_snapshot(
             &target.pool, &target.source, devices, operation, args,
             |fs| fs.check_bookmark_delete(bookmark).map(ControlFlow::Continue).map_err(|error| error.to_string()),
             |fs, admitted| delete_admitted_bookmark(fs, bookmark, admitted),
-            |_| None,
+            |summary| Some(bookmark_deleted_receipt(&target.target, &summary)),
         ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
-        print_bookmark_deleted(Some(&target.pool), &target.target, &summary);
+        write_bookmark_receipt("delete", Some(&target.pool), &bookmark_deleted_receipt(&target.target, &summary));
     }
 }
 
@@ -2761,7 +2761,7 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
             },
             |fs, admitted| create_admitted_bookmark(fs, &bookmark_name, &source_name, admitted)
                 .map_err(describe_error),
-            |_| None,
+            |summary| Some(bookmark_created_receipt(&summary.name, &summary)),
         )
     } else if let Some(pool) = pool.as_deref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
@@ -2780,18 +2780,18 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
     };
     let summary =
         result.unwrap_or_else(|error| volume_snapshot_exit("bookmark create", error, false));
-    print_bookmark_created(pool.as_deref(), &summary.name, &summary);
+    write_bookmark_receipt("create", pool.as_deref(), &bookmark_created_receipt(&summary.name, &summary));
 }
 
-fn print_bookmark_created(pool: Option<&str>, name: &str, summary: &BookmarkSummary) {
-    write_bookmark_receipt("create", pool, format_args!(
+fn bookmark_created_receipt(name: &str, summary: &BookmarkSummary) -> String {
+    format!(
         "bookmark '{}' created from '{}' (source tx={}, source gen={}, created gen={})",
         name,
         summary.source_snapshot,
         summary.source_transaction_id,
         summary.source_generation,
         summary.created_at_generation
-    ));
+    )
 }
 
 fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
@@ -2833,7 +2833,7 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
                     .map_err(|error| describe_error(error.to_string()))
             },
             |fs, admitted| delete_admitted_bookmark(fs, &bookmark_name, admitted).map_err(describe_error),
-            |_| None,
+            |summary| Some(bookmark_deleted_receipt(&summary.name, &summary)),
         )
     } else if let Some(pool) = pool.as_deref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
@@ -2852,20 +2852,20 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
     };
     let summary =
         result.unwrap_or_else(|error| volume_snapshot_exit("bookmark delete", error, false));
-    print_bookmark_deleted(pool.as_deref(), &summary.name, &summary);
+    write_bookmark_receipt("delete", pool.as_deref(), &bookmark_deleted_receipt(&summary.name, &summary));
 }
 
-fn print_bookmark_deleted(pool: Option<&str>, name: &str, summary: &SnapshotSummary) {
-    write_bookmark_receipt("delete", pool, format_args!(
+fn bookmark_deleted_receipt(name: &str, summary: &SnapshotSummary) -> String {
+    format!(
         "bookmark '{}' deleted (source tx={}, source gen={}, created gen={})",
         name,
         summary.source_transaction_id,
         summary.source_generation,
         summary.created_at_generation
-    ));
+    )
 }
 
-fn write_bookmark_receipt(operation: &str, pool: Option<&str>, receipt: std::fmt::Arguments<'_>) {
+fn write_bookmark_receipt(operation: &str, pool: Option<&str>, receipt: &str) {
     let delivery = {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "{receipt}").and_then(|()| stdout.flush())
