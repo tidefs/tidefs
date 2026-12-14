@@ -39187,10 +39187,12 @@ After last close and export, the mirror no longer advertised the marker and
 the unrelated file was unchanged. The singleton control passed unchanged.
 This does not clean up markers stranded by older builds or measure space reuse.
 
-**Taken — session e384, verify mirrored orphan cleanup after mounted owner loss.**
-Kill the Linux FUSE owner after a synced unlink while the file is still open.
-Check the committed orphan before writable import, then verify its removal,
-the cleared receipt, and exact surviving file data after recovery.
+**Writable mirror import cleans up a committed orphan after owner loss.**
+After Linux FUSE synced an unlink, the test killed the owner while the file
+was still open. Cold read-only inspection found the zero-link inode and the
+marker on both members. Writable import removed the inode and cleared the
+marker receipt; the unrelated file stayed byte-for-byte intact. This is a
+process-loss check, not a power-loss test.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
