@@ -14,10 +14,12 @@ import time
 MIB = 1 << 20
 PAGE = 4096
 KEEP_SIZE = 0x01
+PUNCH_HOLE = 0x02
 ZERO_RANGE = 0x10
+TAIL_WITNESS = b'tidefs:allocate:short-tail-rewrite-witness'
 
 
-def run(cli, scratch, allocation):
+def run(cli, scratch, mode):
     row = Path(tempfile.mkdtemp(prefix='fuse-zero-range-growth-', dir=scratch))
     print(f'fixture: {row}', flush=True)
     member = row / 'member'
@@ -62,13 +64,106 @@ def run(cli, scratch, allocation):
         finally:
             os.close(fd)
 
-    def allocate_fault():
-        witness = b'tidefs:allocate:short-tail-rewrite-witness'
-        accepted = witness + hashlib.shake_256(b'committed allocated file').digest(PAGE - len(witness))
-        sibling_data = hashlib.shake_256(b'earlier accepted sibling').digest(PAGE)
+    def punch_reservations():
+        start('initial')
+        payload = hashlib.shake_256(b'bytes preserved by KEEP_SIZE punch').digest(2 * PAGE)
+        targets = {mount / 'crossing': payload, mount / 'empty': b''}
+        for path, data in targets.items():
+            with path.open('xb', buffering=0) as f:
+                assert f.write(data) == len(data)
+                os.fsync(f.fileno())
+        sync_dir()
+        expected = {}
+        for path, data in targets.items():
+            with path.open('r+b', buffering=0) as f:
+                before = os.fstat(f.fileno()).st_blocks
+
+                def check(blocks, contents):
+                    st = os.fstat(f.fileno())
+                    assert st.st_size == len(contents), (path.name, st.st_size)
+                    assert st.st_blocks == blocks, (path.name, st.st_blocks, blocks)
+                    assert os.pread(f.fileno(), len(contents) + PAGE, 0) == contents, path.name
+
+                def edit(mode, first, count):
+                    assert fallocate(f.fileno(), mode, first * PAGE, count * PAGE) == 0, (
+                        path.name, first, count, ctypes.get_errno())
+
+                blocks_per_page = PAGE // 512
+                edit(KEEP_SIZE, 2, 6)
+                check(before + 6 * blocks_per_page, data)
+                edit(PUNCH_HOLE | KEEP_SIZE, 4, 2)
+                check(before + 4 * blocks_per_page, data)
+                # Keep the reservations on both sides of the released gap.
+                edit(PUNCH_HOLE | KEEP_SIZE, 4, 2)
+                edit(PUNCH_HOLE | KEEP_SIZE, 8, 2)
+                blocks = before + 4 * blocks_per_page
+                check(blocks, data)
+                if data:
+                    edit(PUNCH_HOLE | KEEP_SIZE, 1, 2)
+                    data = data[:PAGE] + bytes(PAGE)
+                    blocks -= 2 * blocks_per_page
+                    check(blocks, data)
+                os.fdatasync(f.fileno())
+                expected[path] = (len(data), blocks, data)
+        stop()
+        start('reopen')
+        for path, want in expected.items():
+            st = path.stat()
+            assert (st.st_size, st.st_blocks, path.read_bytes()) == want, path.name
+        stop()
+        print('punch released exact reservations at and past EOF; size, bytes, and remaining blocks survived reopen',
+              flush=True)
+
+    def tail_fault():
         so, arm, hit = (row / key for key in ('fail-tail.so', 'arm', 'hit'))
         sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-o',
                 so, Path(__file__).with_name('fail-tail.c'), '-ldl'], check=True, timeout=30)
+        return arm, hit, {'LD_PRELOAD': str(so), 'TIDEFS_TEST_ALLOCATE_ARM': str(arm),
+                          'TIDEFS_TEST_ALLOCATE_HIT': str(hit)}
+
+    def punch_fault():
+        data = TAIL_WITNESS + hashlib.shake_256(b'crossing punch boundary').digest(2 * PAGE - len(TAIL_WITNESS))
+        arm, hit, fault_env = tail_fault()
+        target = mount / 'target'
+        start('initial')
+        with target.open('xb', buffering=0) as f:
+            assert f.write(data) == len(data)
+            assert fallocate(f.fileno(), KEEP_SIZE, 2 * PAGE, 4 * PAGE) == 0, ctypes.get_errno()
+            os.fsync(f.fileno())
+        sync_dir()
+        stop()
+        start('fault', fault_env)
+
+        def verify(contents, allocated):
+            st = target.stat()
+            assert (st.st_size, st.st_blocks) == (len(contents), allocated // 512), (st.st_size, st.st_blocks)
+            assert target.read_bytes() == contents
+
+        with target.open('r+b', buffering=0) as f:
+            arm.touch()
+            try:
+                assert fallocate(f.fileno(), PUNCH_HOLE | KEEP_SIZE, PAGE, 3 * PAGE) == -1
+                assert ctypes.get_errno() == errno.EIO and hit.exists(), ctypes.get_errno()
+            finally:
+                arm.unlink()
+            verify(data, 6 * PAGE)
+            os.fdatasync(f.fileno())
+        stop()
+        start('reopen-after-eio')
+        verify(data, 6 * PAGE)
+        with target.open('r+b', buffering=0) as f:
+            assert fallocate(f.fileno(), PUNCH_HOLE | KEEP_SIZE, PAGE, 3 * PAGE) == 0, ctypes.get_errno()
+            os.fdatasync(f.fileno())
+        stop()
+        start('reopen-after-retry')
+        verify(data[:PAGE] + bytes(PAGE), 3 * PAGE)
+        stop()
+        print('EIO preserved bytes, EOF and exact block charge; successful retry survived reopen', flush=True)
+
+    def allocate_fault():
+        accepted = TAIL_WITNESS + hashlib.shake_256(b'committed allocated file').digest(PAGE - len(TAIL_WITNESS))
+        sibling_data = hashlib.shake_256(b'earlier accepted sibling').digest(PAGE)
+        arm, hit, fault_env = tail_fault()
         target = mount / 'target'
         sibling = mount / 'sibling'
         start('initial')
@@ -77,8 +172,7 @@ def run(cli, scratch, allocation):
             os.fsync(f.fileno())
         sync_dir()
         stop()
-        start('fault', {'LD_PRELOAD': str(so), 'TIDEFS_TEST_ALLOCATE_ARM': str(arm),
-                        'TIDEFS_TEST_ALLOCATE_HIT': str(hit)})
+        start('fault', fault_env)
 
         def state(path):
             info = path.stat()
@@ -124,8 +218,8 @@ def run(cli, scratch, allocation):
     expected_blocks = {}
     try:
         ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
-        if allocation:
-            allocate_fault()
+        if mode is not None:
+            {'allocate-eio': allocate_fault, 'punch': punch_reservations, 'punch-eio': punch_fault}[mode]()
             return
         start('initial')
         cases = ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap')
@@ -199,10 +293,15 @@ def run(cli, scratch, allocation):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Check FUSE ZERO_RANGE growth and capacity refusal')
+    parser = argparse.ArgumentParser(description='Check FUSE range allocation and punch')
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--allocate-eio', action='store_true',
-                        help='check ordinary allocation with an injected member read error')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--allocate-eio', dest='mode', action='store_const', const='allocate-eio',
+                      help='check ordinary allocation with an injected member read error')
+    mode.add_argument('--punch', dest='mode', action='store_const', const='punch',
+                      help='check unwritten reservation release past EOF')
+    mode.add_argument('--punch-eio', dest='mode', action='store_const', const='punch-eio',
+                      help='check that a failed crossing punch preserves bytes and reservations')
     args = parser.parse_args()
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.allocate_eio)
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

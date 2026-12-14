@@ -1,4 +1,4 @@
-# Verify FUSE zero-range allocation and refusal
+# Verify FUSE range allocation and hole punching
 
 On a disposable Linux host with FUSE and an installed `tidefsctl`, run:
 
@@ -20,3 +20,14 @@ past an existing short tail. This arm also requires a C compiler and dynamic
 linker support for `LD_PRELOAD`. After the syscall returns `EIO`, export and
 reopen to verify there is no leaked reservation. A funded retry and a
 `KEEP_SIZE` allocation check the exact block charges after another reopen.
+
+Use `--punch` to verify that `PUNCH_HOLE | KEEP_SIZE` releases unwritten
+reservations within the requested range, even past EOF or on an empty
+file. The fixture checks unchanged EOF, exact bytes and block counts,
+a repeated punch, and clean reopen.
+
+Use `--punch-eio` to fail a member read during a punch that crosses EOF.
+It uses the same interposer as `--allocate-eio`. The failed syscall must
+leave the bytes and reservations intact both immediately and after clean
+reopen. The retry must release the requested blocks and survive another
+reopen. These checks do not cover interrupted sync or power loss.
