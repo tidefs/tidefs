@@ -71,6 +71,9 @@ timestamps changes nothing.
 Use `--current-append-flag` to check positioned writes after setting, clearing,
 and setting `O_APPEND` again on one descriptor. The test checks exact placement
 with writeback on and off, and verifies the bytes after clean reopen.
+`--current-direct-flag` uses an aligned buffer to check that setting `O_DIRECT`
+rejects misaligned offsets and clearing it allows the same offset. It also
+checks an aligned direct write and exact bytes after clean reopen.
 
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the
