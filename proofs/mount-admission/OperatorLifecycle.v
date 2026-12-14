@@ -168,15 +168,15 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_import_reuse_json_output_failure_preserves_outcome.
 
-(* A text rename receipt reports the owner's outcome. Failure to deliver it
-   does not reverse the rename; keep the confirmation for stderr. *)
-Theorem live_rename_text_delivery_failure_preserves_receipt {Receipt : Type}
+(* Live rename and snapshot rollback text receipts report completed changes.
+   A failed write or flush leaves the confirmation available for stderr. *)
+Theorem live_mutation_text_delivery_failure_preserves_receipt {Receipt : Type}
     (receipt : Receipt) owner_exit written flushed :
   written = false \/ flushed = false ->
   live_export_json_delivery receipt owner_exit written flushed = (1, Some receipt).
 Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
-Print Assumptions live_rename_text_delivery_failure_preserves_receipt.
+Print Assumptions live_mutation_text_delivery_failure_preserves_receipt.
 
 (* Offline export can verify labels without releasing custody. Delivery
    failure must not turn that result into a complete export. *)

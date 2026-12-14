@@ -1845,14 +1845,15 @@ fn print_live_owner_response(
                         }
                     })?
                 );
-            } else if (route.command, route.operation) == ("dataset", "rename") {
+            } else if matches!((route.command, route.operation), ("dataset", "rename") | ("snapshot", "rollback")) {
                 let result = {
                     let mut stdout = io::stdout().lock();
                     writeln!(stdout, "{text}").and_then(|()| stdout.flush())
                 };
                 if let Err(error) = result {
                     let mut stderr = io::stderr().lock();
-                    let _ = writeln!(stderr, "tidefsctl dataset rename: failed to write live rename receipt to stdout: {error}");
+                    let _ = writeln!(stderr, "tidefsctl {} {}: failed to write live {} receipt to stdout: {error}",
+                        route.command, route.operation, route.operation);
                     let _ = writeln!(stderr, "{text}");
                     return Ok(1);
                 }
