@@ -1201,6 +1201,24 @@ Proof.
   inversion H. do 2 eexists. repeat split.
 Qed.
 
+(* With the owner held, repeating a verified map read at the same
+   reference gives the same choice for each path. Refusal is not absence. *)
+Definition guarded_pair_prefix {Node Leaf : Type} (load : option Node)
+    (left right : Node -> option Leaf) :=
+  match load with
+  | Some node => Some (left node, right node)
+  | None => None
+  end.
+
+Theorem one_guarded_prefix_matches_two_walks {Node Leaf : Type}
+    (load : option Node) (left right : Node -> option Leaf) :
+  guarded_pair_prefix load left right =
+  match load, load with
+  | Some a, Some b => Some (left a, right b)
+  | _, _ => None
+  end.
+Proof. now destruct load. Qed.
+
 (* An offered pack can join. A private pack cannot block serial
    publication, but it does not free the slot for a new pair. *)
 Definition flush_pair_join (offered : bool) := offered.

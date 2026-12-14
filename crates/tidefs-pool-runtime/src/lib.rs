@@ -4859,15 +4859,26 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
                 return Err(PoolRuntimeError::InvalidVolume("write requires bounded fresh leaves"));
             }
             self.volume.check_flush_predecessor(runtime, false)?;
-            ranges.map(|range| {
-                let bytes = self.volume.load_fresh_leaf_bytes(runtime.pool(), range.index)?;
+            let first = ranges.next().expect("bounded fresh leaf");
+            let pool = runtime.pool();
+            let root = self.volume.root.map_root;
+            let level = self.volume.root.geometry.map_level();
+            let load = |reference: Option<ImmutableObjectRef>| {
+                let bytes = reference.map(|reference| load_immutable_ref(pool, reference)).transpose()?;
                 if bytes.as_ref().is_some_and(|bytes| {
                     bytes.len() as u64 > volume_ranges::encoded_len(u64::from(volume_ranges::BLOCKS))
                 }) {
                     return Err(PoolRuntimeError::InvalidVolume("bad sparse volume leaf length"));
                 }
-                Ok((range, bytes))
-            }).collect::<Result<Vec<_>>>()?
+                Ok(bytes)
+            };
+            if let Some(second) = ranges.next() {
+                let [left, right] = lookup_volume_map_pair(pool, root, level, [first.index, second.index])?;
+                vec![(first, load(left)?), (second, load(right)?)]
+            } else {
+                let reference = lookup_volume_map(pool, root, level, first.index)?;
+                vec![(first, load(reference)?)]
+            }
         };
         Ok(CapturedLocalVolumeEdit {
             write: self,
@@ -8248,6 +8259,35 @@ fn lookup_volume_map(
     }
 }
 
+// The caller holds the owner. Reuse an authenticated node only along
+// the shared prefix, then use the ordinary lookup on each branch.
+fn lookup_volume_map_pair(
+    pool: &Pool,
+    mut root: Option<ImmutableObjectRef>,
+    mut level: u8,
+    indices: [u64; 2],
+) -> Result<[Option<ImmutableObjectRef>; 2]> {
+    while let Some(reference) = root {
+        let bytes = load_immutable_ref(pool, reference)?;
+        let [left, right] = indices.map(|index| volume_map_digit(index, level));
+        let node = decode_volume_map_wire_at_level(&bytes, level)?;
+        let child = |digit| node.children().find(|(index, _)| *index == digit)
+            .map(|(_, row)| volume_map_child_ref(row));
+        if level == 0 {
+            return Ok([child(left), child(right)]);
+        }
+        level -= 1;
+        if left != right {
+            return Ok([
+                lookup_volume_map(pool, child(left), level, indices[0])?,
+                lookup_volume_map(pool, child(right), level, indices[1])?,
+            ]);
+        }
+        root = child(left);
+    }
+    Ok([None, None])
+}
+
 fn volume_map_digit(index: u64, level: u8) -> u8 {
     ((index >> (u32::from(level) * 8)) & 0xff) as u8
 }
@@ -8865,17 +8905,20 @@ fn select_volume_map_child(
     expected_level: u8,
     digit: u8,
 ) -> Result<Option<ImmutableObjectRef>> {
-    let node = volume_map_wire::Node::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
-    if node.level != expected_level {
-        return Err(PoolRuntimeError::InvalidVolume(
-            "volume map level differs from its parent",
-        ));
-    }
+    let node = decode_volume_map_wire_at_level(bytes, expected_level)?;
     let selected = node
         .children()
         .find(|(index, _)| *index == digit)
         .map(|(_, row)| volume_map_child_ref(row));
     Ok(selected)
+}
+
+fn decode_volume_map_wire_at_level(bytes: &[u8], expected_level: u8) -> Result<volume_map_wire::Node<'_>> {
+    let node = volume_map_wire::Node::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
+    if node.level != expected_level {
+        return Err(PoolRuntimeError::InvalidVolume("volume map level differs from its parent"));
+    }
+    Ok(node)
 }
 
 fn volume_map_child_ref(row: volume_map_wire::Reference) -> ImmutableObjectRef {
