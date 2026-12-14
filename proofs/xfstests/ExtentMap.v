@@ -32,6 +32,18 @@ Print Assumptions defrag_existing_file_without_map_is_unchanged.
 Print Assumptions defrag_counts_only_reduced_maps.
 Print Assumptions defrag_missing_or_refused_has_no_receipt.
 
+(* The checked directory walk yields pages of regular-file inode IDs.
+   Symlinks and entries outside the selected tree do not supply a page. *)
+Definition recursive_defrag_targets (pages : list (list nat)) :=
+  nodup Nat.eq_dec (concat pages).
+
+Theorem recursive_defrag_visits_each_selected_file_once pages :
+  NoDup (recursive_defrag_targets pages) /\
+  forall inode, In inode (recursive_defrag_targets pages) <-> In inode (concat pages).
+Proof. unfold recursive_defrag_targets. split; [apply NoDup_nodup | apply nodup_In]. Qed.
+
+Print Assumptions recursive_defrag_visits_each_selected_file_once.
+
 (* The pinned generic/009 FIEMAP profile, not a POSIX allocation rule. The
    source and physical address of a run do not affect its logical coverage. *)
 Inductive kind := Hole | Unwritten | Data.

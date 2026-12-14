@@ -8217,53 +8217,55 @@ impl FuseVfsAdapter {
         ctx: &RequestCtx,
         input: DefragIoctlInput,
     ) -> Result<Vec<u8>, Errno> {
-        use tidefs_types_vfs_core::NodeKind;
-
-        let dir_ino = tidefs_types_vfs_core::InodeId::new(input.ino);
+        self.check_not_read_only()?;
+        let mount_identity = self.permission_mount_identity()?;
         let engine = self.engine.lock().unwrap();
+        let check_access = |ino, requested| {
+            let (attr, raw_acl) = engine.open_access_metadata(ino, ctx)?;
+            let acl = raw_acl.as_deref().and_then(|value| tidefs_permission::decode_posix_acl_xattr(value).ok());
+            plan_fuse_access_decision(&attr, ctx, requested, acl.as_deref(), &mount_identity)
+        };
 
-        // Open the target directory.
-        let dh = engine.opendir(dir_ino, ctx)?;
-
-        let mut total_before: u64 = 0;
-        let mut total_after: u64 = 0;
-        let mut total_defragged: u64 = 0;
-
-        let mut offset: u64 = 0;
-        loop {
-            let (entries, has_more) = engine.readdir(&dh, offset, ctx)?;
-            for entry in &entries {
-                // Skip `.` and `..` and non-file entries.
-                if entry.kind != NodeKind::File {
-                    continue;
-                }
-                if entry.name.as_slice() == b"." || entry.name.as_slice() == b".." {
-                    continue;
-                }
-                // Defrag this file.  ENOSYS means the engine has no extent
-                // map for this inode — skip silently.
-                match engine.defrag_file(entry.inode_id, ctx) {
-                    Ok((eb, ea)) => {
-                        total_before += eb;
-                        total_after += ea;
-                        if ea < eb {
-                            total_defragged += 1;
+        let mut pending = vec![InodeId::new(input.ino)];
+        let mut visited = HashSet::from([InodeId::new(input.ino)]);
+        let mut total_before = 0;
+        let mut total_after = 0;
+        let mut total_defragged = 0;
+        while let Some(dir) = pending.pop() {
+            check_access(dir, ACCESS_READ | ACCESS_EXECUTE)?;
+            let handle = engine.opendir(dir, ctx)?;
+            let walk: Result<(), Errno> = (|| {
+                let mut offset = 0;
+                loop {
+                    let (entries, has_more) = engine.readdir(&handle, offset, ctx)?;
+                    let next = entries.last().map(|entry| entry.cookie);
+                    for entry in entries {
+                        if !matches!(entry.kind, NodeKind::Dir | NodeKind::File)
+                            || matches!(entry.name.as_slice(), b"." | b"..")
+                            || !visited.insert(entry.inode_id)
+                        {
+                            continue;
                         }
+                        if entry.kind == NodeKind::Dir {
+                            pending.push(entry.inode_id);
+                            continue;
+                        }
+                        check_access(entry.inode_id, ACCESS_READ)?;
+                        let (before, after) = engine.defrag_file(entry.inode_id, ctx)?;
+                        total_before += before;
+                        total_after += after;
+                        total_defragged += u64::from(after < before);
                     }
-                    Err(Errno::ENOSYS) | Err(Errno::ENOENT) => {}
-                    Err(e) => {
-                        let _ = engine.releasedir(&dh);
-                        return Err(e);
+                    if !has_more {
+                        return Ok(());
                     }
+                    offset = next.filter(|&cookie| cookie > offset).ok_or(Errno::EIO)?;
                 }
-            }
-            offset = entries.last().map(|e| e.cookie).unwrap_or(offset);
-            if !has_more {
-                break;
-            }
+            })();
+            let close = engine.releasedir(&handle);
+            walk?;
+            close?;
         }
-
-        let _ = engine.releasedir(&dh);
 
         let output = Self::build_defrag_output(total_before, total_after, total_defragged);
         Ok(output.encode())
@@ -10758,6 +10760,10 @@ impl Filesystem for FuseVfsAdapter {
                         return;
                     }
                 };
+                if input.flags & 1 != 0 && input.ino != ino {
+                    reply.reply_errno(Errno::EINVAL);
+                    return;
+                }
                 match self.dispatch_defrag(&ctx, input) {
                     Ok(buf) => reply.ioctl(0, &buf),
                     Err(errno) => reply.reply_errno(errno),
