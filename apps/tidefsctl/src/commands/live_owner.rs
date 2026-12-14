@@ -630,7 +630,7 @@ fn exit_ambiguous_live_owner(
             "error": error,
             "recovery": recovery,
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        write_live_owner_routing_refusal(command, operation, &out);
     } else {
         eprintln!("tidefsctl {command} {operation}: {error}");
         eprintln!("tidefsctl {command} {operation}: {recovery}");
@@ -656,7 +656,7 @@ fn exit_unavailable(route: LivePoolRoute<'_>, lookup_error: &str) -> ! {
         if let Some(pool_uuid) = route.pool_uuid {
             out["pool_uuid"] = serde_json::Value::String(hex_uuid(&pool_uuid));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        write_live_owner_routing_refusal(command, operation, &out);
         process::exit(1);
     }
     eprintln!(
@@ -681,6 +681,18 @@ fn exit_unavailable(route: LivePoolRoute<'_>, lookup_error: &str) -> ! {
         "tidefsctl {command} {operation}: use explicit --devices only for offline, discovery, owner-creating import-and-mount, or not-yet-imported pool media"
     );
     process::exit(1);
+}
+
+fn write_live_owner_routing_refusal(command: &str, operation: &str, refusal: &serde_json::Value) {
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{refusal:#}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "tidefsctl {command} {operation}: failed to write live owner routing refusal to stdout: {error}");
+        let _ = writeln!(stderr, "{refusal:#}");
+    }
 }
 
 fn exit_owner_error(
