@@ -32342,6 +32342,11 @@ strict admission rejects an unmarked replacement. Both members reopened
 with exact data. This does not enroll directories, authenticate against
 an operator who can change the marker, or enforce quotas across nodes.
 
+**Taken — snajpagent cache goal: reserve a strict auxiliary pack before writing payload.**
+Use the already enforced local quota on the anonymous inode to test the
+whole pack before its first transfer. Own the strict seal boundary and
+Linux ublk quota regression, not named refill or authoritative packs.
+
 **Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
 also requires enforced, nonzero hard block limits at or below both
 declared ceilings. The [Linux ublk check](../validation/auxiliary-project-quota/#require-enforced-hard-block-limits)
