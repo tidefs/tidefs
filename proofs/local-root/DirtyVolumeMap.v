@@ -1219,6 +1219,15 @@ Theorem one_guarded_prefix_matches_two_walks {Node Leaf : Type}
   end.
 Proof. now destruct load. Qed.
 
+(* Private packing changes neither the selected root nor whether the
+   owner may publish. A ready pack still needs the checks and the barrier. *)
+Definition mounted_pack_selects packed predecessor_current credit barrier :=
+  packed && predecessor_current && credit && barrier.
+
+Theorem mounted_pack_alone_cannot_select packed predecessor_current credit :
+  mounted_pack_selects packed predecessor_current credit false = false.
+Proof. unfold mounted_pack_selects. now rewrite andb_false_r. Qed.
+
 (* An offered pack can join. A private pack cannot block serial
    publication, but it does not free the slot for a new pair. *)
 Definition flush_pair_join (offered : bool) := offered.

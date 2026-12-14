@@ -5821,7 +5821,7 @@ impl ReadLocalFlushMap {
     /// raw birth under the owner before it can publish this result.
     pub fn prepare(self, volume: &mut PoolVolume) -> Result<PreparedLocalVolumeFlush<'_>> {
         CapturedLocalMapFlush { volume, node: self.node, children: self.children,
-            map_predecessor: Some(self.predecessor) }.prepare()
+            map_predecessor: Some(self.predecessor), packed: None }.prepare()
     }
 }
 
@@ -5833,15 +5833,18 @@ pub struct CapturedLocalMapFlush<'a> {
     node: VolumeMapNode,
     children: Vec<(ImmutableObjectRef, VolumeMapNode)>,
     map_predecessor: Option<PinnedFlushPredecessor>,
+    packed: Option<PreparedVolumeObjects>,
 }
 
 impl<'a> CapturedLocalMapFlush<'a> {
     pub fn prepare(self) -> Result<PreparedLocalVolumeFlush<'a>> {
-        let Self { volume, node, children, map_predecessor } = self;
+        let Self { volume, node, children, map_predecessor, packed } = self;
         let generation = next_generation(volume.root.generation)?;
-        let mut objects = Vec::new();
-        let edits = volume.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
-        let mut prepared = PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Leaves(edits), objects };
+        let mut prepared = packed.unwrap_or_else(|| {
+            let mut objects = Vec::new();
+            let edits = volume.pack_dirty_leaves(generation, volume_ranges::PAYLOAD_BLOCKS, &mut objects);
+            PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Leaves(edits), objects }
+        });
         prepared.encode_captured_map(volume, generation, node, children)?;
         Ok(PreparedLocalVolumeFlush { volume, prepared, map_predecessor })
     }
@@ -5924,6 +5927,16 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
         } else {
             Ok(None)
         }
+    }
+
+    /// Authenticate the guarded fallback against this pack's exclusive export.
+    pub fn capture_map(self, runtime: &PoolRuntime) -> Result<CapturedLocalMapFlush<'a>> {
+        if !matches!(self.prepared.successor, PreparedVolumeSuccessor::Leaves(_)) {
+            return Err(PoolRuntimeError::InvalidVolume("flush map has already been prepared"));
+        }
+        let mut captured = self.volume.capture_local_flush_map(runtime)?;
+        captured.packed = Some(self.prepared);
+        Ok(captured)
     }
 
     /// Finish the successor using the existing leaves, without packing again.
@@ -7427,7 +7440,7 @@ impl PoolVolume {
             let indices: Vec<_> = self.dirty_ranges.keys().copied().collect();
             capture_volume_map_paths(runtime.pool(), &node, &indices, &mut children)?;
         }
-        Ok(CapturedLocalMapFlush { volume: self, node, children, map_predecessor: None })
+        Ok(CapturedLocalMapFlush { volume: self, node, children, map_predecessor: None, packed: None })
     }
 
     /// Bound both exports before preparing a ready pair without the owner.

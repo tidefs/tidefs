@@ -3923,10 +3923,12 @@ impl SharedPoolDatasetOwner {
             let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
             // This callback holds the volume exclusively through the wait.
             let can_capture = volume.can_capture_local_flush_map();
-            let prepared = if can_capture || volume.can_pin_two_path_flush_map() {
+            let needs_map = can_capture || volume.can_pin_two_path_flush_map();
+            let mut prepared = volume.prepare_local_flush().expect("unchanged flush image");
+            if needs_map {
                 let mut owner = self.lock_selected();
                 let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
-                let pinned = volume.pin_coupled_local_flush_map(runtime)
+                let pinned = prepared.pin_map(runtime)
                     .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 let (owner, read) = if let Some(pinned) = pinned {
                     drop(owner);
@@ -3935,21 +3937,18 @@ impl SharedPoolDatasetOwner {
                     (Some(owner), None)
                 };
                 if let Some(read) = read {
-                    read.prepare(volume)
+                    prepared = prepared.with_read_map(read)
+                        .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                 } else if can_capture {
                     let mut owner = owner.unwrap_or_else(|| self.lock_selected());
                     let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
-                    let captured = volume.capture_local_flush_map(runtime)
+                    let captured = prepared.capture_map(runtime)
                         .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
                     drop(owner);
-                    captured.prepare()
-                } else {
-                    drop(owner);
-                    Ok(volume.prepare_local_flush().expect("unchanged flush image"))
-                }.inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?
-            } else {
-                volume.prepare_local_flush().expect("unchanged flush image")
-            };
+                    prepared = captured.prepare()
+                        .inspect_err(|_| withdraw()).map_err(FileSystemError::PoolRuntime)?;
+                }
+            }
             let mut owner = self.lock_selected();
             let inventory_retirement_active = owner.mounted_mirror_owns_predecessors();
             let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
