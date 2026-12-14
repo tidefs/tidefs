@@ -29,6 +29,24 @@ Theorem live_owner_still_requires_detached_authentication quiet leaf admitted re
   select_destroy true false quiet leaf admitted recovered = false.
 Proof. reflexivity. Qed.
 
+(* An absent paged index is ordinary. A selected index that cannot be
+   authenticated or decoded must not be discarded by selecting destruction. *)
+Definition reclaim_index_admitted (readable : option bool) :=
+  match readable with None => true | Some valid => valid end.
+
+Definition select_destroy_with_reclaim_index claimed auth quiet leaf admitted recovered
+    (inspected writer : option bool) :=
+  select_destroy claimed auth quiet leaf admitted recovered &&
+  reclaim_index_admitted inspected && reclaim_index_admitted writer.
+
+Theorem unreadable_inspected_index_refuses_destroy claimed auth quiet leaf admitted recovered writer :
+  select_destroy_with_reclaim_index claimed auth quiet leaf admitted recovered (Some false) writer = false.
+Proof. unfold select_destroy_with_reclaim_index, reclaim_index_admitted. now rewrite andb_false_r. Qed.
+
+Theorem unreadable_writer_index_refuses_destroy claimed auth quiet leaf admitted recovered inspected :
+  select_destroy_with_reclaim_index claimed auth quiet leaf admitted recovered inspected (Some false) = false.
+Proof. unfold select_destroy_with_reclaim_index, reclaim_index_admitted. apply andb_false_r. Qed.
+
 Definition remove_selected {Root : Type} (previous : nat -> option Root)
     (admitted recovered : nat) (selectable : bool) :=
   fun id => if selectable && Nat.eqb admitted recovered && Nat.eqb id recovered

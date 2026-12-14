@@ -836,6 +836,11 @@ pub fn check_detached_filesystem_destroy(
             reason: "filesystem destroy refuses an unfinished replicated repair transition",
         });
     }
+    // Destruction drops this reference. Do not mask an unreadable selected
+    // reclaim index by removing the only catalog entry that names it.
+    if let Some(index) = runtime.filesystem_reclaim_index(dataset_id)? {
+        let _rows = tidefs_pool_runtime::filesystem_reclaim_index::rows(&index)?;
+    }
     Ok(())
 }
 
