@@ -740,6 +740,24 @@ mod tests {
     }
 
     #[test]
+    fn write_bundle_preserves_previous_report_at_the_same_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bundle = new_support_bundle();
+        bundle.collected_at = "2026-05-24T12:00:00Z".into();
+        let first = write_bundle_json(&bundle, dir.path()).unwrap();
+        let previous = std::fs::read(&first).unwrap();
+        assert_eq!(first, dir.path().join("tidefs-diag-2026-05-24T12-00-00Z.json"));
+
+        bundle.notes = Some("second report".into());
+        let second = write_bundle_json(&bundle, dir.path()).unwrap();
+        assert_eq!(second, dir.path().join("tidefs-diag-2026-05-24T12-00-00Z-1.json"));
+        assert_eq!(std::fs::read(first).unwrap(), previous);
+        let restored: SupportBundle = serde_json::from_slice(&std::fs::read(second).unwrap()).unwrap();
+        assert_eq!(restored.notes, bundle.notes);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn iso8601_format_epoch() {
         let s = format_iso8601(0);
         assert_eq!(s, "1970-01-01T00:00:00Z");

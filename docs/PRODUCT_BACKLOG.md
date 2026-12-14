@@ -3666,9 +3666,12 @@ when the declared table exceeds the label's extent or that extent exceeds
 the opened member. An exact-fit table still reports its valid root. A
 malformed table does not suppress valid evidence from another member.
 
-**Taken — snajpagent ba0690, publish diagnostic bundles without overwriting prior reports.**
-Preserve complete JSON files from repeated `diag` invocations in the same
-second and output directory. Leave `diag --json` on standard output unchanged.
+**Concurrent diagnostics preserve each support bundle.** The file-output
+command stages and syncs complete JSON before publishing it without replacing
+an existing file. Same-second collisions use numbered suffixes. Eight concurrent
+Linux invocations each preserved their own Pool evidence at the path reported
+on stderr. `diag --json` still writes to stdout. Directory-entry persistence
+across power loss is not claimed.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

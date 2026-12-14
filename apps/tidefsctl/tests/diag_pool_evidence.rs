@@ -4,7 +4,7 @@
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 use tidefs_pool_scan::committed_root::{write_committed_root_entry, COMMITTED_ROOT_ENTRY_SIZE};
@@ -72,6 +72,55 @@ fn diag(members: &[&Path]) -> Value {
     let pools = diagnostic_pools(members);
     assert_eq!(pools["entries"].as_array().unwrap().len(), 1);
     pools
+}
+
+#[test]
+fn concurrent_diagnostics_keep_each_published_bundle() {
+    let temp = tempfile::tempdir().unwrap();
+    let output_dir = temp.path().join("bundles");
+    fs::create_dir(&output_dir).unwrap();
+    let members: Vec<_> = (1..=8)
+        .map(|txg| {
+            let member = temp.path().join(format!("member-{txg}"));
+            write_member(&member, 0, PoolState::Exported, Some(txg));
+            (txg, member)
+        })
+        .collect();
+    let children: Vec<_> = members
+        .iter()
+        .map(|(txg, member)| {
+            let child = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+                .arg("diag")
+                .arg("--output")
+                .arg(&output_dir)
+                .arg("--devices")
+                .arg(member)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (*txg, child)
+        })
+        .collect();
+    let completed: Vec<_> = children
+        .into_iter()
+        .map(|(txg, child)| (txg, child.wait_with_output().unwrap()))
+        .collect();
+
+    let mut paths = std::collections::BTreeSet::new();
+    for (txg, output) in completed {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let path = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("tidefsctl diag: support bundle written to "))
+            .unwrap();
+        assert!(paths.insert(path.to_owned()), "two diagnostics published to {path}");
+        let bundle: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(bundle["pools"]["entries"][0]["latest_txg"], txg);
+    }
+    assert_eq!(fs::read_dir(output_dir).unwrap().count(), paths.len());
 }
 
 #[test]
