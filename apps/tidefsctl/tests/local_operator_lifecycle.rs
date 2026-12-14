@@ -10932,6 +10932,72 @@ fn two_member_pressure_preserves_acknowledged_files() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_filesystem_snapshot_destroy_selects_one_retained_root() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "destroy-filesystem-snapshot");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    let root_snapshot = format!("{}@saved", pool.name);
+    let child_snapshot = format!("{child}@saved");
+    let held = format!("{child}@held");
+    let bookmark = format!("{child}@anchor");
+    json(ctl().args(["filesystem", "create", &child]));
+    let payload = pool.mount.join("child/payload");
+    fs::write(&payload, b"retained child bytes").unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    for target in [&root_snapshot, &child_snapshot, &held] {
+        success(ctl().args(["snapshot", "create", target]).output().unwrap());
+    }
+    success(ctl().args(["snapshot", "hold", &held]).output().unwrap());
+    success(ctl().args(["snapshot", "bookmark", "create", &bookmark, "held"]).output().unwrap());
+    pool.export();
+
+    let offline = |args: &[&str]| {
+        ctl().args(args).arg("--devices").arg(&pool.member).output().unwrap()
+    };
+    let destroy = |target: &str| offline(&["snapshot", "destroy", target]);
+    let media = || {
+        let file = File::open(&pool.member).unwrap();
+        let stamp = file.metadata().unwrap().modified().unwrap();
+        (stamp, blake3::Hasher::new().update_reader(file).unwrap().finalize())
+    };
+    let refuse = |target: &str, diagnostic: &str| {
+        let before = media();
+        let output = destroy(target);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic), "{output:?}");
+        assert_eq!(media(), before, "refused deletion changed the member");
+    };
+    refuse(&held, "is held");
+    refuse(&format!("{child}@missing"), "snapshot not found");
+    refuse(&bookmark, "entry is not a snapshot");
+    success(offline(&["filesystem", "set", &child, "access.readonly=on"]));
+    refuse(&child_snapshot, "filesystem 'child' is read-only");
+    success(offline(&["filesystem", "set", &child, "access.readonly=off"]));
+
+    let report = success(destroy(&child_snapshot));
+    assert_eq!(report, b"filesystem snapshot 'child@saved' destroyed\n");
+    let held_bytes = success(offline(&["snapshot", "extract", &held, "/payload"]));
+    assert_eq!(held_bytes, b"retained child bytes");
+    let state = |pool: &Pool<'_>| json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+    assert_eq!(state(&pool)["state"], "EXPORTED");
+    let list = || String::from_utf8(success(offline(&["snapshot", "list", &pool.name]))).unwrap();
+    let remaining = list();
+    assert!(remaining.contains("'saved'"), "{remaining}");
+    assert!(remaining.contains("'child@held'"), "{remaining}");
+    assert!(remaining.contains("'child@anchor'"), "{remaining}");
+    assert!(!remaining.contains("'child@saved'"), "{remaining}");
+    assert_eq!(success(destroy(&root_snapshot)), b"filesystem snapshot 'root@saved' destroyed\n");
+    let remaining = list();
+    assert!(!remaining.contains("'saved'"), "{remaining}");
+    assert!(remaining.contains("'child@held'"), "{remaining}");
+    assert_eq!(state(&pool)["state"], "EXPORTED");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state() {
     use std::io::{Read, Seek, Write};
 
