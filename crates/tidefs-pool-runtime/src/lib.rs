@@ -94,6 +94,7 @@ pub enum PoolRuntimeError {
     InvalidFilesystem(&'static str),
     InvalidVolume(&'static str),
     InvalidSnapshot(&'static str),
+    UnsupportedDatasetProperties(&'static str),
     StaleVolumeHandle(DatasetId),
     InvalidPayloadClaim,
     VolumeAlreadyExported(DatasetId),
@@ -141,6 +142,9 @@ impl fmt::Display for PoolRuntimeError {
             Self::InvalidFilesystem(reason) => write!(f, "invalid filesystem: {reason}"),
             Self::InvalidVolume(reason) => write!(f, "invalid volume: {reason}"),
             Self::InvalidSnapshot(reason) => write!(f, "invalid snapshot: {reason}"),
+            Self::UnsupportedDatasetProperties(reason) => {
+                write!(f, "unsupported dataset properties: {reason}")
+            }
             Self::InvalidPayloadClaim => write!(f, "payload reservation belongs to another Pool owner"),
             Self::StaleVolumeHandle(id) => {
                 write!(f, "volume {id} was changed through another open handle")
@@ -214,6 +218,18 @@ impl From<CatalogError> for PoolRuntimeError {
 }
 
 pub type Result<T> = std::result::Result<T, PoolRuntimeError>;
+
+/// Original create fields checked before either engine prepares metadata.
+/// This checks the input only, not the selected parent or name vacancy.
+pub struct DatasetCreateProperties(Vec<u8>);
+
+impl DatasetCreateProperties {
+    pub fn check(properties: Vec<u8>) -> Result<Self> {
+        PropertySet::check_unbound_placement(&properties)
+            .map_err(PoolRuntimeError::UnsupportedDatasetProperties)?;
+        Ok(Self(properties))
+    }
+}
 
 /// Caller-neutral live physical capacity of the opened Pool.
 ///
@@ -2251,6 +2267,7 @@ impl PoolRuntime {
         semantic_generation: u64,
         semantic_root: &[u8],
     ) -> Result<DatasetRootRef> {
+        let properties = DatasetCreateProperties::check(properties)?;
         self.create_dataset_with_initial_metadata(
             path, id, dataset_type, properties, flags, sync_guarantee,
             semantic_generation, semantic_root, &[],
@@ -2266,7 +2283,7 @@ impl PoolRuntime {
         path: &str,
         id: DatasetId,
         dataset_type: DatasetType,
-        properties: Vec<u8>,
+        properties: DatasetCreateProperties,
         flags: DatasetFlags,
         sync_guarantee: SyncGuarantee,
         semantic_generation: u64,
@@ -2287,7 +2304,7 @@ impl PoolRuntime {
             id,
             dataset_type,
             next_generation(next.generation)?,
-            properties,
+            properties.0,
             flags,
             sync_guarantee,
         )?;
@@ -2332,6 +2349,7 @@ impl PoolRuntime {
         sync_guarantee: SyncGuarantee,
     ) -> Result<VolumeGeometry> {
         let geometry = VolumeGeometry::new(capacity_bytes)?;
+        let properties = DatasetCreateProperties::check(properties)?;
         let volume_root = VolumeRoot {
             geometry,
             generation: 1,
@@ -2339,7 +2357,7 @@ impl PoolRuntime {
             snapshot_generation: 0,
             map_root: None,
         };
-        self.create_dataset_with_root(
+        self.create_dataset_with_initial_metadata(
             path,
             id,
             DatasetType::Volume,
@@ -2348,6 +2366,7 @@ impl PoolRuntime {
             sync_guarantee,
             volume_root.generation,
             &encode_volume_root(&volume_root),
+            &[],
         )?;
         Ok(geometry)
     }
@@ -10750,6 +10769,45 @@ mod tests {
                 "referenced immutable-object digest differs"
             ))
         ));
+    }
+
+    #[test]
+    fn direct_create_refuses_unbound_placement_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "held", 1);
+        let mut held = owner.open_volume("held").unwrap();
+        held.write_blocks(&owner, 0, &[0x5a; 4096]).unwrap();
+        let generation = owner.generation();
+        let capacity = owner.physical_capacity().unwrap();
+        let id = DatasetId::from_bytes([2; 16]);
+        let fields = b"layout.placement\r\nlayout.placement=replicated=2";
+        for kind in [DatasetType::Filesystem, DatasetType::Volume] {
+            let result = owner.create_dataset_with_root(
+                "new",
+                id,
+                kind,
+                fields.to_vec(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+                1,
+                b"unpublished",
+            );
+            assert!(matches!(
+                result,
+                Err(PoolRuntimeError::UnsupportedDatasetProperties(_))
+            ));
+            assert_eq!(owner.generation(), generation);
+            assert_eq!(owner.physical_capacity().unwrap(), capacity);
+            assert!(owner.dataset_root(id).is_none());
+            assert!(!owner.dataset_catalog().contains("new"));
+        }
+        held.flush(&mut owner).unwrap();
+        assert_eq!(create_volume(&mut owner, "new", 2), id);
+        let owner = reopen(owner);
+        let held = owner.open_volume("held").unwrap();
+        assert_eq!(held.read_blocks(&owner, 0, 1).unwrap(), vec![0x5a; 4096]);
+        assert_eq!(owner.open_volume("new").unwrap().dataset_id(), id);
     }
 
     #[test]

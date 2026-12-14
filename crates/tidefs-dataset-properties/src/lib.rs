@@ -599,6 +599,20 @@ pub struct PropertySet {
     entries: BTreeMap<PropertyKey, PropertyEntryV1>,
 }
 
+// Keep bare keys and decoding errors visible until the caller chooses how
+// to handle them. A map loses both of these and repeated assignments.
+fn property_fields(
+    blob: &[u8],
+) -> impl Iterator<Item = Result<(&str, Option<&str>), std::str::Utf8Error>> {
+    blob.split(|&b| b == b'\n').map(|line| {
+        let line = std::str::from_utf8(line)?;
+        Ok(match line.split_once('=') {
+            Some((key, value)) => (key.trim(), Some(value.trim())),
+            None => (line.trim(), None),
+        })
+    })
+}
+
 impl PropertySet {
     /// Create an empty property set.
     #[must_use]
@@ -724,6 +738,21 @@ impl PropertySet {
         out
     }
 
+    /// Until the catalog can bind a layout to receipts, only omission is
+    /// safe. Check the original fields, not a decoded or inherited set.
+    pub fn check_unbound_placement(blob: &[u8]) -> Result<(), &'static str> {
+        for field in property_fields(blob) {
+            let (key, value) = field.map_err(|_| "dataset properties must be UTF-8")?;
+            if key == "layout.placement" {
+                return Err("layout.placement requires a dataset placement binding");
+            }
+            if value.is_some() && key.len() > PropertyKey::MAX_LEN {
+                return Err("dataset property key is too long");
+            }
+        }
+        Ok(())
+    }
+
     /// Deserialize a `key=value\n` blob (as stored in `CatalogEntry.properties`)
     /// into a `PropertySet` with all entries marked as `PropertySource::Local`.
     ///
@@ -732,21 +761,10 @@ impl PropertySet {
     #[must_use]
     pub fn from_key_value_blob(blob: &[u8]) -> Self {
         let mut set = PropertySet::new();
-        for line in blob.split(|&b| b == b'\n') {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(s) = core::str::from_utf8(line) {
-                if let Some((k, v)) = s.split_once('=') {
-                    let k = k.trim();
-                    let v = v.trim();
-                    if k.is_empty() {
-                        continue;
-                    }
-                    let key = PropertyKey::new(k);
-                    let value = Self::parse_value_from_str(v);
-                    set.set_local(key, value);
+        for field in property_fields(blob) {
+            if let Ok((key, Some(value))) = field {
+                if !key.is_empty() {
+                    set.set_local(PropertyKey::new(key), Self::parse_value_from_str(value));
                 }
             }
         }
@@ -2861,6 +2879,30 @@ mod tests {
     }
 
     // ── Blob serialization ───────────────────────────────────
+
+    #[test]
+    fn placement_is_checked_before_map_insertion() {
+        for request in [
+            "layout.placement=single\naccess.readonly=off\nlayout.placement=single",
+            "layout.placement\nlayout.placement=replicated=2",
+            "access.readonly=off\r\n\t layout.placement \t=replicated=2\r\n",
+            "\u{2003}layout.placement \r\n",
+        ] {
+            let reason = PropertySet::check_unbound_placement(request.as_bytes()).unwrap_err();
+            assert!(reason.contains("layout.placement"));
+        }
+        assert!(PropertySet::check_unbound_placement(b"layout.placement=\xff").is_err());
+        let long = format!("{}=on", "x".repeat(PropertyKey::MAX_LEN + 1));
+        assert!(PropertySet::check_unbound_placement(long.as_bytes()).is_err());
+
+        let other = b"layout.placement.note=layout.placement=single\r\n";
+        PropertySet::check_unbound_placement(other).unwrap();
+        assert_eq!(
+            PropertySet::from_key_value_blob(other)
+                .get_local(&PropertyKey::new("layout.placement.note")),
+            Some(&PropertyValue::String("layout.placement=single".into()))
+        );
+    }
 
     #[test]
     fn blob_round_trip_local_properties() {

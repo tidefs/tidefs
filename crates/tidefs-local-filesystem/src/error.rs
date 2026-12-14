@@ -576,6 +576,10 @@ impl From<StoreError> for FileSystemError {
 impl From<PoolRuntimeError> for FileSystemError {
     fn from(value: PoolRuntimeError) -> Self {
         match value {
+            PoolRuntimeError::UnsupportedDatasetProperties(reason) => Self::Unsupported {
+                operation: "dataset properties",
+                reason,
+            },
             PoolRuntimeError::PublicationOutcomeUncertain(source) => {
                 Self::PublishOutcomeUncertain {
                     completed_boundary: FilesystemCommitBoundary::RootCommitWritten,

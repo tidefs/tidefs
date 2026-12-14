@@ -1211,32 +1211,23 @@ evidence that it used combined file preparation.
      for create, edit and clone. Replace the two-step live and offline
      property setters with one Pool owner operation. Refuse before taking
      a mutable candidate. Never discard an existing transaction to do so.
-     The [direct
-     create matrix](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)
-     published `replicated=2` on a singleton for both kinds, with one
-     target per typed root. Reject unbound input before normalizing the
-     property map. Repeat all 24 cases without the CLI, including the
-     omission controls. Do not report the stored string as protection.
+     **Create checks the [original fields](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)**
+     before either engine prepares metadata. Direct runtime creates use
+     the same check. This does not yet check the destination parent.
      The [owner check](../validation/local-dataset-identity/README.md#check-placement-at-the-owner)
-     still reproduced all 20 unexpected creates on `3607ec183`. Check
-     the [shared scan](../proofs/local-root/NamedDatasetIdentity.v) against
-     original fields, including identical repetitions and a valid value
-     after a malformed one. Keep the unrelated volume write payable
-     through every refusal and reopen.
-     **Taken — session six:** reject unbound placement in the original
-     filesystem and volume create fields before staging, including direct
-     Pool runtime calls. Check the first held volume flush and reopen.
+     now refuses all 20 unsupported creates, accepts all four omissions
+     and preserves the held writes through immediate flush and reopen.
+     It still reports eight unexpected edits. Do not report stored text
+     as protection.
      The [read-only build](../validation/local-dataset-identity/README.md#build-without-changing-the-lockfile)
      now runs the same dependency check without rewriting `Cargo.lock`.
-     The diagnostic still reports 20 unexpected creates and eight edits.
      [Reject generic placement edits](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement).
      On `7d833d48e` all eight direct edits survived reopen without
      changing a typed root or its receipt. Test set, clear and replacement
      after an ordinary create. Require a specific refusal with unchanged
      generation, member hashes and capacity. [Flush the held write first](../validation/local-dataset-identity/README.md#flush-before-any-other-publication).
      On `ab1d0ca9d` even an unchanged staged copy blocked that flush.
-     The updated diagnostic still found 20 unexpected creates and eight
-     edits. Publish a valid unrelated edit next. Verify both on reopen
+     Publish a valid unrelated edit next. Verify both on reopen
      without carrying the refused change into the selected catalog.
      The [owner diagnostic](../validation/local-dataset-identity/README.md#edit-placement-after-an-ordinary-create)
      still reproduced all eight edits on `17cea3238`. On existing rows,

@@ -848,6 +848,7 @@ fn publish_initial_filesystem(
     sync_guarantee: SyncGuarantee,
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<tidefs_pool_runtime::DatasetRootRef> {
+    let properties = tidefs_pool_runtime::DatasetCreateProperties::check(properties)?;
     let (signed, metadata) = stage_initial_filesystem_transaction(
         runtime.pool(),
         state,

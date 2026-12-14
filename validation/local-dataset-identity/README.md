@@ -72,11 +72,13 @@ each published name, ID, typed root and root receipt. It also checks
 requires exit status zero, `unexpected creates=0` and `unexpected edits=0`
 for both widths.
 
-**Open failure:** with `d3e781a39` product code, the check exited 1 twice.
-Each width accepted ten unsupported requests. Reopen checks passed in both
-runs. A separate test of the checker accepted a simulated early refusal
-and rejected both an unrelated error and a placement error returned after
-a successful create. Those simulations do not establish owner behavior.
+**Create passes; edits still fail.** At `d3e781a39` each width accepted
+ten unsupported creates. With the shared create check on Linux, all 20
+returned `Unsupported` with unchanged hashes, generation and capacity.
+All four controls succeeded. The first flush after each refusal succeeded
+and the writes survived reopen. The command still exited 1: four edits
+per width published unbound text. Do not treat this as a passing gate.
+
 When placement ships, replace the blanket refusal for supported inputs
 with the bound policy and payload checks above.
 

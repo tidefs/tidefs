@@ -271,14 +271,14 @@ selected payload receipts against the dataset binding and the actual
 records. A typed root can legitimately have stronger protection than its
 private payload.
 
-**First implementation task.** At `3607ec183` the [filesystem owner](../crates/tidefs-local-filesystem/src/lib.rs)
-stages the initial filesystem transaction before calling
-[`PoolRuntime::create_dataset_with_initial_metadata`](../crates/tidefs-pool-runtime/src/lib.rs).
-The volume path calls `create_volume` instead. A check only at final
-publication comes too late. Have both engines validate the original
-fields with the same property decoder **before** preparing metadata.
-Accept only its checked result in the common transaction. A direct entry
-point that still accepts bytes must validate them too.
+**Create now checks the supplied fields.** The [filesystem owner](../crates/tidefs-local-filesystem/src/lib.rs)
+checks them before staging its initial transaction. The [Pool runtime](../crates/tidefs-pool-runtime/src/lib.rs)
+does the same before encoding a volume root or accepting a caller's
+typed root. `create_dataset_with_initial_metadata` takes only
+`DatasetCreateProperties`, which owns the checked bytes. The scan shares
+the property decoder's field boundaries and uses constant extra space.
+It does not read the [destination parent](#refuse-before-borrowing-a-mutable-catalog)
+or protect edits. A checked request is not a policy binding.
 
 Scan once before map insertion, inheritance or reserialization. Keep the
 request size and field limits. Split on the first `=` so `replicated=2`
@@ -303,8 +303,10 @@ layout. Only one depended on copying the parent's policy.
 [`PlacementIntent.scan_exact`](../proofs/local-root/NamedDatasetIdentity.v)
 checks that starting from any scanned prefix and processing the remaining
 fields gives the same result as keeping every occurrence. The model's
-`map_cannot_recover_intent` shows why the final map is insufficient. It
-assumes correct field classification. Test actual bytes, including two
+`map_cannot_recover_intent` shows why the final map is insufficient.
+`only_omission` proves that before cutover, stopping at the first broken
+or explicit field accepts exactly the omissions. These results assume
+correct field classification. Test actual bytes, including two
 equal values separated by unrelated fields and a bare key followed by a
 valid value, on both create paths and direct runtime calls.
 

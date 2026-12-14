@@ -188,6 +188,28 @@ Proof.
     rewrite step_exact, IH, <- app_assoc. destruct f; reflexivity.
 Qed.
 
+(* Before typed placement is available, both an explicit request and a
+   broken field stop create. No need to parse the layout or the suffix. *)
+Fixpoint allow_unbound_create (fields : list field) : bool :=
+  match fields with
+  | [] => true
+  | Other :: rest => allow_unbound_create rest
+  | _ => false
+  end.
+
+Theorem only_omission fields :
+  allow_unbound_create fields = true <-> fold_left step fields Omitted = Omitted.
+Proof.
+  change Omitted with (decide []).
+  rewrite scan_exact. cbn [app].
+  induction fields as [|[| |p] rest IH]; cbn [allow_unbound_create occurrences].
+  - easy.
+  - exact IH.
+  - split; discriminate.
+  - destruct (occurrences rest); split; discriminate.
+Qed.
+Print Assumptions only_omission.
+
 (* Even a correct parser of the surviving value cannot validate the
    original request after dropping a bare key or overwriting duplicates. *)
 Definition remember (prior : option nat) f :=
