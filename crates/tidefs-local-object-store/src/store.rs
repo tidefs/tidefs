@@ -157,6 +157,11 @@ impl RawCheckpointPlan {
     }
 }
 
+pub(crate) struct StagedReceiptWitness {
+    tail: u64,
+    activation: raw_receipt_selection::PreparedActivation,
+}
+
 enum RawReceiptLocationCheck {
     Recover(raw_receipt_selection::Selection),
     Expect(raw_receipt_selection::Selection, Option<ObjectLocation>),
@@ -397,6 +402,7 @@ pub(crate) struct RawMutationGate(AtomicU8);
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
+    const CHECKPOINT_WAIT: u8 = 4;
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
@@ -416,6 +422,18 @@ impl RawMutationGate {
 
     pub(crate) fn transition_requires_reopen(&self) -> bool {
         self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
+    }
+
+    pub(crate) fn checkpoint_waits(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::CHECKPOINT_WAIT != 0
+    }
+
+    pub(crate) fn set_checkpoint_wait(&self, waiting: bool) {
+        if waiting {
+            self.0.fetch_or(Self::CHECKPOINT_WAIT, Ordering::Release);
+        } else {
+            self.0.fetch_and(!Self::CHECKPOINT_WAIT, Ordering::Release);
+        }
     }
 
     fn fence_transition(&self) {
@@ -8656,33 +8674,53 @@ impl LocalObjectStore {
         &mut self, birth: u64, payload: &[u8],
     ) -> Result<()> {
         let result = (|| {
-            self.ensure_writable("prepare raw canonical receipt witness")?;
-            self.ensure_pool_raw_mutation_allowed()?;
-            let tail = self.prepared_witness_tail(birth, payload.len())?;
-            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
-            let once = RawPositionedIo::SingleAttempt;
-            // The checked prefix already includes the terminator. Do not
-            // enter the ordinary seal, which can repair or rotate a span.
-            self.flush_prepublication_append_bytes(once)?;
-            self.verify_block_device_tail_terminator_with_read(tail, once)?;
-            self.prepublication_tail_verification_deferred = false;
+            let witness = self.stage_raw_receipt_witness_prefix(birth, payload)?;
             #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
             self.before_prepared_receipt_witness_sync_for_test().map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
-            once.sync_data(&self.current_file).map_err(|source| {
-                io_error("sync prepared raw receipt and witness", &self.root, source)
-            })?;
-            self.verify_block_device_tail_terminator_with_read(tail, once)?;
-            self.prepublication_checksums_dirty = false;
-            activation.verify_witness(&self.current_file, &self.root)?;
-            self.prepared_receipt_activation = Some(activation);
-            Ok(())
+            let barrier = Self::run_raw_receipt_witness_sync(&self.current_file);
+            self.finish_raw_receipt_witness_prefix(witness, barrier)
         })();
         if result.is_err() {
             self.fence_raw_checkpoint_predecessor();
         }
         result
+    }
+
+    pub(crate) fn stage_raw_receipt_witness_prefix(&mut self, birth: u64, payload: &[u8]) -> Result<StagedReceiptWitness> {
+        self.ensure_writable("prepare raw canonical receipt witness")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let tail = self.prepared_witness_tail(birth, payload.len())?;
+        let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
+        let once = RawPositionedIo::SingleAttempt;
+        // Do not repair or rotate a span while sealing a bounded prefix.
+        self.flush_prepublication_append_bytes(once)?;
+        self.verify_block_device_tail_terminator_with_read(tail, once)?;
+        self.prepublication_tail_verification_deferred = false;
+        Ok(StagedReceiptWitness { tail, activation })
+    }
+
+    pub(crate) fn retain_raw_receipt_witness_member(&self) -> Result<File> {
+        self.current_file.try_clone().map_err(|error| io_error("retain checkpoint member", &self.root, error))
+    }
+
+    pub(crate) fn run_raw_receipt_witness_sync(member: &File) -> io::Result<()> {
+        RawPositionedIo::SingleAttempt.sync_data(member)
+    }
+
+    pub(crate) fn finish_raw_receipt_witness_prefix(
+        &mut self, witness: StagedReceiptWitness, barrier: io::Result<()>,
+    ) -> Result<()> {
+        barrier.map_err(|source| io_error("sync prepared raw receipt and witness", &self.root, source))?;
+        if self.current_offset != witness.tail || self.prepared_receipt_activation.is_some() {
+            return Err(StoreError::InvalidOptions { reason: "checkpoint frontier changed during its member sync" });
+        }
+        self.verify_block_device_tail_terminator_with_read(witness.tail, RawPositionedIo::SingleAttempt)?;
+        self.prepublication_checksums_dirty = false;
+        witness.activation.verify_witness(&self.current_file, &self.root)?;
+        self.prepared_receipt_activation = Some(witness.activation);
+        Ok(())
     }
 
     /// This mirror publication still needs a reclaim row. Keep the
@@ -12875,9 +12913,12 @@ impl LocalObjectStore {
         }
     }
 
-    const fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+    fn ensure_writable(&self, operation: &'static str) -> Result<()> {
         if self.read_only {
             return Err(StoreError::ReadOnly { operation });
+        }
+        if self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| gate.checkpoint_waits()) {
+            return Err(StoreError::InvalidOptions { reason: "raw checkpoint member sync is still pending" });
         }
         if self.raw_span_transition_uncertain {
             return Err(StoreError::InvalidOptions {

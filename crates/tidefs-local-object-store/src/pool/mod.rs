@@ -56,7 +56,7 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
-use crate::store::{data_append_credit, RawMutationGate};
+use crate::store::{data_append_credit, RawMutationGate, StagedReceiptWitness};
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -2122,14 +2122,44 @@ struct SharedCheckpoint<'a> {
     before_unscoped: &'a mut dyn FnMut(),
 }
 
-struct PreparedSharedCheckpoint<'a> {
+struct PreparedSharedCheckpoint {
     bytes: Vec<u8>,
     receipt: PlacementReceipt,
     encoded: Vec<u8>,
     prepared: Vec<(usize, u64)>,
     obsolete: Vec<ObsoletePhysicalPlacement>,
     inventory_owns_mirror_predecessor: bool,
-    before_unscoped: &'a mut dyn FnMut(),
+    witness: Option<StagedReceiptWitness>,
+    first: Option<u64>,
+}
+
+struct PendingSharedCheckpoint {
+    attempt: Arc<()>,
+    root: PreparedSharedCheckpoint,
+    dependencies: BTreeMap<ObjectKey, (Vec<u8>, PlacementReceipt, bool)>,
+}
+
+/// One admitted singleton member barrier. It grants no selection authority.
+#[must_use]
+pub struct SharedCheckpointSync {
+    attempt: Arc<()>,
+    member: fs::File,
+}
+
+/// Terminal one-shot result. The Pool must still read back the checkpoint.
+#[must_use]
+pub struct SharedCheckpointSyncResult {
+    attempt: Arc<()>,
+    result: std::io::Result<()>,
+}
+
+impl SharedCheckpointSync {
+    pub fn run(self) -> SharedCheckpointSyncResult {
+        let Self { attempt, member } = self;
+        let result = LocalObjectStore::run_raw_receipt_witness_sync(&member);
+        drop(member);
+        SharedCheckpointSyncResult { attempt, result }
+    }
 }
 
 struct PreparedDependencyBatch {
@@ -3068,6 +3098,7 @@ pub struct Pool {
     /// reservation, or waiting for explicit topology recovery.
     receipt_generation_authority_state: ReceiptGenerationAuthorityState,
     canonical_root_selection_uncertain: bool,
+    pending_shared_checkpoint: Option<PendingSharedCheckpoint>,
     /// Shared fail-closed gate consulted by public raw-store mutations.
     raw_store_mutation_allowed: Arc<RawMutationGate>,
     /// Pending removal result established after this Pool instance evacuated
@@ -5113,6 +5144,7 @@ impl Pool {
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             canonical_root_selection_uncertain: false,
+            pending_shared_checkpoint: None,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -6025,6 +6057,7 @@ impl Pool {
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             canonical_root_selection_uncertain: false,
+            pending_shared_checkpoint: None,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -6165,6 +6198,9 @@ impl Pool {
     }
 
     fn ensure_writable(&self, operation: &'static str) -> Result<()> {
+        if self.raw_store_mutation_allowed.checkpoint_waits() {
+            return Err(StoreError::InvalidOptions { reason: "raw checkpoint member sync is still pending" });
+        }
         if self.canonical_root_selection_uncertain {
             return Err(StoreError::InvalidOptions {
                 reason: "canonical root selection requires reopening the Pool",
@@ -7192,6 +7228,7 @@ impl Pool {
                 && !self.locked
                 && self.receipt_generation_authority_state
                     == ReceiptGenerationAuthorityState::Converged
+                && !self.raw_store_mutation_allowed.checkpoint_waits()
                 && !self.raw_store_mutation_allowed.allows_mutation())
     }
 
@@ -10346,7 +10383,7 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         parent: Option<BatchParent<'_, '_>>,
     ) -> Result<PreparedDependencyBatch> {
-        Ok(self.prepare_prepublication_batch(class, entries, parent, None)?
+        Ok(self.prepare_prepublication_batch(class, entries, parent, None, None)?
             .expect("ordinary batches do not defer"))
     }
 
@@ -10356,6 +10393,7 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         mut parent: Option<BatchParent<'_, '_>>,
         mut staging: Option<&mut ReplacementCommitCredit>,
+        parked: Option<&mut Option<SharedCheckpointSync>>,
     ) -> Result<Option<PreparedDependencyBatch>> {
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
@@ -10582,6 +10620,7 @@ impl Pool {
         };
         let publishing_root = checkpoint.is_some();
         let mut shared_root = None;
+        let mut shared_finish = None;
         let mut direct_member_frontier = None;
         if !absent.is_empty() || publishing_root || shared.is_some() {
             let count = absent
@@ -10764,7 +10803,9 @@ impl Pool {
                         first_birth.expect("shared begin captures the raw frontiers"),
                         newly_staged.len(),
                         shared,
+                        parked.is_some(),
                     )?);
+                    shared_finish = Some(&mut *shared.before_unscoped);
                 } else {
                     let serial_replacement = serial_member_write.is_some();
                     if let Some(started) = serial_member_write {
@@ -10790,6 +10831,24 @@ impl Pool {
                     }
                 }
             }
+        }
+
+        if let Some(output) = parked {
+            let root = shared_root.take().expect("only a singleton shared checkpoint can park");
+            debug_assert!(root.witness.is_some() && authority_indices == [0]);
+            let mut dependencies = BTreeMap::new();
+            for (key, (bytes, _)) in expected_payloads {
+                let receipt = expected_receipts.remove(&key).ok_or(StoreError::InvalidOptions {
+                    reason: "parked checkpoint lost a dependency receipt",
+                })?;
+                dependencies.insert(key, (bytes.to_vec(), receipt, newly_staged.contains(&key)));
+            }
+            let member = self.devices[0].store().retain_raw_receipt_witness_member()?;
+            let attempt = Arc::new(());
+            self.pending_shared_checkpoint = Some(PendingSharedCheckpoint { attempt: Arc::clone(&attempt), root, dependencies });
+            self.raw_store_mutation_allowed.set_checkpoint_wait(true);
+            *output = Some(SharedCheckpointSync { attempt, member });
+            return Ok(None);
         }
 
         if !newly_staged.is_empty() && shared_root.is_none() {
@@ -10884,7 +10943,7 @@ impl Pool {
         }
         let placements = readback_result?;
         if let Some(shared) = shared_root {
-            self.select_shared_checkpoint(&authority_indices, shared)?;
+            self.select_shared_checkpoint(&authority_indices, shared, shared_finish.expect("shared completion callback"))?;
         }
         Ok(Some(PreparedDependencyBatch {
             placements,
@@ -10950,13 +11009,14 @@ impl Pool {
         }
     }
 
-    fn prepare_shared_checkpoint<'a>(
+    fn prepare_shared_checkpoint(
         &mut self,
         indices: &[usize],
         starts: BTreeMap<[u8; 16], u64>,
         dependencies: usize,
-        shared: &'a mut SharedCheckpoint<'_>,
-    ) -> Result<PreparedSharedCheckpoint<'a>> {
+        shared: &mut SharedCheckpoint<'_>,
+        park: bool,
+    ) -> Result<PreparedSharedCheckpoint> {
         let frontiers = self.raw_member_next_records();
         let records = (dependencies as u64).checked_mul(2).ok_or(StoreError::NoSpace)?;
         if starts.len() != frontiers.len() || starts.iter().any(|(guid, first)| {
@@ -11008,6 +11068,8 @@ impl Pool {
             }
             prepared.push((idx, birth));
         }
+        let mut pending_witness = None;
+        let mut first_pending = None;
         if let [(0, birth)] = prepared.as_slice() {
             let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
             let first = starts[&self.device_guid_for_index(0)];
@@ -11018,12 +11080,20 @@ impl Pool {
                 && shared.root.predecessor.as_ref()
                     .is_some_and(|prior| prior.epoch == self.placement_epoch);
             let store = self.devices[0].store_mut();
-            if witness {
-                store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
+            if park {
+                if !witness {
+                    return Err(StoreError::InvalidOptions { reason: "parked singleton lost its receipt witness" });
+                }
+                pending_witness = Some(store.stage_raw_receipt_witness_prefix(*birth, &encoded)?);
+                first_pending = Some(first);
             } else {
-                store.sync_raw_checkpoint_prepare()?;
+                if witness {
+                    store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
+                } else {
+                    store.sync_raw_checkpoint_prepare()?;
+                }
+                store.verify_raw_checkpoint_prefix(first, end)?;
             }
-            store.verify_raw_checkpoint_prefix(first, end)?;
         } else {
             let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {
                 return Err(StoreError::InvalidOptions {
@@ -11060,7 +11130,7 @@ impl Pool {
         Ok(PreparedSharedCheckpoint {
             bytes, receipt, encoded, prepared, obsolete,
             inventory_owns_mirror_predecessor: shared.inventory_owns_mirror_predecessor,
-            before_unscoped: shared.before_unscoped,
+            witness: pending_witness, first: first_pending,
         })
     }
 
@@ -11100,12 +11170,14 @@ impl Pool {
     fn select_shared_checkpoint(
         &mut self,
         indices: &[usize],
-        shared: PreparedSharedCheckpoint<'_>,
+        shared: PreparedSharedCheckpoint,
+        before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
         let PreparedSharedCheckpoint {
             bytes, receipt, encoded, prepared, obsolete, inventory_owns_mirror_predecessor,
-            before_unscoped,
+            witness, ..
         } = shared;
+        debug_assert!(witness.is_none());
         if let [(0, birth)] = prepared.as_slice() {
             let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, *birth);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), result.is_ok());
@@ -11274,6 +11346,7 @@ impl Pool {
             entries,
             Some(parent),
             Some(credit),
+            None,
         )? else {
             return Ok(None);
         };
@@ -12442,6 +12515,65 @@ impl Pool {
         before_unscoped: &mut dyn FnMut(),
         mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
+        self.try_shared_checkpoint(entries, len, protected_data, inventory_owns_mirror_predecessor, write_started, before_unscoped, &mut encode, None)
+    }
+
+    /// Stage a bounded raw singleton without waiting for its prepare barrier.
+    /// A clean `None` writes nothing. Once a job exists, keep this Pool and
+    /// any caller reservations live until its exact terminal result.
+    pub fn begin_shared_singleton_checkpoint(
+        &mut self, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        write_started: &mut bool, mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<Option<SharedCheckpointSync>> {
+        let mut job = None;
+        self.try_shared_checkpoint(entries, len, protected_data, false, write_started, &mut || {}, &mut encode, Some(&mut job))?;
+        Ok(job)
+    }
+
+    /// Consume the exact terminal result and verify the original closure.
+    /// A foreign result cannot release or replace a pending checkpoint.
+    pub fn complete_shared_singleton_checkpoint(&mut self, completion: SharedCheckpointSyncResult) -> Result<()> {
+        if !self.pending_shared_checkpoint.as_ref().is_some_and(|p| Arc::ptr_eq(&p.attempt, &completion.attempt)) {
+            return Err(StoreError::InvalidOptions { reason: "member sync result does not match pending checkpoint" });
+        }
+        let PendingSharedCheckpoint { mut root, dependencies, .. } = self.pending_shared_checkpoint.take().expect("matched checkpoint");
+        self.raw_store_mutation_allowed.set_checkpoint_wait(false);
+        let result = (|| {
+            let [(0, birth)] = root.prepared.as_slice() else { unreachable!("only a singleton can park") };
+            let end = birth.checked_add(1).ok_or(StoreError::NoSpace)?;
+            let first = root.first.expect("parked prefix start");
+            let witness = root.witness.take().expect("parked receipt witness");
+            let store = self.devices[0].store_mut();
+            if store.raw_member_next_record() != Some(end) {
+                return Err(StoreError::InvalidOptions { reason: "raw checkpoint member advanced before completion" });
+            }
+            store.finish_raw_receipt_witness_prefix(witness, completion.result)?;
+            store.verify_raw_checkpoint_prefix(first, end)?;
+            for (key, (bytes, receipt, newly_staged)) in dependencies {
+                if newly_staged {
+                    self.verify_prepublication_batch_readback(IoClass::Data, &[0], key, &bytes, &receipt)?;
+                } else if self.get_with_current_receipt(IoClass::Data, key)? != Some((bytes, receipt)) {
+                    return Err(StoreError::InvalidOptions { reason: "parked checkpoint reused dependency changed" });
+                }
+            }
+            self.select_shared_checkpoint(&[0], root, &mut || {})
+        })();
+        if result.is_err() {
+            self.fail_staged_batch_readback(&[0]);
+            self.devices[0].store_mut().fence_raw_checkpoint_predecessor();
+            self.canonical_root_selection_uncertain = true;
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_shared_checkpoint(
+        &mut self, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        inventory_owns_mirror_predecessor: bool, write_started: &mut bool,
+        before_unscoped: &mut dyn FnMut(), encode: &mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+        parked: Option<&mut Option<SharedCheckpointSync>>,
+    ) -> Result<bool> {
+        self.ensure_writable("prepare shared checkpoint")?;
         // Bound both the positioned append and its post-barrier readback,
         // including framing and ordinary placement receipts. Larger requests
         // must not force a new split or change ordinary write admission.
@@ -12512,6 +12644,10 @@ impl Pool {
         } else if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, indices) {
             return Ok(false);
         }
+        if parked.is_some() && (mirror || !self.pending_deletions.is_empty()
+            || root.predecessor.as_ref().is_none_or(|prior| prior.epoch != self.placement_epoch)) {
+            return Ok(false);
+        }
         let placement = root.placement.as_ref().expect("successful root planning");
         if placement.targets.len() != indices.len()
             || indices.iter().any(|idx| !placement.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(*idx)))
@@ -12524,10 +12660,10 @@ impl Pool {
             && root.predecessor.as_ref().is_some_and(|receipt| receipt.epoch == self.placement_epoch);
         let mut attempt = SharedCheckpoint {
             root, inventory_owns_mirror_predecessor,
-            encode: &mut encode, write_started, before_unscoped,
+            encode, write_started, before_unscoped,
         };
-        let result = self.put_prepublication_batch_and_dependent(
-            IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
+        let result = self.prepare_prepublication_batch(
+            IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)), None, parked,
         );
         if result.is_err() && *write_started {
             for &idx in indices {
@@ -37521,6 +37657,72 @@ mod tests {
                 assert_eq!(receipt.generation, number);
             }
         }
+    }
+
+    #[test]
+    fn split_singleton_checkpoint_holds_selection_until_exact_member_result() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let root = Pool::canonical_root_key();
+        let leaf = ObjectKey::from_name(b"fresh split dependency");
+        let reused = ObjectKey::from_name(b"reused split dependency");
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let config = single_regular_file_pool_config(first.path());
+        let peer_config = single_regular_file_pool_config(second.path());
+        let create = |config| {
+            let mut pool = Pool::create(config, properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, reused, b"retained").unwrap();
+            pool.put(IoClass::Data, root, b"old").unwrap();
+            pool.sync_all().unwrap();
+            pool
+        };
+        let mut pool = create(config.clone());
+        let mut peer = create(peer_config.clone());
+        let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        let peer_prior = peer.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        let begin = |pool: &mut Pool| {
+            let mut input = b"fresh".to_vec();
+            let mut started = false;
+            let job = pool.begin_shared_singleton_checkpoint(
+                &[(leaf, &input), (reused, b"retained")], 3, 0, &mut started,
+                |_| b"new".to_vec(),
+            ).unwrap().expect("funded raw singleton");
+            assert!(started);
+            input.fill(0x99);
+            job
+        };
+        let job = begin(&mut pool);
+        let peer_job = begin(&mut peer);
+        assert!(!pool.mutation_requires_reopen());
+        assert!(pool.sync_all().is_err());
+        assert!(pool.raw_primary_store_mut().sync_data().is_err());
+        assert!(pool.put(IoClass::Data, ObjectKey::from_name(b"forbidden"), b"no").is_err());
+        let preselection = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(preselection.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(prior));
+        drop(preselection);
+        let completion = std::thread::spawn(move || job.run()).join().unwrap();
+        let peer_completion = std::thread::spawn(move || peer_job.run()).join().unwrap();
+        let foreign = SharedCheckpointSyncResult { attempt: Arc::clone(&peer_completion.attempt), result: Ok(()) };
+        assert!(pool.complete_shared_singleton_checkpoint(foreign).is_err());
+        assert!(pool.sync_all().is_err());
+        pool.complete_shared_singleton_checkpoint(completion).unwrap();
+        assert!(pool.sync_all().is_ok());
+        let failed = SharedCheckpointSyncResult {
+            attempt: peer_completion.attempt,
+            result: Err(std::io::Error::other("injected member barrier refusal")),
+        };
+        assert!(peer.complete_shared_singleton_checkpoint(failed).is_err());
+        assert!(peer.mutation_requires_reopen());
+        assert!(peer.sync_all().is_err());
+        drop(pool);
+        drop(peer);
+        let reopened = Pool::open_read_only_existing(config, properties.clone(), &options).unwrap();
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"new");
+        assert_eq!(reopened.get(IoClass::Data, leaf).unwrap().as_deref(), Some(&b"fresh"[..]));
+        assert_eq!(reopened.get(IoClass::Data, reused).unwrap().as_deref(), Some(&b"retained"[..]));
+        let reopened = Pool::open_read_only_existing(peer_config, properties, &options).unwrap();
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(peer_prior));
     }
 
     #[test]
