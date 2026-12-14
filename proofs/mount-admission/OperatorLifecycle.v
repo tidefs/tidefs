@@ -1980,8 +1980,9 @@ Proof. reflexivity. Qed.
 
 Print Assumptions unestablished_startup_socket_returns_to_launcher.
 
-(* After device discovery selects the offline path, a valid key is needed
-   to open the filesystem for inspection. Refusal uses the requested format. *)
+(* After routing selects the offline path, filesystem property and strategy
+   reads parse the key before claiming the Pool. The selected root is still
+   authenticated under custody. Refusal uses the requested format. *)
 Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.
 Definition offline_filesystem_property_key (valid_key json : bool) :=
   if valid_key then InspectFilesystem

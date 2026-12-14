@@ -2164,6 +2164,7 @@ fn inspect_exported_feature_filesystem<T>(
     );
     let metadata_dir =
         super::offline_pool::metadata_dir("dataset", "set-strategy", &config.pool_uuid);
+    let key = super::root_authentication_key_or_exit(command);
     let options = StoreOptions::default();
     let result = tidefs_pool_import::with_exported_pool(
         devices,
@@ -2175,7 +2176,6 @@ fn inspect_exported_feature_filesystem<T>(
             if &read_only.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
-            let key = super::required_root_authentication_key(command)?;
             let fs = LocalFileSystem::open_mounted_on_pool(
                 read_only,
                 &target.dataset,
