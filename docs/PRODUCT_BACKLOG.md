@@ -5356,6 +5356,11 @@ change before writing, naming the member and selected copy. Neither image
 changes, the claim is released, and the original image still exports.
 Owner-managed export is unchanged.
 
+**Taken — snajpagent 065d, deterministic reopened-export regression gate.**
+Wait until the test child blocks on the exact Linux import-directory lock
+before substituting the private fixture member. Check that the CLI reaches
+the retained-member diagnostic under parallel execution.
+
 **Explicit offline Pool export checks the selected committed-root extent.**
 On Linux, ordinary and forced export reported success on a mirror whose
 selected label had a valid checksum and layout but placed its committed-root
