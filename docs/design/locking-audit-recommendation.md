@@ -338,9 +338,9 @@ For a clean, positioned FUSE overwrite on a complete raw mirror, verify
 both copies of a bounded predecessor manifest outside the owner. Check
 both receipts again after the payloads. Release both pins before
 admission and recheck the selected dataset, inode version and physical
-births before using the layout. A clean positioned write past EOF may use
-the same verifier if it starts in the existing short tail and touches at
-most its immediate successor. Recheck that bound against clean live EOF
+births before using the layout. A clean positioned write extending EOF
+may use the same verifier if it starts in the existing short tail and
+touches at most its immediate successor, with or without a gap. Recheck that bound against clean live EOF
 and the stored grain before using the layout. A buffered positioned write of 4–128 KiB
 can use the same verifier at unchanged EOF if it overlaps the only dirty
 extent and their union fits in at most two adjacent chunks. Recheck the

@@ -13602,6 +13602,12 @@ bytes, and regrowth returned zeros beyond the cut. Only the admission
 manifest read moved outside the Pool owner; live repricing and publication
 remain guarded. A flush-only change did not reach this mounted path.
 
+**Taken — detach mirrored positioned writes crossing clean EOF (snajpagent).**
+Reuse the bounded peer manifest verifier when a positioned write starts
+in the existing short tail and extends the file by at most one chunk.
+Recheck live EOF and stored grain; require an unrelated writer to sync
+during the held peer read and verify exact data on the mounted carrier.
+
 **A bounded clean mirrored FUSE EOF-gap write verifies its manifest off-lock.**
 In matched Linux runs, the root writer synced while the attached writer's
 peer manifest read was held, both for a write within the short EOF chunk
