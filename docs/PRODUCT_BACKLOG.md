@@ -8458,6 +8458,12 @@ failed authority check. Session four is running full TCP and matched shorter
 TCP/RXE controls on the signed mirror-fix package. Session nine retains
 production ownership of the source and quorum recovery.
 
+**Taken — session nine, authenticate the block frame demand before the live pair check.**
+The installed pair-cut fixture gets no source TLS payload when the source's
+pre-TLS quorum lookup is unavailable. Use the existing sealed sink pin for
+TLS and keep the live pair, witness and provider checks before SEND. This
+is not an attribution of the intermittent signed failure.
+
 **Fixed — the block frame source reports pair refusals before TLS.**
 A checked absence and a failed lookup now produce different diagnostics. In
 the [installed Linux comparison](../validation/clustered-ublk-cut/README.md#frame-source-pair-check-before-tls),
