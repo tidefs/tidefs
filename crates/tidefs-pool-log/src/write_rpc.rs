@@ -22,6 +22,7 @@ mod release;
 pub const CLOSE_ALPN: &[u8] = b"tidefs-self-close/1";
 use tidefs_delegation_rpc::authority::{pairing, ReadPair};
 mod block_witness;
+mod range_stream;
 mod filesystem_queue;
 pub use filesystem_queue::FilesystemQueue;
 mod filesystem_read;
@@ -109,6 +110,7 @@ pub struct Client {
     replacement_service: std::sync::OnceLock<Peer>,
     tls: TlsConnector,
     read_tls: TlsConnector,
+    range_tls: Option<TlsConnector>,
     pair_tls: TlsConnector,
     writer_read_tls: TlsConnector,
     receipt_tls: TlsConnector,
@@ -157,6 +159,9 @@ impl Client {
         } else {
             READ_ALPN
         };
+        let range_tls = (domain.canonical_volume() && chain.len() == 1)
+            .then(|| tls::client(range_stream::ALPN, roots.clone(), chain.clone(), key.clone_key()))
+            .transpose()?;
         Ok(Self {
             domain,
             peers,
@@ -186,6 +191,7 @@ impl Client {
             )?,
             pair_tls: tls::client(pairing::ALPN, roots.clone(), chain.clone(), key.clone_key())?,
             read_tls: tls::client(read_alpn, roots.clone(), chain.clone(), key.clone_key())?,
+            range_tls,
             tls: tls::client(data_alpn, roots, chain, key)?,
             round: AtomicU64::new(1),
             calls: Semaphore::new(12),
@@ -442,6 +448,7 @@ pub struct Server {
     enrollment: Vec<Enrollment>,
     operator: Option<CertificateDer<'static>>,
     service_leaf: CertificateDer<'static>,
+    range_slots: Semaphore,
     replacement_service: Option<LocalReplacementService>,
     replacement_probe_net: Option<VoterNet>,
     block_membership: Option<BlockMembership>,
@@ -590,6 +597,7 @@ impl Server {
             &[
                 ALPN,
                 READ_ALPN,
+                range_stream::ALPN,
                 pairing::ALPN,
                 ACQUIRE_ALPN,
                 WRITER_READ_ALPN,
@@ -607,6 +615,7 @@ impl Server {
             block_membership: None,
             roster: None,
             service_leaf: chain.first().ok_or_else(denied)?.clone(),
+            range_slots: Semaphore::new(range_stream::MAX_STREAMS),
             replacement_service: None,
             replacement_probe_net: None,
             tls: tls::server(protocols, roots, chain, key)?,
@@ -685,6 +694,9 @@ impl Server {
         }
         if protocol == WRITER_READ_ALPN {
             return writer_read::serve(&mut s, &self.domain, self.id, self.inc, &leaf, v).await;
+        }
+        if protocol == range_stream::ALPN {
+            return self.serve_range_stream(&mut s, leaf, direct, v).await;
         }
         if protocol == READ_ALPN {
             return block_witness::serve(&mut s, &self.domain, self.id, self.inc, leaf, v).await;

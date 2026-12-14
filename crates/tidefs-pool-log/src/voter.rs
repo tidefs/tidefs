@@ -682,15 +682,17 @@ impl Voter {
         offer: tidefs_delegation_rpc::GrantOffer,
         at: u64,
         count: usize,
+        stream: bool,
         leaf: tokio_rustls::rustls::pki_types::CertificateDer<'static>,
     ) -> io::Result<Vec<u8>> {
         let credit = Arc::clone(&self.witness_io)
             .acquire_owned().await.map_err(|_| io::ErrorKind::NotConnected)?;
         self.data_barrier().await?;
         let applied = self.applied.clone();
+        let node = self.node;
         tokio::task::spawn_blocking(move || {
             let _credit = credit;
-            applied.canonical_range_for(offer, at, count, leaf.as_ref())
+            applied.canonical_range_for(offer, at, count, leaf.as_ref(), stream.then_some(node))
         }).await.map_err(io::Error::other)?
     }
     /// A local projection, not an authority check. The RDMA source first

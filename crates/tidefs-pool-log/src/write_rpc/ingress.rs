@@ -59,6 +59,7 @@ impl Server {
         let data_tls = accept(&[
             ALPN,
             READ_ALPN,
+            range_stream::ALPN,
             ACQUIRE_ALPN,
             WRITER_READ_ALPN,
             pairing::ALPN,

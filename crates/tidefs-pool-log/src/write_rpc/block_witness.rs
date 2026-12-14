@@ -16,12 +16,12 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 const CALL: u16 = 0x0313;
 const REPLY: u16 = 0x0314;
-const RANGE_CALL: u16 = 0x0317;
-const RANGE_REPLY: u16 = 0x0318;
-const REQUEST: usize = 120;
-const DIGEST: usize = 32;
-const RANGE_REQUEST: usize = REQUEST + 8;
-fn response_len(count: usize) -> usize { (1 + 2 * count) * DIGEST }
+pub(super) const RANGE_CALL: u16 = 0x0317;
+pub(super) const RANGE_REPLY: u16 = 0x0318;
+pub(super) const REQUEST: usize = 120;
+pub(super) const DIGEST: usize = 32;
+pub(super) const RANGE_REQUEST: usize = REQUEST + 8;
+pub(super) fn response_len(count: usize) -> usize { (1 + 2 * count) * DIGEST }
 const SIZES: [usize; 2] = [MAX_PAYLOAD, BLOCK - MAX_PAYLOAD];
 
 pub(super) fn offset(d: &Domain, block: u64) -> io::Result<u64> {
@@ -58,7 +58,7 @@ fn keys(d: &Domain, root: [u8; 32], block: u64) -> [FrameKey; 2] {
     })
 }
 
-fn correlation(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
+pub(super) fn correlation(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new_derive_key("TideFS canonical block witness request v1");
     hash.update(h);
     hash.update(b);
@@ -91,18 +91,7 @@ pub(super) async fn serve(
         return Err(bad());
     };
     let b = body(s, len).await?;
-    if b[..16] != d.dataset || n(&b, 16) != id || nz(&b, 24)? != inc || b[88..REQUEST] != d.wire_root() {
-        return Err(bad());
-    }
-    let offer = GrantOffer {
-        scope,
-        serial: nz(&b, 32)?,
-        mode: Access::Read,
-        view: BoundView {
-            applied_index: nz(&b, 40)?,
-            root_digest: b[48..80].try_into().unwrap(),
-        },
-    };
+    let offer = read_offer(d, id, inc, scope, &b)?;
     let block = n(&b, 80);
     let mut response = Vec::new();
     response.extend(correlation(&h, &b));
@@ -111,15 +100,41 @@ pub(super) async fn serve(
         let data = v.canonical_block_for(offer, offset(d, block)?, leaf).await?;
         append_block(d, offer, block, &data, &mut frame, &mut response)?;
     } else {
-        let count = usize::try_from(n(&b, REQUEST)).map_err(|_| bad())?;
-        if count < 2 { return Err(bad()); }
-        let data = v.canonical_range_for(offer, range_offset(d, block, count)?, count, leaf).await?;
-        if data.len() != count * BLOCK { return Err(bad()); }
-        for (i, data) in data.chunks_exact(BLOCK).enumerate() {
-            append_block(d, offer, block + i as u64, data, &mut frame, &mut response)?;
-        }
+        append_range(d, v, offer, block, n(&b, REQUEST), leaf, false, &mut response).await?;
     }
     send(s, &header(d.pool, server_id(id), inc, round, reply, response.len()), &response).await
+}
+
+pub(super) fn read_offer(d: &Domain, id: u64, inc: Nz, scope: Scope, b: &[u8]) -> io::Result<GrantOffer> {
+    if b[..16] != d.dataset || n(b, 16) != id || nz(b, 24)? != inc || b[88..REQUEST] != d.wire_root() {
+        return Err(bad());
+    }
+    Ok(GrantOffer {
+        scope,
+        serial: nz(b, 32)?,
+        mode: Access::Read,
+        view: BoundView {
+            applied_index: nz(b, 40)?,
+            root_digest: b[48..80].try_into().unwrap(),
+        },
+    })
+}
+
+pub(super) async fn append_range(
+    d: &Domain, v: &Voter, offer: GrantOffer, block: u64, count: u64,
+    leaf: tokio_rustls::rustls::pki_types::CertificateDer<'static>, stream: bool,
+    response: &mut Vec<u8>,
+) -> io::Result<()> {
+    let count = usize::try_from(count).map_err(|_| bad())?;
+    if count < 2 { return Err(bad()); }
+    let at = range_offset(d, block, count)?;
+    let data = v.canonical_range_for(offer, at, count, stream, leaf).await?;
+    if data.len() != count * BLOCK { return Err(bad()); }
+    let mut frame = [0; FRAME_BYTES];
+    for (i, data) in data.chunks_exact(BLOCK).enumerate() {
+        append_block(d, offer, block + i as u64, data, &mut frame, response)?;
+    }
+    Ok(())
 }
 
 fn append_block(
@@ -235,7 +250,7 @@ impl Client {
     }
 }
 
-fn decode_block(d: &Domain, root: [u8; 32], block: u64, digests: &[u8]) -> [FrameRef; 2] {
+pub(super) fn decode_block(d: &Domain, root: [u8; 32], block: u64, digests: &[u8]) -> [FrameRef; 2] {
     let keys = keys(d, root, block);
     std::array::from_fn(|part| FrameRef {
         key: keys[part],

@@ -462,8 +462,12 @@ impl Machine {
         at: u64,
         count: usize,
         leaf: &[u8],
+        service: Option<u64>,
     ) -> std::io::Result<Vec<u8>> {
         let s = self.0.lock().unwrap();
+        if service.is_some_and(|slot| !s.voting.holds_service(MemberId(slot))) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
         s.read_grant(offer, leaf)?.read_witness_range(at, count)
     }
     pub(super) fn write_receipt(

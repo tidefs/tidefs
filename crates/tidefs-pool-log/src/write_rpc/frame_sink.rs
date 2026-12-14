@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Sink side of quorum-routed peer reads. No device, application buffer, or
 //! implicit post retry. A routing hint and a discard observer are not grants.
-use super::{block_witness, interrupted, Client};
+use super::{block_witness, interrupted, range_stream, Client};
 use tidefs_canonical_frame::FrameRef;
 use std::{
     io,
@@ -36,6 +36,8 @@ pub struct FrameSink<'a> {
     slot: u64,
     pending: Option<ReceiveDrain<'a>>,
     range_reads: bool,
+    range_stream: bool,
+    idle_range: Option<range_stream::Idle>,
 }
 impl Client {
     /// For an acquired canonical read grant; never imports a fixture map.
@@ -77,6 +79,8 @@ impl Client {
             slot: first,
             pending: None,
             range_reads: false,
+            range_stream: false,
+            idle_range: None,
         })
     }
 }
@@ -96,6 +100,11 @@ impl<'a> FrameSink<'a> {
     /// Opt in only on a deployment with matching voters.
     pub fn enable_range_reads(&mut self) {
         self.range_reads = true;
+    }
+
+    pub fn enable_range_stream(&mut self) {
+        self.range_reads = true;
+        self.range_stream = true;
     }
 
     pub fn max_read_blocks(&self) -> usize {
@@ -146,9 +155,16 @@ impl<'a> FrameSink<'a> {
         let client = self.client;
         let holder = self.holder;
         let offer = self.lookup.own;
+        let use_stream = self.range_stream;
+        let idle = &mut self.idle_range;
         let witness = rt.block_on(async {
-            tokio::time::timeout_at(end.into(), client.probe_read_roster(self.slot, |id| {
-                client.canonical_range_witness(id, holder, offer, block, count)
+            tokio::time::timeout_at(end.into(), client.probe_read_roster(self.slot, async |id| {
+                if use_stream && id <= 3 {
+                    client.range_on_stream(id, holder, offer, block, count, idle).await
+                } else {
+                    *idle = None;
+                    client.canonical_range_witness(id, holder, offer, block, count).await
+                }
             })).await.map_err(|_| io::ErrorKind::TimedOut)?
         });
         let (slot, refs) = match witness {
