@@ -725,6 +725,8 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, operation, Some(message));
         } else if is_device_state_route(&route) {
             write_live_report_json_or_exit(&route, &out, "device state", Some(message));
+        } else if let Some(subject) = live_device_topology_subject(&route) {
+            write_live_report_json_or_exit(&route, &out, subject, Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1501,17 +1503,11 @@ fn print_live_owner_response(
             )));
         }
     }
-    let device_remove_json = route.json && (route.command, route.operation) == ("device", "remove");
-    let device_replace_json = route.json && (route.command, route.operation) == ("device", "replace");
-    let device_rebuild_json = route.json && (route.command, route.operation) == ("device", "rebuild");
-    if device_remove_json || device_replace_json || device_rebuild_json {
-        let subject = if device_rebuild_json {
-            "device rebuild"
-        } else if device_replace_json {
-            "device replacement"
-        } else {
-            "device removal"
-        };
+    let device_topology_json = if route.json { live_device_topology_subject(route) } else { None };
+    let device_remove_json = device_topology_json.is_some() && route.operation == "remove";
+    let device_replace_json = device_topology_json.is_some() && route.operation == "replace";
+    let device_rebuild_json = device_topology_json.is_some() && route.operation == "rebuild";
+    if let Some(subject) = device_topology_json {
         if exit_code == 0 {
             let LivePoolAdminResponseBody::MachineJson(body) = &response.body else {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
@@ -1519,14 +1515,20 @@ fn print_live_owner_response(
                 )));
             };
             let value = parse_live_owner_machine_json(body)?;
-            if device_rebuild_json {
+            let change = if device_rebuild_json {
                 validate_live_device_rebuild_report(&value, route, true)?;
+                format!("missing member {} rebuilt onto {} at {}",
+                    value["missing_device_guid"], value["new_device_guid"], value["new_device_path"])
             } else if device_replace_json {
                 validate_live_device_replacement_report(&value, route, true)?;
+                format!("member {} replaced by {}; old member may be detached",
+                    value["old_device_path"], value["new_device_path"])
             } else {
                 validate_live_device_removal_report(&value, route, true)?;
-            }
-            println!("{value:#}");
+                format!("member {} removed", value["device_path"])
+            };
+            let outcome = format!("Pool '{}': {change}; topology committed", route.pool);
+            write_live_report_json_or_exit(route, &value, subject, Some(&outcome));
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -2042,6 +2044,15 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn live_device_topology_subject(route: &LivePoolRoute<'_>) -> Option<&'static str> {
+    match (route.command, route.operation) {
+        ("device", "remove") => Some("device removal"),
+        ("device", "replace") => Some("device replacement"),
+        ("device", "rebuild") => Some("device rebuild"),
+        _ => None,
+    }
 }
 
 fn is_device_state_route(route: &LivePoolRoute<'_>) -> bool {
