@@ -3,7 +3,7 @@ from pathlib import Path
 
 pack_case = sys.argv[2]
 volatile_leaves = {'volatile-backing': 'ram0', 'null-blk-backing': 'nullb0',
-                   'null-blk-named-backing': 'tidevolatile'}
+                   'null-blk-named-backing': 'tidevolatile', 'scsi-debug-backing': 'sdb'}
 barrier_case = pack_case in ('ext4-barrier-backing', 'ext4-barrier-loop-backing', 'btrfs-barrier-backing')
 
 def start(mode):
@@ -27,6 +27,11 @@ def start(mode):
         for disk in ('snapshot-origin', 'snapshot-cow', 'cold-cow'):
             extra.extend(['-drive', f'file={disk}.raw,format=raw,if=none,id={disk},cache=none',
                           '-device', f'virtio-blk-pci,drive={disk},serial={disk}'])
+    if pack_case == 'scsi-debug-backing':
+        backing = ['-device', 'virtio-scsi-pci,id=pack-scsi',
+                   '-device', 'scsi-hd,bus=pack-scsi.0,drive=backing,serial=tidefs-pack-verity']
+    else:
+        backing = ['-device', 'virtio-blk-pci,drive=backing,serial=tidefs-pack-verity']
     with name.open('xb') as log:
         vm = sp.Popen(['qemu-system-x86_64', '-nodefaults', '-no-reboot', '-display', 'none',
             '-serial', 'stdio', '-monitor', 'none', '-nic', 'none', '-m', '1536', '-smp', '2',
@@ -34,8 +39,7 @@ def start(mode):
             f'console=ttyS0 panic=-1 quiet rdinit=/init mode={mode} pack_case={pack_case}',
             '-drive', 'file=member.raw,format=raw,if=none,id=member,cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-pack-live',
-            '-drive', 'file=backing.raw,format=raw,if=none,id=backing,cache=none',
-            '-device', 'virtio-blk-pci,drive=backing,serial=tidefs-pack-verity'] + extra,
+            '-drive', 'file=backing.raw,format=raw,if=none,id=backing,cache=none'] + backing + extra,
             stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
     return vm, name
 
