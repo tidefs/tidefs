@@ -20858,6 +20858,11 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
+**Taken — snajpagent deeb, check manual merge inventory stdout delivery.**
+Check the write and flush for `merge show` and stdout `merge resolve`.
+Report output failure without copying inventory rows or resolution JSON to
+stderr. Leave resolution validation and `--output` handling unchanged.
+
 **Live snapshot send reports the published stream when stdout fails.**
 After the owner publishes a local `--output` file, the CLI checks the text
 confirmation write and flush. On failure it exits 1 and prints the output
