@@ -3682,6 +3682,17 @@ impl PredecessorChunkPayload {
 }
 
 impl PreparedFileChunks {
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    pub(crate) fn full_first_chunk(record: &InodeRecord, encoded: Vec<u8>, grain: u32) -> Self {
+        Self {
+            batch: vec![PreparedChunk {
+                key: content_chunk_object_key_for_version(record.inode_id, record.data_version, 0),
+                index: 0, len: grain, encoded,
+            }],
+            zero_chunks: Vec::new(), predecessors: None, retained_manifest: None,
+        }
+    }
+
     pub(crate) fn encode<'a>(
         record: &InodeRecord,
         extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,

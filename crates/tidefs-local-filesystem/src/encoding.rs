@@ -1448,13 +1448,13 @@ pub(crate) fn encode_content_chunk(
 
 /// Codec output has no inode, allocation, or publication identity.
 /// Keep plain bytes borrowed so binding needs only the final frame copy.
-struct PreparedChunkPayload<'a> {
-    algorithm: ContentCompressionAlgorithm,
-    stored: Cow<'a, [u8]>,
+pub(crate) struct PreparedChunkPayload<'a> {
+    pub(crate) algorithm: ContentCompressionAlgorithm,
+    pub(crate) stored: Cow<'a, [u8]>,
 }
 
 impl PreparedChunkPayload<'_> {
-    fn bind(self, inode: InodeId, data_version: u64, chunk_index: u64) -> Vec<u8> {
+    pub(crate) fn bind(self, inode: InodeId, data_version: u64, chunk_index: u64) -> Vec<u8> {
         let mut out = Vec::with_capacity(CONTENT_CHUNK_HEADER_LEN + self.stored.len());
         out.extend_from_slice(&CONTENT_CHUNK_MAGIC);
         push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
@@ -1468,7 +1468,7 @@ impl PreparedChunkPayload<'_> {
     }
 }
 
-fn prepare_chunk_payload<'a>(
+pub(crate) fn prepare_chunk_payload<'a>(
     bytes: &'a [u8],
     policy: &ContentCompressionPolicy,
 ) -> Result<PreparedChunkPayload<'a>> {

@@ -20,6 +20,9 @@ pub mod checkpoint_service_probe;
 #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
 #[doc(hidden)]
 pub mod foreground_read_service_probe;
+#[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+#[doc(hidden)]
+pub mod foreground_write_service_probe;
 pub mod commit_group;
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]

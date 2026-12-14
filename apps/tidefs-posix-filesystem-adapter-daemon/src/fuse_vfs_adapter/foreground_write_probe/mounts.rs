@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use std::{fs::{File, OpenOptions}, os::unix::fs::FileExt, path::Path, sync::mpsc, time::{Duration, Instant}};
+use tidefs_local_filesystem::{native_checkpoint_probe::shared_write::encode_body, vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+use tidefs_local_object_store::{pool::{checkpoint_service_probe::Reservation, foreground_write_service_probe::serve_writes}, PoolRedundancyPolicy, StoreOptions};
+
+const WAIT: Duration = Duration::from_secs(8);
+fn await_marker(path: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + WAIT;
+    while !path.exists() {
+        if Instant::now() >= deadline { return Err(io::Error::other(format!("deadline for {}", path.display()))); }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+fn sandbox() -> PathBuf {
+    let root = PathBuf::from(std::env::var_os("TIDEFS_TEST_SHARED_WRITE_DIR").unwrap());
+    assert!(root.file_name().unwrap().to_string_lossy().starts_with("tidefs-write."));
+    assert!(root.is_dir());
+    root
+}
+
+#[test]
+#[ignore = "exec entry point for the private shared codec service"]
+fn shared_write_provider() {
+    let root = sandbox();
+    serve_writes(&root.join("writer"), 4, || {
+        File::create_new(root.join("held"))?;
+        await_marker(&root.join("release"))
+    }, |codec, bytes| {
+        let output = encode_body(codec, bytes)?;
+        assert_eq!(&output[..2], &1_u16.to_le_bytes());
+        assert!(output.len() < 1024);
+        eprintln!("shared worker compressed {} bytes to {} bytes", bytes.len(), output.len() - 2);
+        Ok(output)
+    }).unwrap();
+}
+
+#[test]
+#[ignore = "exec entry point for the last occupied codec slot"]
+fn shared_write_capacity() {
+    let root = sandbox();
+    let grant = Reservation::reserve(&root.join("writer")).unwrap().unwrap();
+    File::create_new(root.join("at-capacity")).unwrap();
+    await_marker(&root.join("vacate")).unwrap();
+    drop(grant);
+}
+
+#[test]
+#[ignore = "exec entry point for one independently owned native write mount"]
+fn shared_write_mount() {
+    let root = sandbox();
+    let role = std::env::var("TIDEFS_TEST_SHARED_WRITE_ROLE").unwrap();
+    let (own, left, byte) = match role.as_str() {
+        "left" => (root.join("left"), true, 0x31),
+        "right" => (root.join("right"), false, 0x65),
+        _ => panic!("unknown write mount role"),
+    };
+    let damage = !left && std::env::var_os("TIDEFS_TEST_SHARED_WRITE_DAMAGE").is_some();
+    let mode = if left { WriteProbe::Hold } else if damage { WriteProbe::Damage } else { WriteProbe::Run };
+    std::fs::create_dir(&own).unwrap();
+    let member = own.join("device.img");
+    File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
+    let devices = std::slice::from_ref(&member);
+    let options = StoreOptions::default();
+    let auth = RootAuthenticationKey::demo_key();
+    let mut fs = LocalFileSystem::open_with_block_devices(&own, devices, options.clone(), auth).unwrap();
+    fs.prepare_native_checkpoint_probe();
+    let inode = fs.create_file("/selected", 0o640).unwrap().inode_id;
+    fs.create_file("/peer", 0o640).unwrap();
+    let original = [vec![0xdb; WRITE_BYTES], vec![0xec; WRITE_BYTES]].concat();
+    fs.write_file("/selected", 0, &original).unwrap();
+    fs.write_file("/peer", 0, &[0x59; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
+    let mut engine = VfsLocalFileSystem::new(fs);
+    engine.set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime).unwrap();
+    let mut owner = engine.shared_pool_owner();
+    owner.enable_shared_write_zstd().unwrap();
+    let tracker = owner.borrow().clone_writeback_range_tracker().unwrap();
+    let mut adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap()
+        .with_writeback_cache_disabled()
+        .with_writeback_range_tracker(tracker)
+        .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
+        .with_timestamp_policy(TimestampPolicy::NoAtime);
+    adapter.foreground_write_probe = Some(Probe { owner, inode, endpoint: root.join("writer"), mode, pending: None });
+    let mount = own.join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let mut session = fuser::Session::new(adapter, &mount, &[fuser::MountOption::FSName(format!("tidefs-shared-write-{role}"))]).unwrap();
+    session.enable_test_io_interrupts();
+    let session = session.spawn().unwrap();
+    assert!(session.wait_until_initialized(WAIT).unwrap());
+    let writer = OpenOptions::new().read(true).write(true).open(mount.join("selected")).unwrap();
+    let peer = File::open(mount.join("peer")).unwrap();
+    let check_reopened = |expected| {
+        let reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &own, devices, "tidefs", PoolRedundancyPolicy::default(), options.clone(), auth, RecoveryPolicy::ReadOnly,
+        ).unwrap();
+        let bytes = reopened.read_file("/selected").unwrap();
+        assert_eq!(&bytes[..WRITE_BYTES], &vec![expected; WRITE_BYTES]);
+        assert_eq!(&bytes[WRITE_BYTES..], &original[WRITE_BYTES..]);
+    };
+    if !left {
+        File::create_new(root.join("right-ready")).unwrap();
+        await_marker(&root.join("at-capacity")).unwrap();
+        assert_eq!(writer.write_at(&vec![byte; WRITE_BYTES], 0).unwrap_err().raw_os_error(), Some(libc::EAGAIN));
+        check_reopened(0xdb);
+        File::create_new(root.join("right-refused")).unwrap();
+        await_marker(&root.join("retry")).unwrap();
+    }
+    let (done, reply) = mpsc::sync_channel(1);
+    let file = writer.try_clone().unwrap();
+    let worker = std::thread::spawn(move || {
+        done.send(file.write_at(&vec![byte; WRITE_BYTES], 0)).unwrap();
+        file
+    });
+    if left {
+        await_marker(&root.join("held")).unwrap();
+        let mut bytes = [0; 4096];
+        peer.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(bytes, [0x59; 4096]);
+        let mut still_old = vec![0; WRITE_BYTES];
+        writer.read_exact_at(&mut still_old, 0).unwrap();
+        assert_eq!(still_old, original[..WRITE_BYTES]);
+        check_reopened(0xdb);
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        File::create_new(root.join("left-progress")).unwrap();
+    }
+    let result = reply.recv_timeout(WAIT).unwrap();
+    if damage {
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
+        let mut read = vec![0; WRITE_BYTES];
+        writer.read_exact_at(&mut read, 0).unwrap();
+        assert_eq!(read, original[..WRITE_BYTES]);
+    } else {
+        assert_eq!(result.unwrap(), WRITE_BYTES);
+    }
+    check_reopened(0xdb);
+    writer.sync_all().unwrap();
+    let expected = if damage { 0xdb } else { byte };
+    check_reopened(expected);
+    drop((writer, peer, worker.join().unwrap()));
+    session.join().unwrap();
+    if !left {
+        assert!(!root.join("release").exists());
+        File::create_new(root.join("right-done")).unwrap();
+    }
+    eprintln!("Pool PID {} {role} exact write recovery; damage={damage}", std::process::id());
+}

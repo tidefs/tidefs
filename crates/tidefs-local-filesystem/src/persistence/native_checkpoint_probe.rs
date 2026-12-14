@@ -14,6 +14,9 @@ use tidefs_pool_runtime::{
     ParkedFileWriteSlot, SubmittedFilesystemCheckpoint, ROOT_DATASET_ID,
 };
 
+#[path = "native_checkpoint_probe/shared_write.rs"]
+pub mod shared_write;
+
 pub use tidefs_local_object_store::pool::{SharedCheckpointSync, SharedCheckpointSyncResult};
 
 /// Keep the open view and its accounting alive beside the raw lease.
