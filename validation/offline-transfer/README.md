@@ -1282,3 +1282,28 @@ official release signer, remove hardware power, or measure performance.
 | Transferred archive (78,133,024 bytes) | `b51e1e24a1a14cfef5edb33897888f3373ee59f9be3d2ba28fa96ae8149e8c3c` |
 | Identical producer and receiver closure manifests | `6a8ec0ca2dd9498f0399b5a1c3097896637c8194b180c75d796f8936f0531bb8` |
 | Receiver runtime hash list | `d7f1424c6988310c1cf5e92d2054d5143f94dfd7a634e74f87b409d6a434b58e` |
+
+<a id="offline-verified-1e71b0b4"></a>
+
+### Signed install and local recovery on the quorum-update revision
+
+On December 14, 2026 UTC, the disconnected installer accepted
+`tidefs/tidefs@1e71b0b4bd89b26e11e96feb09836c8bfbe24993` in an empty store. It
+verified 28 closure paths and packaged Linux 7.3.8, refused six invalid
+inputs before import, and refused two signed bundles with inconsistent
+closure metadata or swapped modules before publishing a profile.
+
+The local VM recovered the FUSE rename and ublk flush after a guest cut
+and refused corrupted reads on both carriers. The native filesystem
+reopened the selected root with exact file bytes and a hard link. The
+native volume replayed pending index growth and verified all 2,048 4 KiB
+blocks twice through ublk. The QA signer is not the release signer.
+These checks do not qualify read-only replay of native file writes,
+cluster recovery, physical power loss, or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `39bd8766dd5f13e0c6cc32acc840f98ebb580637aace74eae3ad20041e909387` |
+| Transfer hash list | `c5aa898bcb09e8c0c5377745c1d8ffdffe074b4caccff2cb283a078f277c0a4b` |
+| Receiver runtime hash list | `9e45f02bbce7a7de346116ffad202a87b3c6bde335b57fe8f8d631e9ca224915` |
+| Install and local recovery log | `e527f5a2679ac80af9082a30bcea690b3ef2ef2104070eef3715fe12e4a0d1d5` |
