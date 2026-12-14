@@ -1608,10 +1608,14 @@ fn with_offline_label_admin_claim<T>(
     pool_uuid: [u8; 16],
     operation: impl FnOnce() -> Result<T, ImportError>,
     after_publication: impl FnOnce(ImportError) -> ImportError,
+    after_failure: impl FnOnce(ImportError, ImportError) -> ImportError,
 ) -> Result<T, ImportError> {
-    let (result, release) = run_scoped_import_claim(lock_dir, pool_uuid, ImportClaim::Ordinary, operation)?;
-    // A failed operation, including unconfirmed publication, remains primary.
-    result.and_then(|value| release.map(|()| value).map_err(after_publication))
+    match run_scoped_import_claim(lock_dir, pool_uuid, ImportClaim::Ordinary, operation)? {
+        (Ok(value), Ok(())) => Ok(value),
+        (Ok(_), Err(release)) => Err(after_publication(release)),
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(release)) => Err(after_failure(error, release)),
+    }
 }
 
 fn with_diagnostic_import_claim<T>(
@@ -1835,6 +1839,9 @@ pub fn pool_export(
         export_admitted_labels(admitted, force)
     }, |release| ImportError::ExportedLabelsClaimRelease {
         release: Box::new(release),
+    }, |export, release| ImportError::ExportClaimRelease {
+        export: Box::new(export),
+        release: Box::new(release),
     })
 }
 
@@ -1967,6 +1974,7 @@ pub fn pool_destroy(
             zeroed: zero_superblock,
             release: Box::new(release),
         },
+        |destroy, _| destroy,
     )
 }
 
@@ -6745,7 +6753,8 @@ mod tests {
             Err(ImportError::BadPoolState {
                 state: "injected error".into(),
             })
-        }, |release| panic!("unexpected claim release error: {release}"));
+        }, |release| panic!("unexpected claim release error: {release}"),
+        |_, release| panic!("unexpected claim release error: {release}"));
         assert!(matches!(result, Err(ImportError::BadPoolState { .. })));
         pool_import_owned(devices, &locks, true, None)
             .unwrap()

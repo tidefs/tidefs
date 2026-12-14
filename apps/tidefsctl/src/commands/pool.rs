@@ -2221,22 +2221,6 @@ fn handle_pool_export(
                 println!("  (forced)");
             }
         }
-        Err(tidefs_pool_import::ImportError::ExportLabelRollback { export, rollback }) if json => {
-            let rollback_errors: Vec<_> = rollback.iter().map(ToString::to_string).collect();
-            let report = serde_json::json!({
-                "ok": false,
-                "command": "pool",
-                "operation": "export",
-                "pool_name": pool_name,
-                "attempted_pool_uuid": hex_guid(&config.pool_uuid).replace('-', ""),
-                "kind": "export_label_rollback_unconfirmed",
-                "members_may_have_changed": true,
-                "error": export.to_string(),
-                "rollback_errors": rollback_errors,
-            });
-            println!("{report}");
-            process::exit(1);
-        }
         Err(tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { release }) => {
             let pool_uuid = hex_guid(&config.pool_uuid).replace('-', "");
             let recovery = "inspect the local import claim before moving or re-importing the Pool";
@@ -2259,7 +2243,29 @@ fn handle_pool_export(
             }
             process::exit(1);
         }
-        Err(err) if json => exit_pool_export_error(&pool_name, true, Some(config.pool_uuid), err),
+        Err(err) if json => {
+            use tidefs_pool_import::ImportError;
+
+            let (export, release) = match &err {
+                ImportError::ExportClaimRelease { export, release } => (export.as_ref(), Some(release)),
+                error => (error, None),
+            };
+            let mut report = match export {
+                ImportError::ExportLabelRollback { export, rollback } => {
+                    let mut report = pool_export_error_report(&pool_name, Some(config.pool_uuid), export);
+                    report["kind"] = "export_label_rollback_unconfirmed".into();
+                    report["members_may_have_changed"] = true.into();
+                    report["rollback_errors"] = rollback.iter().map(ToString::to_string).collect::<Vec<_>>().into();
+                    report
+                }
+                error => pool_export_error_report(&pool_name, Some(config.pool_uuid), error),
+            };
+            if let Some(release) = release {
+                report["claim_release_error"] = release.to_string().into();
+            }
+            println!("{report}");
+            process::exit(1);
+        }
         Err(err) => {
             eprintln!("tidefsctl: pool export failed: {err}");
             process::exit(1);
@@ -2271,17 +2277,23 @@ fn exit_pool_export_error(
     pool: &str, json: bool, attempted_pool: Option<[u8; 16]>, error: impl std::fmt::Display,
 ) -> ! {
     if json {
-        let mut report = serde_json::json!({
-            "ok": false, "command": "pool", "operation": "export", "pool_name": pool, "error": error.to_string(),
-        });
-        if let Some(uuid) = attempted_pool {
-            report["attempted_pool_uuid"] = hex_guid(&uuid).replace('-', "").into();
-        }
-        println!("{report}");
+        println!("{}", pool_export_error_report(pool, attempted_pool, error));
     } else {
         eprintln!("tidefsctl pool export: {error}");
     }
     process::exit(1);
+}
+
+fn pool_export_error_report(
+    pool: &str, attempted_pool: Option<[u8; 16]>, error: impl std::fmt::Display,
+) -> serde_json::Value {
+    let mut report = serde_json::json!({
+        "ok": false, "command": "pool", "operation": "export", "pool_name": pool, "error": error.to_string(),
+    });
+    if let Some(uuid) = attempted_pool {
+        report["attempted_pool_uuid"] = hex_guid(&uuid).replace('-', "").into();
+    }
+    report
 }
 
 // ---------------------------------------------------------------------------

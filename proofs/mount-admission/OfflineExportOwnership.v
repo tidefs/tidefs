@@ -331,6 +331,21 @@ Theorem failed_label_export_can_release_but_never_certifies_export :
   finish_offline_export OfflineAdmin true true true false true = Some (Free, false).
 Proof. reflexivity. Qed.
 
+(* Label failures include any unconfirmed rollback. A refusal can report
+   that evidence and the failed claim removal without certifying export. *)
+Definition offline_export_failures {failure : Type}
+    (label_failure release_failure : option failure) :=
+  (label_failure, release_failure,
+   match label_failure, release_failure with None, None => true | _, _ => false end).
+
+Theorem failed_label_export_and_release_keep_both_failures {failure : Type}
+    (labels release : failure) :
+  offline_export_failures (Some labels) (Some release) =
+  (Some labels, Some release, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_label_export_and_release_keep_both_failures.
+
 (* Report verified labels without claiming a completed export when removal
    of the local claim failed. Skipping label publication is not verification. *)
 Definition verified_labels_with_retained_claim (labels_verified claim_removed : bool) :=
