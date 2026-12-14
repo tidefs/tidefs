@@ -170,6 +170,14 @@ publications and checks the exact selected prefix after reopen. This
 mode uses the private mount option `--write-overlap`; `--write` still
 admits only one flight.
 
+Use `compact-write.py --peer-width` for the unreserved WRITE control.
+Hold a two-grain write and a one-grain write in one Pool. A two-grain
+write from the peer must return `EAGAIN` without touching its member;
+a one-grain write must complete through the same broker before either
+held write is released. Check both broker receipts against the exact
+Pool and owner, swap the Pool roles, and verify both cold views. This
+fixture does not configure or qualify the proposed protected profile.
+
 Use `--compare-compact mixed` to compare this workload against
 immediate-tree TideFS and both OpenZFS controls. Use `--compare-compact
 idle` with each `--compact-width` to compare one writer on the same

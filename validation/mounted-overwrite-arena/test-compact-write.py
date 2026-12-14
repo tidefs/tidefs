@@ -55,5 +55,20 @@ class RefusalTest(unittest.TestCase):
             self.probe('injected wire log already exists', b'compact handoff: UnverifiedClosure')
 
 
+class PeerWidthReceiptTest(unittest.TestCase):
+    def test_requires_refusal_before_worker_and_exact_peer_completion(self):
+        ids = ('01' * 16, '02' * 16, '03' * 16)
+        who = (*map(bytes.fromhex, ids[:2]), 42)
+        refused = (*who, 1, 2, 1, 3, 2, 20, 0, 0, 0, 21, 2)
+        done = (*who, 4, 2, 4, 3, 1, 22, 23, 24, 25, 26, 1)
+        check = fixture['check_peer_width_receipts']
+        check([refused, done], ids, 42)
+        for rows in ([done, refused], [(*refused[:10], 24, *refused[11:]), done],
+                     [refused, (*done[:2], 43, *done[3:])],
+                     [refused, (*done[:6], 4, *done[7:])]):
+            with self.subTest(rows=rows), self.assertRaises(AssertionError):
+                check(rows, ids, 42)
+
+
 if __name__ == '__main__':
     unittest.main()
