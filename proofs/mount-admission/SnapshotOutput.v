@@ -87,6 +87,21 @@ Proof. unfold stdout_report_succeeded. now rewrite !andb_true_iff; tauto. Qed.
 
 Print Assumptions stdout_report_success_requires_complete_delivery.
 
+(* A live extraction receipt is sent after the owner has published the
+   destination. Losing the receipt does not undo that publication. *)
+Definition live_extract_file_confirmation {Receipt : Type}
+    (published : destination) (receipt : Receipt) written flushed :=
+  (published, if written && flushed then (true, None) else (false, Some receipt)).
+
+Theorem live_extract_file_confirmation_failure_keeps_publication_and_receipt
+    {Receipt : Type} (receipt : Receipt) written flushed :
+  written = false \/ flushed = false ->
+  live_extract_file_confirmation Complete receipt written flushed =
+  (Complete, (false, Some receipt)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions live_extract_file_confirmation_failure_keeps_publication_and_receipt.
+
 (* Deliver the local prune report after obtaining the confirmed count. *)
 Definition local_prune_stdout (committed : nat) formatted written flushed :=
   (committed, stdout_report_succeeded formatted written flushed).
