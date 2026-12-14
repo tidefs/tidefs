@@ -2589,6 +2589,25 @@ other voters rejected the holder's subsequent requests as followers.
 The comparison isolates this failure mode without attributing the earlier
 untraced error to it.
 
+#### Repeat lost issuance after native pre-vote
+
+On December 14, 2026 UTC, two `--issue-cut --blocks 8 --member-mib 192`
+runs with RXE and fresh switch traces passed on Linux `7.0.0-44-generic`
+with the [native pre-vote CLI](#native-pre-vote-at-source-rejoin). In both,
+the old queued writer returned its issued grant without exposing a device.
+A different ublk writer read the eight old blocks without a retry, synced
+a ninth and read back all nine.
+
+A third run added `--successor-read-probe-cut`. The switch suppressed a
+response stream from each follower on block 2055. The elected voter still
+served the exact block through one holder RPC without RXE traffic or a
+prior successor write. The writer then synced the ninth block and read
+back all nine. This control does not explain the earlier intermittent
+writer `EIO`, which did not recur in the two runs without the probe cut.
+
+Consoles and switch traces SHA-256:
+`b25c1e273bf6f9c91538e9539a696697c095d65b70471f0a66e5f239a7932e35`.
+
 Use `--return-cut --blocks 8 --member-mib 192` to lose the first return
 reply from each voter after the original writer drains. The switch leaves
 the recall and later receipt connections untouched. The holder must retire
