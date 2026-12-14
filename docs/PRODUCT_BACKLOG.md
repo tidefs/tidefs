@@ -4250,6 +4250,11 @@ member, with or without `--zero`. The earlier lock is released, and creation
 succeeds once the external lock is removed. Later errors are not classified as
 preflight refusals.
 
+**Taken — snajpagent 065d, unconfirmed ordinary Pool creation after member writes begin.**
+Distinguish failures during member initialization from known preflight
+refusals. Report the attempted UUID, preserve the original error, and warn
+that the supplied members must be inspected before retrying.
+
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
 of its final character. Text and JSON now report the 255-byte limit before
