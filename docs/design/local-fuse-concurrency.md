@@ -303,14 +303,15 @@ already routed through a shared executor.
 
 Count codec workspace as well as payloads. In a macOS diagnostic with
 Zstd 1.5.7, a 512-byte chunk from the existing level-22 encoder used
-134,706,976 bytes of retained streaming decoder context. A bulk decode of
-the same bytes used 95,968 context bytes, excluding the input and final
-output buffers. The experimental decode path uses the manifest-sized
-output as history. It still requires the exact decoded length and rejects
-damaged or incomplete input. Calls without a manifest length keep their
-existing path and are outside this bound. Qualify the Linux build, cold
-compatibility and max concurrent workspace before charging a shared lane
-from this measurement.
+134,706,976 bytes of retained streaming decoder context. Streaming into a
+fixed, manifest-sized destination used 227,040 context bytes. Both counts
+exclude the input and destination buffers. The bulk alternative used less
+context but accepted an oversized advertised window and an empty payload
+that the existing stream refused. The experimental branch keeps streaming
+checks and requires complete input and exact output. Calls without a
+manifest length still use the existing path. Qualify the Linux build,
+cold compatibility and maximum concurrent workspace before budgeting a
+shared lane from this measurement.
 
 Hold a transform from one Pool on disposable Linux. Show that an
 already-admitted request on the same lane that needs no transform can
