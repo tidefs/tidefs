@@ -17,7 +17,7 @@ fixture = shared.fixture
 block = shared.block
 command = fixture.command
 SIZES = (4096, 65536)
-ARMS = ('whole', 'pages', 'zvol')
+ARMS = ('pages', 'gather', 'zvol')
 WORKING_BYTES = 256 << 10
 
 
@@ -38,7 +38,7 @@ def named_pack(cli, root, member, arm, data, tag):
         identity = ['--instance', status['instance']]
         result = json.loads(command(*base, 'configure', packs, *identity))
         assert Path(result['directory']) == packs, result
-        options = ['--page-ranges'] if arm == 'pages' else []
+        options = ['--page-ranges']
         assert json.loads(command(*base, 'move', '0', *identity, *options))['moved'] is True
         assert json.loads(command(*base, 'move', '0', *identity, *options))['moved'] is False
         assert (Path('/sys/class/block') / disk.name / 'diskseq').read_text() == seq
@@ -47,7 +47,7 @@ def named_pack(cli, root, member, arm, data, tag):
     return attach
 
 
-def run(cli, root, samples, zvol_id):
+def run(cli, control, root, samples, zvol_id):
     data = random.Random(20261213).randbytes(WORKING_BYTES)
     tag = hashlib.sha256(os.fsencode(root)).hexdigest()[:12]
     rng = random.Random(301)
@@ -56,7 +56,8 @@ def run(cli, root, samples, zvol_id):
                           working_sha256=hashlib.sha256(data).hexdigest())), flush=True)
     with ExitStack() as stack:
         devices = {arm: stack.enter_context(fixture.loop_device(root / f'{arm}.img', settle=False)) for arm in ARMS}
-        attaches = {arm: named_pack(cli, root, devices[arm], arm, data, tag) for arm in ARMS[:2]}
+        attaches = {arm: named_pack(binary, root, devices[arm], arm, data, tag)
+                    for arm, binary in (('pages', control), ('gather', cli))}
         ref = f'tfsranges{tag}'
         scan = root / 'zvol-import'
         scan.mkdir()
@@ -92,6 +93,12 @@ def run(cli, root, samples, zvol_id):
             print(json.dumps(dict(size=size, arm=arm, stable=max(*spread.values(), *noise.values()) <= 5,
                                   iops_ratio=median['iops'] / zvol['iops'],
                                   p95_ratio=median['p95_ms'] / zvol['p95_ms'])), flush=True)
+        pages, pages_noise = results['pages']
+        gather, gather_noise = results['gather']
+        print(json.dumps(dict(size=size, comparison='gather/pages',
+                              stable=max(*pages_noise.values(), *gather_noise.values()) <= 5,
+                              iops_ratio=gather['iops'] / pages['iops'],
+                              p95_ratio=gather['p95_ms'] / pages['p95_ms'])), flush=True)
 
 
 def main():
@@ -99,12 +106,15 @@ def main():
     parser.add_argument('cli', type=Path)
     parser.add_argument('sha256')
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--control', type=Path, required=True)
+    parser.add_argument('--control-sha256', required=True)
     parser.add_argument('--zvol-id', type=Path, required=True)
     parser.add_argument('--samples', type=int, default=4096)
     args = parser.parse_args()
     if not 1024 <= args.samples <= fixture.SAMPLES:
         parser.error(f'--samples must be between 1024 and {fixture.SAMPLES}')
     cli = args.cli.resolve(strict=True)
+    control = args.control.resolve(strict=True)
     root = args.scratch.resolve()
     assert os.geteuid() == 0 and os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1'
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -113,10 +123,11 @@ def main():
     stat = os.statvfs(root.parent)
     assert stat.f_bavail * stat.f_frsize >= 3 * fixture.MEMBER
     assert command('sha256sum', cli).split()[0] == args.sha256 and 'LD_PRELOAD' not in os.environ
+    assert command('sha256sum', control).split()[0] == args.control_sha256
     root.mkdir(mode=0o700)
-    print(args.sha256, command('uname', '-r'), command('zfs', 'version'), sep='\n', flush=True)
+    print(args.sha256, args.control_sha256, command('uname', '-r'), command('zfs', 'version'), sep='\n', flush=True)
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
-    run(cli, root, args.samples, args.zvol_id.resolve(strict=True))
+    run(cli, control, root, args.samples, args.zvol_id.resolve(strict=True))
     assert not block.ublk_present()
     for image in root.glob('*.img'):
         assert not command('losetup', '-j', image)
