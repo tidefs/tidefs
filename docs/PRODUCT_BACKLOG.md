@@ -39551,6 +39551,43 @@ matched equal-durability performance are not established by this result.
 | Fresh Writeback | `9d53ae8e29a739a9389801dbf4eecd51d206c0d9b11a8036f9b0fd0085f79a27` |
 | First placement cuts | `2af2d2852ee54a5e70d9a9846e5b1be2314d9b41157161ed124497b4ec843991` |
 
+**Taken — session three, continuation for the uncapped mapped singleton.**
+Whole-sector charging in private `0c48737ab` fixes a separate admission
+error: no later publication can use leftover bytes in a sector already
+occupied by a new record or placement page. The Rocq model checks the union
+of normalized sector ranges; the three isolated tests pass and restoring
+byte-count charging makes the boundary test fail. Both real mounted profiles
+passed the 225 MiB mixed loop case with 96 named FLUSHes and exact cold data.
+
+The uncapped Strict case remains a release failure. On a freshly created
+256 MiB loop member, `cp -rf` filled 266,338,304 bytes, 63 complete files.
+The named volume still read exactly, but the first file `fsync` pass returned
+`ENOSPC` before selecting the filesystem root. The trace saw a 98,860-byte
+allocation with 83,278 bytes left across all gaps and 81,920 in the largest.
+The 192 post-fill named writes and cold sequence were not reached. Total
+append credit and the already-reserved canonical Pool root are not a quote
+for the filesystem transaction's immutable metadata and placement pages.
+
+Use the existing staged filesystem checkpoint as the closure authority.
+Protect its physical continuation before accepting dirty work, keep it
+through preflush/staging and other owners' turns, and replace it only with
+the actual plan under the same owner. Do not spend retirement from the
+unselected successor, shift the refusal to `fsync`, or increase an
+unrelated global reserve. Reject a design that reduces first-fill capacity
+below the matched reference, cannot publish the last accepted prefix, or
+prevents named overwrite progress while FUSE is idle. This concerns the
+private mapped singleton; it does not take over stock serial or mirror
+admission. Success still requires the uncapped copy/flush and cold cases on
+both profiles, and a separate matched performance pass.
+
+| Private VM evidence | SHA-256 |
+| --- | --- |
+| CLI `0c48737ab` | `bad30ce0320fb62e3f43ee226b350a8489fd4d7ee23021bcb41629f1e62e1e84` |
+| Strict mixed | `2e30e97ed19703d6799a4e6af65ae49f73b455bc78a8476c16ba87218c1de6b7` |
+| Writeback mixed | `be077d27cabd768c4c08e2be6d8c81783abe8fef304383450ccb8da190d4ab2f` |
+| Uncapped Strict failure | `f8323bf78171c8a59ad39b774af4aeaddd460bc013445fc1e076959fa558a1f4` |
+| Uncapped Strict allocation trace | `95288ed2a8478c98954dda5bf829cb5961061bc5ab65fa99ab97edd1d85cc262` |
+
 **Taken — session three, mapped mounted reclaim index and page turnover.**
 The named warm workload stopped growing the placement graph, but three
 3 MiB FUSE replacements added roughly 90 live rows. Separate mounted
