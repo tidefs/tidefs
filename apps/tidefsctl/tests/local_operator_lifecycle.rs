@@ -244,14 +244,61 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
     pool.export();
 
     let refused = ctl().args(["pool", "import", &pool.name, "--json", "--devices"])
-        .arg(&pool.member).env_remove(KEY).output().unwrap();
+        .arg(&pool.member).env(KEY, "43".repeat(32)).output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
     let error = report["error"].as_str().unwrap();
     let (_, log) = error.rsplit_once("; log: ").expect("launched child log");
     let log = Path::new(log);
-    assert!(fs::read_to_string(log).unwrap().contains(KEY), "{refused:?}");
+    let diagnostic = fs::read_to_string(log).unwrap();
+    assert!(diagnostic.contains("root authentication code does not validate root commit"), "{diagnostic}");
     assert!(!log.parent().unwrap().join("root").exists(), "private mountpoint was not cleaned up");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn background_import_reports_invalid_key_before_launch() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "import-key");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let manifest = Path::new("/run/tidefs/pools").join(&uuid).join("owner.json");
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let import = || {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member);
+        command
+    };
+    for (key, error) in [(None, "missing root authentication key"), (Some("not-a-key"), "invalid root authentication key")] {
+        for read_only in [None, Some("--read-only")] {
+            let mut command = import();
+            command.arg("--json").args(read_only).arg("--mountpoint").arg(&pool.mount);
+            match key {
+                Some(key) => { command.env(KEY, key); }
+                None => { command.env_remove(KEY); }
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+            let diagnostic = report["error"].as_str().unwrap();
+            assert!(diagnostic.contains(error) && diagnostic.contains(KEY), "{report}");
+            assert!(!diagnostic.contains("; log: ") && !diagnostic.contains("not-a-key"), "{report}");
+            assert!(!pool.mount.exists() && !claim.exists() && !manifest.exists());
+            assert_eq!(digest(), before);
+        }
+    }
+
+    let mounted = json(import().arg("--mountpoint").arg(&pool.mount));
+    assert_eq!(mounted["already_owned"], false);
+    let reused = json(import().env_remove(KEY));
+    assert_eq!(reused["already_owned"], true);
+    assert_eq!(reused["pid"], mounted["pid"]);
+    pool.export();
 }
 
 #[cfg(all(feature = "virtiofs", target_endian = "little"))]
