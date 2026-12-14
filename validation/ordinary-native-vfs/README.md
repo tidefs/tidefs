@@ -8,6 +8,13 @@ python3 validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
   "$vfs" "$busybox" "$scratch" "$evidence"
 ```
 
+To run only the selected ingest-reclaim refusal boundary, include the
+matching `b3sum` executable in `PATH` and append
+`--ingest-reclaim-refusal-only`. This focused mode creates an ordinary
+checkpoint through the native writer, verifies its unmarked control, and
+then checks read-only and range-write import refusal for both mixed selector
+orders, one surviving reclaim selector, and a settled reclaim pair.
+
 Pass the matching `tidefs_block_kmod.ko` as a final argument to test native
 block publication on the same filesystem and volume member. The fixture
 stops the VM after two acknowledged direct writes and flushes, then checks
