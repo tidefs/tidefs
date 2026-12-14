@@ -71,16 +71,39 @@ pub(crate) fn load(
     Ok(queue)
 }
 
+fn visit_indexed_pages(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    index: &[u8],
+    mut visit: impl FnMut(ObjectKey),
+) -> Result<()> {
+    for (count, digest) in index_rows(index)? {
+        read_page(runtime, keyspace, count, digest)?;
+        visit(page_key(keyspace.dataset_id(), digest));
+    }
+    Ok(())
+}
+
+/// Verify the selected paged queue without materializing its entries.
+pub(crate) fn check_selected_pages(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+) -> Result<()> {
+    if let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? {
+        visit_indexed_pages(runtime, keyspace, &index, |_| {})?;
+    }
+    Ok(())
+}
+
 pub(crate) fn protect_pages(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
     keys: &mut std::collections::BTreeSet<ObjectKey>,
 ) -> Result<()> {
     if let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? {
-        for (count, digest) in index_rows(&index)? {
-            read_page(runtime, keyspace, count, digest)?;
-            keys.insert(page_key(keyspace.dataset_id(), digest));
-        }
+        visit_indexed_pages(runtime, keyspace, &index, |key| {
+            keys.insert(key);
+        })?;
     } else {
         keys.insert(keyspace.scope(filesystem_reclaim_queue_object_key()));
     }

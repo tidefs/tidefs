@@ -836,12 +836,9 @@ pub fn check_detached_filesystem_destroy(
             reason: "filesystem destroy refuses an unfinished replicated repair transition",
         });
     }
-    // Destruction drops this reference. Do not mask an unreadable selected
-    // reclaim index by removing the only catalog entry that names it.
-    if let Some(index) = runtime.filesystem_reclaim_index(dataset_id)? {
-        let _rows = tidefs_pool_runtime::filesystem_reclaim_index::rows(&index)?;
-    }
-    Ok(())
+    // Destruction drops the reference that leads to the selected index and
+    // all its pages. Refuse rather than mask unreadable reclaim evidence.
+    reclaim_persistence::check_selected_pages(runtime, keys)
 }
 
 fn publish_initial_filesystem(

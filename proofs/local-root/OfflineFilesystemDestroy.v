@@ -47,6 +47,21 @@ Theorem unreadable_writer_index_refuses_destroy claimed auth quiet leaf admitted
   select_destroy_with_reclaim_index claimed auth quiet leaf admitted recovered inspected (Some false) = false.
 Proof. unfold select_destroy_with_reclaim_index, reclaim_index_admitted. apply andb_false_r. Qed.
 
+(* An authenticated index is not evidence that the pages it names are
+   readable. The implementation checks each page against its index row. *)
+Definition admits_reclaim_pages (inspected writer : list bool) :=
+  forallb (fun valid => valid) inspected && forallb (fun valid => valid) writer.
+
+Theorem admitted_reclaim_pages_are_readable_in_both_views inspected writer :
+  admits_reclaim_pages inspected writer = true ->
+  forall valid, In valid inspected \/ In valid writer -> valid = true.
+Proof.
+  unfold admits_reclaim_pages. intros H valid [Found | Found];
+    apply andb_true_iff in H as [I W].
+  - exact (proj1 (forallb_forall _ _) I _ Found).
+  - exact (proj1 (forallb_forall _ _) W _ Found).
+Qed.
+
 Definition remove_selected {Root : Type} (previous : nat -> option Root)
     (admitted recovered : nat) (selectable : bool) :=
   fun id => if selectable && Nat.eqb admitted recovered && Nat.eqb id recovered
