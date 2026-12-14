@@ -3443,10 +3443,12 @@ copies produced no inventory rows or media changes. Repair, selection,
 and the base-label fallback rules are unchanged; these checks used
 synthetic checksum damage on development files.
 
-**Taken — snajpagent 1c37, expose typed JSON for live device removal.**
-Add `device remove --json` to forward the live owner's existing completion or
-incomplete-evacuation object. Return structured JSON for pre-routing refusals.
-Do not change removal, evacuation, topology, or remanence decisions.
+**Device removal exposes the live owner's JSON result.** On Linux,
+`device remove --json` reported a committed survivor topology and made no
+remanence claim. The survivor reopened with the tested live files, snapshots,
+and volumes intact. Missing owners and paths the protocol cannot represent
+returned JSON errors. The flag does not change evacuation or topology decisions;
+retired directory flags remain argument errors.
 
 **Device mutations reject paths the live-owner protocol cannot represent.**
 On Linux, `device remove` previously substituted an invalid byte before
