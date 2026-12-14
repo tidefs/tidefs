@@ -983,6 +983,7 @@ pub(crate) fn report_inventory(
     let list_pools = command == "pool" && operation == "list";
     let mut rows = Vec::new();
     let mut found = false;
+    let mut list_output = Ok(());
     for uuid in pools {
         let manifest = match read_manifest_if_exists(&owner_manifest_path(&root, &uuid)) {
             Ok(Some(manifest)) => manifest,
@@ -1064,11 +1065,15 @@ pub(crate) fn report_inventory(
             parse_identified_status_reply(&response.body, &route).map(|_| {
                 if json {
                     rows.push(serde_json::json!({"pool_name": pool, "pool_uuid": hex_uuid(&uuid)}));
-                } else {
-                    if !found {
-                        println!("{:<24} POOL UUID", "NAME");
-                    }
-                    println!("{pool:<24} {}", hex_uuid(&uuid));
+                } else if list_output.is_ok() {
+                    // Output failure must not stop discovery or replace an owner error.
+                    list_output = (|| {
+                        let mut stdout = io::stdout().lock();
+                        if !found {
+                            writeln!(stdout, "{:<24} POOL UUID", "NAME")?;
+                        }
+                        writeln!(stdout, "{pool:<24} {}", hex_uuid(&uuid))
+                    })();
                 }
             }).map_err(request_error_message)
         } else if json {
@@ -1102,6 +1107,24 @@ pub(crate) fn report_inventory(
             for error in &errors {
                 eprintln!("tidefsctl {command} {operation}: {error}");
             }
+            process::exit(1);
+        }
+    } else if list_pools {
+        let output = list_output.and_then(|()| {
+            let mut stdout = io::stdout().lock();
+            if !found && errors.is_empty() {
+                writeln!(stdout, "No live pools.")?;
+            }
+            stdout.flush()
+        });
+        let mut stderr = io::stderr().lock();
+        if let Err(error) = &output {
+            let _ = writeln!(stderr, "tidefsctl pool list: failed to write live inventory text to stdout: {error}");
+        }
+        for error in &errors {
+            let _ = writeln!(stderr, "tidefsctl pool list: {error}");
+        }
+        if output.is_err() {
             process::exit(1);
         }
     } else {

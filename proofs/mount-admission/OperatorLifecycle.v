@@ -1266,6 +1266,20 @@ Proof. unfold live_inventory_json_success. rewrite !andb_true_iff. tauto. Qed.
 
 Print Assumptions live_inventory_json_success_requires_finished_stdout.
 
+(* Pool list keeps discovering owners after the first failed text write. The
+   output status and the collected owner diagnostics are independent. *)
+Definition live_pool_list_text_delivery {Error : Type}
+    (errors : list Error) written flushed :=
+  (live_inventory_json_success (match errors with nil => true | _ => false end) written flushed, errors).
+
+Theorem live_pool_list_text_output_failure_preserves_diagnostics {Error : Type}
+    (errors : list Error) written flushed :
+  written = false \/ flushed = false ->
+  live_pool_list_text_delivery errors written flushed = (false, errors).
+Proof. destruct written, flushed, errors; simpl; intuition discriminate. Qed.
+
+Print Assumptions live_pool_list_text_output_failure_preserves_diagnostics.
+
 Definition live_direct_status_available now deadline identified :=
   Nat.ltb now deadline && identified.
 
