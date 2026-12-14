@@ -794,9 +794,7 @@ impl Voter {
         Ok(())
     }
     fn admit_election(&self, from: u64, msg: &VoteRequest<Types>) -> io::Result<()> {
-        if (from == block_learner::LEARNER && !self.applied.candidate_can_lead())
-            || self.applied.retired_voter(self.node)
-            || self.applied.retired_voter(from)
+        if self.applied.retired_voter(self.node) || self.applied.retired_voter(from)
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -804,8 +802,9 @@ impl Voter {
         if self.domain.canonical_volume() {
             let metrics = self.metrics();
             let effective = metrics.membership_config.membership();
-            if self.node == block_learner::LEARNER
-                && !self.applied.candidate_can_receive_vote(effective, self.replacement_service.as_ref())
+            if (self.node == block_learner::LEARNER || from == block_learner::LEARNER)
+                && !self.applied.admits_replacement_election(self.node, &metrics.membership_config,
+                    msg.last_log_id, self.replacement_service.as_ref())
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
@@ -816,6 +815,8 @@ impl Voter {
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
+        } else if from == block_learner::LEARNER {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
     }

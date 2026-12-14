@@ -351,20 +351,31 @@ impl Machine {
         Ok(final_membership)
     }
 
-    pub(super) fn candidate_can_receive_vote(
-        &self, effective: &openraft::Membership<u64, LogNode>,
+    pub(super) fn admits_replacement_election(
+        &self, receiver: u64, effective: &Members, candidate_tail: Option<Id>,
         service: Option<&crate::write_rpc::LocalReplacementService>,
     ) -> bool {
         let Ok(s) = self.0.try_lock() else { return false };
         let Some((_, plan)) = &s.replacement else { return false };
-        // Raft may already count this slot in an election even though it has
-        // only appended the joint entry. It needs a leader to learn commit.
-        matches!(block_replacement::voting_of(effective),
-            Some(BlockVoting::Joint(seat) | BlockVoting::Successor(seat)) if seat == plan.seat)
-            && matches!(effective.get_node(&block_learner::LEARNER),
+        let membership = effective.membership();
+        let Some(phase) = block_replacement::voting_of(membership) else { return false };
+        if !matches!(phase, BlockVoting::Joint(seat) | BlockVoting::Successor(seat) if seat == plan.seat)
+            || !matches!(membership.get_node(&block_learner::LEARNER),
                 Some(LogNode::Learner(candidate)) if Some(candidate) == s.learner_consensus()
                     && plan.matches_candidate(candidate))
-            && service.is_some_and(|local| plan.matches_service(&local.original))
+        {
+            return false;
+        }
+        if receiver == block_learner::LEARNER {
+            // Slot 4 can vote under joint before learning it has committed;
+            // only applying final enables its own campaigns and holder I/O.
+            return service.is_some_and(|local| plan.matches_service(&local.original));
+        }
+        // A live authenticated slot 4 cannot campaign without applying final.
+        // The surviving original may only have stored joint. Let Raft check
+        // its log and lease; a request ending at joint is not enough.
+        plan.seat.successor().contains(&MemberId(receiver)) && (phase == BlockVoting::Successor(plan.seat)
+            || effective.log_id().zip(candidate_tail).is_some_and(|(joint, tail)| joint.index < tail.index))
     }
 
     pub(super) fn published_replacement(&self) -> Option<(Nz, Replacement)> {

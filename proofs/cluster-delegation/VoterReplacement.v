@@ -286,6 +286,38 @@ Qed.
 Print Assumptions candidate_vote_requires_roster_intent_and_service.
 Print Assumptions pending_joint_allows_receiving_a_vote_request_not_campaign_or_service.
 
+(* An original can hear the exact promoted candidate while the original's
+   effective roster is still joint. The candidate must report a log beyond
+   that joint entry. The candidate's own final-apply gate is unchanged. *)
+Definition accepts_promoted_request effective receiver identity joint_index candidate_tail : Prop :=
+  In receiver old /\ In receiver next /\ identity = true /\
+  match effective with
+  | Joint => joint_index < candidate_tail
+  | Replaced => True
+  | _ => False
+  end.
+
+Theorem lagging_original_can_hear_promoted joint_index candidate_tail :
+  joint_index < candidate_tail ->
+  accepts_promoted_request Joint One true joint_index candidate_tail.
+Proof.
+  intros H. repeat split; simpl; auto.
+Qed.
+
+Theorem promoted_request_needs_binding_and_successor_peer effective receiver identity joint_index candidate_tail :
+  accepts_promoted_request effective receiver identity joint_index candidate_tail ->
+  identity = true /\ receiver <> Three /\
+  (effective = Replaced \/ (effective = Joint /\ joint_index < candidate_tail)).
+Proof.
+  intros (_ & N & I & P). split; [exact I|].
+  split.
+  - intros ->. simpl in N. intuition discriminate.
+  - destruct effective; simpl in P; tauto.
+Qed.
+
+Print Assumptions lagging_original_can_hear_promoted.
+Print Assumptions promoted_request_needs_binding_and_successor_peer.
+
 (* The journal binding checks the leaf; reopening slot 4 also checks the
    address and name in its applied admission before starting Raft. *)
 Record consensus_identity := ConsensusIdentity { address : nat; name : nat; pin : nat }.
