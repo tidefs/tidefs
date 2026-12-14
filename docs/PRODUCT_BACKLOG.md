@@ -5937,6 +5937,11 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact live dataset inventory JSON identity.**
+Name the serving Pool by UUID on each batch and row. Check identity and
+row scope before qualified output or aggregate merge, preserving healthy
+Pools when another reply fails. Leave text and offline inventory unchanged.
+
 **Missing-member rebuild JSON verifies the Pool, member, and replacement path.**
 The receipt confirms the recovery-only, read-only namespace and agrees with
 the exit status about topology commit. Refusals and incomplete rebuilds stay
