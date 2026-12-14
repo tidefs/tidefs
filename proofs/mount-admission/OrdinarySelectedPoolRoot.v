@@ -89,3 +89,14 @@ Proof. now destruct exported, complete. Qed.
 
 Print Assumptions incomplete_roster_does_not_attempt_inspection.
 Print Assumptions encrypted_roster_does_not_attempt_keyless_inspection.
+
+(* An interrupted lifecycle publication may leave an otherwise complete
+   roster with different records. Discovery must stop before custody. *)
+Definition diagnostic_store_inspection exported complete encrypted lifecycle_agrees :=
+  andb (may_inspect_composition exported complete encrypted) lifecycle_agrees.
+
+Theorem diagnostic_inspection_requires_lifecycle_agreement exported complete encrypted agrees :
+  diagnostic_store_inspection exported complete encrypted agrees = true -> agrees = true.
+Proof. unfold diagnostic_store_inspection. rewrite Bool.andb_true_iff. tauto. Qed.
+
+Print Assumptions diagnostic_inspection_requires_lifecycle_agreement.
