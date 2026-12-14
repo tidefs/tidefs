@@ -128,7 +128,7 @@ def overwrite(path, byte, started=None):
         os.close(fd)
 
 
-def run(binaries, scratch, write_contract=False):
+def run(binaries, scratch, write_contract=False, live_write=False):
     sockets, locks = (scratch / name for name in ("sockets", "locks"))
     sockets.mkdir(mode=0o700)
     locks.mkdir(mode=0o700)
@@ -247,6 +247,116 @@ def run(binaries, scratch, write_contract=False):
         unmount(target, owner)
         print("PASS: exact live, disjoint and retained bytes after reopen", flush=True)
 
+    def check_live_write(shim):
+        for index, outcome in enumerate(("cut", "sync", "error", "open-sync", "call-sync")):
+            member, target = scratch / f"live-{outcome}", scratch / f"mount-{outcome}"
+            target.mkdir()
+            name = f"arena-qa-live-{outcome}"
+            spec = member, target, name, f"{0x71 + index:02x}" * 16, "7a" * 16, "7b" * 16
+            subprocess.run([binaries / "tidefs-arena-seed", member, *spec[2:], "5"],
+                           input=KEY, check=True, timeout=6)
+            arm, ready, release, fail = (scratch / f"{outcome}-{v}" for v in ("arm", "ready", "release", "fail"))
+            env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_LIVE_WRITE="1",
+                       TIDEFS_ARENA_QA_STAGE="before-witness", TIDEFS_ARENA_QA_MEMBER=str(member),
+                       TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
+                       TIDEFS_ARENA_QA_RELEASE=str(release), TIDEFS_ARENA_QA_FAIL=str(fail))
+            owner = mount(*spec, env=env)
+            path, peer = target / "alpha", target / "beta"
+            prior = [pread(member, at, FRAME) for at in COPIES]
+            prior_mtime = path.stat().st_mtime_ns
+            fd = os.open(path, os.O_RDWR | (os.O_SYNC if outcome == "open-sync" else 0))
+            twin = os.dup(fd)
+            reader = os.open(path, os.O_RDONLY)
+            value = bytes([0x61 + index]) * GRAIN
+
+            def write():
+                with mmap.mmap(-1, GRAIN) as body:
+                    body[:] = value
+                    flags = os.RWF_DSYNC if outcome == "call-sync" else 0
+                    assert os.pwritev(fd, [body], 0, flags) == GRAIN
+
+            try:
+                arm.touch()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as threads:
+                    request = threads.submit(write)
+                    try:
+                        until(ready.exists, f"{outcome} at pre-witness gate")
+                        assert [pread(member, at, FRAME) for at in COPIES] == prior
+                        print(f"live-write {outcome}: publisher parked before witness", flush=True)
+                        def probe(call, *args):
+                            return threads.submit(call, *args).result(timeout=3)
+                        if outcome in ("open-sync", "call-sync"):
+                            assert not request.done(), f"{outcome} WRITE replied before publication"
+                            expect_io({errno.EAGAIN}, lambda: probe(os.pread, reader, GRAIN, 0))
+                        else:
+                            request.result(timeout=3)
+                            print(f"live-write {outcome}: ordinary write returned", flush=True)
+                            assert probe(os.pread, reader, GRAIN, 0) == value
+                            assert probe(path.stat).st_mtime_ns > prior_mtime
+                        assert probe(pread, peer, 0, GRAIN) == b"B" * GRAIN
+                        if outcome == "cut":
+                            kill_owner(target, owner)
+                        elif outcome in ("sync", "error"):
+                            sync = threads.submit(os.fsync, fd)
+                            close = threads.submit(os.close, twin)
+                            twin = None
+                            time.sleep(0.08)
+                            assert not sync.done() and not close.done(), "barrier replied before publication"
+                            if outcome == "error":
+                                fail.touch()
+                            arm.unlink()
+                            release.touch()
+                            if outcome == "error":
+                                expect_io({errno.EIO}, lambda: sync.result(timeout=3))
+                                expect_io({errno.EIO}, lambda: close.result(timeout=3))
+                                expect_io({errno.EIO}, lambda: pread(path, 0, GRAIN))
+                            else:
+                                sync.result(timeout=3)
+                                close.result(timeout=3)
+                                selected_mtime = path.stat().st_mtime_ns
+                                assert selected_mtime > prior_mtime
+                        else:
+                            arm.unlink()
+                            release.touch()
+                            request.result(timeout=3)
+                    finally:
+                        release.touch()
+                if outcome in ("error", "cut"):
+                    expect_io({errno.EIO, errno.ENOTCONN}, lambda: os.close(fd))
+                else:
+                    os.close(fd)
+                fd = None
+            finally:
+                try:
+                    os.close(reader)
+                except OSError:
+                    if outcome not in ("error", "cut"):
+                        raise
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                if twin is not None:
+                    try:
+                        os.close(twin)
+                    except OSError:
+                        if outcome not in ("error", "cut"):
+                            raise
+            if outcome in ("sync", "error"):
+                kill_owner(target, owner)
+            elif outcome != "cut":
+                unmount(target, owner)
+            owner = mount(*spec)
+            expected = b"A" * GRAIN if outcome in ("cut", "error") else value
+            assert pread(path, 0, GRAIN) == expected and pread(peer, 0, GRAIN) == b"B" * GRAIN
+            assert pread(member, DATA, GRAIN) == b"A" * GRAIN
+            assert pread(member, DATA + GRAIN, GRAIN) == b"B" * GRAIN
+            if outcome == "sync":
+                assert path.stat().st_mtime_ns == selected_mtime
+            unmount(target, owner)
+            print(f"PASS: live-write {outcome}, ordered reply and exact cold bytes", flush=True)
+
     shim = scratch / "cut.so"
     subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC", "-o", shim,
                     pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=6)
@@ -258,6 +368,9 @@ def run(binaries, scratch, write_contract=False):
             until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} endpoint")
         if write_contract:
             check_write_contract()
+            return
+        if live_write:
+            check_live_write(shim)
             return
         pools = []
         for i in range(2):
@@ -603,12 +716,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", required=True, type=pathlib.Path)
     parser.add_argument("--disposable-host", required=True)
-    parser.add_argument("--write-contract", action="store_true", help="trace Linux WRITE, FSYNC and close requests")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--live-write", action="store_true", help="check experimental ordinary WRITE and dirty close")
+    modes.add_argument("--write-contract", action="store_true", help="trace Linux WRITE, FSYNC and close requests")
     args = parser.parse_args()
     if os.geteuid() != 0 or args.disposable_host != os.uname().nodename:
         parser.error("requires root on the named disposable host")
     with tempfile.TemporaryDirectory(prefix="tidefs-arena-", dir="/tmp") as directory:
-        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract)
+        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write)
 
 
 if __name__ == "__main__":

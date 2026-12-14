@@ -448,3 +448,40 @@ There is no selector or mount behavior change.
 | --- | --- |
 | Expanded cold oracle | `4c1bb959731723303d51a9d723e6cb9e73f799f2` |
 | Linux transcript, 209 library tests passed | `fd55980234c085aa538509c9295860d43133cf28b10997a85adbe30db6fcb777` |
+
+## Ordinary WRITE can precede publication
+
+This opt-in experiment makes a completed host placement visible under the
+Pool owner before the two-barrier selector runs. The placement stays charged
+and immutable through collection of the exact publication. Reads use the
+existing host READ lane and verify the full placed or selected grain. The
+owner uses the same inode timestamp for live visibility and publication.
+It does not release the grant on close, or add another selector authority.
+
+The Linux fixture held the publisher before any selector write. An ordinary
+`pwrite` returned and another already-open handle read the exact new bytes.
+A pre-selection owner kill recovered the predecessor. An owner kill after
+`fsync` and dirty close recovered the new bytes and timestamp. An injected
+witness-write error reached both `fsync` and a duplicate-handle close as
+`EIO`; the owner fenced live access and reopen recovered the predecessor.
+`O_SYNC` and per-call `RWF_DSYNC` writes did not return under the hold.
+Each case checked the disjoint file and both retained grains after import.
+The separate read-pin test checked stale-reply refusal, delayed reuse,
+and a read that retained the same locator across selection.
+
+The default mounted suite passed 13 checks and the five WRITE/close wire
+cases still passed. These were process cuts and error injection, not
+power-loss tests. The new mode has not qualified saturation across Pools,
+clean explicit sync while an unrelated publication is stopped, or sustained
+matched performance. It starts publication as soon as work is ready and
+still permits only one outstanding write per inode. Moving time away from
+`pwrite` need not improve throughput through close or sync. Keep this arm
+off `master` until the full workload comparison and remaining gates pass.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Candidate optimized mount binary | `4d30683000b009d792c605ad173ceac75547f9e06c3146306af7a774a057d48f` |
+| Linux 7.0.0-44-generic, five opt-in mounted cases | `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
+| Default mounted regression; WRITE/close wire regression | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `37333767059b0aac3225e48a879f92b7e9b24aba250fe5d401135ef4f01c6dac` |
+| Focused Linux library tests, 210 passed and 2 ignored | `2932f8e4e716eba0edf0d902dcf492d00579164ae30c44a2c8a9a8f0c1568f2d` |
+| Matched hashes of all changed code and fixture files, host and guest | `76989be2e19fd9f723f1d16a81137c4a84131072e62a1f35e4d7f9c372e934df` |

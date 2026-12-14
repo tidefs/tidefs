@@ -46,3 +46,11 @@ five cases distinguish ordinary writes, `O_DSYNC`, `O_SYNC`, `RWF_DSYNC`
 and `RWF_SYNC`. Each case duplicates the handle and tests both closes.
 This mode records the request contract. It does not enable early replies
 or prove a different durability contract.
+
+On `experiment/arena-live-write`, run with `--live-write` to hold the
+publisher before it writes the witness. The owner exposes the ordinary
+WRITE through another open handle but holds synchronous WRITE, explicit
+sync and dirty close until publication. The fixture injects `EIO` into a
+witness write, checks both waiters, and checks exact bytes after fresh
+import. Only the private arena launcher accepts `TIDEFS_ARENA_QA_LIVE_WRITE=1`.
+The default arm still replies to WRITE after publication.

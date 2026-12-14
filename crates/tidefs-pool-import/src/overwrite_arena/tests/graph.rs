@@ -643,6 +643,43 @@ fn a_held_read_blocks_reuse_until_collection_and_cannot_reply_from_the_old_live_
 }
 
 #[test]
+fn accepted_placement_cannot_be_discarded_and_keeps_its_pin_across_selection() {
+    use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let old = writer.state().live.mappings[&key];
+    let ReadAdmission::Ready(predecessor) = writer.reserve_read(ReadView::Live, key, 0..1).unwrap() else { panic!("hold predecessor") };
+    let bytes = || vec![0x63; GRAIN_BYTES as usize].into_boxed_slice();
+    let work = writer.reserve(key, bytes()).unwrap().unwrap();
+    let placement = writer.collect(work.run()).unwrap().unwrap();
+    writer.accept_placement(key, placement, 101).unwrap();
+    assert!(writer.accept_placement(key, placement, 102).is_err());
+    assert_eq!(writer.live_write_time(key.0), Some(101));
+    assert_eq!(writer.state().live.mappings[&key], old);
+    assert!(writer.discard(key, placement).is_err());
+    assert!(writer.reserve(key, bytes()).unwrap().is_none());
+    let ReadAdmission::Ready(replacement) = writer.reserve_read(ReadView::Live, key, 0..1).unwrap() else { panic!("read live replacement") };
+    writer.select_overwrite(key, placement, 103).unwrap();
+    assert_eq!(writer.state().live.inodes[&key.0].times_ns[1], 101);
+    assert_eq!(writer.live_write_time(key.0), None);
+    assert!(writer.select_retirement().unwrap().is_none());
+    assert!(matches!(writer.collect_read(predecessor.run()).unwrap(), ReadReply::Retry));
+    assert_eq!(writer.select_retirement().unwrap(), Some(old.grain));
+    let ReadReply::Bytes(reply) = writer.collect_read(replacement.run()).unwrap() else { panic!("same locator remains current") };
+    assert_eq!(reply.bytes(), &[0x63]);
+    drop(reply);
+    let ReadAdmission::Ready(snapshot) = writer.reserve_read(ReadView::Retained(1), key, 0..1).unwrap() else { panic!("read retained birth") };
+    let ReadReply::Bytes(reply) = writer.collect_read(snapshot.run()).unwrap() else { panic!("retained birth remains current") };
+    assert_eq!(reply.bytes(), &[9]);
+    writer.export().unwrap();
+}
+
+#[test]
 fn cancellation_keeps_custody_and_corruption_cannot_return_a_clipped_slice() {
     use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
     let dir = tempfile::tempdir().unwrap();

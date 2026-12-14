@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
@@ -48,6 +49,13 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     const char *stage = getenv("TIDEFS_ARENA_QA_STAGE");
     if (count == GRAIN && offset >= DATA && arm && member && stage && !strcmp(stage, "body") &&
         ((const unsigned char *)buf)[0] == 0xc1 && !access(arm, F_OK) && selected_member(fd, member)) park();
+    if (count == FRAME && offset == WITNESS && arm && member && stage &&
+        !strcmp(stage, "before-witness") && !memcmp(buf, "TIDERNG1", 8) &&
+        !access(arm, F_OK) && selected_member(fd, member)) {
+        park();
+        const char *fail = getenv("TIDEFS_ARENA_QA_FAIL");
+        if (fail && !access(fail, F_OK)) { errno = EIO; return -1; }
+    }
     ssize_t written = real(fd, buf, count, offset);
     if (written != FRAME || count != FRAME || !arm || !member || !stage ||
         (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
