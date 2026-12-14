@@ -21,7 +21,10 @@ root key to verify exact file contents. It checks both `snapshot send` and
 longer takes a root key for `receive`: set the key at the receiver and pass
 the two transport credential flags before the `receive` subcommand.
 
-For `tidefs-storage-node server --config`, set `transport_node_credential` to
+To launch from JSON, run `tidefs-storage-node server --config PATH` without
+other server flags. If you previously passed `--node-id` or `--bind` alongside
+`--config`, remove those flags and set `node_id` and `bind` in the file.
+Set `transport_node_credential` to
 the receiver's private credential path and `transport_trusted_peer_identities`
 to a nonempty array of trusted sender public identity paths. Use absolute paths
 or paths relative to the daemon's working directory. Omit both fields to start

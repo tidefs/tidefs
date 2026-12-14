@@ -68,7 +68,26 @@ def config_launch(directory, address, store, received, **trust_fields):
         json.dump(dict(node_id=2, bind=address, store_paths=[str(store)],
                        fs_root=str(received), root_auth_key_hex=receiver_key,
                        **trust_fields), file)
-    return [node, "server", "--node-id", "2", "--bind", address, "--config", config]
+    return [node, "server", "--config", config]
+
+
+def reject_mixed_launch():
+    directory = work / "mixed-launch"
+    directory.mkdir()
+    store = directory / "store"
+    received = directory / "received"
+    launch = config_launch(directory, "127.0.0.1:0", store, received)
+    # Include the once-required endpoint flags and explicit values equal to
+    # defaults. None may silently disappear into the file configuration.
+    for flags in (["--node-id", "2", "--bind", "127.0.0.1:0"],
+                  ["--config", str(launch[-1])], ["--store", str(store)],
+                  ["--replication-factor", "1"], ["--carrier-policy", "prefer"],
+                  ["--cluster-lease"], ["--rdma"]):
+        result = sp.run([*launch, *flags], capture_output=True, timeout=8)
+        assert result.returncode == 2 and not result.stdout, (flags, result.returncode, result.stderr)
+        assert b"--config" in result.stderr and b"failed to load config file" not in result.stderr
+        assert not store.exists() and not received.exists()
+    print("mixed or repeated configuration sources: refused before starting the receiver", flush=True)
 
 
 def reject_config(case, diagnostic, **trust_fields):
@@ -213,6 +232,7 @@ push("different-sender-key-same-id", client=other_sender_credential)
 normal = push("normal", full=False)
 assert normal.startswith(b"VFSSEND2") and payload in normal
 assert push("json-config", json_config=True) == normal
+reject_mixed_launch()
 push("json-config-wrong-sender", json_config=True, client=other_sender_credential)
 push("json-config-unprovisioned", json_config=True, trust=False)
 trust_error = b"transport trust requires a node credential and at least one trusted peer identity"
