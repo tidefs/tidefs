@@ -52300,9 +52300,12 @@ verification with OpenRaft `0.9.26`. Earlier trials stopped before
 mounting. The fixture now reports each guest's last serial stage on
 timeout without changing boot or election deadlines.
 
-**Taken — session 6952, verify split raw clustered FUSE follower replay.**
-Interrupt two different overwrites on the same follower. Verify the
-replay reserve, exact root repair, and all seven committed edits.
+**Split raw clustered FUSE follower replay with pre-vote.** The
+[two-overwrite interruption](../validation/clustered-filesystem/README.md#interrupt-two-different-overwrites-with-pre-vote)
+passed without a lost reply. Cold repair changed only the missing root
+sector, and all seven overwrites survived. With a lost reply, the holder
+failed its first check after quorum returned. The fixture now logs
+sync and readback failures separately, but that case remains unverified.
 
 **Raw clustered FUSE follower replay with pre-vote.** The
 [full-window VM checks](../validation/clustered-filesystem/README.md#full-window-follower-replay-with-pre-vote)

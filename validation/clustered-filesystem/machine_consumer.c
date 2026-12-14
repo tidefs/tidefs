@@ -18,30 +18,68 @@ static const char patch[] = "QUORUM";
 
 enum edit { RENAME, OVERWRITE, RESIZE };
 
-static int content(int fd, enum edit operation)
+static int content(int fd, enum edit operation, const char *check)
 {
     char buf[SEED_LEN + GROW + 1], expected[sizeof(buf) - 1] = {0};
     size_t size = SEED_LEN + (operation == RESIZE ? GROW : 0);
     ssize_t n = pread(fd, buf, sizeof(buf), 0);
-    if (n != (ssize_t)size)
+    if (n < 0) {
+        perror(check);
         return -1;
+    }
+    if (n != (ssize_t)size) {
+        fprintf(stderr, "%s: read %zd bytes, expected %zu\n", check, n, size);
+        return -1;
+    }
     for (size_t i = 0; i < 13; i++)
         memcpy(expected + i * (sizeof(pattern) - 1), pattern, sizeof(pattern) - 1);
     if (operation == OVERWRITE)
         memcpy(expected + AT, patch, sizeof(patch) - 1);
-    return memcmp(buf, expected, size);
+    if (memcmp(buf, expected, size)) {
+        fprintf(stderr, "%s: payload mismatch\n", check);
+        return -1;
+    }
+    return 0;
 }
 
 static int after_edit(int prior, enum edit operation)
 {
     struct stat a, b;
     int fd = open(operation != RENAME ? SOURCE : DEST, O_RDONLY);
-    if (fd < 0 || fstat(fd, &a) || content(fd, operation))
+    if (fd < 0) {
+        perror("open edited file");
         return -1;
-    if (prior >= 0 && (content(prior, operation) || fstat(prior, &b) || a.st_ino != b.st_ino))
+    }
+    if (fstat(fd, &a)) {
+        perror("fstat fresh descriptor");
         return -1;
-    if (close(fd) || stat(operation != RENAME ? DEST : SOURCE, &b) != -1 || errno != ENOENT)
+    }
+    if (content(fd, operation, "pread fresh descriptor"))
         return -1;
+    if (prior >= 0) {
+        if (content(prior, operation, "pread retained descriptor"))
+            return -1;
+        if (fstat(prior, &b)) {
+            perror("fstat retained descriptor");
+            return -1;
+        }
+        if (a.st_ino != b.st_ino) {
+            fputs("fresh and retained inode numbers differ\n", stderr);
+            return -1;
+        }
+    }
+    if (close(fd)) {
+        perror("close fresh descriptor");
+        return -1;
+    }
+    if (stat(operation != RENAME ? DEST : SOURCE, &b) != -1) {
+        fputs("unexpected name present after edit\n", stderr);
+        return -1;
+    }
+    if (errno != ENOENT) {
+        perror("stat expected missing name");
+        return -1;
+    }
     return 0;
 }
 
@@ -95,7 +133,7 @@ int main(int argc, char **argv)
     if (!lost && strcmp(argv[1], "first"))
         return 4;
     int fd = open(SOURCE, operation != RENAME ? O_RDWR : O_RDONLY);
-    if (fd < 0 || content(fd, RENAME))
+    if (fd < 0 || content(fd, RENAME, "pread seed file"))
         return 5;
     int syncfd = operation == RENAME ? open("/mnt", O_RDONLY | O_DIRECTORY) : fd;
     if (syncfd < 0 || (minority && (operation != OVERWRITE || lost)))
@@ -159,8 +197,16 @@ int main(int argc, char **argv)
             return 13;
         marker("FS-MINORITY-REFUSED");
     }
-    if (require_command("CHECK\n") || fsync(syncfd) || (minority && fsync(dir)))
+    if (require_command("CHECK\n"))
         return 7;
+    if (fsync(syncfd)) {
+        perror("fsync after quorum recovery");
+        return 7;
+    }
+    if (minority && fsync(dir)) {
+        perror("fsync directory after quorum recovery");
+        return 7;
+    }
     if (lost && operation == RESIZE) {
         errno = 0;
         if (pwrite(fd, "NO", 2, 0) != -1 || errno != EIO)

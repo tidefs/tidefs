@@ -982,6 +982,38 @@ explain either failure.
 | Full-window repair log | `c0e4003835703fd5b3fb611d45248838acdf038fd0527331b347b17bce9c56e9` |
 | Full-window lost-reply log | `f6ccaac115346d844e11729e1b7e4cb6ff5914c1b86e81bc92b75ae2901ebce9` |
 
+#### Interrupt two different overwrites with pre-vote
+
+With OpenRaft `0.10.2`, Linux `6.8.0-147-generic`, and QEMU KVM `8.2.2`,
+the split replay check passed without a lost reply. Voter 2 abandoned 32
+frames at the sixth overwrite and replayed it in seven. The seventh
+overwrite used the remaining arena space. After the cut between root
+copies, cold repair changed only the missing root sector. All three
+members contained exactly seven committed overwrites through index 9.
+The original and replacement holders read the expected bytes and returned
+their grants.
+
+In the lost-reply run, the same voter replayed the sixth overwrite, and
+the minority refused pending read and sync after the seventh reply was
+lost. The follower reached the cut between root copies. After quorum
+returned, the holder failed the first `CHECK` before reporting a
+successful sync and exact readback. The serial log did not identify
+which operation failed. Two runs with added consumer diagnostics timed
+out at initial quorum, before the holder started. The combined split
+replay and lost-reply case remains unverified on this build.
+
+The consumer now logs syscall errors and distinguishes them from short
+reads, payload mismatches, and inode mismatches. A regular-file control
+passed, and separate injected `fsync` and `pread` errors produced the
+expected diagnostics without reporting a successful check. These local
+checks validate the diagnostics, not clustered recovery.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI from the status diagnostic test | `503699a49925c0698c2d292008707661bcf34dd69e6315223bc96447eacb88b5` |
+| Split replay log | `700e20450aae822c93330b38fa96c986065374c5de09484fdd58df6850a48427` |
+| Split replay with lost reply, failed first `CHECK` | `fc5328b08a52835f6518a336534eef161671c5e39c3fa031dff44a69b9742db6` |
+
 #### Combined clustered FUSE build
 
 On Linux `6.8.0-147-generic` guests with QEMU `8.2.2`, the raw-member
