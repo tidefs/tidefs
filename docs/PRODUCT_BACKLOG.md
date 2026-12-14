@@ -973,6 +973,10 @@ evidence that it used combined file preparation.
     These noisy diagnostic runs exclude verification and folding. Use the
     budget to scope a real bounded publisher trial, not to claim parity
     or to remove a recovery wait.
+  - **Published cold custody repeat:** [all six sustained cuts](../validation/sustained-mirror-zvol/README.md#december-14-2026-contended-repeat)
+    and [all twelve timed xfstests cases](../validation/mirrored-block-xfstests/README.md#december-14-2026-contended-repeat)
+    recovered correctly on `tidefs/tidefs@7ac8c316a`. Host contention
+    invalidated both timing comparisons. Neither gate closed.
   - **Serial mirror survivor:** preserve the [cold rebuild from either
     member after an acknowledged ublk overwrite](../validation/power-cut/README.md#rebuild-from-either-member-after-ublk-acknowledgement).
     Recovery must include the complete live volume and retained snapshot,

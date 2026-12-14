@@ -837,6 +837,33 @@ interval, assuming an ordered clock and exact observations. Neither the
 model nor the syscall split identifies an internal barrier or proves
 persistence. The whole-VM cut and cold read supply separate evidence.
 
+## December 14, 2026 contended repeat
+
+All six 12,288-write trials recovered all 16,384 volume pages on an
+independent boot after SIGKILL of the write guest with its descriptor
+still open. Both TideFS members had span generation 17 in every trial.
+The selected inventories were empty, so this run does not show live
+reuse. The CLI came from the published cold pack custody revision;
+these comparison volumes did not use pack backing.
+
+| Arm | Writes/s, trials 1 / 2 / 3 | Median writes/s | p95 ms, trials 1 / 2 / 3 | Median p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS ublk | 94.410 / 107.629 / 31.234 | 94.410 | 25.603 / 16.004 / 126.559 | 25.603 |
+| OpenZFS zvol | 340.014 / 270.837 / 54.683 | 270.837 | 3.614 / 4.457 / 75.756 | 4.457 |
+
+TideFS reached 34.9% of zvol median throughput at 5.74× its p95 in
+this run. The QA guest lost 23.380% of CPU time to host contention
+across the run. Both arms exceeded the 5% stability limit; the runner
+exited 1. The timings do not qualify parity or estimate a regression
+against an earlier build. The separate [timed xfstests repeat](../mirrored-block-xfstests/README.md#december-14-2026-contended-repeat)
+passed functionally but also ran under host contention.
+
+- Source: `7ac8c316a5148769dcdd8c90cfcfa44eef873892`.
+- Optimized CLI SHA-256: `5095e7358c0899d9504c77a74d5849447cb43a59083a9633c6d5a4d8b9e37bd8`.
+- Kernel `7.0.0-44-generic`, ZFS module `2.4.1-1ubuntu5.1`, and ZFS
+  userspace `2.2.2-0ubuntu9.5`; default sustained profile without tracing.
+- Sustained result log SHA-256: `65441eb31c77b1965dcf972b9cc6e9e5d5fb90f5ff93eac1d4021473644a2076`.
+
 ## December 12, 2026 result
 
 All six trials recovered the full 64 MiB image exactly, and both TideFS

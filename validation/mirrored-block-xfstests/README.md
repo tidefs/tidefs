@@ -248,3 +248,23 @@ actually overlapping it is not a reduction in end-to-end time. Do not
 change acknowledgement or remove either Pool durability stage to use
 these windows. Analysis output SHA-256:
 `3274d69ccefd188d5ede8c23c94ce62d1965472a34852d38121e91d79922c2be`.
+
+## December 14, 2026 contended repeat
+
+On `tidefs/tidefs@7ac8c316a`, all 12 measured cases matched the pinned
+outputs and passed teardown. The pilot is excluded and times include
+final drain. The QA guest lost 17.021% of CPU time to host contention
+over the measured window. The OpenZFS `generic/047` runs ranged from
+25 to 108 seconds. The ratios below do not qualify the timing gate.
+
+| Row | Zvol trials (s) | Zvol median (s) | Ublk trials (s) | Ublk median (s) | Ublk/zvol |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `generic/047` | 25.067 / 108.306 / 51.039 | 51.039 | 37.621 / 44.424 / 32.955 | 37.621 | 0.737× |
+| `generic/057` | 1.810 / 2.529 / 1.817 | 1.817 | 1.590 / 10.625 / 1.381 | 1.590 | 0.875× |
+| Both rows | 26.877 / 110.835 / 52.856 | 52.856 | 39.211 / 55.050 / 34.336 | 39.211 | 0.742× |
+
+- Source: `7ac8c316a5148769dcdd8c90cfcfa44eef873892`.
+- Optimized CLI SHA-256: `5095e7358c0899d9504c77a74d5849447cb43a59083a9633c6d5a4d8b9e37bd8`.
+- Kernel `7.0.0-44-generic`, ZFS module `2.4.1-1ubuntu5.1`, and ZFS
+  userspace `2.2.2-0ubuntu9.5`; both carriers used tmpfs-backed loops.
+- Pilot and measured log SHA-256: `60f35b3810f4adfca2c28bc466343bd26c915b69e79fe2fc9cdfd8fb96774de1`.
