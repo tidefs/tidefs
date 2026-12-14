@@ -612,6 +612,57 @@ fn deployment_generation_publishes_only_complete_public_inputs() {
 }
 
 #[test]
+fn node_identity_receipt_failure_preserves_both_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let create = |credential: &Path, public: &Path| {
+        let mut command = cli_command();
+        command.args(["cluster", "identity", "create", "--node-id", "42", "--credential"])
+            .arg(credential).arg("--public-identity").arg(public);
+        command
+    };
+    let credential = dir.path().join("node.credential");
+    let public = dir.path().join("node.identity");
+    let receipt = |credential: &Path, public: &Path| format!(
+        "created TideFS node identity 42\n  private credential: {}\n  public identity:    {}\n",
+        credential.display(), public.display(),
+    );
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let failed = create(&credential, &public).stdout(full).output().unwrap();
+    assert_eq!(fs::metadata(&credential).unwrap().permissions().mode() & 0o777, 0o600);
+    let mut before_private = fs::read(&credential).unwrap();
+    let before_public = fs::read(&public).unwrap();
+    let private = tidefs_auth::NodePrivateCredential::decode_fixed(&before_private).unwrap();
+    let identity = tidefs_auth::NodePublicIdentity::decode_fixed(&before_public).unwrap();
+    assert_eq!(private.identity(), identity.identity());
+    assert_eq!(identity.node_id(), 42);
+    let retry = create(&credential, &public).output().unwrap();
+    let mut after_private = fs::read(&credential).unwrap();
+    let preserved = before_private == after_private;
+    before_private.fill(0);
+    after_private.fill(0);
+    assert!(preserved, "retry changed the private credential");
+    assert_eq!(fs::read(&public).unwrap(), before_public);
+    assert_eq!(retry.status.code(), Some(1), "{retry:?}");
+    assert!(retry.stdout.is_empty(), "{retry:?}");
+    assert!(String::from_utf8_lossy(&retry.stderr).contains("create new private credential"), "{retry:?}");
+
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("tidefsctl cluster identity create: failed to write identity receipt to stdout:"), "{stderr}");
+    assert_eq!(stderr.lines().skip(1).collect::<Vec<_>>().join("\n"), receipt(&credential, &public).trim_end());
+
+    let control_key = dir.path().join("control.credential");
+    let control_public = dir.path().join("control.identity");
+    let control = create(&control_key, &control_public).output().unwrap();
+    assert!(control.status.success(), "{control:?}");
+    assert_eq!(control.stdout, receipt(&control_key, &control_public).as_bytes());
+    assert!(control.stderr.is_empty(), "{control:?}");
+}
+
+#[test]
 fn block_credentials_are_local_and_never_overwrite_an_identity() {
     use std::os::unix::fs::PermissionsExt;
 
