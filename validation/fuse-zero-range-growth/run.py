@@ -288,19 +288,19 @@ def run(cli, scratch, mode):
         print('refused hole copy preserved destination; retry grew it and released only the copied allocation',
               flush=True)
 
-    def unlinked_hole_copy():
+    def unlinked_hole_copy(unlink_destination=False):
         source, target = mount / 'source', mount / 'target'
+        unlinked = target if unlink_destination else source
         data = hashlib.shake_256(b'destination before unlinked hole copy').digest(2 * PAGE)
         expected = data[:PAGE] + bytes(3 * PAGE)
         replacement = b'R' * (8 * PAGE)
         original_tail = b'S' * PAGE
         tail_offset = 2 * MIB
 
-        def verify():
-            st = target.stat()
+        def verify_destination(fd):
+            st = os.fstat(fd)
             assert (st.st_size, st.st_blocks) == (4 * PAGE, 24), (st.st_size, st.st_blocks)
-            assert target.read_bytes() == expected
-            assert source.read_bytes() == replacement
+            assert os.pread(fd, len(expected) + PAGE, 0) == expected
 
         start('initial')
         with source.open('x+b', buffering=0) as src, target.open('x+b', buffering=0) as dst:
@@ -311,24 +311,32 @@ def run(cli, scratch, mode):
             os.fsync(dst.fileno())
             assert os.fstat(dst.fileno()).st_blocks == 40
 
-            source.unlink()
-            with source.open('xb', buffering=0) as new:
+            unlinked_fd = dst.fileno() if unlink_destination else src.fileno()
+            unlinked.unlink()
+            with unlinked.open('xb', buffering=0) as new:
                 assert new.write(replacement) == len(replacement)
                 os.fsync(new.fileno())
-            assert os.fstat(src.fileno()).st_nlink == 0
-            assert os.fstat(src.fileno()).st_ino != source.stat().st_ino
+            assert os.fstat(unlinked_fd).st_nlink == 0
+            assert os.fstat(unlinked_fd).st_ino != unlinked.stat().st_ino
             assert os.pread(src.fileno(), PAGE, tail_offset) == original_tail
             assert os.copy_file_range(src.fileno(), dst.fileno(), 3 * PAGE, PAGE, PAGE) == 3 * PAGE
             os.fdatasync(dst.fileno())
-            verify()
+            verify_destination(dst.fileno())
+            assert unlinked.read_bytes() == replacement
             assert os.pread(src.fileno(), PAGE, tail_offset) == original_tail
         sync_dir()
         stop()
         start('reopen-after-unlinked-copy')
-        verify()
+        assert unlinked.read_bytes() == replacement
+        if unlink_destination:
+            with source.open('rb', buffering=0) as src:
+                assert os.pread(src.fileno(), PAGE, tail_offset) == original_tail
+        else:
+            with target.open('rb', buffering=0) as dst:
+                verify_destination(dst.fileno())
         stop()
-        print('partial hole copy kept the unlinked source identity and sparse destination after reopen',
-              flush=True)
+        print(f'partial hole copy kept the open {unlinked.name} identity and sparse allocation; '
+              'the replacement file survived reopen unchanged', flush=True)
 
     def punch_fault():
         data = TAIL_WITNESS + hashlib.shake_256(b'crossing punch boundary').digest(2 * PAGE - len(TAIL_WITNESS))
@@ -430,7 +438,8 @@ def run(cli, scratch, mode):
         if mode is not None:
             {'allocate-eio': allocate_fault, 'punch': punch_reservations, 'punch-eio': punch_fault,
              'shrink': shrink_reservations, 'same-size': same_size_truncate,
-             'hole-copy-eio': partial_hole_copy, 'unlinked-hole-copy': unlinked_hole_copy}[mode]()
+             'hole-copy-eio': partial_hole_copy, 'unlinked-hole-copy': unlinked_hole_copy,
+             'unlinked-dest-hole-copy': lambda: unlinked_hole_copy(unlink_destination=True)}[mode]()
             return
         start('initial')
         cases = ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap')
@@ -522,5 +531,7 @@ if __name__ == '__main__':
                       help='check that a failed hole copy leaves the destination EOF and allocation intact')
     mode.add_argument('--unlinked-hole-copy', dest='mode', action='store_const', const='unlinked-hole-copy',
                       help='check a partial hole copy after unlink and source pathname reuse')
+    mode.add_argument('--unlinked-dest-hole-copy', dest='mode', action='store_const', const='unlinked-dest-hole-copy',
+                      help='check a partial hole copy after unlink and destination pathname reuse')
     args = parser.parse_args()
     run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
