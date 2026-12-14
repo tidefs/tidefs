@@ -29114,6 +29114,10 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
+**Taken — measure a real CephFS reference for clustered filesystem reads.**
+Use an authenticated three-replica kernel mount and the same exact
+namespace and read workload on the installed TideFS FUSE carrier.
+
 **Verified experimentally — recover a clustered FUSE edit with no cache credit.**
 The [matched Linux FUSE runs](../validation/clustered-filesystem/README.md#recover-a-pending-edit-without-directory-ram)
 confirmed that an occupied RAM slot refused new listings but did not
