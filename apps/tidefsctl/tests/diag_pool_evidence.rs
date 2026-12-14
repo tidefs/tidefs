@@ -447,6 +447,42 @@ fn concurrent_diagnostics_keep_each_published_bundle() {
     assert_eq!(fs::read_dir(output_dir).unwrap().count(), paths.len());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires strace syscall injection"]
+fn diagnostic_bundle_reports_the_named_file_on_directory_sync_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().canonicalize().unwrap().join("bundles");
+    fs::create_dir(&directory).unwrap();
+    let member = temp.path().join("member");
+    write_member(&member, 0, PoolState::Exported, Some(41));
+    let trace = temp.path().join("directory-sync.trace");
+
+    let output = Command::new("strace")
+        .args(["-y", "-e", "trace=fsync", "-e", "inject=fsync:error=EIO", "-P"])
+        .arg(&directory)
+        .arg("-o").arg(&trace)
+        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .arg("diag").arg("--output").arg(&directory).arg("--devices").arg(&member)
+        .output().unwrap();
+    let calls = fs::read_to_string(trace).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}\n{calls}");
+    assert!(calls.contains("EIO") && calls.contains("(INJECTED)"), "{calls}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(!stderr.contains("support bundle written to"), "{stderr}");
+
+    let mut entries = fs::read_dir(directory).unwrap();
+    let path = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
+    assert_eq!(path.extension().unwrap(), "json");
+    assert!(stderr.contains("support bundle was named but directory sync failed"), "{stderr}");
+    assert!(stderr.contains(path.to_str().unwrap()), "{stderr}");
+    let bundle: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(bundle["redacted"], true);
+    assert_eq!(bundle["pools"]["entries"][0]["latest_txg"], 41);
+}
+
 #[test]
 fn offline_pool_evidence_requires_the_complete_system_root_table() {
     let temp = tempfile::tempdir().unwrap();

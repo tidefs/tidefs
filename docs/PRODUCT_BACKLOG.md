@@ -4194,13 +4194,13 @@ malformed table does not suppress valid evidence from another member.
 command stages and syncs complete JSON before publishing it without replacing
 an existing file. Same-second collisions use numbered suffixes. Eight concurrent
 Linux invocations each preserved their own Pool evidence at the path reported
-on stderr. `diag --json` still writes to stdout. Directory-entry persistence
-across power loss is not claimed.
+on stderr. `diag --json` still writes to stdout.
 
-**Taken — snajpagent ba0690, sync the Linux diagnostic bundle directory after publication.**
-Keep one output directory for staging, publication, and the final sync. If
-the directory sync fails after naming the file, report that path without a
-success receipt. Leave diagnostic JSON stdout and other platforms unchanged.
+**Linux diagnostics sync the bundle directory before reporting success.**
+Staging, publication, and the final sync use the same open directory. An
+injected directory-sync error left one complete, redacted bundle on ext4;
+the CLI returned exit 1 and reported the path without a success receipt.
+JSON stdout and non-Linux behavior are unchanged. No power-cut test was run.
 
 **Diagnostics report JSON stdout write failures without panicking.**
 On Linux, `diag --json` directed to `/dev/full` now exits 1 with a clear
