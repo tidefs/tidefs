@@ -260,9 +260,13 @@ the candidate. `overwrite-eof-gap-new-chunk --expect-wait` starts in the
 successor and stays guarded. Reopen checks the exact prefix and suffix and
 the zeros in the gap.
 
-Add `--mirror` to the three EOF-gap cases to hold the peer manifest.
-The candidate overlaps the unrelated writer only when the write starts
-in the existing short EOF chunk.
+Add `--mirror` to hold the peer manifest. `overwrite-eof` ends in
+its original short EOF chunk; `overwrite-eof-crossing-tail` starts
+4 KiB below EOF and ends in its successor. For these two cases, use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`overwrite-eof-earlier-chunk --expect-wait` starts in the chunk before
+the short tail and stays guarded even though it also extends EOF.
+The three EOF-gap cases keep their original verdicts.
 
 Use `--overwrite-admission shrink-aligned` to buffer a full-chunk write
 and then hold `ftruncate` at its admission manifest. Require unrelated
