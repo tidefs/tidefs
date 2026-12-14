@@ -576,6 +576,19 @@ Theorem unstarted_refusal_cannot_release_takeover :
   standalone_may_export false false true AttachedStartupRefused = false.
 Proof. reflexivity. Qed.
 
+(* The observed boundary is set before any attempt to allocate, even if
+   the transport returns an error instead of its normal report. *)
+Definition early_startup_error fresh_slot allocation_attempted :=
+  if fresh_slot && negb allocation_attempted
+  then AttachedStartupRefused else AttachedFailed.
+
+Theorem early_startup_error_releases_only_fresh_custody
+    fresh_pool fresh_slot attempted siblings_clean :
+  standalone_may_export fresh_pool false siblings_clean
+    (early_startup_error fresh_slot attempted) = true <->
+  fresh_pool = true /\ fresh_slot = true /\ attempted = false /\ siblings_clean = true.
+Proof. destruct fresh_pool, fresh_slot, attempted, siblings_clean; simpl; intuition discriminate. Qed.
+
 Theorem sibling_error_withholds_standalone_export fresh removed finish :
   standalone_may_export fresh removed false finish = false.
 Proof. reflexivity. Qed.
@@ -583,6 +596,7 @@ Proof. reflexivity. Qed.
 Print Assumptions removed_unstarted_slot_releases_fresh_claim.
 Print Assumptions failed_startup_preserves_claim.
 Print Assumptions unstarted_refusal_cannot_release_takeover.
+Print Assumptions early_startup_error_releases_only_fresh_custody.
 Print Assumptions sibling_error_withholds_standalone_export.
 
 (* The serving loop has returned and releases its queue before kernel cleanup.

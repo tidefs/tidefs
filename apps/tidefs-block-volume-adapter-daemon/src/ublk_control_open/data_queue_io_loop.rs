@@ -314,6 +314,7 @@ pub fn run_ublk_live_device(
     run_serving_ublk_device(
         reconnect_device.map(PoolUblkDisk::Recover),
         false,
+        None,
         backend,
         shutdown,
         None,
@@ -339,6 +340,7 @@ pub fn run_canonical_ublk_device(
     run_serving_ublk_device(
         None,
         true,
+        None,
         backend,
         shutdown,
         None,
@@ -376,6 +378,7 @@ pub fn run_attached_ublk_device(
     let report = run_serving_ublk_device(
         None,
         true,
+        None,
         backend,
         shutdown,
         Some(stop_requests),
@@ -403,9 +406,11 @@ pub fn run_standalone_ublk_device<'a>(
     serving: &'a mut dyn FnMut(u32),
 ) -> Result<UblkDataQueueIoLoopReport, NamedUblkError> {
     let fresh_slot = matches!(&disk, PoolUblkDisk::Publish(_));
-    let report = run_serving_ublk_device(
+    let mut allocation_attempted = false;
+    let result = run_serving_ublk_device(
         Some(disk),
         false,
+        Some(&mut allocation_attempted),
         backend,
         shutdown,
         Some(export_requests),
@@ -416,9 +421,18 @@ pub fn run_standalone_ublk_device<'a>(
         nr_hw_queues,
         queue_depth,
         drain_deadline_secs,
-    )
-    .map_err(NamedUblkError::Carrier)?;
-    finish_named_device(report, backend.is_read_only(), fresh_slot)
+    );
+    // The producer marks the boundary before it can allocate. A missing
+    // success report after that boundary proves nothing.
+    let before_allocation = fresh_slot && !allocation_attempted;
+    match result {
+        Err(error) if before_allocation => Err(NamedUblkError::StartupRefused(error)),
+        Err(error) => Err(NamedUblkError::Carrier(error)),
+        Ok(mut report) => {
+            report.fresh_allocation_refused |= before_allocation;
+            finish_named_device(report, backend.is_read_only(), fresh_slot)
+        }
+    }
 }
 
 fn finish_named_device(
@@ -440,6 +454,7 @@ fn finish_named_device(
 fn run_serving_ublk_device<'a>(
     disk: Option<PoolUblkDisk<'a>>,
     owned_fresh_slot: bool,
+    allocation_attempted: Option<&mut bool>,
     backend: &mut dyn BlockVolumeStorageBackend,
     shutdown: Arc<AtomicBool>,
     export_requests: Option<mpsc::Receiver<StandaloneExportRequest>>,
@@ -459,7 +474,7 @@ fn run_serving_ublk_device<'a>(
     run_ublk_data_queue_io_loop_impl(
         backend,
         UblkDataQueueIoLoopConfig {
-            allocation_attempted: None,
+            allocation_attempted,
             ready: None,
             serving,
             export_requests,
