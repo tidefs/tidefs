@@ -13199,6 +13199,16 @@ Guest b851 evidence: signed archive SHA-256
 `m3-native-selected-append-postfault.LgiU7T` failed fixture checkset
 `598e5461be428a6c728967fb35f9efbf146141e0b78599d80540769e094a99fa`.
 
+**Taken — session b851, use the common recovery prefix for local EOF growth.**
+Specify and check bounded, contiguous appends to one ordinary local file
+across selection, mounted observation, fold and retirement. Start with a
+named empty file and multiple accepted writes, not just a one-entry cut.
+Use the existing native/FUSE intent and Pool recovery authority; do not
+reinterpret existing overwrite intents or add a native-only wire layout.
+Check size, times, data, usage, drain credit and the before/after-fold
+boundary before enabling a writer. This does not claim the shared manifest
+layout, native block replay, or hosted dirty-close batching.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
