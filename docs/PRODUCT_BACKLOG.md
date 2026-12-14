@@ -23426,12 +23426,16 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
-**Taken — session nine, honor `O_NOATIME` on local Linux FUSE `strictatime` reads.**
-The installed Linux trace returned exact bytes yet advanced an explicit atime
-on an evicted read with `O_NOATIME`, including after setting it with
-`F_SETFL`. Honor the flag on the read request without altering cached-read
-policy, mapping visibility, or other carriers. Confirm that clearing it
-restores normal read-driven updates with writeback on and off.
+**Fixed — local Linux FUSE `strictatime` reads honor `O_NOATIME`.**
+On Linux `7.0.0-44-generic`, the installed control `020b04497` advanced atime
+on an evicted read even when the descriptor had `O_NOATIME`. The fixed
+package `47299cf05` returned the same bytes and preserved the exact atime
+when the flag was set at open or through `F_SETFL`, with writeback on and
+off. Clearing the flag on the same descriptor restored atime updates. The
+trace shows one `FUSE_READ` for each evicted read. Shared mappings still
+returned exact bytes, and the final bytes and timestamps survived export and
+read-only reopen. The mounted regression exercises the flag changes in
+`mounted_strictatime_distinguishes_unread_handles_from_reads`.
 
 **Open — kernel-only reads can leave `strictatime` unchanged on Linux FUSE.**
 On both builds above, a warmed `pread` on a read-write descriptor and a
