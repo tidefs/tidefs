@@ -1572,7 +1572,7 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         until [ -b /dev/ublkb0 ]; do
             kill -0 "$pid" && [ "$attempts" -lt 400 ] || fail 'invalid policy reader did not attach'
             if [ "$attempts" -ge 20 ] && [ -S "$socket" ] &&
-               grep -q '^pipe_write$' /proc/"$pid"/wchan; then
+               cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fxq pipe_write; then
                 consumer check-source-pipe || fail 'reader changed diagnostic pipe'
                 grant_view CUT-INVALID-RAM-BEFORE
                 [ ! -e /sys/class/block/ublkb0 ] || fail 'blocked reader allocated a disk'
