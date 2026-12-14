@@ -5407,6 +5407,12 @@ changing the member labels. In Linux QA, rollback selector and inventory
 failures left the mirror `ACTIVE`, removed the claim, and preserved the
 expected data on reopen. Neither path reported a clean export.
 
+**Taken — snajpagent 841f, offline snapshot mutation claim-release reporting.**
+When a snapshot mutation succeeds but final claim removal fails after
+verified exported labels, report both facts without issuing a success
+receipt. Exercise the real offline prune command and distinguish this
+from an uncertain mutation or failed label export.
+
 **Offline volume clone creation keeps the admitted destination parent.**
 The writer compares the parent identity as well as the source snapshot
 reference. With the source unchanged, the recovery regression refused a
