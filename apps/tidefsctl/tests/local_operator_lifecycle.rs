@@ -11250,17 +11250,49 @@ fn offline_filesystem_properties_use_the_selected_named_root() {
     assert_eq!(digest(), before);
 }
 
+fn assert_set_metadata_refusal(
+    set: impl Fn() -> Command, surface: &str, blocked: &Path, pool_uuid: &str,
+) {
+    let claim = Path::new("/run/tidefs/import").join(pool_uuid);
+    let metadata = blocked.join("tidefs-offline-pools").join(pool_uuid);
+    assert!(!claim.exists(), "{}", claim.display());
+    for machine in [true, false] {
+        let output = set().env("TMPDIR", blocked).args(machine.then_some("--json"))
+            .output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = if machine {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["command"], surface, "{report}");
+            assert_eq!(report["operation"], "set", "{report}");
+            assert!(report.get("value").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.starts_with(&format!("tidefsctl {surface}: ")), "{error}");
+            error
+        };
+        assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+        assert!(error.contains(metadata.to_str().unwrap()), "{error}");
+        assert!(!claim.exists(), "{error}");
+    }
+}
+
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_filesystem_set_updates_a_named_only_pool_without_bootstrapping_root() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "named-set");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let target = format!("{}/selected", pool.name);
     let sibling = format!("{}/sibling", pool.name);
     let offline = |args: &[&str]| {
         let mut command = ctl();
-        command.args(args).arg("--devices").arg(&pool.member);
+        command.args(args).arg("--devices").arg(&pool.member).env("TMPDIR", work.path());
         command
     };
     for path in [&target, &sibling] {
@@ -11277,6 +11309,11 @@ fn offline_filesystem_set_updates_a_named_only_pool_without_bootstrapping_root()
             .finalize()
     };
     let before = digest();
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
+    assert_set_metadata_refusal(set, "filesystem set", &blocked, &uuid);
+    assert_eq!(digest(), before);
+    assert_eq!(json(&mut get(&target))["value"], true);
     let members = std::slice::from_ref(&pool.member);
     let entries = tidefs_pool_scan::scan_labels(members).unwrap();
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
@@ -18678,6 +18715,8 @@ fn offline_filesystem_set_holds_exact_pool_until_export() {
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
     let work = tempfile::tempdir().unwrap();
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
     for mirrored in [false, true] {
         let pool = Pool::new(
             work.path(),
@@ -18695,7 +18734,9 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
             members.push(peer.clone());
             create.arg(&peer).args(["--redundancy", "replicated=2"]);
         }
-        assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+        let created = json(create.arg("--no-mount"));
+        assert_eq!(created["state"], "EXPORTED");
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
         let name = format!("{}/data", pool.name);
         let missing = format!("{}/missing", pool.name);
         let offline = |args: &[&str]| {
@@ -18704,7 +18745,8 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
                 .args(args)
                 .arg("--devices")
                 .args(&members)
-                .env_remove(KEY);
+                .env_remove(KEY)
+                .env("TMPDIR", work.path());
             command
         };
         json(&mut offline(&["volume", "create", &name, "--size", "8MiB"]));
@@ -18727,6 +18769,9 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
         let entries = tidefs_pool_scan::scan_labels(&members).unwrap();
         let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
         let set = ["volume", "set", &name, "access.readonly=on"];
+        assert_set_metadata_refusal(|| offline(&set), "volume set", &blocked, &uuid);
+        assert_eq!(member_state(), before);
+        assert_eq!(property()["value"], false);
         tidefs_pool_import::with_exported_pool_inspection(
             &members,
             Path::new("/run/tidefs/import"),
