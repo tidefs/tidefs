@@ -3768,10 +3768,12 @@ Linux QA verified that a mounted filesystem survived refusal, and that
 completed deletions remained visible after export without changing a sibling.
 Offline destroy and text output are unchanged.
 
-**Taken — snajpagent deeb, preserve live filesystem mount and unmount confirmations when text stdout fails.**
-Check the write and flush after a successful owner reply, retaining the
-original mount or unmount confirmation on stderr. Leave JSON, refusals,
-mount lifetimes and offline paths unchanged.
+**Live filesystem mount and unmount retain their text confirmations when stdout fails.**
+If writing or flushing the confirmation fails, the CLI exits 1 and prints
+the owner's original confirmation on stderr. Linux verified the mount and
+unmount took effect, a busy refusal left the mount in place, and the same
+owner served the synced file after a read-only remount. Normal text, JSON,
+refusals, and offline paths are unchanged.
 
 **Live filesystem mount and unmount preserve their outcomes when JSON output fails.**
 If stdout fails, the CLI exits with an error and reports the filesystem and
