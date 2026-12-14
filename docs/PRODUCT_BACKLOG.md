@@ -20764,8 +20764,9 @@ The experimental fold restores progress on the fixture. A [bounded drain
 on reopen](design/foreground-storage-redesign.md#drain-an-already-full-retirement-index-on-reopen)
 also handles an index already at the hard limit. The two-client sync
 loop remains behind OpenZFS. The [publication phase trace](design/foreground-storage-redesign.md#keep-both-barriers-and-commit-a-complete-submitted-write)
-found the two barriers dominate publisher time. Test one bounded
-multi-grain WRITE under a single publication before widening the carrier.
+found the two barriers dominate publisher time. Linux delivered one aligned
+256 KiB direct WRITE in the wire probe. It still refuses before placement;
+test both funded grains under one publication before widening the carrier.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

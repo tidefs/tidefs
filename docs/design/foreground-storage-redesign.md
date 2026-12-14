@@ -2476,10 +2476,16 @@ Test whether one application submission can carry two funded grains
 through both barriers under one root. This is separate from sharing an
 append prepare barrier for [fresh file content](#share-a-prepare-barrier-only-when-the-whole-file-commit-fits).
 
-Use a disposable initialized two-grain file and accept one aligned
-256 KiB direct FUSE WRITE only if the kernel delivers it as one request.
-Trace the actual request. Compare against exact 128 KiB fragments of the
-same application write followed by the same `fsync`. Precharge both
+On Linux `7.0.0-44-generic`, the private probe advertised 256 KiB and
+64 pages in its FUSE INIT reply. Aligned `pwrite` and two-vector
+`pwritev` each arrived as one 256 KiB FUSE WRITE. With the default
+128 KiB limit, each call arrived as two 128 KiB requests at offsets
+0 and 131072. The probe still refused the wide request before placement.
+Exact live and retained bytes survived reimport. This verifies request
+sizing for the tested alignment and kernel, not two-grain durability.
+
+Compare the next candidate against the two 128 KiB fragments of the
+same application submission, followed by the same `fsync`. Precharge both
 host WRITE grants, two data births and the full page and retirement
 budget. Reuse the host WRITE service. Do not select either grain or
 reply successfully until both exact placements and the combined inode,
@@ -2500,6 +2506,8 @@ an application syncs each 128 KiB write separately.
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
+| Direct WRITE wire probe on `experiment/arena-live-write` | `899ee47c792c6877d317a643bd6a3314d3d68ca0` |
+| Narrow and wide Linux wire transcript | `f25ccb06ada46ba1b52dc74280141552b40cd33d8dcdabed67048622e3e91e44` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
