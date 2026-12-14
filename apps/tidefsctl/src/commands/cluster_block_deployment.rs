@@ -881,6 +881,7 @@ impl Validated {
             .ok_or_else(|| bad("holder ID is absent from the deployment"))
     }
 
+    #[cfg(feature = "block-volume")]
     fn holder(&self, id: &str, private_key: &Path, role: Access) -> io::Result<HolderIdentity> {
         let enrollment = self.enrollment(id, role)?;
         self.holder_identity(enrollment, private_key)
@@ -939,6 +940,7 @@ impl Validated {
         })
     }
 
+    #[cfg(feature = "block-volume")]
     fn reader_pair(
         &self,
         local: &str,
