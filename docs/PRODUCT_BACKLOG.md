@@ -39435,6 +39435,11 @@ or a changed owner or source prevents old measurements from authorizing a
 new attempt. Rocq checked the timing and consumption rules. No sampler,
 runtime policy, or performance claim changed.
 
+**Taken — snajpagent: separate adaptive tier trials from durable moves.**
+Specify how a read-only trial can inform a fresh move decision without
+authorizing publication, releasing retained source bytes, or spending
+repair reserves. Design and model only.
+
 The mounted `2+1` ready-content trace on `tidefs/tidefs@22b25c5de` found
 seven Pool prepare barriers per eight-file round in both fan-in runs. The
 first file was flushed separately; each of the other files staged two data
