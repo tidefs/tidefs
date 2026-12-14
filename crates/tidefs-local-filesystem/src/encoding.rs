@@ -1645,19 +1645,16 @@ fn decode_chunk_payload(
             });
             #[cfg(feature = "data-policy")]
             {
-                use std::io::Read;
-
                 let failure = |_| FileSystemError::CorruptState {
                     reason: "zstd decompression of content chunk payload failed",
                 };
                 if let Some(len) = expected {
-                    let mut reader =
-                        zstd::stream::read::Decoder::with_buffer(payload).map_err(failure)?;
+                    // Use the final output as history instead of allocating
+                    // a separate buffer sized by the stored frame's window.
                     let mut out = vec![0; len as usize];
-                    reader.read_exact(&mut out).map_err(failure)?;
-                    // Read through the frame boundary so neither extra output
-                    // nor a malformed trailer passes as a complete chunk.
-                    if reader.read(&mut [0]).map_err(failure)? != 0 {
+                    let decoded = zstd::bulk::decompress_to_buffer(payload, &mut out)
+                        .map_err(failure)?;
+                    if decoded != out.len() {
                         return Err(mismatch());
                     }
                     out
