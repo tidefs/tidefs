@@ -11335,6 +11335,58 @@ fn mounted_read_only_recovers_with_one_unreadable_raw_selector() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, Linux strace mount fault injection, and writable TideFS runtime directories"]
+fn pool_create_reports_created_identity_after_mount_and_stdout_fail() {
+    let work = tempfile::tempdir().unwrap();
+    for full in [false, true] {
+        let pool = Pool::new(work.path(), if full { "mount-error-full" } else { "mount-error-json" });
+        let trace = work.path().join(format!("{}.trace", pool.name));
+        // The parent can open /dev/fuse during preflight. Deny only the
+        // child's mount syscall, after the exact members were provisioned.
+        let mut command = Command::new("strace");
+        command.args(["-f", "-e", "trace=mount", "-e", "inject=mount:error=EIO", "-o"])
+            .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "create", &pool.name, "--file-devices", "--json", "--mountpoint"])
+            .arg(&pool.mount).arg("--devices").arg(&pool.member).env(KEY, "42".repeat(32));
+        if full {
+            command.stdout(Stdio::from(File::options().write(true).open("/dev/full").unwrap()));
+        }
+        let out = command.output().unwrap();
+        let calls = fs::read_to_string(trace).unwrap();
+        assert!(calls.lines().any(|line| line.contains("mount(") && line.contains("fuse")
+            && line.contains("EIO") && line.contains("INJECTED")), "{calls}");
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        let guid = status["pool_uuid"].as_str().unwrap();
+        let uuid = guid.replace('-', "");
+        let runtime = Path::new("/run/tidefs/automatic-mounts").join(guid);
+        let log = runtime.join("mount.log");
+        let owner_log = fs::read_to_string(&log).unwrap();
+        fs::remove_file(&log).unwrap();
+        fs::remove_dir(&runtime).unwrap();
+        assert!(owner_log.contains("Input/output error"), "{owner_log}");
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
+        assert!(!Path::new("/run/tidefs/pools").join(&uuid).join("owner.json").exists());
+
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        if full {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains(&format!("Pool '{}' ({guid}) was created, but did not mount", pool.name)), "{stderr}");
+            assert!(stderr.contains("FUSE owner exited") && stderr.contains(log.to_str().unwrap()), "{stderr}");
+            assert!(stderr.contains("failed to write JSON report to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+        } else {
+            let refusal: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(refusal["ok"], false, "{refusal}");
+            assert_eq!(refusal["created"], true, "{refusal}");
+            assert_eq!(refusal["pool_name"], pool.name, "{refusal}");
+            assert_eq!(refusal["pool_guid"], guid, "{refusal}");
+            let error = refusal["error"].as_str().unwrap();
+            assert!(error.contains("FUSE owner exited") && error.contains(log.to_str().unwrap()), "{refusal}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/full, /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_create_reports_completed_creation_when_json_stdout_fails() {
     let work = tempfile::tempdir().unwrap();
