@@ -4171,6 +4171,11 @@ member is refused with its path and both sizes, without changing either image
 or leaving a claim. A full roster still reports `ONLINE`, and omitting the
 shortened member still reports `DEGRADED`. This is not a Store integrity check.
 
+**Taken — snajpagent ba0690, preserve inspection and claim release failures together.**
+When a read-only offline inspection fails and its temporary import claim
+cannot be released, keep the inspection error and report the release failure.
+Verify JSON and text with `pool status` and a shortened member on Linux.
+
 **Offline Pool status checks the selected label's committed-root extent.**
 On Linux, status reported `ONLINE` for an exported Pool with a checksummed
 label pointing outside its declared system area. Status now refuses that
