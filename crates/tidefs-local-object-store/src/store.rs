@@ -12975,6 +12975,29 @@ impl LocalObjectStore {
             .ok_or_else(invalid)
     }
 
+    pub(crate) fn verify_ingest_workspace_exclusion(&self, range: std::ops::Range<u64>) -> Result<()> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "ingest workspace must be excluded from a settled raw checkpoint",
+        };
+        let limit = self.capacity_bytes();
+        let span = self.raw_span.filter(|span| span.excludes_checkpoint_range(&range, limit))
+            .ok_or_else(invalid)?;
+        if self.raw_span_transition_uncertain || self.prepublication_tail_verification_deferred
+            || !self.raw_selectors_need_no_barrier_work()
+        {
+            return Err(invalid());
+        }
+        for record in self.history.values().flatten() {
+            let end = record.record_offset.checked_add(Self::checked_record_total_len_u64(record.payload_len))
+                .filter(|&end| end <= limit).ok_or_else(invalid)?;
+            if record.record_offset < range.end && range.start < end {
+                return Err(invalid());
+            }
+        }
+        span.verify_workspace_selectors(&self.current_file, &self.root)?;
+        self.verify_raw_receipt_selector()
+    }
+
     fn selected_consecutive_raw_canonical_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
         let chosen = self.raw_receipt_selection?.receipt()?;
         let receipt = self.location_of(crate::pool::canonical_root_receipt_key())?;

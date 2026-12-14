@@ -13665,6 +13665,19 @@ impl Pool {
         Ok((bytes, selection))
     }
 
+    /// Check one format-aligned range against the retained checkpoint. This is
+    /// an observation only: the range is not reserved across a later transition.
+    pub fn verify_ingest_startup_workspace(&self, range: std::ops::Range<u64>) -> Result<()> {
+        if !self.ingest_startup_inspection || !self.has_single_raw_checkpoint_inventory()
+            || !self.devices[0].is_online_direct_member()
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "ingest workspace requires a closed raw singleton",
+            });
+        }
+        self.raw_primary_store().verify_ingest_workspace_exclusion(range)
+    }
+
     /// Authenticate a nonempty, key-ordered batch on the closed startup member.
     /// Charge all bounded frame reads before issuing any, including on an I/O
     /// error. This does not attest that the batch is the selected root's closure.

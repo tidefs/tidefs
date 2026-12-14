@@ -117,6 +117,28 @@ Proof.
   - apply Nat.leb_le in After. lia.
 Qed.
 
+(* This is a geometry observation, not a reservation. The append span
+   includes the unwritten suffix of the selected window. *)
+Definition observes_exclusion settled scratch append metadata retained :=
+  settled && disjoint scratch append && disjoint scratch metadata &&
+  forallb (disjoint scratch) retained.
+
+Theorem observed_workspace_is_outside_the_entire_append_window settled scratch append metadata retained at_byte :
+  observes_exclusion settled scratch append metadata retained = true ->
+  start scratch <= at_byte < start scratch + width scratch ->
+  ~ (start append <= at_byte < start append + width append).
+Proof.
+  unfold observes_exclusion. rewrite !andb_true_iff. intros [[[_ H] _] _].
+  now apply disjoint_excludes_shared_byte.
+Qed.
+
+Theorem observed_workspace_requires_settled_authority scratch append metadata retained :
+  observes_exclusion false scratch append metadata retained = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions observed_workspace_is_outside_the_entire_append_window.
+Print Assumptions observed_workspace_requires_settled_authority.
+
 Theorem staging_cannot_write_into_the_return bytes unheld scratch returning protected at_byte :
   funds_reclaim bytes unheld scratch returning protected = true ->
   start scratch <= at_byte < start scratch + width scratch ->

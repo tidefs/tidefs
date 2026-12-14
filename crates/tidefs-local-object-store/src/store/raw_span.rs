@@ -219,6 +219,28 @@ impl Active {
         self.repair_copy.is_some()
     }
 
+    pub(super) fn excludes_checkpoint_range(self, range: &Range<u64>, limit: u64) -> bool {
+        let Some(metadata_end) = self.checkpoint_metadata_end else { return false; };
+        !self.needs_repair() && valid_window(range.start, range.end, limit)
+            && (range.end <= self.start || self.end <= range.start)
+            && (range.end <= self.selection.tip.offset || metadata_end <= range.start)
+    }
+
+    // The owner already verified and loaded the descriptor and inventory.
+    // Do not follow a changed selector or reread the entire inventory here.
+    pub(super) fn verify_workspace_selectors(self, file: &File, path: &Path) -> Result<()> {
+        let expected = self.selection.encode(self.id);
+        for offset in [SELECTOR, SELECTOR + ALIGN] {
+            let mut observed = [0; SELECTOR_LEN];
+            RawPositionedIo::SingleAttempt.read_at(file, &mut observed, offset)
+                .map_err(|source| io_error("read raw span selector", path, source))?;
+            if observed != expected {
+                return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn repair_if_needed(&mut self, file: &File, path: &Path) -> Result<()> {
         if let Some(offset) = self.repair_copy {
             // Cold recovery authorizes reconstructing this mate from the
