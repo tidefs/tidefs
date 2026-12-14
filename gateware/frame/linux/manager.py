@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import select
+import signal
 import socket
 import struct
 import subprocess as sp
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -26,6 +28,33 @@ def receive(sock, size):
             raise EOFError('short management record')
         data.extend(part)
     return bytes(data)
+
+
+@contextmanager
+def start_manager(peer, path, selection, root, board, ethernet, stderr=None):
+    message = json.dumps(selection).encode()
+    if not 1 <= len(message) <= 65536:
+        raise ValueError('invalid selection length')
+    parent, local = socket.socketpair()
+    with parent, local:
+        args = [sys.executable, '-B', Path(__file__).with_name('manager.py'), peer, path, str(local.fileno())]
+        child = sp.Popen(args, stdin=ethernet, stdout=board, stderr=stderr,
+                         pass_fds=(local.fileno(),), start_new_session=True)
+        local.close()
+        parent.settimeout(120)
+        try:
+            parent.sendall(struct.pack('<I', len(message)) + message + root)
+            yield child, parent
+        finally:
+            parent.close()
+            # Reap the session, not just its manager. A blocked worker
+            # must not retain import custody after its manager is stopped.
+            if child.returncode != 0:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            child.wait()
 
 
 def binding(selection):

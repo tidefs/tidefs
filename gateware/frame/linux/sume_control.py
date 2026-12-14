@@ -112,7 +112,7 @@ def supervisor_request(control):
             os.close(fd)
 
 
-def serve(fd, mapping, owners, fences, control=None):
+def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_back=None):
     if len(mapping) != 128:
         raise ValueError('invalid board map length')
     # Keep only public identity, session and generation off the board.
@@ -128,6 +128,8 @@ def serve(fd, mapping, owners, fences, control=None):
         boot.append(grant)
     exchange(fd, BOOT, mapping + b''.join(boot))
     del boot, grant
+    if admitted is not None:
+        admitted(tuple(int.from_bytes(entry[2], 'little') for entry in live.values()))
     successors = []
     try:
         while live or retired:
@@ -173,6 +175,8 @@ def serve(fd, mapping, owners, fences, control=None):
             receipt = receive(owner, REPORT.size) if replacing else None
             if owner.recv(1):
                 raise ValueError('unexpected data after retirement')
+            if handed_back is not None:
+                handed_back(key, int.from_bytes(session, 'little'), int.from_bytes(opened, 'little'))
             if replacing:
                 given, first, closed, *_ = REPORT.unpack(receipt)
                 if struct.pack('<QQ', given, first) != session + opened or closed < first:

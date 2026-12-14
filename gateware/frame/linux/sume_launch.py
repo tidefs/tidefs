@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Launch two named TideFS owners and serve one cold SUME admission."""
+
+import argparse
+import json
+import os
+import select
+import signal
+import socket
+import stat
+import struct
+import subprocess as sp
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from manager import REPORT, ROOT, receive, start_manager
+from sume_control import open_serial, plan, serve
+
+
+PORTS = ('block', 'file')
+
+
+class LaunchRefused(ValueError):
+    """Fixed, non-secret launcher diagnostics."""
+
+
+def approved_root(config, selection):
+    if 'retired_session' not in selection:
+        if 'approved_root' in config:
+            raise ValueError('root approval supplied without a retired session')
+        return None
+    session = selection['retired_session']
+    approved = config['approved_root']
+    generation, digest = approved['generation'], bytes.fromhex(approved['digest'])
+    if type(session) is not int or session < 1 or len(digest) != 32 or generation < 1:
+        raise LaunchRefused('invalid recovery approval')
+    return ROOT.pack(generation, digest)
+
+
+def mac(raw):
+    return bytes.fromhex(raw.replace(':', ''))
+
+
+def deployment(config):
+    mapping = plan(config['map'])
+    ports, fds, pools, histories = [], set(), set(), set()
+    for key, kind in zip(PORTS, ('Volume', 'Filesystem'), strict=True):
+        port = config[key]
+        selection = port['selection']
+        expected = config['map'][key]
+        if (set(selection['export']) != {kind} or 'session' in selection or 'recovery' in selection
+                or bytes(selection['card']) != mac(expected['card_mac'])
+                or bytes(selection['owner']) != mac(expected['owner_mac'])
+                or selection['attachment'] != expected['attachment']):
+            raise LaunchRefused('board map and owner selection disagree')
+        history = Path(port['history'])
+        info = history.stat(follow_symlinks=False)
+        identity = info.st_dev, info.st_ino
+        pool = bytes(selection['pool'])
+        if len(pool) != 16 or pool in pools or identity in histories:
+            raise LaunchRefused('the two owners need separate Pools and histories')
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise LaunchRefused('expected a private enrolled history')
+        pools.add(pool)
+        histories.add(identity)
+        root_fd = port['root_fd'] if key == 'file' else None
+        ethernet = port['frame_fd']
+        for fd in (ethernet, root_fd) if key == 'file' else (ethernet,):
+            if type(fd) is not int or fd < 3 or fd in fds:
+                raise ValueError('expected distinct inherited descriptors')
+            os.fstat(fd)
+            fds.add(fd)
+        ports.append((selection, history, ethernet, root_fd, approved_root(port, selection)))
+    return mapping, ports
+
+
+def secret(fd):
+    deadline = time.monotonic() + 10
+    key = bytearray()
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        if not select.select([fd], [], [], remaining)[0]:
+            raise TimeoutError('filesystem root key did not arrive')
+        part = os.read(fd, 33 - len(key))
+        key.extend(part)
+        if not part or len(key) == 33:
+            break
+    if len(key) != 32:
+        raise LaunchRefused('expected exactly 32 root key bytes')
+    return key
+
+
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields), separators=(',', ':')), flush=True)
+
+
+def launch(config, fences):
+    mapping, ports = deployment(config)
+    if any(token is not None for *_, token in ports):
+        # Only the platform supervisor may tell us that the old card, DMA
+        # and owners have been stopped. Do not start a recovery probe on EOF.
+        if not select.select([fences], [], [], 120)[0] or os.read(fences, 1) != b'R':
+            raise LaunchRefused('recovery requires an explicit platform fence')
+    with ExitStack() as stack:
+        serial = open_serial(config['serial'])
+        stack.callback(os.close, serial)
+        with os.fdopen(ports[1][3], 'rb', buffering=0) as credential:
+            root = secret(credential.fileno())
+        owners, reports = [], {}
+        try:
+            for key, (selection, history, ethernet, root_fd, _) in zip(b'BF', ports, strict=True):
+                board, manager = socket.socketpair()
+                stack.enter_context(board)
+                with manager:
+                    worker = start_manager(config['peer'], history, selection,
+                                           root if root_fd is not None else b'', manager, ethernet)
+                    reports[key] = stack.enter_context(worker)
+                owners.append(board)
+        finally:
+            root[:] = bytes(len(root))
+        approvals = []
+        for key, (*_, approval) in zip(b'BF', ports, strict=True):
+            if approval is not None:
+                _, setup = reports[key]
+                if receive(setup, ROOT.size) != approval:
+                    raise LaunchRefused('selected Pool root differs from explicit approval')
+                approvals.append((setup, approval))
+        for setup, approval in approvals:
+            setup.sendall(approval)
+
+        def handed_back(key, session, opened):
+            child, setup = reports.pop(key)
+            receipt = REPORT.unpack(receive(setup, REPORT.size))
+            if child.wait(timeout=120) or setup.recv(1) or receipt[:2] != (session, opened) or receipt[2] < opened:
+                raise ValueError('invalid durable handback')
+            emit('handback', device='block' if key == ord('B') else 'file',
+                 session=session, opened=opened, closed=receipt[2])
+
+        serve(serial, mapping, owners, fences, admitted=lambda sessions: emit('admitted',
+              block=sessions[0], file=sessions[1]), handed_back=handed_back)
+        if reports:
+            raise ValueError('incomplete owner handback')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('config', type=Path, help='trusted deployment JSON; no secrets')
+    args = parser.parse_args()
+    if os.geteuid() == 0:
+        raise SystemExit('run SUME with an unprivileged owner')
+
+    def stopped(signum, frame):
+        raise InterruptedError('launcher stopped')
+
+    signal.signal(signal.SIGTERM, stopped)
+    try:
+        launch(json.loads(args.config.read_bytes()), 0)
+    except LaunchRefused as error:
+        raise SystemExit(f'SUME launcher refused: {error}') from None
+    except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error, sp.TimeoutExpired) as error:
+        raise SystemExit(f'SUME launcher stopped ({type(error).__name__}); check fencing and owner histories') from None
+
+
+if __name__ == '__main__':
+    main()

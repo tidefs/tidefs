@@ -763,17 +763,42 @@ keys, use a network management port, or write durable history on the FPGA.
 A CRC detects transmission errors; it does not authenticate the supervisor.
 Keep the console connection exclusive and physically trusted.
 
-Run [`sume_control.py`](linux/sume_control.py) under the trusted supervisor.
-Pass the local serial character device, a JSON board map, and two inherited
-private stream descriptors from the [named-owner managers](linux/manager.py),
-block first. The map contains `region` (511 for this design), the virtio-fs
+For cold deployment, start `python3 -B gateware/frame/linux/sume_launch.py
+deployment.json` under the trusted, unprivileged platform supervisor.
+Use the local serial character device in `serial` and the path to the
+`tidefs-card-owner` executable in `peer`. In the top-level `block` and
+`file` objects, set `selection` to the [manager's selection](#restart-the-local-manager),
+`history` to its already enrolled private history file, and `frame_fd`
+to an inherited whole-frame Ethernet descriptor. Each owner needs its own
+standalone Pool. In `file`, set `root_fd` to an inherited pipe containing
+exactly 32 root key bytes followed by EOF. Put no keys in the JSON.
+
+The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies
 `dma_base`, `dma_limit`, `card_mac`, `owner_mac`, `attachment`, and `timeout`
 in system clocks. Use the same MAC addresses and attachment IDs as the
 owner selections. Derive the DMA ranges from the external endpoint's
 actual host mappings, never from a guest request. The map contains no keys.
 
-The supervisor sends a single `B` or `F` on the broker's private standard
+For [explicit recovery](#recover-a-busy-attachment), include the exact
+`retired_session` in each affected selection and an `approved_root` beside
+it with the `generation` and 64 hexadecimal digits in `digest`. Send `R`
+on the launcher's private standard input only after fencing the old card
+and its DMA and stopping its owners. The launcher checks every requested
+root before confirming any of them. It does not choose a root for you.
+
+Wait for the JSON `admitted` record on stdout before letting the guest
+probe the devices. The record includes both session numbers. For final
+retirement, send one `B` or `F` on the same private standard input only
+after excluding that function, completing FLR, fencing old DMA, and
+draining its MAC. The launcher emits a JSON `handback` record only after
+the corresponding owner returns a matching durable report and exits
+successfully. A nonzero exit is not proof of fencing or a clean handback.
+
+For live replacement, run the lower-level [`sume_control.py`](linux/sume_control.py)
+under a supervisor that starts and replaces the owner processes itself.
+Pass the serial device, the board map and the two private grant streams
+in block/file order. The supervisor sends a single `B` or `F` on the broker's private standard
 input only after it has excluded the selected guest function, completed
 FLR, fenced old DMA and drained that MAC. The broker sends `D` to that
 owner only after a positive retirement. Require a clean report and exit
