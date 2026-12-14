@@ -737,6 +737,11 @@ the symptom, but the original run has no stopped journals to confirm the
 same cause. The original timeout trace has SHA-256
 `686409639dc172dd83eecc7fbc39647110d32827d5dbe2b973ae4e60f50a2581`.
 
+**Taken — snajpagent ba0690, preserve the cluster identity creation receipt when stdout fails.**
+After `cluster identity create` writes both files, report the node ID and
+paths if receipt delivery fails. Verify private permissions and no overwrite
+on retry. Do not change credential creation or print credential contents.
+
 **Fixed — report published block credentials when stdout fails.**
 The old CLI panicked after syncing a new credential bundle. On stdout
 failure, `init-ca`, `request`, and `issue` now exit 1 and report the published
