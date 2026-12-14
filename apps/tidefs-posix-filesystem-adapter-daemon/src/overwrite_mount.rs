@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, VecDeque}, ffi::OsStr, io, os::{fd::BorrowedFd
     path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tidefs_canonical_frame::{overwrite_arena::{view::InodeKey, Identity, GRAIN_BYTES}, DatasetId};
 use tidefs_pool_import::overwrite_arena::{admit, Locator, MappingKey, writer::{Dispatch, HostOutcome,
-    PairAdmission, PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, WriteAdmission, WritePressure, Writer}};
+    PairAdmission, PendingPair, PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, WriteAdmission, WritePressure, Writer}};
 
 pub struct Mount {
     pub member: PathBuf,
@@ -24,6 +24,7 @@ pub struct Mount {
     pub probe_wide_write: bool,
     pub commit_wide_write: bool,
     pub mixed_admission: bool,
+    pub whole_host_post: bool,
 }
 
 const ROOT: u64 = 1;
@@ -54,6 +55,7 @@ struct BlockedWrite { mapping: MappingKey, bytes: WriteBytes, reply: ReplyWrite,
 struct PairWrite {
     start: MappingKey,
     pending: [Option<PendingPlacement>; 2],
+    whole: Option<PendingPair>,
     placed: [Option<Locator>; 2],
     error: Option<i32>,
     reply: ReplyWrite,
@@ -73,6 +75,7 @@ struct Arena {
     probe_wide_write: bool,
     commit_wide_write: bool,
     mixed_admission: bool,
+    whole_host_post: bool,
     pair: Option<PairWrite>,
     control: Control,
     selecting: Option<Selecting>,
@@ -158,6 +161,28 @@ impl Arena {
 
     fn poll_pair(&mut self) {
         let Some(mut pair) = self.pair.take() else { return; };
+        match PendingPair::poll(&mut pair.whole) {
+            Ok(Some(outcome)) => {
+                let (completions, busy) = match outcome {
+                    HostOutcome::Terminal(done) => (done, false),
+                    HostOutcome::Busy(done) => (done, true),
+                };
+                for (i, done) in completions.into_iter().enumerate() {
+                    match self.owner_mut().collect(done) {
+                        Ok(Some(placed)) => pair.placed[i] = Some(placed),
+                        Ok(None) if busy => { pair.error.get_or_insert(libc::EAGAIN); }
+                        Ok(None) | Err(_) => pair.error = Some(libc::EIO),
+                    }
+                }
+            }
+            Ok(None) => {},
+            Err(error) => {
+                eprintln!("arena whole write outcome uncertain: {error}");
+                self.broken = true;
+                self.fail_write(pair.start.0, Some(pair.reply), libc::EIO);
+                return;
+            }
+        }
         for (index, pending) in pair.pending.iter_mut().enumerate() {
             let outcome = match PendingPlacement::poll(pending) {
                 Ok(Some(outcome)) => outcome,
@@ -182,7 +207,7 @@ impl Arena {
                 },
             }
         }
-        if pair.pending.iter().all(Option::is_none) {
+        if pair.whole.is_none() && pair.pending.iter().all(Option::is_none) {
             if let Some(mut errno) = pair.error {
                 for (i, placed) in pair.placed.into_iter().enumerate() {
                     if let Some(placed) = placed {
@@ -325,7 +350,17 @@ impl Arena {
             Ok(PairAdmission::Wait(reason, bytes)) => return blocked(reason, bytes, reply),
             Err(_) => { self.fail_write(start.0, Some(reply), libc::EIO); return None; }
         };
-        let mut pair = PairWrite { start, pending: [None, None], placed: [None, None], error: None, reply };
+        let mut pair = PairWrite { start, pending: [None, None], whole: None, placed: [None, None], error: None, reply };
+        if self.whole_host_post {
+            match PendingPair::submit(work, &self.sockets) {
+                Dispatch::Posted(pending) => self.pair = Some(PairWrite { whole: Some(pending), ..pair }),
+                Dispatch::Unsent(placements, error) => {
+                    for placement in placements { let _ = self.owner_mut().collect(placement.cancel()); }
+                    self.fail_write(start.0, Some(pair.reply), error.raw_os_error().unwrap_or(libc::EIO));
+                }
+            }
+            return None;
+        }
         for (index, placement) in work.into_iter().enumerate() {
             if pair.error.is_some() {
                 let _ = self.owner_mut().collect(placement.cancel());
@@ -410,6 +445,8 @@ impl Arena {
                 events.extend(self.reads.iter().flatten().filter_map(|job| job.pending.as_ref())
                     .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
                 events.extend(self.writes.iter().flatten().filter_map(|job| job.pending.as_ref())
+                    .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
+                events.extend(self.pair.iter().filter_map(|pair| pair.whole.as_ref())
                     .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
                 events.extend(self.pair.iter().flat_map(|pair| pair.pending.iter().flatten())
                     .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
@@ -585,7 +622,8 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
         reads: [None, None], writes: [None, None], broken: false, live_write: config.live_write,
         probe_wide_write: config.probe_wide_write, commit_wide_write: config.commit_wide_write,
-        mixed_admission: config.commit_wide_write && config.mixed_admission, pair: None, control,
+        mixed_admission: config.commit_wide_write && config.mixed_admission,
+        whole_host_post: config.whole_host_post, pair: None, control,
         selecting: None, waiting: VecDeque::with_capacity(WRITE_LIMIT), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];

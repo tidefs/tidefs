@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{flags, invalid, io_grain, private_directory, receive, Lane, Ticket, RESPONSE};
+use super::{flags, invalid, io_grain, private_directory, receive, Lane, Ticket, Work, RESPONSE};
 use crate::{hex_uuid, ImportProcess};
 use rustix::{event::{poll, PollFd, PollFlags, Timespec}, fs::{flock, FlockOperation},
     net::{accept_with, bind, listen, send, socket_with, sockopt::socket_peercred, AddressFamily,
@@ -16,13 +16,25 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 struct Arrival { socket: OwnedFd, pid: Pid, expires: Instant }
 
 struct Job {
-    ticket: Ticket,
+    work: Work,
     member: File,
     _custody: File,
     body: File,
 }
 
-struct Active { socket: OwnedFd, pool: [u8; 16] }
+struct Active { socket: OwnedFd, pool: [u8; 16], grains: usize }
+
+#[derive(Default)]
+struct Credit { jobs: usize, grains: usize }
+
+impl Credit {
+    fn fits(&self, grains: usize, limit: usize, extra: usize) -> bool {
+        self.jobs < limit && self.grains + grains <= limit + extra
+    }
+
+    fn charge(&mut self, grains: usize) { self.jobs += 1; self.grains += grains; }
+    fn release(&mut self, grains: usize) { self.jobs -= 1; self.grains -= grains; }
+}
 
 fn custody(locks: &Path, pid: Pid, ticket: Ticket, supplied: &File) -> io::Result<File> {
     let path = locks.join(hex_uuid(&ticket.identity.pool));
@@ -63,7 +75,7 @@ pub fn serve(directory: &Path, locks: &Path, lane: Lane, workers: usize, per_poo
 
 pub(super) fn serve_with(
     directory: &Path, locks: &Path, lane: Lane, workers: usize, per_pool: usize,
-    execute: impl Fn(Lane, Ticket, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
+    execute: impl Fn(Lane, Work, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
     private_directory(directory)?;
     private_directory(locks)?;
@@ -93,7 +105,7 @@ pub(super) fn serve_with(
                 loop {
                     let item = queue.lock().expect("arena queue lock").recv();
                     let Ok((slot, job)) = item else { return; };
-                    let result = execute(lane, job.ticket, &job.member, &job.body, &mut bytes);
+                    let result = execute(lane, job.work, &job.member, &job.body, &mut bytes);
                     drop(job);
                     if complete.send((slot, result)).is_err() { return; }
                     let _ = wake_send.send(&[1]);
@@ -114,7 +126,12 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
 ) -> io::Result<()> {
     let tick = Timespec { tv_sec: 1, tv_nsec: 0 };
     let mut arrivals = Vec::<Arrival>::with_capacity(HANDSHAKES);
-    let mut per_pool_use = BTreeMap::<[u8; 16], usize>::new();
+    let mut per_pool_use = BTreeMap::<[u8; 16], Credit>::new();
+    let mut host = Credit::default();
+    // WRITE gets one extra grain buffer (not one extra worker). This
+    // preserves every old single-grain configuration and lets an eligible
+    // final worker accept one whole pair while the others run singles.
+    let extra = usize::from(lane == Lane::Write);
     loop {
         let (ready, packets) = {
             let mut polled = Vec::with_capacity(HANDSHAKES + 2);
@@ -131,8 +148,9 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
         while let Ok((slot, result)) = results.try_recv() {
             let done = active[slot].take().expect("worker result for a reserved slot");
             let used = per_pool_use.get_mut(&done.pool).expect("charged Pool lane");
-            *used -= 1;
-            if *used == 0 { per_pool_use.remove(&done.pool); }
+            used.release(done.grains);
+            host.release(done.grains);
+            if used.jobs == 0 { per_pool_use.remove(&done.pool); }
             match result {
                 Ok(()) => reply(done.socket, 1, 0),
                 Err(error) => reply(done.socket, 3, error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error())),
@@ -146,14 +164,18 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
                 continue;
             }
             let arrival = arrivals.swap_remove(index);
-            let Ok((ticket, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
-            let pool = ticket.identity.pool;
-            let Ok(custody) = custody(locks, arrival.pid, ticket, &record) else { continue; };
-            let available = active.iter().position(Option::is_none).filter(|_| per_pool_use.get(&pool).copied().unwrap_or(0) < per_pool);
-            let Some(slot) = available else { reply(arrival.socket, 2, 0); continue; };
-            *per_pool_use.entry(pool).or_default() += 1;
-            active[slot] = Some(Active { socket: arrival.socket, pool });
-            issue.try_send((slot, Job { ticket, member, _custody: custody, body }))
+            let Ok((work, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
+            let pool = work.first.identity.pool;
+            let Ok(custody) = custody(locks, arrival.pid, work.first, &record) else { continue; };
+            let grains = work.grains();
+            if !host.fits(grains, active.len(), extra)
+                || !per_pool_use.get(&pool).is_none_or(|used| used.fits(grains, per_pool, extra))
+            { reply(arrival.socket, 2, 0); continue; }
+            let slot = active.iter().position(Option::is_none).expect("charged host job slot");
+            host.charge(grains);
+            per_pool_use.entry(pool).or_default().charge(grains);
+            active[slot] = Some(Active { socket: arrival.socket, pool, grains });
+            issue.try_send((slot, Job { work, member, _custody: custody, body }))
                 .map_err(|_| io::Error::other("arena lane lost a reserved worker slot"))?;
         }
         if ready {

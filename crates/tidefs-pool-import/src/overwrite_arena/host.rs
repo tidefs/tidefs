@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! One host listener per lane. A request delegates a single data grain,
+//! One host listener per lane. A request delegates bounded data grains,
 //! never control pages, the publisher, or the choice of placement.
 
 mod io_grain;
@@ -8,7 +8,7 @@ mod service;
 #[cfg(test)]
 pub(super) fn serve_test_lane(directory: &Path, locks: &Path, stalled: [u8; 16], gate: &Path) -> io::Result<()> {
     service::serve_with(directory, locks, Lane::Write, 2, 1, |lane, ticket, member, body, bytes| {
-        if ticket.identity.pool == stalled {
+        if ticket.first.identity.pool == stalled {
             File::create(gate.join("started"))?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
             while !gate.join("release").exists() {
@@ -21,7 +21,7 @@ pub(super) fn serve_test_lane(directory: &Path, locks: &Path, stalled: [u8; 16],
 }
 
 pub use service::serve;
-pub(super) use io_grain::{buffer, read_only, read_result};
+pub(super) use io_grain::{buffer, pair_buffer, read_only, read_result};
 
 use rustix::net::{connect, recvmsg, sendmsg, socket_with, sockopt::socket_peercred, AddressFamily,
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
@@ -85,6 +85,21 @@ impl Ticket {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Work { first: Ticket, second: Option<Ticket> }
+
+impl Work {
+    fn grains(self) -> usize { if self.second.is_some() { 2 } else { 1 } }
+
+    fn pair(first: Ticket, second: Ticket) -> io::Result<Self> {
+        if first.identity != second.identity || first.grain == second.grain
+            || first.birth.0 != second.birth.0 || first.birth.1.checked_add(1) != Some(second.birth.1)
+            || first.serial != first.birth.1 || second.serial != second.birth.1
+        { return Err(invalid("arena pair requires two distinct adjacent births of one member")); }
+        Ok(Self { first, second: Some(second) })
+    }
+}
+
 pub enum Status { Done, Busy, Failed(io::Error) }
 
 /// Sending a packet and polling its terminal outcome are separate actions.
@@ -118,6 +133,14 @@ impl Pending {
 /// The kernel holds all three descriptors from packet submission until
 /// receipt or socket destruction. The client also retains its original claim.
 pub(super) fn submit(directory: &Path, lane: Lane, ticket: Ticket, member: &File, custody: &File, body: &File) -> io::Result<Pending> {
+    send_work(directory, lane, Work { first: ticket, second: None }, member, custody, body)
+}
+
+pub(super) fn submit_pair(directory: &Path, [first, second]: [Ticket; 2], member: &File, custody: &File, body: &File) -> io::Result<Pending> {
+    send_work(directory, Lane::Write, Work::pair(first, second)?, member, custody, body)
+}
+
+fn send_work(directory: &Path, lane: Lane, work: Work, member: &File, custody: &File, body: &File) -> io::Result<Pending> {
     private_directory(directory)?;
     let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags(), None)?;
     connect(&socket, &SocketAddrUnix::new(directory.join(lane.name()))?)?;
@@ -126,23 +149,32 @@ pub(super) fn submit(directory: &Path, lane: Lane, ticket: Ticket, member: &File
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     if !control.push(SendAncillaryMessage::ScmRights(&fds)) { return Err(invalid("arena worker descriptors do not fit")); }
-    let sent = sendmsg(&socket, &[IoSlice::new(&ticket.encode(lane))], &mut control, SendFlags::NOSIGNAL)?;
-    if sent != REQUEST { return Err(invalid("arena worker packet was not sent atomically")); }
+    let first = work.first.encode(lane);
+    let second = work.second.map(|ticket| ticket.encode(lane));
+    let slices = [IoSlice::new(&first), IoSlice::new(second.as_ref().map_or(&[], |part| part.as_slice()))];
+    let sent = sendmsg(&socket, &slices[..work.grains()], &mut control, SendFlags::NOSIGNAL)?;
+    if sent != REQUEST * work.grains() { return Err(invalid("arena worker packet was not sent atomically")); }
     Ok(Pending(socket))
 }
 
-fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<(Ticket, [File; 3])> {
-    let mut bytes = [0; REQUEST];
+fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<(Work, [File; 3])> {
+    let mut bytes = [0; 2 * REQUEST];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let msg = recvmsg(socket, &mut [IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::CMSG_CLOEXEC | RecvFlags::DONTWAIT)?;
     let fds: Vec<_> = control.drain().flat_map(|message| match message {
         RecvAncillaryMessage::ScmRights(fds) => Some(fds), _ => None,
     }).flatten().map(File::from).collect();
-    if msg.bytes != REQUEST || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+    if !(msg.bytes == REQUEST || (lane == Lane::Write && msg.bytes == 2 * REQUEST))
+        || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+    {
         return Err(invalid("incomplete arena worker packet"));
     }
-    Ok((Ticket::decode(lane, &bytes)?, fds.try_into().map_err(|_| invalid("expected three arena descriptors"))?))
+    let first = Ticket::decode(lane, bytes[..REQUEST].try_into().unwrap())?;
+    let work = if msg.bytes == REQUEST { Work { first, second: None } } else {
+        Work::pair(first, Ticket::decode(lane, bytes[REQUEST..].try_into().unwrap())?)?
+    };
+    Ok((work, fds.try_into().map_err(|_| invalid("expected three arena descriptors"))?))
 }
 
 fn flags() -> SocketFlags { SocketFlags::CLOEXEC | SocketFlags::NONBLOCK }

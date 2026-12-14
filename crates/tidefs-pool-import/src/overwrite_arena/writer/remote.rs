@@ -42,15 +42,67 @@ pub struct PendingPlacement {
     digest: [u8; 32],
 }
 
+#[must_use = "keep both grants until the whole placement reaches a terminal result"]
+pub struct PendingPair {
+    uncertain: Uncertain,
+    pending: host::Pending,
+    placements: [Placement; 2],
+    digests: [[u8; 32]; 2],
+}
+
+impl PendingPair {
+    pub fn submit(mut placements: [Placement; 2], directory: &Path) -> Dispatch<Self, [Placement; 2]> {
+        let [first, second] = &placements;
+        if !Arc::ptr_eq(&first.owner, &second.owner) || first.owner.load(Ordering::Acquire)
+            || !first.grant.pair || !second.grant.pair || first.grant.mapping.0 != second.grant.mapping.0
+            || first.grant.mapping.1.checked_add(1) != Some(second.grant.mapping.1)
+        {
+            return Dispatch::Unsent(placements, io::Error::other("arena whole write requires one admitted pair"));
+        }
+        let digests = std::array::from_fn(|i| *blake3::hash(&placements[i].input).as_bytes());
+        let tickets = std::array::from_fn(|i| placements[i].ticket(digests[i]));
+        let pending = host::pair_buffer([&first.input, &second.input]).and_then(|body| {
+            host::submit_pair(directory, tickets, &first.member, &first.custody, &body)
+        });
+        match pending {
+            Ok(pending) => {
+                let uncertain = Uncertain::new(&placements[0].owner);
+                for placement in &mut placements { placement.input = Box::default(); }
+                Dispatch::Posted(Self { uncertain, pending, placements, digests })
+            }
+            Err(error) => Dispatch::Unsent(placements, error),
+        }
+    }
+
+    pub fn readiness(&self) -> BorrowedFd<'_> { self.pending.readiness() }
+
+    pub fn poll(slot: &mut Option<Self>) -> io::Result<Option<HostOutcome<[Completion; 2]>>> {
+        let Some(pending) = slot.as_ref() else { return Ok(None); };
+        let Some(status) = pending.uncertain.poll(&pending.pending)? else { return Ok(None); };
+        let mut arrived = slot.take().expect("polled whole WRITE");
+        arrived.uncertain.terminal = true;
+        let [left, right] = arrived.placements;
+        Ok(Some(match status {
+            Status::Done => HostOutcome::Terminal([left.complete(Ok(Some(arrived.digests[0]))),
+                right.complete(Ok(Some(arrived.digests[1])))]),
+            Status::Failed(error) => HostOutcome::Terminal([left.complete(Err(error)), right.cancel()]),
+            Status::Busy => HostOutcome::Busy([left.cancel(), right.cancel()]),
+        }))
+    }
+}
+
 impl Placement {
+    fn ticket(&self, digest: [u8; 32]) -> Ticket {
+        Ticket { identity: self.identity, serial: self.grant.birth.1, birth: self.grant.birth,
+            grain: self.grant.grain, digest }
+    }
+
     pub fn submit(mut self, directory: &Path) -> Dispatch<PendingPlacement, Self> {
         if self.owner.load(Ordering::Acquire) {
             return Dispatch::Unsent(self, io::Error::other("arena host outcome uncertain"));
         }
         let digest = *blake3::hash(&self.input).as_bytes();
-        let ticket = Ticket { identity: self.identity, serial: self.grant.birth.1, birth: self.grant.birth,
-            grain: self.grant.grain, digest,
-        };
+        let ticket = self.ticket(digest);
         let pending = host::buffer(Some(&self.input)).and_then(|body| {
             host::submit(directory, Lane::Write, ticket, &self.member, &self.custody, &body)
         });

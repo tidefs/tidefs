@@ -9,7 +9,7 @@ pub(super) mod selection;
 #[cfg(target_os = "linux")]
 mod remote;
 #[cfg(target_os = "linux")]
-pub use remote::{Dispatch, HostOutcome, PendingPlacement};
+pub use remote::{Dispatch, HostOutcome, PendingPair, PendingPlacement};
 #[cfg(target_os = "linux")]
 pub use read::PendingRead;
 pub use selection::{Publication, Published};

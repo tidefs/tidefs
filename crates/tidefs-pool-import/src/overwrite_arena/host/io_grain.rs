@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::{invalid, Lane, Ticket};
+use super::{invalid, Lane, Work};
 use rustix::fs::{fcntl_add_seals, fcntl_get_seals, fcntl_getfl, memfd_create, MemfdFlags, OFlags, SealFlags};
 use std::{fs::{File, OpenOptions}, io::{self, Seek, SeekFrom}, os::{fd::AsRawFd, unix::fs::{FileExt, FileTypeExt, MetadataExt}}};
 use tidefs_canonical_frame::overwrite_arena::{Geometry, GRAIN_BYTES};
@@ -14,6 +14,16 @@ pub fn buffer(content: Option<&[u8]>) -> io::Result<File> {
         buffer.write_all_at(content, 0)?;
         fcntl_add_seals(&buffer, sealed())?;
     }
+    Ok(buffer)
+}
+
+pub fn pair_buffer(parts: [&[u8]; 2]) -> io::Result<File> {
+    let buffer = File::from(memfd_create("tidefs-arena-pair", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+    for (i, part) in parts.into_iter().enumerate() {
+        if part.len() as u64 != GRAIN_BYTES { return Err(invalid("arena write body length")); }
+        buffer.write_all_at(part, i as u64 * GRAIN_BYTES)?;
+    }
+    fcntl_add_seals(&buffer, sealed())?;
     Ok(buffer)
 }
 
@@ -45,7 +55,8 @@ fn reopen(supplied: &File, write: bool) -> io::Result<File> {
     Ok(member)
 }
 
-pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, bytes: &mut [u8]) -> io::Result<()> {
+pub(super) fn execute(lane: Lane, work: Work, supplied: &File, body: &File, bytes: &mut [u8]) -> io::Result<()> {
+    let ticket = work.first;
     let flags = fcntl_getfl(supplied)?;
     if flags.intersects(OFlags::PATH | OFlags::APPEND | OFlags::DIRECT)
         || (lane == Lane::Write && !flags.contains(OFlags::RDWR))
@@ -62,23 +73,76 @@ pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, 
         || label.device_count != 1 || label.features_incompat & OVERWRITE_ARENA_INCOMPAT == 0
         || label.device_capacity_bytes != length
     { return Err(invalid("arena worker member differs from ticket")); }
-    let offset = Geometry::from_member_bytes(length, POOL_LABEL_SIZE as u64)
-        .and_then(|geo| geo.data_offset(ticket.grain)).ok_or_else(|| invalid("arena worker grain out of bounds"))?;
+    let geo = Geometry::from_member_bytes(length, POOL_LABEL_SIZE as u64).ok_or_else(|| invalid("arena worker geometry"))?;
+    let offset = |grain| geo.data_offset(grain).ok_or_else(|| invalid("arena worker grain out of bounds"));
+    let first = offset(ticket.grain)?;
     let seals = fcntl_get_seals(body)?;
     match lane {
         Lane::Read => {
             if body.metadata()?.len() != 0 || !seals.is_empty() { return Err(invalid("arena worker output buffer")); }
-            member.read_exact_at(bytes, offset)?;
+            member.read_exact_at(bytes, first)?;
             if blake3::hash(bytes).as_bytes() != &ticket.digest { return Err(invalid("arena worker grain digest differs")); }
             body.write_all_at(bytes, 0)?;
             fcntl_add_seals(body, sealed())?;
             Ok(())
         }
         Lane::Write => {
-            if body.metadata()?.len() != GRAIN_BYTES || !seals.contains(sealed()) { return Err(invalid("arena worker input buffer")); }
+            if body.metadata()?.len() != GRAIN_BYTES * work.grains() as u64 || !seals.contains(sealed()) {
+                return Err(invalid("arena worker input buffer"));
+            }
             body.read_exact_at(bytes, 0)?;
             if blake3::hash(bytes).as_bytes() != &ticket.digest { return Err(invalid("arena worker input digest differs")); }
-            member.write_all_at(bytes, offset)
+            if let Some(second) = work.second {
+                let offset = offset(second.grain)?;
+                let mut right = vec![0; GRAIN_BYTES as usize];
+                body.read_exact_at(&mut right, GRAIN_BYTES)?;
+                if blake3::hash(&right).as_bytes() != &second.digest { return Err(invalid("arena second input digest differs")); }
+                // No member writes until both destinations and bodies validate.
+                member.write_all_at(bytes, first)?;
+                member.write_all_at(&right, offset)
+            } else {
+                member.write_all_at(bytes, first)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overwrite_arena::{host::Ticket, seed};
+    use tidefs_canonical_frame::{DatasetId, overwrite_arena::Identity};
+
+    #[test]
+    fn invalid_second_body_writes_neither_destination() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("member");
+        let identity = Identity { pool: [1; 16], member: [2; 16] };
+        seed::create_disposable_layout(&path, "arena-qa-pair-input", identity, DatasetId([3; 16]), &[4; 32], 8, true).unwrap();
+        let member = OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let n = GRAIN_BYTES as usize;
+        let left = vec![0x11; n];
+        let right = vec![0x22; n];
+        let digest = |body: &[u8]| *blake3::hash(body).as_bytes();
+        let ticket = |grain, serial, digest| Ticket { identity, serial, birth: (1, serial), grain, digest };
+        let first = ticket(3, 10, digest(&left));
+        let second = ticket(4, 11, digest(&right));
+        let body = pair_buffer([&left, &right]).unwrap();
+        let geo = Geometry::from_member_bytes(member.metadata().unwrap().len(), POOL_LABEL_SIZE as u64).unwrap();
+        let mut scratch = vec![0; n];
+        for bad in [Ticket { digest: digest(&left), ..second }, Ticket { grain: 8, ..second }] {
+            assert!(execute(Lane::Write, Work::pair(first, bad).unwrap(), &member, &body, &mut scratch).is_err());
+            for grain in [3, 4] {
+                member.read_exact_at(&mut scratch, geo.data_offset(grain).unwrap()).unwrap();
+                assert!(scratch.iter().all(|&b| b == 0));
+            }
+        }
+        assert!(Work::pair(first, Ticket { grain: 3, ..second }).is_err());
+        assert!(Work::pair(first, Ticket { birth: (2, 11), ..second }).is_err());
+        execute(Lane::Write, Work::pair(first, second).unwrap(), &member, &body, &mut scratch).unwrap();
+        for (grain, expected) in [(3, left), (4, right)] {
+            member.read_exact_at(&mut scratch, geo.data_offset(grain).unwrap()).unwrap();
+            assert_eq!(scratch, expected);
         }
     }
 }
