@@ -2480,9 +2480,9 @@ mod tests {
         let mountpoint = Path::new("/fixture/mount");
         let uuid = "42424242424242424242424242424242";
         for (name, reply_uuid, ready) in [
-            ("other", uuid, false),
-            ("tank", "aabbccddeeff00112233445566778899", false),
-            ("tank", uuid, true),
+            ("other", uuid, None),
+            ("tank", "aabbccddeeff00112233445566778899", None),
+            ("tank", uuid, Some(false)),
         ] {
             let root = tempfile::tempdir().unwrap();
             let path = root.path().join("owner.sock");
@@ -2491,15 +2491,16 @@ mod tests {
             let server = spawn_owner_response(listener, LivePoolAdminResponse::ok_machine_json(
                 serde_json::json!({
                     "pool_name": name, "pool_uuid": reply_uuid, "pid": 4800,
-                    "owner_kind": "fuse", "mountpoint": mountpoint,
+                    "owner_kind": "fuse", "mountpoint": mountpoint, "access": "ReadWrite",
                 }).to_string(),
             ));
-            let actual = launched_owner_ready_at(
+            let actual = launched_owner_read_only_at(
                 root.path(),
                 "tank",
                 [0x42; 16],
                 4800,
                 Some(mountpoint),
+                false,
                 Instant::now() + Duration::from_secs(2),
             );
             let request = server.join().unwrap();
@@ -2508,6 +2509,35 @@ mod tests {
             assert_eq!(request.pool, "tank");
             assert_eq!(request.pool_uuid.as_deref(), Some(uuid));
             assert_eq!(actual, ready, "reply for {name} ({reply_uuid})");
+        }
+    }
+
+    #[test]
+    fn background_readiness_returns_only_an_allowed_effective_access() {
+        for (requested, access, expected) in [
+            (false, "ReadOnly", Some(true)),
+            (true, "ReadOnly", Some(true)),
+            (true, "ReadWrite", None),
+            (false, "ReopenRequired", None),
+            (false, "Unknown", None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("owner.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            write_owner_manifest(root.path(), &path);
+            let reply = serde_json::json!({
+                "pool_name": "tank", "pool_uuid": hex_uuid(&[0x42; 16]),
+                "pid": 4800, "owner_kind": "fuse", "mountpoint": null, "access": access,
+            });
+            let server = spawn_owner_response(
+                listener, LivePoolAdminResponse::ok_machine_json(reply.to_string()),
+            );
+            let actual = launched_owner_read_only_at(
+                root.path(), "tank", [0x42; 16], 4800, None, requested,
+                Instant::now() + Duration::from_secs(2),
+            );
+            server.join().unwrap();
+            assert_eq!(actual, expected, "requested_read_only={requested}, access={access}");
         }
     }
 
@@ -2527,7 +2557,7 @@ mod tests {
             let response = LivePoolAdminResponse::ok_machine_json(
                 serde_json::json!({
                     "pool_name": "tank", "pool_uuid": "42424242424242424242424242424242",
-                    "pid": 4800, "owner_kind": "fuse", "mountpoint": null,
+                    "pid": 4800, "owner_kind": "fuse", "mountpoint": null, "access": "ReadWrite",
                 })
                 .to_string(),
             );
@@ -2540,16 +2570,17 @@ mod tests {
             thread::sleep(Duration::from_millis(400));
             stream.write_all(&bytes[2..])
         });
-        let ready = launched_owner_ready_at(
+        let ready = launched_owner_read_only_at(
             root.path(),
             "tank",
             [0x42; 16],
             4800,
             None,
+            false,
             Instant::now() + Duration::from_millis(600),
         );
         let late_write = server.join().unwrap();
-        assert!(!ready, "a late reply was accepted as ready");
+        assert_eq!(ready, None, "a late reply was accepted as ready");
         assert_eq!(late_write.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
@@ -2585,8 +2616,8 @@ mod tests {
 
         let (send, receive) = mpsc::channel();
         let probe = thread::spawn(move || {
-            let ready = launched_owner_ready_at(
-                root.path(), "tank", [0x42; 16], 4800, None,
+            let ready = launched_owner_read_only_at(
+                root.path(), "tank", [0x42; 16], 4800, None, false,
                 Instant::now() + Duration::from_secs(2),
             );
             send.send(ready).unwrap();
@@ -2595,7 +2626,7 @@ mod tests {
         // Release the old blocking probe even when the assertion below fails.
         drop(listener);
         probe.join().unwrap();
-        assert_eq!(before_listener_closed, Ok(false), "readiness waited for the full listener");
+        assert_eq!(before_listener_closed, Ok(None), "readiness waited for the full listener");
     }
 
     #[test]

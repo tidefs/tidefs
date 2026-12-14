@@ -1880,6 +1880,35 @@ fn explicit_snapshot_commands_refuse_a_blank_member_substituted_after_discovery(
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn background_import_reports_persisted_read_only_access() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "headless-readonly");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    json(ctl().args(["filesystem", "create", &pool.name, "--devices"]).arg(&pool.member));
+    success(ctl()
+        .args(["filesystem", "set", &pool.name, "access.readonly=on", "--devices"])
+        .arg(&pool.member).output().unwrap());
+
+    let import = || {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member);
+        command
+    };
+    let report = json(&mut import());
+    assert_eq!(report["already_owned"], false);
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    pool.export();
+    assert_eq!(status["pid"], report["pid"]);
+    assert_eq!(status["access"], "ReadOnly", "{status}");
+    assert_eq!(report["read_only"], true, "{report}");
+
+    let text = String::from_utf8(success(import().output().unwrap())).unwrap();
+    pool.export();
+    assert!(text.contains("import mode: read-only\n"), "{text}");
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "headless");
