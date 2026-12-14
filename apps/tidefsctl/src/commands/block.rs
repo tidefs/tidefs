@@ -888,6 +888,21 @@ fn handle_attach(
         predecessor,
     )
     .map_err(|error| format!("import Pool: {error}"))?;
+    let finish_setup_error = |error: String, owner: tidefs_pool_import::PoolImportOwner| {
+        // No kernel slot has been allocated by this attempt. A failed
+        // takeover must still leave the record paired with the Pool claim.
+        if recovery_requested {
+            drop(owner);
+            return format!("{error}; Pool label export withheld because ublk recovery setup did not complete");
+        }
+        if let Err(export_error) = owner.export() {
+            return format!("{error}; additionally failed to export Pool: {export_error}");
+        }
+        match standalone_owner.clear() {
+            Ok(()) => error,
+            Err(cleanup) => format!("{error}; additionally failed to remove released ublk disk record: {cleanup}"),
+        }
+    };
     let store_options = tidefs_local_object_store::StoreOptions::default();
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
     // Resolve access under the import claim without another member path
@@ -903,10 +918,9 @@ fn handle_attach(
     let (dataset_id, read_only) = match admission {
         Ok(target) => target,
         Err(error) => {
-            return Err(finish_import_setup_error(
+            return Err(finish_setup_error(
                 format!("inspect Pool volume '{}': {error}", target.dataset),
                 import_owner,
-                recovery_requested,
             ));
         }
     };
@@ -920,10 +934,9 @@ fn handle_attach(
     let runtime = match open {
         Ok(runtime) => runtime,
         Err(error) => {
-            return Err(finish_import_setup_error(
+            return Err(finish_setup_error(
                 format!("open canonical Pool runtime: {error}"),
                 import_owner,
-                recovery_requested,
             ));
         }
     };
@@ -934,10 +947,9 @@ fn handle_attach(
         Ok(backend) => backend,
         Err(error) => {
             drop(runtime);
-            return Err(finish_import_setup_error(
+            return Err(finish_setup_error(
                 format!("open Pool volume '{}': {error}", target.dataset),
                 import_owner,
-                recovery_requested,
             ));
         }
     };
@@ -945,20 +957,18 @@ fn handle_attach(
     if backend.dataset_id() != dataset_id || backend.is_read_only() != read_only {
         drop(backend);
         drop(runtime);
-        return Err(finish_import_setup_error(
+        return Err(finish_setup_error(
             "Pool volume identity or access changed during open".into(),
             import_owner,
-            recovery_requested,
         ));
     }
     if !read_only {
         if let Err(error) = import_owner.activate_admitted_labels() {
             drop(backend);
             drop(runtime);
-            return Err(finish_import_setup_error(
+            return Err(finish_setup_error(
                 format!("activate standalone Pool labels: {error}"),
                 import_owner,
-                recovery_requested,
             ));
         }
     }
@@ -998,10 +1008,9 @@ fn handle_attach(
         Err(error) => {
             drop(backend);
             drop(runtime);
-            return Err(finish_import_setup_error(
+            return Err(finish_setup_error(
                 format!("start ublk live owner: {error}"),
                 import_owner,
-                recovery_requested,
             ));
         }
     };
@@ -1143,19 +1152,6 @@ fn combine_export_error(
     match export {
         Ok(()) => error,
         Err(export_error) => format!("{error}; additionally failed to export Pool: {export_error}"),
-    }
-}
-
-fn finish_import_setup_error(
-    error: String,
-    import_owner: tidefs_pool_import::PoolImportOwner,
-    recovery_requested: bool,
-) -> String {
-    if recovery_requested {
-        drop(import_owner);
-        format!("{error}; Pool label export withheld because ublk recovery setup did not complete")
-    } else {
-        combine_export_error(error, import_owner.export())
     }
 }
 

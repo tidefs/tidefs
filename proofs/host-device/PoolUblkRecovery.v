@@ -393,6 +393,26 @@ Proof. reflexivity. Qed.
 
 Print Assumptions failed_metadata_setup_preserves_custody.
 
+(* Setup refused before ADD_DEV. A successful fresh release allows removing
+   the boot-local record; takeover and failed release retain recovery state. *)
+Definition unwind_startup_record (takeover released : bool) (record : DiskRecord) :=
+  match record with
+  | Pending _ => if negb takeover && released then Missing else record
+  | _ => record
+  end.
+
+Theorem released_fresh_startup_retires_pending token :
+  unwind_startup_record false true (Pending token) = Missing.
+Proof. reflexivity. Qed.
+
+Theorem failed_startup_preserves_record takeover released record :
+  takeover = true \/ released = false ->
+  unwind_startup_record takeover released record = record.
+Proof. destruct record, takeover, released; simpl; intuition discriminate. Qed.
+
+Print Assumptions released_fresh_startup_retires_pending.
+Print Assumptions failed_startup_preserves_record.
+
 (* The standalone directory lock serializes this decision with other
    standalone attaches. A pending token without a carrier claim cannot
    have allocated. A published record can outlive successful deletion
