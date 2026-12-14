@@ -9496,6 +9496,11 @@ the exact contents. Root and child bind aliases still refuse before detach.
 This check is limited to the owner's mount namespace at preflight. Open
 references or concurrent external mount changes can still block later unmounts.
 
+**Taken — snajpagent 1c37, Linux Pool export below an ancestor cover.**
+Refuse export before detaching any filesystem if a parent mount hides a
+registered FUSE path. Verify that a visible sibling remains mounted and that
+export and reopen work after the cover is removed.
+
 **Pool export leaves siblings serving when a FUSE mount path is replaced.**
 Preflight and the check immediately before unmount both require the registered
 mount identity or an already vacant path. In the Linux test, an external
