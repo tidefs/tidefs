@@ -5606,9 +5606,12 @@ later healthy owner. It now checks the opened file, reports the invalid
 record, and keeps the healthy Pool row. A real headless owner still passed
 inventory and export.
 
-**Taken — snajpagent deeb, bounded live-owner reply writes during shutdown.**
-Let a stalled reply writer release its client handler during owner shutdown.
-Keep active-owner reply sizes and admitted operation lifetimes unchanged.
+**A stalled live-owner reply no longer holds shutdown open indefinitely.**
+On a Linux Unix socket, the old writer stayed blocked after shutdown began.
+The writer now gives the reply five seconds after it observes shutdown.
+While the owner is running, slow clients can still receive large replies.
+The deadline does not cancel admitted operations. Normal headless status
+and export still work.
 
 **The live owner gives each incoming request frame five seconds.**
 A real headless owner previously kept reading after partial progress reset
