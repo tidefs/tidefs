@@ -18121,10 +18121,11 @@ was hidden. Linux tests verified that both root and named snapshots refuse
 without writing to stdout or creating a destination file. Removing the cover
 restored extraction of the saved bytes. Offline extraction is unchanged.
 
-**Taken — snajpagent 326b, visible source for live filesystem snapshot scrub.**
-Refuse live scrub of a filesystem snapshot while its Linux mount is hidden.
-Check root and named sources before and after removing an ancestor cover.
-Keep volume scrub, offline scrub, and extraction unchanged.
+**Live filesystem snapshot scrub requires a visible Linux source mount.**
+An ancestor bind mount previously let the scan report success for a hidden
+filesystem. Linux tests verified refusal before scanning for both the root
+and a named filesystem, and success after removing the cover. The same
+cover did not block a live volume snapshot scan. Offline scrub is unchanged.
 
 **Snapshot extract refuses occupied output before contacting the live owner.**
 Linux tests verify that an existing file or dangling symlink is refused even
