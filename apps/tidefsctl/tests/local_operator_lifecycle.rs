@@ -3890,6 +3890,55 @@ fn live_snapshot_holds_require_a_readable_captured_root() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_hold_refuses_an_unreadable_captured_root() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-hold-placement");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let mut root = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("runtime"), std::slice::from_ref(&pool.member), &pool.name,
+        PoolRedundancyPolicy::replicated(1), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    root.create_snapshot("saved").unwrap();
+    root.create_file("/current", 0o644).unwrap();
+    root.sync_all().unwrap();
+    let runtime = root.pool_runtime();
+    let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
+    let captured = runtime.load_snapshot_root(id).unwrap().source_reference;
+    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(&captured));
+    let bytes = runtime.load_root_reference(captured).unwrap();
+    root.close_mounted().unwrap();
+    drop(root);
+
+    let offset = record_payload_offset(&pool.member, &captured.object_key.as_bytes32(), &bytes);
+    pool.mount_again(&[]);
+    let admin = |operation| ctl().args(["snapshot", operation, &pool.name, "saved"]).output().unwrap();
+    let before = b"snapshot hold 'saved' kind=snapshot holds=0\n";
+    assert_eq!(success(admin("holds")), before);
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[bytes[0] ^ 1], offset).unwrap();
+    raw.sync_all().unwrap();
+    let refused = admin("hold");
+    raw.write_all_at(&bytes[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("referenced immutable object is missing"), "{refused:?}");
+    assert_eq!(success(admin("holds")), before);
+    assert_eq!(success(admin("hold")), b"snapshot hold 'saved' kind=snapshot holds=1 held\n");
+    pool.export();
+    let exported = ctl().args(["snapshot", "holds", &pool.name, "saved", "--devices"])
+        .arg(&pool.member).output().unwrap();
+    assert_eq!(success(exported), b"snapshot hold 'saved' kind=snapshot holds=1\n");
+}
+
+#[test]
 fn offline_snapshot_holds_require_a_readable_captured_root() {
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
