@@ -10511,18 +10511,33 @@ fn live_device_commands_refuse_two_owners_with_the_same_name() {
     let mut second = Pool::new(work.path(), "device-second");
     second.name.clone_from(&first.name);
     let mirrors = [work.path().join("mirror-first.img"), work.path().join("mirror-second.img")];
-    let mount = |pool: &Pool<'_>, mirror: &Path| {
+    let mount = |pool: &Pool<'_>, mirror: &Path, read_only: bool| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"])
+            .arg(&pool.member).arg(mirror).arg("--mountpoint").arg(&pool.mount);
+        if read_only {
+            command.arg("--read-only");
+        }
+        let imported = json(&mut command);
+        assert_eq!(imported["read_only"], read_only, "{imported}");
+        imported["pool_uuid"].as_str().unwrap().to_owned()
+    };
+    let provision = |pool: &Pool<'_>, mirror: &Path| {
         File::create(mirror).unwrap().set_len(256 << 20).unwrap();
         json(pool.create().arg(mirror).args(["--redundancy", "replicated=2", "--no-mount"]));
-        let imported = json(ctl().args(["pool", "import", &pool.name, "--devices"])
-            .arg(&pool.member).arg(mirror).arg("--mountpoint").arg(&pool.mount));
+        let uuid = mount(pool, mirror, false);
         let witness = pool.mount.join("witness");
         fs::write(&witness, pool.member.as_os_str().as_encoded_bytes()).unwrap();
         File::open(&witness).unwrap().sync_all().unwrap();
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
         let report = json(ctl().args(["pool", "status", &pool.name, "--devices"])
             .arg(&pool.member).arg(mirror));
         let guid = report["members"][0]["guid"].as_str().unwrap().to_owned();
-        (imported["pool_uuid"].as_str().unwrap().to_owned(), guid)
+        (uuid, guid)
+    };
+    let export = |pool: &Pool<'_>, mirror: &Path| {
+        success(ctl().args(["pool", "export", &pool.name, "--devices"])
+            .arg(&pool.member).arg(mirror).output().unwrap());
     };
     let device = |operation: &str| {
         let mut command = ctl();
@@ -10538,13 +10553,19 @@ fn live_device_commands_refuse_two_owners_with_the_same_name() {
             assert_eq!(json(device("get").args([selector, "identity.guid"]))["value"], guid);
         }
     };
-    let (first_uuid, first_guid) = mount(&first, &mirrors[0]);
+    let (first_uuid, first_guid) = provision(&first, &mirrors[0]);
     check_unique(&first_guid);
     assert_eq!(json(device("offline").arg(&first_guid))["operational_state"], "Offline");
     assert_eq!(json(device("online").arg(&first_guid))["operational_state"], "Online");
-    let (second_uuid, second_guid) = mount(&second, &mirrors[1]);
+    export(&first, &mirrors[0]);
+    let (second_uuid, second_guid) = provision(&second, &mirrors[1]);
+    export(&second, &mirrors[1]);
     assert_ne!(first_uuid, second_uuid);
     assert_ne!(first_guid, second_guid);
+    // Keep both real owners reachable without unrelated member writes during
+    // the whole-image comparison. Writable mode is exercised above.
+    assert_eq!(mount(&first, &mirrors[0], true), first_uuid);
+    assert_eq!(mount(&second, &mirrors[1], true), second_uuid);
     let claims = || [&first_uuid, &second_uuid]
         .map(|uuid| fs::read(Path::new("/run/tidefs/import").join(uuid)).unwrap());
     let replacement = work.path().join("blank-replacement.img");
@@ -10572,8 +10593,7 @@ fn live_device_commands_refuse_two_owners_with_the_same_name() {
     for pool in [&first, &second] {
         assert_eq!(fs::read(pool.mount.join("witness")).unwrap(), pool.member.as_os_str().as_encoded_bytes());
     }
-    success(ctl().args(["pool", "export", &first.name, "--devices"])
-        .arg(&first.member).arg(&mirrors[0]).output().unwrap());
+    export(&first, &mirrors[0]);
     check_unique(&second_guid);
     second.export();
     let observation = refusals.iter().map(|(operation, output)| {
