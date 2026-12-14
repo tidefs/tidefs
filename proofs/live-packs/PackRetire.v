@@ -27,8 +27,9 @@ Theorem custody_admitted_total used bytes limit next :
   custody_admit used bytes limit = Some next ->
   next = used + bytes /\ next <= limit.
 Proof.
-  unfold custody_admit. destruct (Nat.leb_spec (used + bytes) limit);
-    intro H; inversion H; auto.
+  unfold custody_admit. destruct (Nat.leb (used + bytes) limit) eqn:fits;
+    intro admitted; inversion admitted.
+  split; [reflexivity | now apply Nat.leb_le in fits].
 Qed.
 
 Theorem custody_release_exact other bytes : other + bytes - bytes = other.
@@ -493,3 +494,12 @@ Qed.
 
 Print Assumptions admitted_extent_fits_both_limits.
 Print Assumptions foreign_project_cannot_replace_shared_credit.
+
+(* The backing filesystem is absent from the shared node accounting. Both
+   owners must hold disjoint ranges even when their disk quotas differ. *)
+Theorem local_pack_and_peer_extent_fit limit pack_start pack_pages peer_start peer_pages :
+  node_ranges 0 limit [(pack_start, pack_pages); (peer_start, peer_pages)] ->
+  pack_pages + peer_pages <= limit.
+Proof. intro both. apply node_ranges_fit in both. cbn in both. lia. Qed.
+
+Print Assumptions local_pack_and_peer_extent_fit.
