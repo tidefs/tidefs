@@ -2238,6 +2238,77 @@ recoverable cut. For a replayable candidate, also charge drain, deferred
 writes, and retirement until both arms reach the same final protection.
 A faster close or an unbounded deferred backlog is not a win.
 
+#### Accept ordinary arena writes before selecting them
+
+The disposable arena currently holds every successful FUSE WRITE reply
+until its selector converges. Test an earlier reply for an ordinary
+write, while keeping both publication barriers. This changes when an
+ordinary `pwrite` returns. It must not move failure from a dirty close to
+an explicit `fsync`, as the separate
+[retained-close trial](transaction-writeback.md#preserve-the-close-failure-boundary-before-moving-the-seal)
+did. Keep the synchronous arena as a control and leave ordinary shipped
+mounts unchanged until the candidate qualifies.
+
+The mounted request trace on Linux `7.0.0-44-generic` confirms that
+`FOPEN_DIRECT_IO` does not identify a synchronous write. `O_DSYNC`,
+`O_SYNC`, `RWF_DSYNC`, and `RWF_SYNC` arrive as sync flags on the WRITE
+itself. None of those calls sent a later FUSE FSYNC in the fixture. The
+ordinary descriptor sent separate data-only and full FSYNC requests.
+Closing a duplicated descriptor produced two FLUSH requests on its file
+handle, followed by one RELEASE. Use the strongest request or open-handle
+sync flags. Do not infer the requested durability from the use of direct
+I/O or from the flags saved at open alone.
+
+| Request | Proposed arena reply boundary |
+| --- | --- |
+| Ordinary WRITE | Collect the exact successful host placement and install its locator, digest and inode time in the Pool owner's live view before replying. This does not select a successor. Refuse before accepting if the full placement and eventual publication are not funded. |
+| Synchronous WRITE | Hold the reply until both barriers and fresh verification complete and the owner collects the exact publication. Use the same closure for data-only and full sync in this fixed-length scope. |
+| `fsync`, `fdatasync`, or dirty FLUSH | Capture the exact outstanding write for that inode in the owner. Complete that write through both barriers before replying to the captured requests. Report the same publication error to each waiter. A clean explicit sync still checks the selected state. |
+| RELEASE | Remove the handle without dropping accepted state, claiming another publication, or hiding a FLUSH error. Clean export must drain accepted work or fail without claiming a clean export. |
+
+Use the existing two reservation slots and one outstanding overwrite per
+inode. In the first candidate, keep one frozen publication per Pool and
+no waiting period to attract a group. Reply to and read a completed ordinary
+placement even while unrelated publication is blocked. The host READ lane
+must verify the full digest against the exact placed or selected locator.
+Recheck that locator on collection. Never return predecessor bytes to a
+read that must observe an accepted replacement. Do not extend the live
+view to retained snapshots. Keep each destination charged from issue
+through exact collection. Pinned old births still prevent retirement.
+The current allocator does not authorize freeing a live placement just
+because a handle closed or a caller canceled its reply.
+
+When pressure cannot admit another write, drive bounded publication or
+return the existing retry or space error before accepting new bytes.
+Do not treat a failed or uncertain publication as a free transition.
+Fence the owner and resolve the selected state on reopen. A read or
+retirement may not borrow the other lane's capacity or bypass custody.
+Any broader rollout needs a configured host-wide bound on parked placements
+in addition to the per-Pool bound. Do not add a per-mount executor or change
+the media format to test the reply boundary.
+
+For mounted acceptance, hold the publisher before any selector write.
+Check that an ordinary WRITE returns, its new bytes are visible on another
+handle, and a synchronous WRITE or barrier that depends on publication
+does not return. Cut the owner before selection and after acknowledged
+sync and compare exact live and retained bytes. Repeat across pressure,
+old read pins, duplicate-handle close, a clean unrelated sync, member
+failure that must surface through close, stale completion and cross-Pool
+capacity. A barrier that returns an error must not permit older bytes to
+escape via the live view. Pair the full mounted workload through both
+close and explicit sync against the existing runtime and OpenZFS. Report
+ordinary WRITE latency separately from the durable workload, with equal
+usable occupancy and durability. Syncing after every single WRITE may
+shift the wait without reducing work; count actual publications, barriers,
+and deferred work before claiming a throughput improvement.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted Linux request trace on `work/selected-overwrite-arena` | `f53a4d63366bbd06fcc863ef8a9e37a42da8a7ba` |
+| Request trace; existing mounted recovery and progress regression | `37333767059b0aac3225e48a879f92b7e9b24aba250fe5d401135ef4f01c6dac`; `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f` |
+| Single-grain visibility and exact reply model, `ArenaWriteCut.v` | `ece22542afd55d384e9298933351747033b0cd53` |
+| Rocq compile and kernel check; seven closed results | `2cbb95c3e952fcc971a96d85434f711f4b8ebb4d7ba890d136cd2c7be37262f3` |
+
 #### Check a split write on every required target
 
 An 8 KiB mirrored payload needs all 8 KiB on both members. Suppose A
