@@ -10450,6 +10450,78 @@ fn explicit_members_select_one_live_pool_for_qualified_snapshot_holds() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_qualified_bookmarks_change_only_the_mounted_child() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "qualified-bookmarks");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    let volume = format!("{}/volume", pool.name);
+    for dataset in [&child, &sibling] {
+        json(ctl().args(["filesystem", "create", dataset]));
+    }
+    json(ctl().args(["volume", "create", &volume, "--size", "1MiB"]));
+    for dataset in [&pool.name, &child, &sibling] {
+        success(ctl().args(["snapshot", "create", &format!("{dataset}@saved")]).output().unwrap());
+    }
+    let pool_name = pool.name.clone();
+    let member = pool.member.clone();
+    let list = || json(ctl().args(["snapshot", "list", &pool_name, "--devices"]).arg(&member));
+    let edit = |operation: &str, dataset: &str, name: &str, explicit: bool| {
+        let target = format!("{dataset}@{name}");
+        let mut command = ctl();
+        command.args(["snapshot", "bookmark", operation, &target]);
+        if operation == "create" {
+            command.arg("saved");
+        }
+        if explicit {
+            command.arg("--devices").arg(&member);
+        }
+        command.output().unwrap()
+    };
+    let refused = |command: Output, diagnostic: &str| {
+        assert_eq!(command.status.code(), Some(1), "{command:?}");
+        assert!(command.stdout.is_empty(), "{command:?}");
+        assert!(String::from_utf8_lossy(&command.stderr).contains(diagnostic), "{command:?}");
+    };
+    let initial = list();
+    let made = success(edit("create", &child, "anchor", false));
+    assert!(String::from_utf8_lossy(&made).contains("bookmark 'child@anchor' created from 'saved'"), "{made:?}");
+    let with_bookmark = list();
+    let mut filtered = with_bookmark.clone();
+    let rows = filtered["snapshots"].as_array_mut().unwrap();
+    let anchor = rows.iter().position(|row| row["name"] == "child@anchor").unwrap();
+    assert_eq!(rows[anchor]["kind"], "bookmark");
+    assert_eq!(rows[anchor]["origin"], "child@saved");
+    rows.remove(anchor);
+    assert_eq!(filtered, initial);
+    refused(edit("delete", &child, "saved", true), "bookmark");
+    refused(edit("create", &volume, "anchor", true), "not mounted");
+    assert_eq!(list(), with_bookmark);
+
+    let unmount = || success(ctl().args(["filesystem", "unmount", &child]).output().unwrap());
+    let child_mount = pool.mount.join("child");
+    unmount();
+    refused(edit("create", &child, "new", false), "not mounted");
+    refused(edit("delete", &child, "anchor", true), "not mounted");
+    json(ctl().args(["filesystem", "mount", &child]).arg(&child_mount).arg("--read-only"));
+    refused(edit("create", &child, "new", false), "read-only");
+    refused(edit("delete", &child, "anchor", true), "read-only");
+    assert_eq!(list(), with_bookmark);
+    unmount();
+    json(ctl().args(["filesystem", "mount", &child]).arg(&child_mount));
+    let deleted = success(edit("delete", &child, "anchor", true));
+    assert!(String::from_utf8_lossy(&deleted).contains("bookmark 'child@anchor' deleted"), "{deleted:?}");
+    assert_eq!(list(), initial);
+    pool.export();
+    assert_eq!(list(), initial);
+    refused(edit("create", &child, "anchor", true), "require a live mounted filesystem");
+    assert_eq!(list(), initial);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "qualified-holds");
