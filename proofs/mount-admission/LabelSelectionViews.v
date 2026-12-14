@@ -128,6 +128,17 @@ End RetainedSegmentEvidence.
 
 Print Assumptions retained_segment_read_uses_selected_member_and_label.
 
+(* A retained member can lose its tail while its first label and root table
+   remain readable. Readable root bytes alone do not admit that member. *)
+Definition segment_diagnostic_capacity_admitted (declared observed : nat) :=
+  Nat.leb declared observed.
+
+Theorem short_member_refuses_diagnostic_root declared observed :
+  observed < declared -> segment_diagnostic_capacity_admitted declared observed = false.
+Proof. unfold segment_diagnostic_capacity_admitted. apply Nat.leb_gt. Qed.
+
+Print Assumptions short_member_refuses_diagnostic_root.
+
 (* The diagnostic path map may name only one observation per input key,
    independently of whether that key resolves to the same backing twice. *)
 Definition diagnostic_path_admitted (seen : list nat) key :=

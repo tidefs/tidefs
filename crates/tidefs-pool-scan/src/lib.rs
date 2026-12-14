@@ -1452,18 +1452,25 @@ impl DiagnosticPoolSelection {
     /// This does not open a Store or grant import custody.
     pub fn segment_root(&mut self) -> Result<Option<CommittedRoot>, RootLocatorError> {
         #[cfg(target_os = "linux")]
-        if self.members.len() > 1 {
-            // Device numbers alone do not distinguish overlapping loop windows.
-            let mut ranges = Vec::with_capacity(self.members.len());
-            for (path, file, _) in &mut self.members {
-                let range = file.seek(SeekFrom::End(0))
-                    .and_then(|capacity| linux_member_range(file, capacity))
-                    .map_err(|error| RootLocatorError::Io {
-                        device_path: path.clone(),
-                        msg: format!("cannot verify diagnostic member geometry: {error}"),
-                    })?;
+        let mut ranges = (self.members.len() > 1).then(|| Vec::with_capacity(self.members.len()));
+        for (path, file, label) in &mut self.members {
+            let geometry_error = |error| RootLocatorError::Io {
+                device_path: path.clone(),
+                msg: format!("cannot verify diagnostic member geometry: {error}"),
+            };
+            let capacity = file.seek(SeekFrom::End(0)).map_err(geometry_error)?;
+            if capacity < label.device_capacity_bytes {
+                return Err(RootLocatorError::ShortMember);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(ranges) = &mut ranges {
+                // Device numbers alone do not distinguish overlapping loop windows.
+                let range = linux_member_range(file, capacity).map_err(geometry_error)?;
                 ranges.push(range);
             }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(mut ranges) = ranges {
             ranges.sort_unstable();
             if ranges.windows(2).any(|pair| pair[0].0 == pair[1].0 && pair[1].1 < pair[0].2) {
                 return Err(RootLocatorError::OverlappingMemberRanges);

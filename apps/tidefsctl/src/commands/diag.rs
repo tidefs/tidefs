@@ -297,6 +297,7 @@ fn pool_summary_from_label_group(
             Ok(None) => "exported-label-only-no-committed-root",
             Err(RootLocatorError::ConflictingRoots { .. }) => "exported-label-only-conflicting-roots",
             Err(RootLocatorError::OverlappingMemberRanges) => "exported-label-only-overlapping-member-ranges",
+            Err(RootLocatorError::ShortMember) => "exported-label-only-short-member",
             Err(_) => "exported-label-only-scan-unavailable",
         },
         _ => "non-exported-label-only",

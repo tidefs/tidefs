@@ -100,6 +100,8 @@ pub enum RootLocatorError {
     ConflictingRoots { commit_group: u64 },
     /// Two selected member handles cover overlapping bytes on one backing.
     OverlappingMemberRanges,
+    /// A selected member is shorter than its label declares.
+    ShortMember,
     /// I/O error.
     Io {
         device_path: std::path::PathBuf,
@@ -137,6 +139,7 @@ impl std::fmt::Display for RootLocatorError {
                 write!(f, "conflicting root objects at commit group {commit_group}")
             }
             Self::OverlappingMemberRanges => f.write_str("overlapping Pool member media ranges"),
+            Self::ShortMember => f.write_str("Pool member is shorter than its selected label declares"),
         }
     }
 }
