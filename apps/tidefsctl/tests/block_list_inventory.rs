@@ -62,3 +62,22 @@ fn block_list_keeps_capacity_larger_than_u64_exact() {
     assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "/dev/ublkb7  size=18446744073709551616\n");
 }
+
+#[test]
+#[ignore = "requires /dev/full and Linux mount and mknod permissions"]
+fn block_list_reports_stdout_failure_for_empty_and_populated_inventory() {
+    let output = list(&format!(
+        "exec 3>/dev/full\n{FIXTURE}\nexec \"$1\" block list >&3"
+    ));
+    assert_stdout_failure(output);
+
+    let output = list("exec 3>/dev/full\nmount -t tmpfs -o size=1m empty-sys /sys/block\nexec \"$1\" block list >&3");
+    assert_stdout_failure(output);
+}
+
+fn assert_stdout_failure(output: Output) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.starts_with("tidefsctl block list: write ublk inventory to stdout:"), "{error}");
+    assert!(!error.contains("panicked"), "{error}");
+}
