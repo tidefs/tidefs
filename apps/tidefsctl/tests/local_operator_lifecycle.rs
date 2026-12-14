@@ -10505,6 +10505,52 @@ fn mounted_read_only_recovers_with_one_unreadable_raw_selector() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn pool_create_reports_completed_creation_when_json_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    for mounted in [false, true] {
+        let pool = Pool::new(work.path(), if mounted { "stdout-mounted" } else { "stdout-exported" });
+        let mut command = pool.create();
+        if mounted {
+            command.arg("--mountpoint").arg(&pool.mount);
+        } else {
+            command.arg("--no-mount");
+        }
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = command.arg("--json").stdout(Stdio::from(full)).output().unwrap();
+        let scan = json(ctl().args(["pool", "scan", "--devices"]).arg(&pool.member));
+        assert_eq!(scan["devices"][0]["pool_name"], pool.name, "{scan}");
+        let guid = scan["devices"][0]["pool_guid"].as_str().unwrap();
+        let uuid = guid.replace('-', "");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let state = if mounted { "ACTIVE" } else { "EXPORTED" };
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write JSON receipt to stdout:"), "{stderr}");
+        assert!(stderr.contains("No space left on device") && !stderr.contains("panicked"), "{stderr}");
+        assert!(stderr.contains(&format!("Pool '{}' ({guid}) was created; state: {state}", pool.name)), "{stderr}");
+        if mounted {
+            let live = ready_pool_status(&pool.name);
+            assert_eq!(live["pool_uuid"], uuid, "{live}");
+            assert_eq!(live["state"], "Active", "{live}");
+            let pid = live["pid"].as_u64().unwrap();
+            assert!(stderr.contains(&format!("owner PID: {pid}")), "{stderr}");
+            assert!(stderr.contains(pool.mount.to_str().unwrap()), "{stderr}");
+            let marker = pool.mount.join("still-mounted");
+            fs::write(&marker, b"ok").unwrap();
+            assert_eq!(fs::read(marker).unwrap(), b"ok");
+            pool.export();
+        } else {
+            assert!(!pool.mount.exists());
+            assert!(!Path::new("/run/tidefs/pools").join(&uuid).join("owner.json").exists());
+        }
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        assert_eq!(status["pool_uuid"], guid, "{status}");
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn create_mounts_and_unqualified_inventory_follows_live_owners() {
     // Never recursively delete the contents of a stuck test mount on failure.
