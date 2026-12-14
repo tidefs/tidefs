@@ -3415,20 +3415,41 @@ fn kernel_access_flags_conflict_is_reported_in_the_requested_format() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/full, /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn kernel_import_refuses_before_changing_exported_or_live_pool() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "kernelrefusal");
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
     let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
     let before = digest();
-    for (mode, flags) in [("kernel", &[][..]), ("native", &["--no-mount"][..])] {
-        let result = ctl().args(["pool", "import", &pool.name, "--owner", mode, "--json"])
-            .args(flags).arg("--devices").arg(&pool.member).output().unwrap();
+    let assert_full_stdout_refusal = |mut command: Command, reason: &str| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let result = command.arg("--json").stdout(Stdio::from(full)).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(stderr.contains("failed to write JSON kernel import refusal to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+    };
+    for (mode, flags, reason) in [
+        ("kernel", &[][..], "kernel Pool import requires --no-mount"),
+        ("native", &["--no-mount"][..], "kernel Pool import requires --no-mount"),
+        ("native", &["--no-mount", "--read-only", "--range-writes"][..], "--read-only and --range-writes cannot be used together"),
+        ("kernel", &["--no-mount", "--read-only"][..], "kernel Pool import requires one whole block device"),
+    ] {
+        let command = || {
+            let mut command = ctl();
+            command.args(["pool", "import", &pool.name, "--owner", mode])
+                .args(flags).arg("--devices").arg(&pool.member);
+            command
+        };
+        let result = command().arg("--json").output().unwrap();
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         let error: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(error["owner"], "kernel");
         assert_eq!(error["ok"], false);
+        assert!(error["error"].as_str().unwrap().contains(reason), "{error}");
+        assert!(result.stderr.is_empty(), "{result:?}");
+        assert_full_stdout_refusal(command(), error["error"].as_str().unwrap());
         assert_eq!(digest(), before);
         assert!(!pool.mount.exists());
     }
@@ -3437,6 +3458,9 @@ fn kernel_import_refuses_before_changing_exported_or_live_pool() {
     assert_eq!(imported["owner_kind"], "fuse");
     let result = ctl().args(["pool", "import", &pool.name, "--owner", "kernel"])
         .output().unwrap();
+    let mut command = ctl();
+    command.args(["pool", "import", &pool.name, "--owner", "kernel"]);
+    assert_full_stdout_refusal(command, "kernel Pool import requires --no-mount");
     let status = json(ctl().args(["pool", "status", &pool.name]));
     pool.export();
     assert_eq!(result.status.code(), Some(1), "{result:?}");
