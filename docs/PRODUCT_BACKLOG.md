@@ -16004,6 +16004,10 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
+**Taken — snajpagent a013, ctime on equal explicit mounted timestamp updates.**
+Compare explicit atime/mtime and one `UTIME_OMIT` with ext4. Keep both-omit
+and empty internal requests distinct from a mounted timestamp setter.
+
 **Open — Linux FUSE can omit the ctime update for `chown(-1, -1)`.**
 On Linux `6.8.0-147-generic`, ext4 advanced ctime for path and descriptor
 calls on files and directories. Local FUSE advanced it for regular files
