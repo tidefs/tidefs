@@ -5033,6 +5033,123 @@ fn offline_snapshot_holds_require_a_readable_captured_root() {
     assert_eq!(success(holds(Some("other"))), other);
 }
 
+#[test]
+fn offline_volume_snapshot_destroy_refuses_damaged_payload_before_writes() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::FileExt;
+    use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
+    use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-damaged-volume-snapshot");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let metadata = work.path().join("runtime");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let latest = [0x53; 4096];
+    let mut saved = [0; 4096];
+    blake3::Hasher::new_derive_key("TideFS retained deletion fixture")
+        .finalize_xof()
+        .fill(&mut saved);
+    {
+        let mut runtime =
+            PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options)
+                .unwrap();
+        runtime
+            .create_volume(
+                "vol",
+                runtime.next_named_dataset_id().unwrap(),
+                4 << 20,
+                Vec::new(),
+                DatasetFlags::NONE,
+                SyncGuarantee::Local,
+            )
+            .unwrap();
+        let mut volume = runtime.open_volume("vol").unwrap();
+        volume.write_blocks(&runtime, 0, &saved).unwrap();
+        volume.flush(&mut runtime).unwrap();
+        drop(volume);
+        runtime.create_volume_snapshot("vol@saved").unwrap();
+        let mut volume = runtime.open_volume("vol").unwrap();
+        volume.write_blocks(&runtime, 0, &latest).unwrap();
+        volume.flush(&mut runtime).unwrap();
+    }
+
+    let offset = {
+        let image = fs::read(&pool.member).unwrap();
+        let mut matches = image.windows(32).enumerate().filter_map(|(at, prefix)| {
+            (prefix == &saved[..32] && image.get(at..at + saved.len()) == Some(saved.as_slice()))
+                .then_some(at)
+        });
+        let at = matches.next().expect("retained volume payload");
+        assert!(matches.next().is_none(), "duplicate retained payload");
+        assert!(at >= RECORD_HEADER_LEN);
+        assert_eq!(
+            &image[at - RECORD_HEADER_LEN..at - RECORD_HEADER_LEN + 8],
+            &RECORD_MAGIC_BYTES
+        );
+        at as u64
+    };
+    let selector = format!("{}/vol@saved", pool.name);
+    let destroy = || {
+        ctl()
+            .args(["snapshot", "destroy", &selector, "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    let original = inspect().volume_snapshot_summary_at("vol@saved").unwrap();
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[saved[0] ^ 1], offset).unwrap();
+    raw.sync_all().unwrap();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let output = destroy();
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let no_write = matches!(
+        inotify::Reader::new(&watch, &mut buffer).next(),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    raw.write_all_at(&saved[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("referenced immutable object is missing"),
+        "{output:?}"
+    );
+    assert!(
+        no_write,
+        "refused deletion wrote the Pool member: {output:?}"
+    );
+    assert_eq!(
+        inspect().volume_snapshot_summary_at("vol@saved").unwrap(),
+        original
+    );
+
+    let output = String::from_utf8(success(destroy())).unwrap();
+    assert!(output.contains("logically destroyed"), "{output}");
+    let runtime = inspect();
+    assert!(!runtime.dataset_catalog().contains("vol@saved"));
+    let volume = runtime.open_volume("vol").unwrap();
+    assert_eq!(volume.read_blocks(&runtime, 0, 1).unwrap(), latest);
+}
+
 fn record_payload_offset(member: &Path, key: &[u8; 32], payload: &[u8]) -> u64 {
     use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
 

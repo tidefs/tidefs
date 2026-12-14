@@ -12010,7 +12010,7 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn volume_snapshot_creation_refuses_an_unreadable_source_map() {
+    fn volume_snapshot_lifecycle_refuses_an_unreadable_source_map() {
         use std::os::unix::fs::FileExt;
 
         let dir = tempfile::tempdir().unwrap();
@@ -12068,9 +12068,49 @@ mod tests {
         assert!(!owner.dataset_catalog().contains("vol@saved"));
 
         let snapshot = owner.create_volume_snapshot("vol@saved").unwrap();
-        let owner = reopen(owner);
+        let mut owner = reopen(owner);
         let retained = owner.load_snapshot_root(snapshot.snapshot_id).unwrap();
         assert_eq!(retained.source_reference, source_root);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x35; 4096]);
+        drop(volume);
+
+        let admitted = owner.check_volume_snapshot_destroy("vol@saved").unwrap();
+        let snapshot_reference = *owner.dataset_root(snapshot.snapshot_id).unwrap();
+        let generation = owner.generation();
+        let frontier = owner.pool.raw_member_next_records();
+        member.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+        member.sync_all().unwrap();
+        let inspected = owner.check_volume_snapshot_destroy("vol@saved");
+        let attempted = owner.destroy_admitted_volume_snapshot("vol@saved", admitted);
+        member.write_all_at(&byte, offset).unwrap();
+        member.sync_all().unwrap();
+        assert_eq!(
+            inspected
+                .expect_err("destroy preflight admitted an unreadable retained map")
+                .to_string(),
+            map_error,
+        );
+        assert_eq!(
+            attempted
+                .expect_err("snapshot deletion admitted an unreadable retained map")
+                .to_string(),
+            map_error,
+        );
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(
+            owner.dataset_root(snapshot.snapshot_id),
+            Some(&snapshot_reference)
+        );
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert!(owner.dataset_catalog().contains("vol@saved"));
+
+        let admitted = owner.check_volume_snapshot_destroy("vol@saved").unwrap();
+        owner
+            .destroy_admitted_volume_snapshot("vol@saved", admitted)
+            .unwrap();
+        let owner = reopen(owner);
+        assert!(!owner.dataset_catalog().contains("vol@saved"));
         let volume = owner.open_volume("vol").unwrap();
         assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x35; 4096]);
     }
