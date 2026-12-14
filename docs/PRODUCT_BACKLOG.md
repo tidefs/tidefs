@@ -5651,6 +5651,11 @@ or reports no mount when the caller supplied `--mountpoint`. Both text and
 JSON refuse those receipts. An alias of the requested directory still works,
 and the real FUSE mount can be reused by relative or absolute path.
 
+**Taken — snajpagent bb61, require an observed root mount for explicit import reuse.**
+On Linux, refuse `pool import --mountpoint` when that path covers or no
+longer exposes the owner's root FUSE mount. Keep status, inventory,
+name-only reuse, `--no-mount`, and teardown admission unchanged.
+
 **Fresh background Pool import reports the owner's effective access.**
 On Linux, the old import receipt reported writable even though a persisted
 `access.readonly` property made the same owner read-only. Text and JSON now
