@@ -21,6 +21,11 @@ linker support for `LD_PRELOAD`. After the syscall returns `EIO`, export and
 reopen to verify there is no leaked reservation. A funded retry and a
 `KEEP_SIZE` allocation check the exact block charges after another reopen.
 
+Use `--allocation-times` to check that mode-zero allocation and `KEEP_SIZE`
+advance mtime and ctime without changing atime. The fixture checks a refused
+zero-length request, then verifies exact timestamps, bytes, size, and block
+counts after `fsync` and clean reopen.
+
 Use `--punch` to verify that `PUNCH_HOLE | KEEP_SIZE` releases unwritten
 reservations within the requested range, even past EOF or on an empty
 file. The fixture checks unchanged EOF, exact bytes and block counts,

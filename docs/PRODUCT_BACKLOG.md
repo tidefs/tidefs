@@ -15284,10 +15284,14 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
-**Taken — snajpagent a013, ordinary mounted allocation timestamps.**
-Compare mode-zero `fallocate` inside and beyond EOF with ext4 on Linux.
-Keep the existing timestamp behavior for growth and `KEEP_SIZE` unless the
-comparison shows a mismatch. Do not change punch or zero-range behavior.
+**Mounted `KEEP_SIZE` allocation updates mtime and ctime.**
+Linux FUSE previously updated only ctime for `KEEP_SIZE`. It now uses the
+same timestamp rule as mode-zero `fallocate`. The [mounted fixture](../validation/fuse-zero-range-growth/)
+matched ext4 on Linux `6.8.0-147-generic` in six cases, including allocation
+inside EOF, beyond EOF, and over an already allocated range. Atime stayed
+unchanged, and a zero-length refusal left all times unchanged. File contents,
+size, block count, and exact timestamps survived clean reopen after `fsync`.
+This check does not cover interrupted sync or power loss.
 
 **Explicit same-size truncation releases unwritten reservations past EOF.**
 The Linux FUSE baseline left 64 blocks charged after `ftruncate` at the
