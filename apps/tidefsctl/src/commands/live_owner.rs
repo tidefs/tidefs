@@ -374,7 +374,7 @@ pub(crate) fn refuse_unavailable_cluster_status(pool: &str, json: bool) -> ! {
     let source = super::classification::StatusSource::UnsupportedOrOffline.label();
     let error = "this CLI cannot request live cluster status; the live-owner protocol does not support it";
     if json {
-        println!("{}", serde_json::json!({
+        let out = serde_json::json!({
             "ok": false,
             "command": "cluster",
             "operation": "status",
@@ -384,7 +384,8 @@ pub(crate) fn refuse_unavailable_cluster_status(pool: &str, json: bool) -> ! {
             "source_classification": source,
             "source:status": source,
             "error": error,
-        }));
+        });
+        write_live_owner_routing_refusal("cluster", "status", format_args!("{out}"));
     } else {
         eprintln!("tidefsctl cluster status: [{source}] pool '{pool}': {error}");
     }
@@ -411,11 +412,8 @@ fn refuse_no_live_status_evidence(
     json: bool,
 ) -> ! {
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&no_live_status_refusal_json(command, operation, pool))
-                .unwrap()
-        );
+        let out = no_live_status_refusal_json(command, operation, pool);
+        write_live_owner_routing_refusal(command, operation, format_args!("{out:#}"));
     } else {
         for line in no_live_status_refusal_lines(command, operation, pool) {
             eprintln!("{line}");
@@ -481,7 +479,7 @@ fn refuse_active_without_owner(
             "error": "devices identify an imported pool but no live owner interface is reachable",
             "recovery": "repair or restart the kernel UAPI or userspace daemon owner before operating on live state; do not open cached imported-pool state directly",
         });
-        write_live_owner_routing_refusal(command, operation, &out);
+        write_live_owner_routing_refusal(command, operation, format_args!("{out:#}"));
     } else {
         eprintln!(
             "tidefsctl {command} {operation}: devices identify imported pool '{pool}' uuid {pool_uuid_hex}, but no live owner interface is reachable"
@@ -508,7 +506,7 @@ fn refuse_cached_without_owner(
 ) -> ! {
     if json {
         let out = cached_without_owner_json(command, operation, pool, pool_uuid);
-        write_live_owner_routing_refusal(command, operation, &out);
+        write_live_owner_routing_refusal(command, operation, format_args!("{out:#}"));
     } else {
         for line in cached_without_owner_lines(command, operation, pool, pool_uuid) {
             eprintln!("{line}");
@@ -630,7 +628,7 @@ fn exit_ambiguous_live_owner(
             "error": error,
             "recovery": recovery,
         });
-        write_live_owner_routing_refusal(command, operation, &out);
+        write_live_owner_routing_refusal(command, operation, format_args!("{out:#}"));
     } else {
         eprintln!("tidefsctl {command} {operation}: {error}");
         eprintln!("tidefsctl {command} {operation}: {recovery}");
@@ -656,7 +654,7 @@ fn exit_unavailable(route: LivePoolRoute<'_>, lookup_error: &str) -> ! {
         if let Some(pool_uuid) = route.pool_uuid {
             out["pool_uuid"] = serde_json::Value::String(hex_uuid(&pool_uuid));
         }
-        write_live_owner_routing_refusal(command, operation, &out);
+        write_live_owner_routing_refusal(command, operation, format_args!("{out:#}"));
         process::exit(1);
     }
     eprintln!(
@@ -683,15 +681,15 @@ fn exit_unavailable(route: LivePoolRoute<'_>, lookup_error: &str) -> ! {
     process::exit(1);
 }
 
-fn write_live_owner_routing_refusal(command: &str, operation: &str, refusal: &serde_json::Value) {
+fn write_live_owner_routing_refusal(command: &str, operation: &str, refusal: std::fmt::Arguments<'_>) {
     let delivery = {
         let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{refusal:#}").and_then(|()| stdout.flush())
+        writeln!(stdout, "{refusal}").and_then(|()| stdout.flush())
     };
     if let Err(error) = delivery {
         let mut stderr = io::stderr().lock();
         let _ = writeln!(stderr, "tidefsctl {command} {operation}: failed to write live owner routing refusal to stdout: {error}");
-        let _ = writeln!(stderr, "{refusal:#}");
+        let _ = writeln!(stderr, "{refusal}");
     }
 }
 
