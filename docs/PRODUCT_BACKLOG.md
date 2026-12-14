@@ -40819,10 +40819,12 @@ refill versus 101 MiB when keeping the file. Both witnesses and the retained
 snapshot verified. The [receipt cuts](../validation/filesystem-rollback-refill/README.md#refill-after-verifying-that-reclaim-finished)
 show bounded reclaim progressing across reopen, not a drain-time guarantee.
 
-**Taken — session e384, schedule bounded idle reclaim for attached filesystems on complete raw mirrors.**
-Use the existing Pool worker and mirror retirement authority. Verify the
-discarded receipt and a retained snapshot on Linux FUSE. Degraded placement,
-the retirement protocol, and space-reuse accounting are outside this slice.
+**Writable child mounts also get idle reclaim turns on complete raw mirrors.**
+On Linux FUSE, the parent build retained the discarded layout's two-target
+receipt after rollback, reopen, and idle time. With child rotation enabled,
+cold read-only reopen found no current receipt. The parent and child data
+and the retained snapshot verified. Degraded mirrors do not enter the
+rotation. This does not measure mirror refill capacity.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
