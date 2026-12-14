@@ -15360,6 +15360,53 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_rollback_survives_failed_receipt_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-rollback-receipt");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let volume = format!("{}/data", pool.name);
+    let filesystem_snapshot = format!("{}@before", pool.name);
+    let volume_snapshot = format!("{volume}@before");
+    let path = pool.mount.join("file");
+    let write = |bytes| {
+        fs::write(&path, bytes).unwrap();
+        File::open(&path).unwrap().sync_all().unwrap();
+        File::open(path.parent().unwrap()).unwrap().sync_all().unwrap();
+    };
+    let capacity = || json(ctl().args(["volume", "get", &volume, "space.capacity"]))["value"].clone();
+    write(&b"before rollback"[..]);
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+    for snapshot in [&filesystem_snapshot, &volume_snapshot] {
+        success(ctl().args(["snapshot", "create", snapshot]).output().unwrap());
+    }
+    write(&b"after snapshot"[..]);
+    json(ctl().args(["volume", "resize", &volume, "--size", "8MiB"]));
+    assert_eq!(fs::read(&path).unwrap(), b"after snapshot");
+    assert_eq!(capacity(), 8 << 20);
+    for (snapshot, confirmation) in [
+        (filesystem_snapshot, "rolled back to snapshot 'before'"),
+        (volume_snapshot, "restored to 'data'"),
+    ] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args(["snapshot", "rollback", &snapshot])
+            .stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live rollback receipt to stdout:"), "{stderr}");
+        assert!(stderr.contains(confirmation) && !stderr.contains("panicked"), "{stderr}");
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"before rollback");
+    assert_eq!(capacity(), 4 << 20);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&path).unwrap(), b"before rollback");
+    assert_eq!(capacity(), 4 << 20);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_filesystem_rollback_refreshes_open_file_and_cached_names() {
     use std::io::{Read, Seek};
     use std::os::unix::fs::MetadataExt;
