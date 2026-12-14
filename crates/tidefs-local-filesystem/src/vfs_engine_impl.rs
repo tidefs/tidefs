@@ -12982,6 +12982,9 @@ mod tests {
         fs.create_file("/live.txt", 0o644).expect("create file");
         fs.write_file("/live.txt", 0, b"live owner snapshot send")
             .expect("write file");
+        fs.create_snapshot("retained").expect("retain the old root");
+        fs.write_file("/live.txt", 0, b"changed")
+            .expect("change the live predecessor");
         let engine = VfsLocalFileSystem::new(fs);
         let output = root.path().join("live-send.vfs");
 
@@ -13004,6 +13007,12 @@ mod tests {
         let decoded =
             crate::ChangedRecordExport::decode(&encoded).expect("decode live send output");
         assert!(!decoded.incremental);
+        let expected = engine.fs.borrow_mut().export_changed_records().expect("collect the same roots");
+        assert_eq!(encoded, expected.encode());
+        assert_eq!(sent["json"]["bytes"], encoded.len());
+        assert_eq!(sent["json"]["roots"], decoded.roots.len());
+        assert_eq!(sent["json"]["records"], decoded.total_records);
+        assert_eq!(sent["json"]["payload_bytes"], decoded.payload_bytes);
         assert!(decoded.total_records > 0);
         assert!(decoded.payload_bytes > 0);
     }
