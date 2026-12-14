@@ -13024,6 +13024,15 @@ of individual checks, rule out history costs at other sizes, or close the
 matched performance gate. Guest b851 `m3-current-native-rename-history.4pVJ7d`
 evidence: `7c137c059898822529ee1587519cfd3c695d0c2f4373a46c7ddf4d1462f872b5`.
 
+**Taken — session b851, native verification of the selected append as one batch.**
+Test a single fresh read after both normal selectors are confirmed in
+ordinary native VFS graph publication. Bind only the new payload and
+receipt pairs to the exact selected index and scoped graph checks; do not
+retain a verification image across turns. Keep pre-selection verification,
+all barriers, and cold, inherited-object, and prepared-recovery checks.
+Compare the failed native timing row with the same exact installed controls.
+This does not change the manifest layout or the userspace frame cache.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
