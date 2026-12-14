@@ -932,3 +932,57 @@ use a lower-cost data path before another matched performance decision.
 | Complete 24-arm timing log with raw syscall samples | `ccb4d6c88aaee2fdd69e9b19c51b3c8caeb2018aa0691b5d3e44b9afbde404e2` |
 | Incomplete first batch | `69d656e14eeea6da94829155319502777ef19f9965a3c441517dbe50e1145b7d` |
 | Eighteen paired write regressions and 74 focused checks | `25309906dcb249ac01ff591d40d5216fd0bfd6ff129d5e9ab574490f27793f6b` |
+
+## Reuse the write connection
+
+The write service can reuse one connection per mount without reserving
+a worker when the connection is idle. One listener accepts up to four
+live channels. Two shared workers perform codec jobs. Each connection
+can have one request outstanding. The client sends a bounded sealed
+image with its request; the service returns either the prepared image
+or a capacity refusal on the same connection. This removes connection
+setup and the separate grant round trip for each write, but still
+creates and copies sealed images. The worker never gets a Pool member
+or publication authority.
+
+In twelve paired Linux cases, one mount served reads while its worker
+waited. A third connection held the remaining worker. The second mount
+received `EAGAIN` and retried on its original connection after that
+worker finished. Three pairs exercised healthy writes, three rejected
+corrupted codec results, and six covered the existing pre-selection
+fences. The successful cases recovered the worker's exact encoding;
+the rejected requests left the old bytes intact. The previous
+one-shot write and read/sync matrices also passed. They do not qualify
+reconnection after persistent session loss.
+
+The timing test compared the existing write path, the one-shot service,
+and the persistent session in the same binary. It used the serial
+workload above with six groups per input, each rotating the three arm
+positions. All 36 runs recovered the final exact bytes and encoding.
+
+| Input and path | Cycle p50 / p95 / p99 (ms) | MiB/s |
+| --- | ---: | ---: |
+| Compressible, existing | 10.059 / 12.600 / 15.607 | 12.205 |
+| Compressible, one-shot | 10.958 / 15.940 / 17.654 | 10.988 |
+| Compressible, persistent | 11.362 / 14.288 / 17.383 | 10.989 |
+| Dense, existing | 13.046 / 18.901 / 20.261 | 9.149 |
+| Dense, one-shot | 13.721 / 18.633 / 20.076 | 9.137 |
+| Dense, persistent | 13.511 / 20.048 / 21.011 | 9.016 |
+
+As above, the table takes the median of each arm's six per-run
+statistics. Within groups, the median change in cycle p50 for the
+persistent session was +0.9% for compressible input and −2.6% for dense
+input relative to the one-shot service. Relative to the existing
+path, the changes were +14.2% and +5.8%. Keep the candidate off by
+default. The comparison does not isolate codec and copy costs or
+qualify parallel writes within one Pool. The finite listener has no
+idle or operation deadlines, nor a reconnect policy.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `23e5a3bf3e78eeafd9b4735463f1ba23a1c97189` |
+| Linux adapter executable with `data-policy` | `4e96853fdd04dd0a6ba9137b31221754e9de01824f97c91466a480ba4ff7fe1e` |
+| Twelve paired persistent write cases and 74 focused checks | `008a7cbbbd3201ba9364e1d399006241c79a33311e7a1bded967d3ac4516acc4` |
+| 36-run timing log with raw syscall samples | `74c92ffce1fff1ffc6e9217c00268d45acd2ec7fae0f65e75e172e11d069ef7e` |
+| Eighteen paired one-shot write regressions | `dbe253fe6dc6d38b24ee18f66731e9b81fbcc6baa8ab491e668f3f46d23cf773` |
+| Nine paired read/sync regressions and 89 focused checks | `fbd25af9781dcefa7ae942dd4d055d7cfcb8b85e091a0d7d54297b31188fba28` |

@@ -322,6 +322,14 @@ gain. Keep this route off by default. The next comparison needs to
 amortize transport and let a Pool keep more than one prepared request
 without giving up ordered admission and selection.
 
+The [persistent connection trial](../../validation/mounted-successor-ingress/README.md#reuse-the-write-connection)
+removed per-write connection setup and the separate grant round trip.
+It kept worker capacity independent of idle sessions, but did not
+consistently improve the serial write-and-sync cycle. The next trial
+must let a Pool keep multiple preparations outstanding and measure
+whether overlapping them pays for the handoff. Keep admission,
+materialization and root selection under one Pool authority.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
