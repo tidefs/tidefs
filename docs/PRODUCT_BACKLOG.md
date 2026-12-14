@@ -4658,6 +4658,11 @@ reports the error without listing either kind of snapshot. Linux tests
 confirmed that the members stayed unchanged, no import claim remained, and
 the expected snapshots were listed after a retry.
 
+**Taken — snajpagent bb61, report offline snapshot inspection setup failures.**
+When `snapshot get` or `snapshot scrub` cannot prepare its offline metadata
+directory, return the command's usual error without claiming a property value
+or a verified scrub.
+
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
 Linux CLI regression now lists the volume snapshot on an exported singleton
