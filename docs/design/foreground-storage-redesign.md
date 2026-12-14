@@ -2767,6 +2767,98 @@ recoverable cut and charge the full drain. Ceph and wider protection
 need their own matched gates. This design does not enable replay for
 the existing `FinalLayout` floor or change rebake.
 
+##### Extend the checked prefix, not the placement tree, on each EOF write
+
+At `tidefs/tidefs@84bbae8cc`, native `plan_mutation` and `verify_published`
+check the full predecessor and successor for each EOF write. The
+`generic/001` attribution isolates roughly half of the sampled work to EOF
+alone; namespace operations still need a separate bounded edit even if EOF
+work went to zero. A second lower read of every fresh selected append did
+not help (95.44 s versus 93.25 s control). Keep the failed path off the
+fast path and change how many full graph publications growth requires.
+
+Use the dataset's existing ordinary intent head in the existing Pool raw
+append order. A *typed growth entry*, distinct from `SyncWriteRange` and
+`OdsyncDataRange`, binds the exact signed base root, inode incarnation,
+committed base data version, next position, expected old and new EOF, accepted
+bytes and timestamps. Its immutable payload binding includes the digest,
+length and raw birth. One pending prefix grows one named, non-privileged
+regular inode from a checked empty base. Later entries extend the same
+prefix, not the base EOF. For this first cut, refuse sparse and overlapping
+writes, mixed overwrite or metadata entries, quota geometries the same
+interpreter cannot derive, and detached or clustered owners. Fall back to the
+unchanged path only before any new I/O and, if a growth prefix exists, only
+after settling it. Never encode a growth entry as an overwrite and never
+route an uncertain result into a fallback attempt.
+
+Use the existing two durability turns (`RawAppend::publish_range`): write
+and sync payload/entry first, then write and sync the selected head. The
+head is the only replay cut; an orphan entry beyond it cannot extend visible
+EOF. Keep the current checks. No change to final-layout completion for
+barriers that require it. A successfully selected prefix must preserve the
+same application-visible bytes, length, mtime and ctime after a cut without a
+separate sync. Both native and FUSE read-only mounts need the same projection
+for stat, read, and usage. An offline committed-root inspection must not
+purport to describe that live mount. A prepared fold is not coverage: the
+selected signed root must bind the exact consumed ordered prefix, not just
+its final entry number, generation, length, or a coincidentally equal run
+of file bytes. A mounted session may cease replaying it only after checking
+that binding. Retirement removes exactly that prefix; it may not clear a
+newer head or recycle bytes reachable by a retained root.
+
+Carry the coverage commitment in the already authenticated filesystem
+superblock, not a side object that can be advanced without its root. The
+optional record names one dataset and predecessor root, the inode
+incarnation, the physical birth of the prefix and its selected count, and
+a domain-separated digest of the complete ordered canonical entries and
+their payload bindings. Each growth entry binds its predecessor prefix,
+dataset, ownership window and exact payload frame identity; verify the
+keyed entry transcript independently of raw-frame integrity. Bind the full
+existing root authenticator, not only the manifest's 64-bit checksum.
+Sort neither transcript; both follow the selected order. A prepared root
+and a selected root carrying this commitment must go through the same
+native and userspace decoder. Existing roots without the record persist
+unchanged until actually folding growth. Older readers must refuse roots
+with the new dependency. Reuse an existing signed root dependency and do
+not create another selector or couple this optional extension to the
+transaction manifest's page layout. Clear the coverage record only when
+ordinary recovery proves the old head is retired; a new head must start a
+new incarnation even if its slot numbers restart at zero.
+
+Price the accepted count before first I/O: logical quota counts the new
+bytes once; separately bound selected payload and entry bytes, allocations
+staged for the fold, resulting manifest and receipts, memory, and recovery
+reserve. Reserve the *whole unchanged drain tail* even if the foreground
+write could fit without it. A durable obligation must remain reconstructible
+from the selected prefix under a fresh owner; an in-memory semaphore alone
+is not credit. Prepare other work without holding the member only if its
+admission rechecks the exact head and owner. At pressure, drain a complete
+prefix with separately funded progress or refuse cleanly. The exclusive
+Pool write order still limits a busy file; do not extend the bound just to
+shrink commit counts on one benchmark. Use 128 KiB per call as the current
+native iterator cap; choose the total byte and entry limits based on the
+minimum carrier RAM, member recovery reserve and measured drain, not just
+native's existing 4 KiB overwrite geometry.
+
+[FreshFileReplayPrefix.v](../../proofs/local-root/FreshFileReplayPrefix.v)
+checks the pure fold of contiguous exact entries and distinguishes prefix
+credit, coverage identity, and materialized state. Its abstract prices are
+conservative debits supplied by the caller; it does not prove a raw byte
+quote, signatures, or persistence. It is not a new disk format. Develop
+one shared encoding and interpreter for ordinary native and FUSE recovery;
+keep the writer disabled until prepared replay, both mounted observations,
+and actual capacity refusal can handle the entry. Then exercise at least
+three writes spanning two allocation grains, a short write, no extra fsync,
+corrupt second entry with the first previously acknowledged, a tear before
+head selection, and a cut between fold selection and retirement. Confirm
+that both mounts see the same EOF, bytes, times and quota charge; cases with
+unverifiable selected data must refuse, not truncate to the older length.
+Require fewer full root selections on the unchanged `generic/001` row,
+including drain, and test the same stable-acknowledgment workload on
+OpenZFS. One working file does not qualify whole-row performance, and higher
+namespace cost or deferred work after timing cannot be called a gain.
+
+
 #### Make large scratch retention optional
 
 Lend the empty append allocation only to a fresh read of the completed
