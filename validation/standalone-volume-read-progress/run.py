@@ -2382,9 +2382,9 @@ if __name__ == "__main__":
             parser.error('--flush-pair fault-one requires --pair-mirror')
         mirror_receipt = args.pair_mirror and args.hold_allocation_receipt
         if mirror_receipt and (not args.write_sibling or args.staged_receipt
-                               or not (args.mapped_padding == 'small' or args.absent_neighbor or args.same_leaf_receipt)
-                               or (args.check_range_fallback and args.same_leaf_receipt)):
-            parser.error('mirror receipt holds need --write-sibling with --mapped-padding, --absent-neighbor or --same-leaf-receipt')
+                               or not (args.mapped_padding == 'small' or args.absent_neighbor
+                                       or args.same_leaf_receipt or args.cross_leaf_receipt)):
+            parser.error('mirror receipt holds need --write-sibling with a padded, adjacent-hole or two-allocation read')
         if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary
                 or (args.edit_primary == 'write' and args.hold_volume_leaf) or mirror_read or mirror_receipt):
             parser.error('--pair-mirror requires a dedicated FLUSH or node hold')
