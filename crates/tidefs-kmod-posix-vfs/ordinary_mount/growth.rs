@@ -43,7 +43,7 @@ fn tail(file: &File, offset: u64) -> Result<&[u8]> {
         return Ok(&[]);
     }
     let last = file.last().ok_or_else(unsupported)?;
-    let data = last.bytes.get(last.payload..).ok_or_else(dirty)?;
+    let data = last.resident()?;
     if last.start != offset / GRAIN * GRAIN || data.len() as u64 != offset % GRAIN {
         return Err(unsupported());
     }
@@ -405,7 +405,7 @@ fn prepare(
                     }
                     for (n, extent) in o.file.iter().enumerate() {
                         let entry = map.entry(n);
-                        let data = &extent.bytes[extent.payload..];
+                        let data = extent.resident()?;
                         if u64_at(entry, 0)? != extent.start
                             || u64_at(entry, 8)? != data.len() as u64
                             || (n == o.stable && entry[26..58] != *blake3::hash(data).as_bytes())

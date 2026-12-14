@@ -163,7 +163,7 @@ fn verify_published(
         .read(member, 192)?;
     let root = authenticated_commit(&bytes, next.generation, key)?;
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
-    let namespace = envelope::verify(&objects, next.id, &root, auth, resident)?.namespace;
+    let namespace = envelope::verify(&objects, next.id, &root, auth, resident, false)?.namespace;
     let next_head = write::read_head(&objects, next.id)?;
     if next_head != head {
         return Err(ordinary::dirty());
@@ -235,7 +235,7 @@ fn plan_mutation(
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
     let objects = held.objects();
     let head = write::read_head(&objects, reference.id)?;
-    let state = envelope::verify(&objects, reference.id, &root, auth, Some(resident))?;
+    let state = envelope::verify(&objects, reference.id, &root, auth, Some(resident), false)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     let pending = if !ranges.is_empty() {
@@ -354,7 +354,7 @@ fn select_mount<'a>(
     if head != 0 && !owned {
         return Err(ordinary::unsupported());
     }
-    let state = envelope::verify(&objects, reference.id, &root, auth, None)?;
+    let state = envelope::verify(&objects, reference.id, &root, auth, None, !writable && head == 0)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     let selected = KBox::new_uninit(GFP_KERNEL)?;
@@ -577,9 +577,9 @@ impl Drop for OwnedMount {
 struct Mount {
     namespace: namespace::Namespace,
     ranges: write::Ranges,
-    // An owned member pointer is pinned by _owned until kill_sb. Only the
-    // writable view uses it for I/O after verification; the C mutex orders
-    // all access to the writer, including reads and inode instantiation.
+    // An owned member pointer is pinned by _owned until kill_sb; otherwise
+    // _member owns the same admission handle. The C mutex orders access to
+    // the writable view. Clean read-only chunks are reread through custody.
     borrowed: *const Member,
     live: UnsafeCell<Option<Live>>,
     _member: Option<Member>,
@@ -639,7 +639,7 @@ impl Live {
         } else {
             let (attr, _, file) = namespace.unlink_base(child)?;
             let charge = file.iter().try_fold(256usize, |n, e| {
-                n.checked_add(e.bytes.len() + core::mem::size_of::<content::Extent>())
+                n.checked_add(e.charge())
                     .ok_or(code::EOVERFLOW)
             })?;
             (attr, Some(file.clone()), charge)
@@ -1238,35 +1238,50 @@ unsafe extern "C" fn tidefs_ordinary_segment(
     n: u64,
     offset: u64,
     len: usize,
-    ptr: *mut *const u8,
+    iter: *mut c_void,
+    copied: *mut usize,
 ) -> isize {
-    // SAFETY: C pins the superblock and holds its ordinary writable I/O
-    // lock when there is a writer. Published bytes are never changed.
+    // SAFETY: C pins the superblock and iterator, owns the writable I/O
+    // lock when applicable, and consumes each slice synchronously.
     let state = unsafe { &*mount.cast::<Mount>() };
-    let result = match unsafe { &*state.live.get() } {
-        Some(live) if live.writer.is_fenced() => Err(code::EIO),
-        Some(live) => match live.detached.get(&n) {
-            Some(pin) => pin
-                .file
-                .as_deref()
-                .map(|file| namespace::file_segment(file, pin.attr.size(), offset, len))
-                .ok_or(code::EISDIR),
-            None => live.writer.segment(
-                live.current.as_ref().unwrap_or(&state.namespace),
-                n,
-                offset,
-                len,
-            ),
-        },
-        None => state.ranges.segment(&state.namespace, n, offset, len),
-    };
-    match result {
-        Ok((data, n)) => {
-            unsafe { *ptr = data.map_or(core::ptr::null(), |b| b.as_ptr()) };
-            n as isize
+    let copy = |data: Option<&[u8]>, len: usize| {
+        if len != 0 {
+            let ptr = data.map_or(core::ptr::null(), |bytes| bytes.as_ptr());
+            unsafe { *copied = tidefs_ordinary_copy_segment(iter, ptr, len) };
         }
-        Err(e) => e.to_errno() as isize,
-    }
+        len
+    };
+    let result = (|| {
+        match unsafe { &*state.live.get() } {
+            Some(live) if live.writer.is_fenced() => Err(code::EIO),
+            Some(live) => {
+                let (data, len) = match live.detached.get(&n) {
+                    Some(pin) => namespace::file_segment(
+                        pin.file.as_deref().ok_or(code::EISDIR)?, pin.attr.size(), offset, len,
+                    ),
+                    None => live.writer.segment(live.current.as_ref().unwrap_or(&state.namespace), n, offset, len),
+                }?;
+                Ok(copy(data, len))
+            }
+            None if !state.ranges.is_empty() => {
+                let (data, len) = state.ranges.segment(&state.namespace, n, offset, len)?;
+                Ok(copy(data, len))
+            }
+            None => match state.namespace.select_segment(n, offset, len)? {
+                namespace::Segment::Zero(len) => Ok(copy(None, len)),
+                namespace::Segment::Data(extent, start, len) => {
+                    let member = state._member.as_ref().or_else(|| unsafe { state.borrowed.as_ref() })
+                        .ok_or_else(ordinary::dirty)?;
+                    extent.read_slice(member, start, len, |data| copy(Some(data), len))
+                }
+            },
+        }
+    })();
+    result.map_or_else(|e: Error| e.to_errno() as isize, |n| n as isize)
+}
+
+unsafe extern "C" {
+    fn tidefs_ordinary_copy_segment(iter: *mut c_void, data: *const u8, len: usize) -> usize;
 }
 
 #[no_mangle]

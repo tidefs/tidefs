@@ -9,7 +9,7 @@ use crate::{
         dirty,
         object::{Object, Objects},
         record_wire::checksum64,
-        unsupported,
+        unsupported, Member,
     },
     root_authentication_wire as wire,
 };
@@ -25,38 +25,60 @@ const CHUNK_HEADER: usize = 44;
 
 pub(super) struct Extent {
     pub(super) start: u64,
-    pub(super) bytes: Arc<KVVec<u8>>,
-    pub(super) payload: usize,
-    // Present only for chunk records checked against a receipted placement.
-    record: Option<Object>,
-    checksum: u64,
+    pub(super) len: usize,
+    payload: usize,
+    data: Backing,
+}
+
+enum Backing {
+    Resident {
+        bytes: Arc<KVVec<u8>>,
+        chunk: Option<(Object, u64)>,
+    },
+    // Exact read-only, mount-verified chunk on the still-held member.
+    Selected(Object),
+}
+
+impl Extent {
+    pub(super) fn charge(&self) -> usize {
+        let payload = match &self.data {
+            Backing::Resident { bytes, .. } => bytes.len(),
+            Backing::Selected(_) => 0,
+        };
+        core::mem::size_of::<Self>() + payload
+    }
+
+    pub(super) fn resident(&self) -> Result<&[u8]> {
+        let Backing::Resident { bytes, .. } = &self.data else { return Err(dirty()); };
+        self.slice(bytes, 0, self.len)
+    }
+
+    fn slice<'a>(&self, bytes: &'a [u8], offset: usize, len: usize) -> Result<&'a [u8]> {
+        let start = self.payload.checked_add(offset).ok_or_else(dirty)?;
+        let end = start.checked_add(len).ok_or_else(dirty)?;
+        bytes.get(start..end).ok_or_else(dirty)
+    }
+
+    pub(super) fn read_slice<R>(
+        &self, member: &Member, offset: usize, len: usize, with: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R> {
+        match &self.data {
+            Backing::Resident { bytes, .. } => Ok(with(self.slice(bytes, offset, len)?)),
+            Backing::Selected(object) => {
+                // The exact receipt's full digest binds the whole checked
+                // header and body, including the inode and chunk birth.
+                let bytes = object.read(member, self.payload + self.len)?;
+                Ok(with(self.slice(&bytes, offset, len)?))
+            }
+        }
+    }
 }
 
 pub(super) type File = KVVec<Extent>;
 
-fn retain(
-    file: &mut File,
-    start: u64,
-    bytes: Arc<KVVec<u8>>,
-    payload: usize,
-    record: Option<Object>,
-    checksum: u64,
-    budget: &mut usize,
-) -> Result<()> {
-    *budget = budget
-        .checked_sub(bytes.len().saturating_add(core::mem::size_of::<Extent>()))
-        .ok_or_else(unsupported)?;
-    file.push(
-        Extent {
-            start,
-            bytes,
-            payload,
-            record,
-            checksum,
-        },
-        GFP_KERNEL,
-    )?;
-    Ok(())
+fn retain(file: &mut File, extent: Extent, budget: &mut usize) -> Result<()> {
+    *budget = budget.checked_sub(extent.charge()).ok_or_else(unsupported)?;
+    Ok(file.push(extent, GFP_KERNEL)?)
 }
 
 #[inline(never)]
@@ -126,6 +148,7 @@ pub(super) fn load(
     size: u64,
     budget: &mut usize,
     resident: Option<&File>,
+    stream_chunks: bool,
 ) -> Result<File> {
     if size > i64::MAX as u64 {
         return Err(unsupported());
@@ -151,11 +174,12 @@ pub(super) fn load(
         layout.truncate(end);
         return retain(
             &mut file,
-            0,
-            Arc::new(layout, GFP_KERNEL)?,
-            36,
-            None,
-            0,
+            Extent {
+                start: 0,
+                len: end - 36,
+                payload: 36,
+                data: Backing::Resident { bytes: Arc::new(layout, GFP_KERNEL)?, chunk: None },
+            },
             budget,
         )
         .map(|()| file);
@@ -215,32 +239,28 @@ pub(super) fn load(
         // Placement is resolved from the new admitted index, never from RAM.
         // Record equality includes offset, sequence/epoch, full digest and
         // receipt generation. Still bind the candidate to this layout row.
-        let reused = resident.peek().filter(|extent| {
-            extent.start == start
-                && extent.record == Some(record)
-                && extent.bytes.len() == CHUNK_HEADER + len as usize
-                && u64_at(&extent.bytes, 12).ok() == Some(inode)
-                && u64_at(&extent.bytes, 20).ok() == Some(data)
-                && u64_at(&extent.bytes, 28).ok() == Some(index)
-                && extent.checksum == checksum
-        });
-        let bytes = if let Some(extent) = reused {
-            extent.bytes.clone()
+        let len = len as usize;
+        let backing = if stream_chunks {
+            read_chunk(objects, &record, inode, index, data, len, checksum)?;
+            Backing::Selected(record)
         } else {
-            Arc::new(
-                read_chunk(objects, &record, inode, index, data, len as usize, checksum)?,
-                GFP_KERNEL,
-            )?
+            let reused = resident.peek().and_then(|extent| match &extent.data {
+                Backing::Resident { bytes, chunk: Some(checked) }
+                    if extent.start == start
+                        && *checked == (record, checksum)
+                        && bytes.len() == CHUNK_HEADER + len
+                        && u64_at(bytes, 12).ok() == Some(inode)
+                        && u64_at(bytes, 20).ok() == Some(data)
+                        && u64_at(bytes, 28).ok() == Some(index) => Some(bytes.clone()),
+                _ => None,
+            });
+            let bytes = match reused {
+                Some(bytes) => bytes,
+                None => Arc::new(read_chunk(objects, &record, inode, index, data, len, checksum)?, GFP_KERNEL)?,
+            };
+            Backing::Resident { bytes, chunk: Some((record, checksum)) }
         };
-        retain(
-            &mut file,
-            start,
-            bytes,
-            CHUNK_HEADER,
-            Some(record),
-            checksum,
-            budget,
-        )?;
+        retain(&mut file, Extent { start, len, payload: CHUNK_HEADER, data: backing }, budget)?;
     }
     Ok(file)
 }

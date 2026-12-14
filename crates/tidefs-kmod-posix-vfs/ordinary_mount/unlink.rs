@@ -134,7 +134,7 @@ impl<'a> Retirement<'a> {
         }
         for (n, extent) in self.file.iter().enumerate() {
             let entry = map.entry(n);
-            let payload = &extent.bytes[extent.payload..];
+            let payload = extent.resident()?;
             let len = payload.len() as u64;
             if u64_at(entry, 0)? != extent.start
                 || u64_at(entry, 8)? != len

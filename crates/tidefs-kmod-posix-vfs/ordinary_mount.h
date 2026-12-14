@@ -16,7 +16,8 @@ int tidefs_ordinary_lookup(const void *mount, u64 parent, const u8 *name, size_t
 int tidefs_ordinary_dirent(const void *mount, u64 parent, size_t index, u64 *ino,
 			   u32 *kind, const u8 **name);
 ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
-				const u8 **bytes);
+				struct iov_iter *to, size_t *copied);
+size_t tidefs_ordinary_copy_segment(struct iov_iter *to, const u8 *bytes, size_t len);
 
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			  u64 timestamp, bool full_sync);
@@ -220,6 +221,11 @@ static int tidefs_ordinary_stat(struct mnt_idmap *idmap, const struct path *path
 	return rc;
 }
 
+size_t tidefs_ordinary_copy_segment(struct iov_iter *to, const u8 *bytes, size_t len)
+{
+	return bytes ? copy_to_iter(bytes, len, to) : iov_iter_zero(len, to);
+}
+
 static ssize_t tidefs_ordinary_read_locked(struct kiocb *iocb, struct iov_iter *to)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -228,14 +234,12 @@ static ssize_t tidefs_ordinary_read_locked(struct kiocb *iocb, struct iov_iter *
 	if (iocb->ki_pos < 0 || (iocb->ki_flags & IOCB_DIRECT))
 		return -EINVAL;
 	while (iov_iter_count(to)) {
-		const u8 *bytes;
-		size_t copied;
+		size_t copied = 0;
 		ssize_t n = tidefs_ordinary_segment(tidefs_ordinary_state(inode->i_sb), inode->i_ino,
-						   iocb->ki_pos, iov_iter_count(to), &bytes);
+						   iocb->ki_pos, iov_iter_count(to), to, &copied);
 
 		if (n <= 0)
 			return total ? total : n;
-		copied = bytes ? copy_to_iter(bytes, n, to) : iov_iter_zero(n, to);
 		iocb->ki_pos += copied;
 		total += copied;
 		if (copied != n)

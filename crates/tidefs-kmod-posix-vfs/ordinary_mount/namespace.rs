@@ -333,6 +333,7 @@ pub(super) fn load(
     manifest: &[u8],
     entries: &Manifest,
     resident: Option<&Namespace>,
+    stream_chunks: bool,
 ) -> Result<Namespace> {
     if root.inode_count > MAX_INODES {
         return Err(unsupported());
@@ -383,10 +384,11 @@ pub(super) fn load(
                 resident
                     .and_then(|ns| ns.0.get(&inode_id))
                     .and_then(|old| old.file.as_deref()),
+                stream_chunks,
             )?;
             inode.attr.blocks = file
                 .iter()
-                .map(|x| (x.bytes.len() - x.payload).div_ceil(512) as u64)
+                .map(|x| x.len.div_ceil(512) as u64)
                 .sum();
             inode.file = Some(Arc::new(file, GFP_KERNEL)?);
         }
@@ -430,7 +432,7 @@ impl Namespace {
         let [extent] = file.as_slice() else {
             return Ok(None);
         };
-        let data = extent.bytes.get(extent.payload..).ok_or_else(dirty)?;
+        let data = extent.resident()?;
         if extent.start != 0 || data.len() as u64 != inode.size {
             return Ok(None);
         }
@@ -569,8 +571,19 @@ impl Namespace {
     pub(super) fn segment(&self, n: u64, at: u64, limit: usize) -> Result<(Option<&[u8]>, usize)> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
         let file = inode.file.as_ref().ok_or_else(dirty)?;
-        Ok(file_segment(file, inode.size, at, limit))
+        file_segment(file, inode.size, at, limit)
     }
+
+    pub(super) fn select_segment(&self, n: u64, at: u64, limit: usize) -> Result<Segment<'_>> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        let file = inode.file.as_ref().ok_or_else(dirty)?;
+        Ok(select_segment(file, inode.size, at, limit))
+    }
+}
+
+pub(super) enum Segment<'a> {
+    Data(&'a content::Extent, usize, usize),
+    Zero(usize),
 }
 
 pub(super) fn file_segment(
@@ -578,21 +591,35 @@ pub(super) fn file_segment(
     size: u64,
     at: u64,
     limit: usize,
-) -> (Option<&[u8]>, usize) {
+) -> Result<(Option<&[u8]>, usize)> {
+    match select_segment(file, size, at, limit) {
+        Segment::Data(extent, offset, len) => {
+            let data = extent.resident()?.get(offset..offset + len).ok_or_else(dirty)?;
+            Ok((Some(data), len))
+        }
+        Segment::Zero(len) => Ok((None, len)),
+    }
+}
+
+fn select_segment(
+    file: &File,
+    size: u64,
+    at: u64,
+    limit: usize,
+) -> Segment<'_> {
     let end = size.min(at.saturating_add(limit as u64));
     if end <= at {
-        return (None, 0);
+        return Segment::Zero(0);
     }
     let index = file.partition_point(|extent| extent.start <= at);
     if let Some(extent) = index.checked_sub(1).map(|i| &file[i]) {
-        let data = &extent.bytes[extent.payload..];
         let offset = at - extent.start;
-        if offset < data.len() as u64 {
+        if offset < extent.len as u64 {
             let offset = offset as usize;
-            let len = (data.len() - offset).min((end - at) as usize);
-            return (Some(&data[offset..offset + len]), len);
+            let len = (extent.len - offset).min((end - at) as usize);
+            return Segment::Data(extent, offset, len);
         }
     }
     let stop = file.get(index).map_or(end, |extent| end.min(extent.start));
-    (None, (stop - at) as usize)
+    Segment::Zero((stop - at) as usize)
 }
