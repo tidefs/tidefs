@@ -1434,8 +1434,8 @@ evidence that it used combined file preparation.
      **Taken — session six, mounted volume read stalls:** on `bb34de897`,
      `mirror-busy` passed with 11,475 direct reads. Timing `preadv` around
      each 4 KiB read showed a median of 197 µs in the first minute and
-     558 ms in the seventh. Separate owner wait from committed data reads
-     on this path and cut the delay without blocking the inventory, losing
+     558 ms in the seventh. [The first owner acquisition](../validation/local-volume-snapshot-identity/README.md#where-the-busy-reader-waits)
+     dominated 747 slow reads. Cut that wait without blocking the inventory, losing
      the synced file or serving stale volume bytes. This excludes checkpoint
      preparation, corrupt-read teardown and detached placement work.
      Before idle writeback FUSE stopped short. The direct overwrite returned

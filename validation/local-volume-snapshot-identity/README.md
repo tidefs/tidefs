@@ -513,6 +513,49 @@ catalog, snapshot, source and unchanged clone and exported cleanly. The
 test still exited nonzero in both cases. These are separate fresh Pools,
 so the one-chunk difference cannot be attributed to sync order alone.
 
+### Where the busy reader waits
+
+`mirror-busy` passed on `bb34de897`, but the reader stalled once the
+dirty page had been published. Time just `preadv` with a monotonic clock,
+excluding the byte comparison and the 10 ms pause. Across 11,475 reads
+in a 468 s run, the first minute had 5,729 completions at a median of
+197 µs. The seventh had 106 at a median of 558 ms. A single median over
+both phases would hide the stall.
+
+Repeat on the same revision with two separate sets of diagnostic timers.
+Use the optimized block-enabled CLI, Rust 1.88, Linux `7.0.0-44-generic`
+and two 160 MiB raw member files on ext4. All three runs synced every
+file chunk, passed the delayed FLUSH, detached cleanly and recovered the
+new page and complete file with nothing reserved. Both members selected
+inventories.
+
+1. **Reader** (451 s, 10,379 direct reads). Time the mounted arm of
+   `PoolVolumeBackend::read_blocks` and each `owner.borrow()` inside it.
+   A dirty hit can bypass that arm. During conversion, 747 of 771 visits
+   took at least 100 ms. Those 747 spent 340.411 of 340.620 s acquiring
+   the owner, including attached filesystem selection. All acquisitions
+   **after the first** together cost only 8.57 ms in those visits. The
+   median time outside acquisition was 265 µs.
+2. **File writer** (449 s, 10,597 direct reads). In
+   `SharedPoolDatasetOwner::scoped_file_change_locked`, time the operation
+   under the owner separately from the following checkpoint check. The
+   2,562 non-sync calls took 164.558 s, the 1,280 sync calls 275.690 s
+   and their checkpoint checks 4.350 s. The non-hole loop in
+   `checked_pool_content_manifest_entries` checked 819,840 entries in
+   155.158 s. That cost overlaps the file operations. It is not extra.
+
+The loop count equals `1 + … + 1280`. Even eliminating that entire cost
+would leave long owner turns. An unchanged location also cannot rule out
+damage in place. Keep [foreground damage refusal](../../docs/design/foreground-storage-redesign.md#preserve-file-sync-damage-refusal)
+and target the first acquisition. These are elapsed times from separate
+runs, not CPU profiles or an equal-durability comparison.
+
+| CLI | SHA-256 |
+| --- | --- |
+| Landed | `55640b79b851495c4a0d49485b3c4097eaac40098a009b512cdb4c70801fe5ce` |
+| Reader timers | `11591e1d17c0df1d5e630f15bf1f5dc7fe25a2385d1f8b01d85f71d90f53aae9` |
+| Writer timers | `2098a1daa908ec9d09c0b592344724ffbaf3c8fd84a72e43f244e820f4dccc27` |
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file
