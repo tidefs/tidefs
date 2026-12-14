@@ -6612,6 +6612,11 @@ than keeping it. The root's control file was exact in both runs. Follow the
 for the ordinary singleton before extending to other modes. No reclaim change
 has landed.
 
+**Taken — session e384, bound paged manifest reads in singleton idle reclaim.**
+Authenticate the existing logical transcript before using any rows. Read at
+most one manifest page per idle turn, and recheck each page before using its
+rows. This slice does not change the writer or persist detached ownership.
+
 **Detached filesystem destroy distinguishes selection failure from export failure.**
 On a Linux mirror, refusing the first member's root-selector write left the
 exact predecessor selected. Refusing an export-label write after deletion
