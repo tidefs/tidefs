@@ -597,7 +597,7 @@ Theorem bounded_capture_has_no_authority_from_cell handles majority cell rows h 
   bounded_root Idle handles majority cell rows = Some h ->
   root_page h s false = Some reply -> False.
 Proof. destruct handles, majority, cell; simpl; try discriminate.
-  intros [= <-]. now rewrite minority_never_serves_directory.
+  intros [= <-]. destruct s; discriminate.
 Qed.
 Theorem capture_weight_fits cap used added :
   used <= cap -> added <= cap - used -> used + added <= cap.
