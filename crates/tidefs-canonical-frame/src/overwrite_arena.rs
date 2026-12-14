@@ -4,6 +4,7 @@
 
 use crate::FRAME_BYTES;
 
+pub mod compact;
 pub mod page;
 pub mod root;
 pub mod view;
