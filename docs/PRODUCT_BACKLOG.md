@@ -4817,9 +4817,13 @@ and reported both the refusal and the write error on stderr. Checks before and
 after Pool selection left the members unchanged and started no owner. Successful
 receipts and live owner responses are unchanged.
 
-**Taken — snajpagent bb61, retain selected Pool identity in background import JSON refusal fallback.**
-When stdout fails, keep the requested name and any confirmed UUID with the
-original reason. Discovery failures must not claim an unconfirmed UUID.
+**Background Pool import keeps refusal identity when JSON delivery fails.**
+On Linux with stdout redirected to `/dev/full`, background userspace import
+exited with status 1 and reported the requested Pool name, original refusal,
+and output error on stderr. A missing key after member selection also reported
+the confirmed UUID; a member discovery refusal reported no UUID. Neither
+refusal changed the members or left an owner claim or manifest. Normal JSON
+and successful import receipts are unchanged.
 
 **Kernel Pool import preserves refusals when JSON delivery fails.**
 On Linux with stdout redirected to `/dev/full`, explicit kernel import
