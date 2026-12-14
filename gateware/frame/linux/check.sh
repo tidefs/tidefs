@@ -31,7 +31,7 @@ case ${1:-} in
     --sparse) boot=check_provision.py; mode=--sparse; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ {builtin|VIRTIOFS.KO.ZST}" >&2
     exit 2
 }
 wide=
@@ -55,8 +55,12 @@ if [ "${1:-}" = --profile ]; then
 fi
 [ "$#" = 2 ] || usage
 kernel=$(realpath "$1")
-module=$(realpath "$2")
-test -r "$kernel" && test -r "$module" || exit 2
+test -r "$kernel" || exit 2
+module=
+if [ "$2" != builtin ]; then
+    module=$(realpath "$2")
+    test -r "$module" || exit 2
+fi
 test "$(uname -m)" = x86_64 && test "$(id -u)" != 0 && test -w /dev/kvm || exit 2
 if ! test -w /run/tidefs/import || ! test -w /run/tidefs/pools; then
     echo "prepare disposable writable /run/tidefs/{import,pools} directories" >&2
@@ -74,7 +78,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/root/bin" "$work/root/proc" "$work/root/dev" "$work/root/sys" "$work/root/mnt"
 cp "$(command -v busybox)" "$work/root/bin/busybox"
 cp "$here/init" "$work/root/init"
-zstd -qd "$module" -o "$work/root/virtiofs.ko"
+if [ -n "$module" ]; then zstd -qd "$module" -o "$work/root/virtiofs.ko"; fi
 cc -Wall -Werror -fsyntax-only proofs/virtiofs-guest-open-flags/check-x86.c
 cc -static -Os -Wall -Werror -o "$work/root/bin/probe" "$here/probe.c"
 (cd "$work/root" && find . -print0 | cpio -o -0 --quiet -H newc >../guest.cpio)

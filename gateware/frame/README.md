@@ -317,11 +317,12 @@ To test an [offline installation](../../validation/offline-transfer/README.md#in
 use the source at the installed revision and pass its profile before the
 kernel path. The fixture uses `tidefs-sume-launch`, `tidefs-card-owner`,
 and `tidefsctl` from that profile, without building them from the checkout.
-The C and RTL simulation tools are still required.
+The packaged kernel has virtio-fs built in. The C and RTL simulation tools
+are still required.
 
 ```sh
 gateware/frame/linux/check.sh --shared-pool --wide-ddr --profile "$install_dir/profile" \
-    "/boot/vmlinuz-$release" "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
+    "$install_dir/profile/bzImage" builtin
 ```
 
 Run `--sparse` to punch a hole across content-chunk boundaries and copy the
