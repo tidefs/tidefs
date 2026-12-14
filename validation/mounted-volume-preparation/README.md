@@ -135,16 +135,18 @@ also overlap with a short peer read of the bottom map.
 Without `--mirror`, use `block-read-node-leaf-serial --read-map-level 5`
 on the flat-only baseline and `block-read-node-leaf-overlap --read-map-level 5`
 on the candidate. Use `block-read-node-map-overlap --read-map-level 3`
-to hold an interior node on the candidate. The split singleton control,
-`block-read-node-leaf-serial --read-split --read-map-level 3`, still waits.
-Require exact reopen after restoring each damaged node.
+to hold an interior node. Require exact reopen after restoring each
+mutated node.
 
-Add `--read-split` to hold the second leaf. Run matched leaf holds with
-`--mirror --read-split --read-map-level 3` (16 TiB). On the candidate,
-repeat with `--short-peer-map`, at level 5 (1 EiB), and with the default
-flat map. The fixture checks that damage to both second-leaf copies
-refuses the whole read without changing its buffer, while the first
-leaf still reads correctly.
+Add `--read-split` to hold the second leaf. With `--read-map-level 3`
+(16 TiB), use `block-read-node-leaf-serial` on the one-leaf singleton
+baseline and `block-read-node-leaf-overlap` on the split candidate.
+Repeat on the candidate at level 5 (1 EiB) and with the default flat map.
+The fixture checks that damage to the second leaf refuses the whole
+read without changing its buffer, while the first leaf still reads
+correctly. For the mirror regression, add `--mirror` to both runs and
+repeat the candidate with `--short-peer-map`; with only one copy damaged,
+the healthy copy must still work.
 
 For the peer receipt hold, run `block-read-allocation-receipt-serial
 --mirror` on the baseline and `block-read-allocation-receipt-overlap
