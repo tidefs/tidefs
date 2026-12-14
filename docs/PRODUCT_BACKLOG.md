@@ -3559,6 +3559,22 @@ area against the device and rejects a table that cannot fit. It reads the
 header and table rather than the reserved padding. A complete table still
 supplies its footer; the scan does not modify the device.
 
+**Open: report current root evidence for ordinary exported Pools.** On
+Linux, an ordinary regular-file `pool create --no-mount` returned bootstrap
+epoch 1, but `diag --devices` returned `limited` with no committed root. The
+scanner looks for a segment-table header or footer; ordinary creation writes
+a separate bootstrap commit region and kernel ledger. Neither bootstrap
+epoch 1 nor its discovery-label transaction group establishes the latest
+filesystem commit after the Pool has been used.
+
+For a used ordinary Pool, derive root evidence from the current Store
+selection on the retained read-only roster under local import exclusion.
+Keep bootstrap evidence distinct from a selected filesystem root, and keep
+unavailable, active, or ambiguous selections label-only. Qualify this with
+ordinary creation and a mounted write followed by export, plus a refusal
+when the selected receipt cannot be verified. Check that the inspection
+does not modify the members or expose device paths.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
