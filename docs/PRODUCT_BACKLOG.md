@@ -52569,6 +52569,10 @@ three first calls failed. With the bounded inode check, all three first
 opens recovered the right file. A minority still returns `EIO`; the
 separate `O_TRUNC` path and edit history are unchanged.
 
+**Taken — session 6952, report the first failed clustered FUSE inode check.**
+Distinguish file `GETATTR` from ordinary `OPEN` after unmount. Do not
+change the kernel error, the retries, or the truncating open path.
+
 **Clustered FUSE file attributes after leader loss.** A file `GETATTR`
 can now wait for a new leader after a connection refusal and two closed
 routes. In [three mounted trials](../validation/clustered-filesystem/README.md#stat-an-open-file-during-a-leader-election),
