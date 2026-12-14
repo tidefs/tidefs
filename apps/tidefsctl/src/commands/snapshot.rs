@@ -2198,22 +2198,28 @@ pub(super) fn add_canonical_snapshot_rows(
     })).collect();
 }
 
-pub(super) fn print_canonical_snapshot_rows(view: &tidefs_local_member::PoolInventory) {
+pub(super) fn write_canonical_snapshot_rows(
+    out: &mut impl io::Write,
+    view: &tidefs_local_member::PoolInventory,
+) -> io::Result<()> {
     use super::pool::canonical_hex;
     for (src, snap, g) in &view.filesystem_snapshots {
-        println!(
+        writeln!(
+            out,
             "  filesystem snapshot {}@{}: generation {g}",
             canonical_hex(src.0),
             canonical_hex(*snap)
-        );
+        )?;
     }
     for (src, snap, g, size) in &view.volume_snapshots {
-        println!(
+        writeln!(
+            out,
             "  volume snapshot {}@{}: generation {g}, {size} logical bytes",
             canonical_hex(src.0),
             canonical_hex(*snap)
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn list_canonical_snapshots(
@@ -2232,15 +2238,18 @@ fn list_canonical_snapshots(
     if json {
         let mut report = serde_json::json!({"pool_id":pool.to_ascii_lowercase(), "member_id":member.to_ascii_lowercase(), "generation":stamp.generation.get(), "root_digest":digest.as_str()});
         add_canonical_snapshot_rows(&mut report, &view);
-        println!("{report}");
+        write_offline_snapshot_list_stdout(None, |out| writeln!(out, "{report}"));
     } else {
-        println!(
-            "Snapshots of canonical pool {pool} at generation {}: {} filesystem, {} volume",
-            stamp.generation,
-            view.filesystem_snapshots.len(),
-            view.volume_snapshots.len()
-        );
-        print_canonical_snapshot_rows(&view);
+        write_offline_snapshot_list_stdout(None, |out| {
+            writeln!(
+                out,
+                "Snapshots of canonical pool {pool} at generation {}: {} filesystem, {} volume",
+                stamp.generation,
+                view.filesystem_snapshots.len(),
+                view.volume_snapshots.len()
+            )?;
+            write_canonical_snapshot_rows(out, &view)
+        });
     }
     Ok(())
 }
@@ -2257,7 +2266,7 @@ fn handle_list(args: SnapshotListArgs) {
             args.json,
         );
         if let Err(e) = result {
-            volume_snapshot_exit("list", e, args.json);
+            exit_offline_snapshot_list_error(e, args.json);
         }
         return;
     }

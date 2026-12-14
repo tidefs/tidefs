@@ -3705,82 +3705,95 @@ fn canonical_status(
                 "post_takeover_append_bytes":space.post_takeover_append_bytes,
             });
         }
-        println!("{report}");
+        write_pool_stdout("status", None, |out| writeln!(out, "{report}"));
     } else {
-        println!("Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {}",stamp.generation,digest);
-        println!(
-            "Member size: {}\nCommitted append space: {} (before writable recovery)",
-            crate::output::bytes(view.member_bytes),
-            crate::output::bytes(view.remaining_append_bytes)
-        );
-        if let Some(space) = recovery {
-            println!(
-                "Abandoned prefix: {}",
-                crate::output::bytes(space.abandoned_prefix_bytes)
-            );
-            match space.post_takeover_append_bytes {
-                Some(n) => println!(
-                    "Append space after takeover: {} (space check only)",
-                    crate::output::bytes(n)
-                ),
-                None => println!("No room for the takeover allocator"),
+        write_pool_stdout("status", None, |out| {
+            writeln!(
+                out,
+                "Canonical member {member} of pool {pool} (offline, read-only)\nVerified generation: {}\nRoot digest: {digest}",
+                stamp.generation
+            )?;
+            writeln!(
+                out,
+                "Member size: {}\nCommitted append space: {} (before writable recovery)",
+                crate::output::bytes(view.member_bytes),
+                crate::output::bytes(view.remaining_append_bytes)
+            )?;
+            if let Some(space) = recovery {
+                writeln!(
+                    out,
+                    "Abandoned prefix: {}",
+                    crate::output::bytes(space.abandoned_prefix_bytes)
+                )?;
+                match space.post_takeover_append_bytes {
+                    Some(n) => writeln!(
+                        out,
+                        "Append space after takeover: {} (space check only)",
+                        crate::output::bytes(n)
+                    ),
+                    None => writeln!(out, "No room for the takeover allocator"),
+                }?;
             }
-        }
-        println!("Datasets: {}", datasets.len());
-        for (id, spec) in datasets {
-            match spec {
-                DatasetInventory::Filesystem {
-                    names,
-                    files,
-                    logical_bytes,
-                } => println!(
-                    "  filesystem {id}: names: {names}, regular files: {files}, logical size: {}",
-                    crate::output::bytes(*logical_bytes)
-                ),
-                DatasetInventory::Volume {
-                    capacity,
-                    mapped_bytes,
-                    hole_bytes,
-                } => {
-                    println!(
+            writeln!(out, "Datasets: {}", datasets.len())?;
+            for (id, spec) in datasets {
+                match spec {
+                    DatasetInventory::Filesystem {
+                        names,
+                        files,
+                        logical_bytes,
+                    } => writeln!(
+                        out,
+                        "  filesystem {id}: names: {names}, regular files: {files}, logical size: {}",
+                        crate::output::bytes(*logical_bytes)
+                    ),
+                    DatasetInventory::Volume {
+                        capacity,
+                        mapped_bytes,
+                        hole_bytes,
+                    } => writeln!(
+                        out,
                         "  volume {id}: {} logical ({} mapped, {} holes)",
                         crate::output::bytes(*capacity),
                         crate::output::bytes(*mapped_bytes),
                         crate::output::bytes(*hole_bytes)
-                    )
-                }
+                    ),
+                }?;
             }
-        }
-        super::snapshot::print_canonical_snapshot_rows(&view);
-        for (id, r) in &view.retired {
-            println!(
-                "  retired {} {} at generation {} ({})",
-                r.kind.name(),
-                canonical_hex(id.0),
-                r.generation,
-                if r.transition_observed {
-                    "transition observed"
-                } else {
-                    "already present in oldest retained root"
-                }
-            );
-        }
-        if !view.retired.is_empty() {
-            println!(
-                "Live filesystems and volumes can be attached read-only. Writable import refuses this catalog."
-            );
-        }
-        match missing {
-            Some(0) => println!("Root descriptor repair: not needed"),
-            Some(n) => println!(
-                "Root descriptor repair: {n} missing {}",
-                if n == 1 { "copy" } else { "copies" }
-            ),
-            None => println!("Root descriptor repair: blocked by an interrupted rotation"),
-        }
-        for (i, p) in pairs.iter().enumerate() {
-            println!("Parity {i}: primary {}, backup {}", p.primary, p.backup);
-        }
+            super::snapshot::write_canonical_snapshot_rows(out, &view)?;
+            for (id, r) in &view.retired {
+                writeln!(
+                    out,
+                    "  retired {} {} at generation {} ({})",
+                    r.kind.name(),
+                    canonical_hex(id.0),
+                    r.generation,
+                    if r.transition_observed {
+                        "transition observed"
+                    } else {
+                        "already present in oldest retained root"
+                    }
+                )?;
+            }
+            if !view.retired.is_empty() {
+                writeln!(
+                    out,
+                    "Live filesystems and volumes can be attached read-only. Writable import refuses this catalog."
+                )?;
+            }
+            match missing {
+                Some(0) => writeln!(out, "Root descriptor repair: not needed"),
+                Some(n) => writeln!(
+                    out,
+                    "Root descriptor repair: {n} missing {}",
+                    if n == 1 { "copy" } else { "copies" }
+                ),
+                None => writeln!(out, "Root descriptor repair: blocked by an interrupted rotation"),
+            }?;
+            for (i, p) in pairs.iter().enumerate() {
+                writeln!(out, "Parity {i}: primary {}, backup {}", p.primary, p.backup)?;
+            }
+            Ok(())
+        });
     }
     Ok(())
 }
