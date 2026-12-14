@@ -2318,17 +2318,37 @@ write failure returned `EIO` through both `fsync` and duplicate-handle
 close. The owner refused further live access until recovery. Synchronous
 WRITE stayed blocked while the publisher was held.
 
-This scope still permits one outstanding write per inode. Publication
-starts as work becomes ready, so an earlier application reply may not
-reduce publication work. The experiment has not qualified host-wide
-bounds for parked placements, opt-in progress under cross-Pool
-saturation, or matched OpenZFS performance. Keep the candidate off
-`master`; benchmark the complete loop through sync and close before
-widening it.
+**An earlier WRITE did not remove publication work.** All 60 measured
+arms reopened with exact live and retained bytes. With two clients in
+the dirty-close loop, the early reply reduced WRITE p95 from 5.98 to
+1.51 ms and raised close p95 from 0.13 to 4.59 ms. Throughput through
+close changed from 46.64 to 47.13 MiB/s. Both arena arms averaged one
+publication and two guest flushes per overwrite, including warmup.
+The two-client explicit-sync loop improved from 37.78 to 42.85 MiB/s
+but still trailed OpenZFS `sync=standard` at 57.76 MiB/s.
+
+The 69.25 MiB member files used the same backing disk, but usable
+occupancy did not match. Both arena arms ended with 2 live, 28 retired
+and 2 free grains out of 32; OpenZFS reported about 31 MiB available
+after its drain. The dirty-close comparator used `sync=always`, which
+promises durability before WRITE returns. This diagnoses the existing
+path; it does not qualify equal-capacity performance or power-loss
+recovery. Host-wide bounds for parked placements and opt-in progress
+under cross-Pool saturation remain unqualified.
+
+Keep the candidate off `master`. Changing the reply point is useful for
+live visibility, but do not widen it as a publication fix. A new
+candidate must reduce durable work or overlap work that the application
+would otherwise wait for. Compare the full loop with matched usable
+capacity and effective free headroom, and report retired but reusable
+space separately. Do not equate occupied arena slots with permanently
+used space, or insert a wait just to collect more writes.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Candidate and evidence on `experiment/arena-live-write` | `d4635d64dc2853525400559004c38656b7c857c7` |
+| Complete sync and close comparison on `experiment/arena-live-write` | `9192ddb9d410977dd504a5b2f6a76524546a130a` |
+| 60-arm Linux benchmark transcript | `a11f4888ba37e6257f81c9d16dfae76a100eb14c9d519f8f3773ac498235dabd` |
 | Five opt-in mounted cases on Linux `7.0.0-44-generic` | `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |
 | Default mounted regression; focused library suite | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `2932f8e4e716eba0edf0d902dcf492d00579164ae30c44a2c8a9a8f0c1568f2d` |
 

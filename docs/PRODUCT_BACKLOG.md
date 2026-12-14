@@ -20431,6 +20431,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Not shipped — early arena WRITE replies.** The [mounted comparison](design/foreground-storage-redesign.md#accept-ordinary-arena-writes-before-selecting-them)
+found shorter WRITE waits but unchanged publication counts. Dirty-close
+throughput barely moved. The explicit-sync loop still trailed OpenZFS;
+the comparison did not match usable occupancy. Keep both selector
+barriers and retain the runtime on its experiment branch.
+
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
 refuses unsupported policy or recovery work before granting placement.
