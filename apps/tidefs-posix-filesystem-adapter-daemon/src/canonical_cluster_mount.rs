@@ -11,7 +11,7 @@ use std::{
     num::NonZeroU64 as Nz,
     os::unix::{
         ffi::OsStrExt,
-        fs::{FileTypeExt, MetadataExt},
+        fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
     sync::Arc,
@@ -719,11 +719,32 @@ pub struct QuorumMountReport {
     pub writes_need_remount: bool,
 }
 
-/// Require the Linux FUSE character device before requesting writer authority.
+const FUSE_DEVICE: &str = "/dev/fuse";
+
+/// Verify that the Linux FUSE character device opens read/write.
 pub fn check_quorum_fuse_device() -> io::Result<()> {
-    let device = fs::metadata("/dev/fuse").map_err(|error| {
+    check_fuse_path()?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(FUSE_DEVICE)
+        .map_err(|error| {
+            io::Error::new(error.kind(), format!("cannot open /dev/fuse read/write: {error}"))
+        })?;
+    // The path could have changed since the metadata check. Only a FUSE
+    // descriptor is evidence of access. The probe does not attach it.
+    check_fuse_identity(&file.metadata()?)
+}
+
+fn check_fuse_path() -> io::Result<()> {
+    let device = fs::metadata(FUSE_DEVICE).map_err(|error| {
         io::Error::new(error.kind(), format!("cannot inspect /dev/fuse: {error}"))
     })?;
+    check_fuse_identity(&device)
+}
+
+fn check_fuse_identity(device: &fs::Metadata) -> io::Result<()> {
     if !device.file_type().is_char_device() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -732,8 +753,8 @@ pub fn check_quorum_fuse_device() -> io::Result<()> {
     }
     let major = rustix::fs::major(device.rdev());
     let minor = rustix::fs::minor(device.rdev());
-    // Linux registers FUSE with MISC_MAJOR and FUSE_MINOR. Do not open a
-    // foreign character device or require sysfs in the mount namespace.
+    // Linux registers FUSE with MISC_MAJOR and FUSE_MINOR. This test does
+    // not require sysfs in the mount namespace.
     if (major, minor) != (10, 229) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -757,7 +778,7 @@ pub fn run_quorum_mount(
         return Err(io::Error::other("need an empty mount directory"));
     }
     // The device or mount directory may have changed during handoff.
-    check_quorum_fuse_device()?;
+    check_fuse_path()?;
     runtime
         .block_on(queue.check_mounted_view())
         .map_err(|_| io::Error::from_raw_os_error(libc::EIO))?;

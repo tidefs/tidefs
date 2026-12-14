@@ -64,6 +64,10 @@ Theorem unusable_fuse_device_sends_no_writer_request queued :
   mount_preflight false queued = NoWriterRequest.
 Proof. reflexivity. Qed.
 
+Theorem fuse_open_failure_sends_no_writer_request path_matches fd_matches queued :
+  mount_preflight (path_matches && false && fd_matches) queued = NoWriterRequest.
+Proof. destruct path_matches; reflexivity. Qed.
+
 (* Linux registers FUSE with a fixed misc device number. Checking only
    character-device type would admit, for example, the null device. *)
 Definition linux_fuse_device (character : bool) (major minor : nat) :=
