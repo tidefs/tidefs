@@ -5930,9 +5930,11 @@ member contents ended up unchanged. With preflight, the same refusals issued
 no member writes. A successful volume rename wrote the member and preserved
 its GUID. Live routing and writable revalidation remain unchanged.
 
-**Taken — snajpagent deeb, preserve live dataset rename outcomes when stdout fails.**
-Check the text write and flush after a live rename. Preserve the owner
-confirmation on stderr if stdout fails, without changing offline rename.
+**Live dataset rename preserves its confirmation when stdout fails.**
+If writing or flushing the text confirmation fails, the CLI exits 1 and
+preserves the owner's confirmation on stderr. Linux verified that a renamed
+filesystem and volume retained their new names and IDs after export and
+reimport. Normal text output and offline rename are unchanged.
 
 **Offline dataset rename preserves the outcome when stdout fails.** Linux
 verified that filesystem and volume rename exit 1 and report the committed
