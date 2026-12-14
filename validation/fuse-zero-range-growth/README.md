@@ -70,6 +70,9 @@ for partial data and hole copies with and without `O_NOATIME` at open.
 The fixture also checks that EOF copies leave atime unchanged and verifies
 exact atime after `fsync` and clean reopen.
 
+Use `--relatime-noatime-lifecycle` to check unread `O_NOATIME` opens and
+closes with writeback on and off. It verifies exact timestamps after clean
+reopen and checks that ordinary reads still advance atime.
 Use `--unlinked-hole-copy` to copy a hole through an open source descriptor
 after unlinking the source and giving its name to a different file. Check
 the retained source bytes, the replacement file, and the destination's

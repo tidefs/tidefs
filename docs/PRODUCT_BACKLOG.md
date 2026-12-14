@@ -27956,10 +27956,14 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
-**Taken — snajpagent a013, local `relatime` lifecycle with `O_NOATIME`.**
-Check Linux regular-file open and writeback release on descriptors opened
-with `O_NOATIME`. Keep normal relatime read handling, guest behavior, and
-whole-file clone admission unchanged.
+**Local Linux FUSE `relatime` open and release honor `O_NOATIME`.**
+An unread handle previously advanced atime at open with writeback on or off,
+and at release with writeback enabled. The adapter now leaves both atime and
+the pending read hint alone for handles opened with `O_NOATIME`. The
+[mounted fixture](../validation/fuse-zero-range-growth/) matched ext4 on
+Linux `6.8.0-147-generic`, kept exact timestamps after clean reopen, and
+confirmed ordinary reads still advance atime. This changes neither observed
+read dispatch nor the behavior of guest mounts or whole-file clones.
 
 **Local Linux FUSE directory reads honor `O_NOATIME`.** `READDIR` and
 `READDIRPLUS` use the descriptor's current flag. Setting it through `F_SETFL`
