@@ -4328,14 +4328,26 @@ fn mounted_filesystem_request(
         if shutdown.load(Ordering::Acquire) {
             return LivePoolAdminResponse::error(1, "pool owner is shutting down");
         }
-        let id = mounts.primary.borrow().dataset_catalog().lookup(name).ok();
+        let (id, primary_id) = {
+            let owner = mounts.primary.borrow();
+            (owner.dataset_catalog().lookup(name).ok(), owner.mounted_dataset_id())
+        };
+        let snapshot_scrub = request.command == LivePoolAdminCommand::SnapshotScrub;
         if let Some(mount) = mounts.mounts.iter().find(|mount| {
             id.as_ref().is_some_and(|id| id.as_bytes() == &mount.dataset_id)
         }) {
             if mount.session.guard.is_finished() {
                 return LivePoolAdminResponse::error(1, "filesystem is no longer mounted");
             }
+            if snapshot_scrub && !mount.unmount.is_visible_for_report() {
+                return filesystem_snapshot_unmounted(name);
+            }
             return dispatch_to_filesystem_engine(&mount.engine, request);
+        }
+        if snapshot_scrub && (!id.is_some_and(|id| *id.as_bytes() == primary_id)
+            || !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible_for_report))
+        {
+            return filesystem_snapshot_unmounted(name);
         }
         // Keep the mount inventory lock until the selected primary finishes.
         return delegate_admin_request(request, admin);

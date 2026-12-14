@@ -417,3 +417,20 @@ Theorem complete_roster_does_not_change_the_selected_transaction
   scrub_filesystem_on_roster mirror false mounted source retained verify =
   scrub mounted source retained verify.
 Proof. now destruct mirror. Qed.
+
+(* Visibility is checked before invoking the filesystem verifier. A hidden
+   mount cannot supply a report, even when its retained transaction is valid. *)
+Definition live_filesystem_scrub (visible : bool) mounted source retained verify : option Report :=
+  if visible then Some (scrub mounted source retained verify) else None.
+
+Theorem live_filesystem_scrub_requires_visible_exact_source
+    visible mounted source retained verify root :
+  live_filesystem_scrub visible mounted source retained verify = Some (Verified root) ->
+  visible = true /\ mounted = source /\ retained = Some root /\ verify root = true.
+Proof.
+  destruct visible; cbn [live_filesystem_scrub]; [|discriminate].
+  intros VerifiedReport. injection VerifiedReport as Checked.
+  split; [reflexivity|]. now apply pass_requires_the_exact_retained_root in Checked.
+Qed.
+
+Print Assumptions live_filesystem_scrub_requires_visible_exact_source.
