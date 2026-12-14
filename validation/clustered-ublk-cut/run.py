@@ -603,6 +603,8 @@ class Lab:
         self.split_raft_source = None
         self.renewed_service_only = False
         self.source_raft_drops = 0
+        self.cut_warm_witness = False
+        self.warm_witness_flow = None
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
         self.guest_expiry_window = None
@@ -947,6 +949,13 @@ class Lab:
                             continue
                         if self.read_probe_leader and segment and self.cut_read_probe(slot, dest, segment):
                             continue
+                        if self.cut_warm_witness and slot == 6 and dest == SOURCE_SLOT and tcp and tcp[1] == 19202:
+                            src, _, _, payload = tcp
+                            if self.warm_witness_flow is None and offers_alpn(payload, b'tidefs-read/1'):
+                                self.warm_witness_flow = src
+                                self.trace_forward(slot, dest, segment, frame, 'warm-witness-route-cut')
+                            if src == self.warm_witness_flow:
+                                continue
                         if (((self.opts.attach_leader_cut and self.attach_pair_slot is None) or
                              self.cut_attach_pair) and
                                 slot == 6 and dest <= 3 and tcp and tcp[1] == 19202 and
@@ -3430,6 +3439,9 @@ def run(opts, tmp, expiry_window):
                     lab.spawn(s, 'reopen-minority')
                 lab.wait('fresh majority and reopened holder listeners', lambda: leader() and
                          all(lab.has(s, 'holder service on') for s in peers), 90)
+                if opts.warm_witness_route_cut:
+                    lab.wait('source leads the recovered majority', lambda: lab.has(source, 'confirmed a fresh majority'), 90)
+                    lab.cut_warm_witness = True
                 if split:
                     require(leader() in peers, 'no non-source voter reported a fresh majority')
                     print(f'SOURCE-RAFT WARM BEGIN {time.monotonic_ns()} source={source}', flush=True)
@@ -3437,6 +3449,9 @@ def run(opts, tmp, expiry_window):
                 commands.flush()
                 lab.wait('warm data and hole on the original direct reader',
                          lambda: lab.has(6, 'CUT-MINORITY-WARM-EXACT'), 60)
+                if opts.warm_witness_route_cut:
+                    require(lab.warm_witness_flow is not None, 'no first warm witness connection was cut')
+                    lab.cut_warm_witness = False
                 require(lab.roce == before and lab.frame_connects == connects,
                         'the restored warm read fetched payload')
                 dropped_before_cold = lab.source_raft_drops
@@ -3791,6 +3806,8 @@ def main():
     parser.add_argument('--rxe-source-kill', action='store_true',
                         help='with --rxe-cut, kill the source kernel at its first blocked SEND')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
+    parser.add_argument('--warm-witness-route-cut', action='store_true',
+                        help='interrupt the first witness connection to the leader after minority recovery')
     parser.add_argument('--source-raft-split', choices=('until-warm', 'until-cold'),
                         help='restore the source voter Raft link after the first warm or cold recovery read')
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
@@ -4067,6 +4084,9 @@ def main():
     require(not opts.source_raft_split or (opts.minority_read and opts.blocks == 2 and
             opts.mixed_zero_head == 'local' and opts.switch_trace),
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
+    require(not opts.warm_witness_route_cut or (opts.minority_read and opts.blocks == 2 and
+            opts.switch_trace and not opts.source_raft_split),
+            '--warm-witness-route-cut requires --minority-read --blocks 2 --switch-trace without a source Raft cut')
     if opts.read_window_order:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
