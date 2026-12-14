@@ -416,6 +416,18 @@ fn filesystem_guest_checks_local_identity_before_receiving_handoff() {
 }
 
 fn copy_member_with_pool_name(member: &Path, replacement: &Path, other: &str) {
+    copy_member_with_label_edit(member, replacement, |label| {
+        label.pool_name.fill(0);
+        label.pool_name[..other.len()].copy_from_slice(other.as_bytes());
+        label.pool_name_len = other.len() as u16;
+    });
+}
+
+fn copy_member_with_label_edit(
+    member: &Path,
+    replacement: &Path,
+    edit: impl Fn(&mut tidefs_types_pool_label_core::PoolLabelV1),
+) {
     use std::os::unix::fs::FileExt;
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
@@ -426,7 +438,7 @@ fn copy_member_with_pool_name(member: &Path, replacement: &Path, other: &str) {
     fs::copy(member, replacement).unwrap();
     let file = File::options().read(true).write(true).open(replacement).unwrap();
     let mut bytes = vec![0; POOL_LABEL_SIZE];
-    let mut renamed = vec![0; POOL_LABEL_SIZE];
+    let mut edited = vec![0; POOL_LABEL_SIZE];
     for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
         file.read_exact_at(&mut bytes, offset).unwrap();
         let mut label = decode_label(&bytes).unwrap();
@@ -435,12 +447,10 @@ fn copy_member_with_pool_name(member: &Path, replacement: &Path, other: &str) {
             (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
         });
         let lifecycle = decode_pool_lifecycle_v1(&bytes).unwrap();
-        label.pool_name.fill(0);
-        label.pool_name[..other.len()].copy_from_slice(other.as_bytes());
-        label.pool_name_len = other.len() as u16;
+        edit(&mut label);
         let sealed = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
-        encode_label_with_all_extensions(&sealed, layout.as_ref(), roster.as_deref(), lifecycle, &mut renamed).unwrap();
-        file.write_all_at(&renamed, offset).unwrap();
+        encode_label_with_all_extensions(&sealed, layout.as_ref(), roster.as_deref(), lifecycle, &mut edited).unwrap();
+        file.write_all_at(&edited, offset).unwrap();
     }
     file.sync_all().unwrap();
 }
@@ -1575,6 +1585,53 @@ fn explicit_live_requests_refuse_a_same_uuid_member_renamed_after_discovery() {
     assert_eq!(status.status.code(), Some(1), "{status:?}");
     assert!(status.stdout.is_empty(), "{status:?}");
     assert!(String::from_utf8_lossy(&status.stderr).contains(&expected), "{status:?}");
+}
+
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn live_import_refuses_a_bad_root_extent_on_a_reopened_member() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-member-extent");
+    json(pool.create().arg("--no-mount"));
+    let import = |path: &Path| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(path);
+        command
+    };
+    let owner = json(&mut import(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let selected = work.path().join("selected.img");
+    let replacement = work.path().join("extent-outside-system-area.img");
+    fs::copy(&pool.member, &selected).unwrap();
+    assert_eq!(json(&mut import(&selected))["pid"], owner["pid"]);
+    copy_member_with_label_edit(&pool.member, &replacement, |label| {
+        // Keep the label checksum, layout and identity valid, but move its
+        // nonempty root extent past the end of the declared device.
+        assert_ne!(label.system_area_size, 0);
+        label.system_area_pointer = label.device_capacity_bytes;
+    });
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let invalid = digest(&replacement);
+    let original = digest(&pool.member);
+    let output = replace_discovered_pool_member(
+        &work.path().join("discovery.trace"), &selected, &replacement,
+        &["pool", "import", &pool.name, "--no-mount", "--json"],
+    );
+    assert_eq!(digest(&selected), invalid);
+    assert_eq!(digest(&pool.member), original);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(json(&mut import(&pool.member))["pid"], owner["pid"]);
+    pool.export();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    let reason = report["error"].as_str().unwrap();
+    assert!(reason.contains(selected.to_str().unwrap()), "{report}");
+    assert!(reason.contains("committed-root extent lies outside DeviceLayoutV1 system area"), "{report}");
 }
 
 fn replace_discovered_pool_member(
