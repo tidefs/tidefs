@@ -48956,11 +48956,13 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
-**Taken — session 6952, intermittent clustered FUSE directory capture.**
-Trace an `EIO` while opening additional directory handles and check
-whether the root check, the capture, or a voter refused the observation.
-Use the shared-capture fixture on both sides of any fix. Keep fresh
-majority and handle-limit checks; do not change election timers.
+**Intermittent clustered FUSE directory capture remains open.** Earlier
+`--shared-directories` runs failed while opening additional handles, with
+all three journals on the same committed term at cleanup. That does not
+establish a fresh quorum at the time of failure. In 17 more runs with
+holder route and voter error tracing, all 64 handles passed and no
+directory observation failed. Capture a failing case with a trace before
+changing the retry policy; no product behavior changed in this check.
 
 **Clustered FUSE retained directory after leader loss.** The mounted
 `READDIR` barrier can now wait for a new leader after a connection
