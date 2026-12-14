@@ -48899,6 +48899,12 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
+**Taken — session 6952, intermittent clustered FUSE directory capture.**
+Trace an `EIO` while opening additional directory handles and check
+whether the root check, the capture, or a voter refused the observation.
+Use the shared-capture fixture on both sides of any fix. Keep fresh
+majority and handle-limit checks; do not change election timers.
+
 **Clustered FUSE retained directory after leader loss.** The mounted
 `READDIR` barrier can now wait for a new leader after a connection
 refusal and two closed routes. In [three mounted trials](../validation/clustered-filesystem/README.md#list-a-retained-directory-during-a-leader-election),
