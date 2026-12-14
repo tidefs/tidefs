@@ -15408,6 +15408,43 @@ fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_create_and_resize_survive_failed_json_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "dataset-receipt-delivery");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let filesystem = format!("{}/child", pool.name);
+    let volume = format!("{}/disk", pool.name);
+    let confirm = |args: &[&str], outcome: &str| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args(args).arg("--json").stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains("failed to write live dataset JSON to stdout:"), "{stderr}");
+        assert!(stderr.contains(outcome) && !stderr.contains("panicked"), "{stderr}");
+    };
+    confirm(&["filesystem", "create", &filesystem], "filesystem \"child\" created");
+    assert!(pool.mount.join("child").is_dir());
+    let guid = |kind, target| json(ctl().args([kind, "get", target, "identity.guid"]))["value"].clone();
+    let child_id = guid("filesystem", &filesystem);
+    assert!(child_id.is_string(), "{child_id}");
+    let capacity = || json(ctl().args(["volume", "get", &volume, "space.capacity"]))["value"].clone();
+    confirm(&["volume", "create", &volume, "--size", "4MiB"], "volume \"disk\" created with 4194304 bytes");
+    assert_eq!(capacity(), 4 << 20);
+    let volume_id = guid("volume", &volume);
+    assert!(volume_id.is_string(), "{volume_id}");
+    confirm(&["volume", "resize", &volume, "--size", "8MiB"], "volume \"disk\" resized to 8388608 bytes");
+    assert_eq!(capacity(), 8 << 20);
+    pool.export();
+    pool.mount_again(&[]);
+    assert_eq!(guid("filesystem", &filesystem), child_id);
+    assert_eq!(guid("volume", &volume), volume_id);
+    assert_eq!(capacity(), 8 << 20);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_dataset_property_receipts_match_set_and_clear() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-receipts");

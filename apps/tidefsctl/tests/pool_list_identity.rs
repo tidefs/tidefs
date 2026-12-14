@@ -522,6 +522,44 @@ fn live_volume_destroy_checks_exact_pool_volume_and_logical_removal() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_dataset_create_and_resize_preserve_outcomes_on_stdout_failure() {
+    for (args, request, kind, operation, outcome) in [
+        (&["filesystem", "create", "exact/child"][..], LivePoolAdminCommand::DatasetCreate,
+            "filesystem", "create", "filesystem \"child\" created"),
+        (&["volume", "create", "exact/child", "--size", "8KiB"][..], LivePoolAdminCommand::DatasetCreate,
+            "volume", "create", "volume \"child\" created with 8192 bytes"),
+        (&["volume", "resize", "exact/child", "--size", "8KiB"][..], LivePoolAdminCommand::DatasetResize,
+            "volume", "resize", "volume \"child\" resized to 8192 bytes"),
+    ] {
+        let report = json!({
+            "ok": true, "operation": operation, "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+            "name": "child", "type": kind, "parent": "root", "id": "11111111-2222-3333-4444-555555555555",
+            "mountpoint": (kind == "filesystem").then_some("/mnt/exact/child"),
+            "size": (kind == "volume").then_some(8192), "block_size": (kind == "volume").then_some(4096),
+            "generation": 7, "resize_generation": 2,
+        });
+        let refusal = "owner did not complete the request";
+        for (response, expected) in [
+            (LivePoolAdminResponse::ok_machine_json(report.to_string()), outcome),
+            (LivePoolAdminResponse::error(2, refusal), refusal),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::MachineJson, response);
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), args, true)
+                .stdout(Stdio::from(full)).output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(stderr.contains("failed to write live dataset JSON to stdout:"), "{stderr}");
+            assert!(stderr.contains(expected) && !stderr.contains("panicked"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_volume_resize_checks_exact_pool_volume_and_geometry() {
     let run = |response| {
         let root = tempfile::tempdir().unwrap();
