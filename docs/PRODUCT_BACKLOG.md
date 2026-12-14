@@ -1633,7 +1633,9 @@ evidence that it used combined file preparation.
      with 19 MiB synced and 1 MiB reserved. The old disk retired, the new
      owner spent the balance, and clean export and reopen passed. This
      covers owner loss after FLUSH, not a cut during member selection.
-     **Taken — session six, crossing-write latency on mounted mirrors:**
+     **Open — crossing-write latency on mounted mirrors.** Test the
+     [separate-seal retention design](design/pool-writeback-and-reuse.md#retire-a-mounted-mirror-root-after-a-separate-dependency-seal)
+     against the measured 40.19 ms crossing write. The goal is to
      reduce the wait to drain earlier direct writes without weakening the
      grant in either order. Cover the mounted write path, block FLUSH,
      synced file and owner-loss recovery. Exclude checkpoint preparation,

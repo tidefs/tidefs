@@ -677,6 +677,48 @@ end-to-sync time grows materially, revisit batching before widening the
 path. Never trade away an acknowledged sync or a reservation for speed.
 Compare the full mixed workload separately against OpenZFS.
 
+#### Retire a mounted mirror root after a separate dependency seal
+
+On `2c68b0a97` the fifth [direct write](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
+waited 40.19 ms. An owner trace of both ext4-backed members put 19.28 ms
+in 16 `fsync` or `fdatasync` calls, counting overlap once. Four data syncs
+came from the pending and completed reclaim rows for the old Pool root.
+The last five crossing writes of the 24-write trial took 30.76–41.98 ms
+and issued 16–20 syncs each. This is a timing diagnosis, not a limit on
+other devices or an OpenZFS result.
+
+`checkpoint_before_mounted_volume_write` passes the mounted owner's
+inventory decision to `publish_volume_writeback`. Small writes can seal
+the entire graph together. When a large graph requires a separate data
+seal, the funded publisher loses that decision. The data seal changes
+neither the owner nor the rule for retaining an old **Pool** root. Do not
+raise the 256 KiB combined limit, relax the drain bound or start a second
+publisher to avoid the wait.
+
+Carry the decision through the funded plan. Still reserve the full cost
+of both handoffs and check each member's Data credit before writing. After
+sealing and verifying the dependencies, repeat the normal bounded root
+prepare checks. Require the active mounted retirement owner, the complete
+direct pair, the current label and predecessor epoch, and a verified
+predecessor on both members. Otherwise keep the ordinary handoffs. Never
+retry a failed verification as a different plan. Retain the strict prepare,
+readback, ordered selector copies, final barrier and uncertain-write fence.
+No format or policy change. The standalone, external and quorum paths
+must not acquire retirement authority from this fallback.
+
+[PoolCheckpointRetention](../../proofs/local-root/PoolCheckpointRetention.v)
+checks that root publication releases no birth. Only a selected inventory
+can omit a nonmandatory birth after both current copies verify. Pins and
+unresolved rows stay mandatory. This assumes accurate authority and hold
+checks. It neither gives the space back immediately nor pays for a later
+scan. Test both sides of the retirement decision, failure before selection,
+reopen, both grant orders and [owner loss](../../validation/local-volume-snapshot-identity/README.md#recover-a-partially-spent-reservation-after-owner-loss).
+Reject a missing birth, short grant, wrong recovery or slower median time
+through FLUSH. Require lower crossing latency and fewer reclaim writes on
+the same mirror. A slow member can still dominate and parallel clients
+still share one owner. If this leaves the sustained mixed path behind
+OpenZFS, address the cost of the whole publication, not another queue row.
+
 **When order can save space.** Keep the any-order budget above while
 writers can arrive or choose who goes first. Consider a sealed set of
 independent rows instead. The owner controls the order, prices cannot
