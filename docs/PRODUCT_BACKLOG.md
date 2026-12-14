@@ -5367,11 +5367,11 @@ enabling and disabling the same flag in one request preserved the output,
 the member bytes and modification time, and the cold listing. Actual edits
 still persist; the live strategy path is unchanged.
 
-**Taken — snajpagent 326b, preserve offline filesystem strategy output on stdout failure.**
-Check delivery for `filesystem set-strategy --devices` listings and edit
-reports. Retain the report on stderr for completed edit requests without
-implying that a cancelling batch wrote anything. No change to live strategy
-or `filesystem upgrade`.
+**Offline filesystem strategy distinguishes failed output from a failed edit.**
+On Linux, `filesystem set-strategy --devices` now exits 1 instead of panicking
+when stdout fails. Completed edit requests keep their full reports on stderr.
+A cold read verified the stored edit; a cancelling batch preserved the member
+bytes and modification time. Listings stay read-only and normal output is unchanged.
 
 **Offline strategy without edits never opens a writer.** A bare
 `filesystem set-strategy` previously initialized a fresh member and returned
