@@ -164,15 +164,15 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_export_text_output_failure_preserves_completion.
 
-(* A text scan report retains the owner's verdict and findings on attempted
-   stderr fallback, whether the owner passed the scan or reported a failure. *)
-Theorem live_scrub_text_output_failure_preserves_report {Report : Type}
+(* Attempted stderr fallback retains the original owner report: scrub or
+   integrity verdicts and findings, or repair progress and outcome. *)
+Theorem live_check_text_output_failure_preserves_report {Report : Type}
     (report : Report) owner_exit written flushed :
   written = false \/ flushed = false ->
   live_export_json_delivery report owner_exit written flushed = (1, Some report).
 Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
-Print Assumptions live_scrub_text_output_failure_preserves_report.
+Print Assumptions live_check_text_output_failure_preserves_report.
 
 (* Reusing the live owner does not create or release Pool custody. A
    failed receipt still identifies the existing owner or its refusal. *)
