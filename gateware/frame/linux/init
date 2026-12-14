@@ -24,6 +24,15 @@ finish_pair() {
         echo "${1##*/}" >"$1/driver/unbind"
     done
 }
+step() {
+    echo "$1"
+    IFS= read -r line </dev/ttyS0
+    [ "$line" = go ]
+}
+# FLR clears ACKNOWLEDGE. Reprobe the PCI transport, not just its child.
+attach() {
+    echo "0000:00:04.$2" >"/sys/bus/pci/drivers/virtio-pci/$1"
+}
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
 *\ tidefs-paired-replace\ *)
@@ -50,16 +59,6 @@ case " $cmdline " in
     echo 'PASSED Linux read both paired successors without a card reboot'
     exit 0 ;;
 *\ tidefs-serial-replace\ *|*\ tidefs-serial-loss\ *)
-    step() {
-        echo "$1"
-        IFS= read -r line </dev/ttyS0
-        [ "$line" = go ]
-    }
-    # FLR clears ACKNOWLEDGE. Reprobe the PCI transport, not just its child.
-    attach() {
-        bdf=0000:00:04.$2
-        echo "$bdf" >"/sys/bus/pci/drivers/virtio-pci/$1"
-    }
     $bb mount -t virtiofs "$tag" /mnt
     case " $cmdline " in
         *\ tidefs-serial-loss\ *) skip=1 ;;
@@ -85,6 +84,46 @@ case " $cmdline " in
     $bb cmp /expected /mnt/sibling
     finish_pair
     echo 'PASSED Linux live serial replacement on both functions'
+    exit 0 ;;
+*\ tidefs-grow-live\ *|*\ tidefs-grow-cold\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    $bb dd if=/bin/busybox of=/edge bs=4096 skip=1 count=1
+    if $bb grep -qw tidefs-grow-live /proc/cmdline; then
+        [ "$( $bb cat /sys/block/vda/size )" = 256 ]
+        $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        $bb dd if=/edge of=/dev/vda bs=4096 seek=31 count=1 conv=fsync
+        attach unbind 0
+        step 'SERIAL: block unbound'
+        [ ! -e /sys/block/vda ]
+        $bb dd if=/prefix of=/mnt/growth-witness bs=4096 count=1 conv=fsync
+        $bb sync /mnt
+        step 'SERIAL: file wrote while block retired'
+        attach bind 0
+        [ "$( $bb cat /sys/block/vda/size )" = 272 ]
+        $bb dd if=/dev/zero of=/new-range bs=4096 count=2
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=32 count=2 iflag=direct
+        $bb cmp /new-range /observed
+        $bb dd if=/prefix of=/dev/vda bs=4096 seek=33 count=1 conv=fsync
+        finish_pair
+        echo 'PASSED Linux reprobed only the grown block volume and synced its new end'
+        exit 0
+    fi
+    $bb dd if=/dev/zero of=/hole bs=4096 count=1
+    [ "$( $bb cat /sys/block/vda/size )" = 272 ]
+    $bb cmp /prefix /mnt/growth-witness
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
+    $bb cmp /prefix /observed
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=31 count=1 iflag=direct
+    $bb cmp /edge /observed
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=32 count=1 iflag=direct
+    $bb cmp /hole /observed
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=33 count=1 iflag=direct
+    $bb cmp /prefix /observed
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=34 count=1
+    [ ! -s /observed ]
+    finish_pair
+    echo 'PASSED Linux read the grown block volume and file witness after cold reopen'
     exit 0 ;;
 *\ tidefs-serial-recovered\ *)
     $bb mount -t virtiofs "$tag" /mnt

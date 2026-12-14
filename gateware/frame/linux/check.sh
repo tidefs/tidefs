@@ -23,6 +23,7 @@ case ${1:-} in
     --mirrors) boot=check_provision.py; mode=--mirrors; shift ;;
     --rebuild-mirrors) boot=check_provision.py; mode=--rebuild-mirrors; shift ;;
     --shrink) boot=check_provision.py; mode=--shrink; shift ;;
+    --grow) boot=check_provision.py; mode=--grow; shift ;;
     --discard) boot=check_provision.py; mode=--discard; shift ;;
     --zeroes) boot=check_provision.py; mode=--zeroes; shift ;;
     --file-allocation) boot=check_provision.py; mode=--file-allocation; shift ;;
@@ -30,7 +31,7 @@ case ${1:-} in
     --sparse) boot=check_provision.py; mode=--sparse; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--provision-tap|--provision-packet|--open-ports|--shared-pool|--recover-paired|--paired-snapshots|--bridge-loss|--file-sync-loss|--paired-file-sync-loss|--replace|--replace-pair|--mirrors|--rebuild-mirrors|--shrink|--grow|--discard|--zeroes|--sparse|--rename-flags|--file-allocation] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 }
 wide=

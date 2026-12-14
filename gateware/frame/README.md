@@ -1091,6 +1091,12 @@ limits. Both capacity words change on the same successful install edge.
 There is no live resize notification: detach the driver before retiring
 the grant and reprobe after installation.
 
+Run `linux/check.sh --grow --wide-ddr` to exercise this procedure with
+independent Pools. Linux keeps virtio-fs mounted and syncs a file while
+the block function is offline. After reprobe, it checks the larger disk,
+reads zeroes in the added range, and syncs a write at the new end. A cold
+boot verifies the block data and the file written during the resize.
+
 A cleanly exported volume can shrink offline if the removed range is
 unmapped. Boot a cold card with a new grant to expose the smaller capacity;
 an in-place replacement still refuses shrink. `linux/check.sh --shrink

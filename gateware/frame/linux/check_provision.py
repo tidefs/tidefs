@@ -34,9 +34,11 @@ def mapping(attachments):
     return config
 
 
-def live_steps(stack, peer, attachments, owners, links, ctl, request, guest, *, wrong=None, cut=False):
-    pending = iter((b'SERIAL: block unbound', b'SERIAL: file wrote while block retired',
-                    b'SERIAL: file unbound', b'SERIAL: block wrote while file retired'))
+def live_steps(stack, peer, attachments, owners, links, ctl, request, guest, *, wrong=None, cut=False,
+               grow=None):
+    markers = (b'SERIAL: block unbound', b'SERIAL: file wrote while block retired',
+               b'SERIAL: file unbound', b'SERIAL: block wrote while file retired')
+    pending = iter(markers[:2] if grow is not None else markers)
     marker = next(pending)
     retired = 0
 
@@ -69,9 +71,11 @@ def live_steps(stack, peer, attachments, owners, links, ctl, request, guest, *, 
                     'missing selected clean retirement')
             require(child.wait(timeout=120) == 0 and receive(setup, REPORT.size) == receipt[2:]
                     and not setup.recv(1), 'manager did not confirm exact handback')
-            retired = REPORT.unpack(receipt[2:])[0]
+            retired, _, closed, *_ = REPORT.unpack(receipt[2:])
             require(retired > 0, 'wrong retired owner')
             owners[files] = None, setup, errors, None
+            if grow is not None:
+                grow(attachments, retired, closed)
         else:
             if not files and wrong is not None:
                 child, setup, errors, _ = start_successor(*wrong, files)
@@ -337,6 +341,40 @@ def shrink_volume(cli, attachment, member, discarded=False):
     report = command(cli, member, b'', 'volume', 'resize', target, '--size', f'{size}KiB')
     require(report['ok'] and report['size'] == size << 10 and history.read_bytes() == before,
             'safe shrink did not publish the exact size without changing attachment history')
+
+
+def grow_volume(kernel, initrd, card, peer, cli, live, member, raw):
+    previous_close = None
+
+    def expand(attachments, retired, closed):
+        nonlocal previous_close
+        selection, root, history, token = attachments[0]
+        with history.open('rb') as state:
+            require(load_history(state.fileno(), binding(selection)) == (retired, closed, False),
+                    'block owner did not export before growth')
+        before = history.read_bytes()
+        target = selection['pool_name'] + '/' + selection['name']
+        report = command(cli, member, b'', 'volume', 'resize', target, '--size', '136KiB')
+        require(report['ok'] and report['size'] == 136 << 10 and history.read_bytes() == before,
+                'offline growth did not publish the exact capacity')
+        # Resize reports the volume generation. The replacement grant must
+        # instead open strictly beyond the last closing Pool generation.
+        selected = dict(selection, minimum_generation=max(closed + 1, selection['minimum_generation']))
+        attachments[0] = selected, root, history, token
+        previous_close = closed
+
+    run_guest(kernel, initrd, card, peer, live, 'grow-live', (2, 1),
+              b'PASSED Linux reprobed only the grown block volume and synced its new end',
+              board_map=raw, replace=partial(live_steps, grow=expand))
+    selection, _, history, _ = live[0]
+    with history.open('rb') as state:
+        session, closed, busy = load_history(state.fileno(), binding(selection))
+        require(previous_close is not None and session == 2 and closed > previous_close and not busy,
+                'grown attachment did not close at a newer Pool generation')
+    run_guest(kernel, initrd, card, peer, live, 'grow-cold', (3, 2),
+              b'PASSED Linux read the grown block volume and file witness after cold reopen',
+              board_map=raw, configured=True)
+    print('PASSED single-function growth, filesystem continuity and cold readback')
 
 
 def bridge_drops():
@@ -725,6 +763,9 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             return
         if mirrors:
             reopen_mirrors(kernel, initrd, card, peer, cli, live, raw, mode == '--rebuild-mirrors')
+            return
+        if mode == '--grow':
+            grow_volume(kernel, initrd, card, peer, cli, live, members[0], raw)
             return
         if mode == '--replace':
             # Use a real volume with the same MAC/attachment and session, but
