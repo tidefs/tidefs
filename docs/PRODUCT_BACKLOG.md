@@ -53317,6 +53317,10 @@ stream and `UnexpectedEof` on a reused one. A later failure did not
 replace the first. A confirmed space refusal alone produced no report.
 A killed holder can lose the report. Sustained `EIO` remains open.
 
+**Taken — session 6952, trace clustered FUSE sync after replicated write recovery.**
+Repeat the write 37 journal cut with phase reporting. If a later sync
+fails, capture its vote and commit state before unmount.
+
 In one run the new majority recovered write 37, then `fsync` returned
 `EIO` after write 61. All three voters had applied 61 edits through
 index 67, and their vote terms exceeded the last committed term. The
