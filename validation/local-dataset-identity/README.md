@@ -416,3 +416,20 @@ IDs, typed roots and root receipts still matched. The Pool runtime test
 `creation_parent_rechecks_original_bytes_even_with_the_same_identity`
 also exercises a retained admission, immediate flush and reopen. These
 checks establish refusal, not dataset-specific mirroring.
+
+## Space after destroy
+
+On a disposable Linux host with FUSE and an installed `tidefsctl`, run:
+
+```sh
+python3 validation/local-dataset-identity/destroy-reuse.py "$CLI" "$SCRATCH"
+```
+
+The test uses two 128 MiB regular-file Pools. It syncs the same 16 MiB payload
+in a named filesystem, then either keeps it or destroys it and recreates its
+name. Both arms sync a witness in the new filesystem. After export and cold
+reopen, the test fills the root filesystem to `ENOSPC` and counts only files
+that completed `fsync`. The destroy arm must accept at least 8 MiB more than
+the keep arm, with the control file and the new filesystem's witness intact.
+`statvfs` values are diagnostic. The current carrier fails the capacity check;
+this comparison does not inject a selector or power cut.

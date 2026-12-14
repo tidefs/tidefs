@@ -1425,6 +1425,13 @@ seconds of idle service did not change the reported availability. This is
 one matched run, not a bound on ordinary unlink reclaim latency or a claim
 about mirrored or clustered Pools.
 
+The [mounted destroy-and-refill check](../../validation/local-dataset-identity/README.md#space-after-destroy)
+also recreates the old name in the destroy arm and writes an equivalent new
+filesystem in the keep arm. On Linux `6.8.0-147-generic`, a build from
+`daa411509` with the local FUSE copy append fix synced 106,954,752 bytes in
+each arm. The recreated filesystem had a new identity, and its witness and
+the root control survived the fill. The capacity check failed as expected.
+
 The current [Pool Runtime destroy path](../../crates/tidefs-pool-runtime/src/lib.rs)
 removes the catalog entry, selected filesystem root, reclaim index, and
 reservation in one publication. The mounted reclaim walker consumes the
@@ -1442,18 +1449,37 @@ payload receipts, the unselected index itself, and all 14 slots still existed.
 That fixture identifies two necessary sources of debt, not proof that they
 cover all still-allocated lifetimes.
 
-Trial: transfer the exact selected root and reclaim-queue references to a
-Pool-owned retirement entry in the same commit that hides the dataset name.
-Keep the entry unreachable by mount lookup but reachable by recovery and
-placement accounting. Reuse the filesystem walk's authentication rules, not
-its in-memory cursor: today starting that walk reads and assembles the entire
-manifest. A worker needs a bounded authenticated enumeration step after
-reopen, then a durable cursor or handoff. Do not retire a manifest page,
-dedup record, or queue page while later work still needs it to verify a birth.
-Completion requires the released graph and pre-existing debt to be settled.
-If those are insufficient to identify older still-allocated births, retain
-ownership at publication; do not guess from a raw key or scan the member on
-every destroy.
+Trial: transfer the exact selected root and reclaim-queue references to the
+Pool in the same selection that hides the name. The active root table is
+joined one-to-one with the catalog; do not leave a mountable row under a
+synthetic name. Use a distinct retired row kind in the existing fixed-width
+root table for the detached reference. Decode it separately from active
+roots, reject a matching active identity or a retained reservation, and keep
+the selected reclaim index bound to that same identity. This changes neither
+the number of root rows at destroy nor the native fixed-width offsets. The
+shared native decoder must refuse this authority before it can serve or
+rewrite such a root. Only enable the new destroy path on the ordinary
+userspace singleton after its recovery path can resume the retirement.
+
+Pool Runtime owns the retired row and the selected progress. The filesystem
+supplies verified retirement edges from the signed graph and existing queue.
+The existing paged singleton walk checks the signed manifest in bounded turns
+but accumulates keys and keeps its cursor only in memory. Use those checks,
+not that protection set as a release plan. If a batch cannot authenticate the
+next edge without an earlier manifest page, keep that page or select durable
+handoff evidence before retiring it. The same applies to index pages and
+dedup dependencies. Finish only after the graph and pre-existing queue are
+accounted for. If the two references cannot account for older allocated births,
+retain ownership for those births at publication; a raw key alone does not
+identify the dataset or the object's incarnation.
+
+Compared with precomputing the entire graph, this keeps extra destroy work
+independent of file count beyond the existing admission checks, at the cost of
+delaying reuse until the worker reaches a funded cut. Cheap systems need a
+per-turn bound on both I/O and memory, not just a cap on deleted objects.
+Large systems can verify independent bodies in parallel, but one Pool owner
+still selects the durable progress. Compare time to usable bytes as well as
+the time to hide the name; shortening only the latter does not beat OpenZFS.
 
 [`OfflineFilesystemDestroy.v`](../../proofs/local-root/OfflineFilesystemDestroy.v)
 models the debt transfer and batch selection. An unselected batch preserves
@@ -1481,6 +1507,13 @@ if recovery loses debt, reports space before verified reuse, or requires a
 catalog-wide inventory or adds a full retirement scan to the destroy turn.
 Measure reclaim throughput and destroy latency against the current path and
 OpenZFS before widening the supported modes.
+
+First isolate the selection boundary: a cut before selection leaves the old
+name and its exact bytes; a cut after selection leaves the name absent but the
+exact retired root and index readable by the Pool owner. A fresh same-name
+filesystem must get a different identity. This is custody evidence only, not a
+reclaim pass. The mounted fill still has to sync additional data and preserve
+the control and successor files before reporting any reuse.
 
 #### Fund reclaim to the next safe stop
 
