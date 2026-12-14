@@ -4866,6 +4866,10 @@ and ordinary volume snapshot regressions also passed. The separate canonical
 overwrite-and-rollback fixture fails its damaged `pool status --json` stderr
 assertion on both the unmodified baseline and the candidate.
 
+**Taken — snajpagent 841f, canonical snapshot recovery test.** Check the
+structured damaged-member status refusal so the Linux test can reach its
+rollback and retained-data checks. Keep the product output unchanged.
+
 **Exported Pools can delete a filesystem snapshot without mounting it.**
 Linux deleted a child snapshot while preserving the same-named root
 snapshot, a held child snapshot, and a bookmark. Held, missing, bookmark,
