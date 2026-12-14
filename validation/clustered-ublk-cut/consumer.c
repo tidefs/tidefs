@@ -203,6 +203,33 @@ static int read_window(const char *disk, unsigned long populated, int wide, size
     }
     return fflush(stdout) == EOF;
 }
+/* Separate Linux reads during re-election, never a retry of an RPC. */
+static int range_recover(const char *disk) {
+    enum { BYTES = 8 * BLOCK };
+    _Alignas(BLOCK) unsigned char page[BYTES];
+    unsigned char want[WINDOW_BYTES];
+    expected_window(want, 2);
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open recovering reader", FIRST);
+    const uint64_t deadline = monotonic_ns() + 15000000000ULL;
+    for (unsigned refused = 0;; ++refused) {
+        memset(page, 0x55, sizeof(page));
+        ssize_t got = pread(fd, page, sizeof(page), (off_t)(FIRST - 1) * BLOCK);
+        if (got == sizeof(page)) {
+            if (memcmp(page, want, sizeof(page))) { errno = EILSEQ; fail("recovered range contents", FIRST); }
+            printf("CUT-STREAM-RECOVERY-READS %u\n", refused);
+            break;
+        }
+        if (got != -1 || errno != EIO) fail("unexpected recovery read result", FIRST);
+        for (size_t i = 0; i < sizeof(page); ++i) {
+            if (page[i] != 0x55) { errno = EILSEQ; fail("recovery read published a prefix", FIRST); }
+        }
+        if (monotonic_ns() >= deadline) fail("no exact recovered range after 15 seconds", FIRST);
+        usleep(100000);
+    }
+    if (close(fd)) fail("close recovering reader", FIRST);
+    return 0;
+}
 static int time_direct_reads(const char *disk, unsigned long blocks, unsigned samples) {
     uint64_t block = FIRST + blocks - 1;
     int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
@@ -588,6 +615,8 @@ int main(int argc, char **argv) {
                            (range ? 8 : 32) * BLOCK,
                            !strcmp(argv[1], "time-wide") ? WINDOW_SAMPLES : 1);
     }
+    if (argc == 4 && !strcmp(argv[1], "range-recover") && !strcmp(argv[3], "2"))
+        return range_recover(argv[2]);
     if (argc == 4 && !strcmp(argv[1], "range-refuse")) {
         _Alignas(BLOCK) unsigned char page[8 * BLOCK];
         int fd = open(argv[2], O_RDONLY | O_DIRECT | O_CLOEXEC);

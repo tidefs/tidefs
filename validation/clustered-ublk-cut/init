@@ -2026,7 +2026,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             busybox dmesg -n 4 || fail 'restore console log level'
             echo CUT-STREAM-REFUSED
             IFS= read -r action </dev/ttyS0 && [ "$action" = RANGE-STREAM-RESTORE ] || fail 'missing stream restore'
-            consumer range-exact /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact recovered range'; }
+            busybox dmesg -n 3 || fail 'set console log level'
+            consumer range-recover /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact recovered range'; }
+            busybox dmesg -n 4 || fail 'restore console log level'
             kill -0 "$pid" && [ "$(cat "$sys/diskseq")" = "$diskseq" ] || fail 'stream changed device'
             echo CUT-STREAM-RECOVERED
             IFS= read -r action </dev/ttyS0 || fail 'missing minority command'
