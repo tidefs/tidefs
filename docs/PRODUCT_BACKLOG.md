@@ -5604,9 +5604,12 @@ stayed usable, and offline status confirmed the same UUID after export. With
 `--no-mount`, the Pool was already exported. Creation refusals, text receipts,
 and canonical creation are unchanged.
 
-**Taken — snajpagent bb61, retain the successful ordinary Pool creation text receipt when stdout fails.**
-Preserve the created Pool's identity, owner or export state, and any
-encryption envelope location. Do not change creation or mount custody.
+**Ordinary Pool creation preserves the text receipt when stdout fails.**
+On Linux, `pool create` redirected to `/dev/full` exited with status 1 and
+reported the created Pool's identity and state on stderr. A mounted Pool
+remained usable and exported normally. Encrypted offline creation reported
+the envelope path and fingerprint; the envelope remained readable with
+the supplied key. Successful output and Pool custody are unchanged.
 
 **Ordinary Pool creation retains the mount failure when JSON delivery fails.**
 On Linux, an injected FUSE mount error followed by unwritable stdout returned
