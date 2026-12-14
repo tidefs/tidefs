@@ -65,6 +65,20 @@ def disconnect(peer, cli):
             print(f'PASSED {kind} disconnect, concurrent, unresolved and invalid restart refusal', flush=True)
 
 
+def launch_guest(stack, launch, kernel, initrd, blk_vm, fs_vm, cmdline=''):
+    serial = stack.enter_context(tempfile.TemporaryFile())
+    vm = launch(['qemu-system-x86_64', '-machine', 'pc,accel=kvm,memory-backend=ram',
+                 '-object', 'memory-backend-memfd,id=ram,share=on,size=256M',
+                 '-cpu', 'host', '-smp', '1', '-m', '256M', '-nodefaults', '-no-user-config',
+                 '-no-reboot', '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
+                 '-nic', 'none', '-kernel', kernel, '-initrd', initrd,
+                 '-append', 'console=ttyS0 rdinit=/init panic=-1 loglevel=4' + cmdline,
+                 '-device', f'x-pci-proxy-dev,addr=04.0,multifunction=on,fd={blk_vm.fileno()}',
+                 '-device', f'x-pci-proxy-dev,addr=04.1,fd={fs_vm.fileno()}'],
+                pass_fds=(fs_vm.fileno(), blk_vm.fileno()), stdin=sp.DEVNULL, stdout=serial)
+    return vm, serial
+
+
 def boot(kernel, initrd, card, peer, cli, *links):
     if links and len(links) != 4:
         raise SystemExit('expected four private TAP descriptors or none')
@@ -92,16 +106,7 @@ def boot(kernel, initrd, card, peer, cli, *links):
         filesystem = launch(manager_command(stack, peer, cli, 'file'), stdin=mount, stdout=file_owner)
         fds = tuple(sock.fileno() for sock in (blk, fs, net, files, block_control, file_control))
         board = launch([card, *map(str, fds)], stdin=sp.DEVNULL, pass_fds=fds)
-        serial = stack.enter_context(tempfile.TemporaryFile())
-        vm = launch(['qemu-system-x86_64', '-machine', 'pc,accel=kvm,memory-backend=ram',
-                     '-object', 'memory-backend-memfd,id=ram,share=on,size=256M',
-                     '-cpu', 'host', '-smp', '1', '-m', '256M', '-nodefaults', '-no-user-config',
-                     '-no-reboot', '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
-                     '-nic', 'none', '-kernel', kernel, '-initrd', initrd,
-                     '-append', 'console=ttyS0 rdinit=/init panic=-1 loglevel=4',
-                     '-device', f'x-pci-proxy-dev,addr=04.0,multifunction=on,fd={blk_vm.fileno()}',
-                     '-device', f'x-pci-proxy-dev,addr=04.1,fd={fs_vm.fileno()}'],
-                    pass_fds=(fs_vm.fileno(), blk_vm.fileno()), stdin=sp.DEVNULL, stdout=serial)
+        vm, serial = launch_guest(stack, launch, kernel, initrd, blk_vm, fs_vm)
         for sock in sockets:
             sock.close()
         # Format, copy and remount run on the same cycle model as the

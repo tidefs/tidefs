@@ -28,7 +28,7 @@ struct Mac {
     int ethernet = -1, manager = -1;
     tidefs_grant active{};
     vector<uint8_t> lost, saved;
-    bool writing = false, retried = false, read_only = false;
+    bool writing = false, retried = false, read_only = false, recovery_test = false;
     deque<vector<uint8_t>> sent;
     unsigned withheld = 0, grants = 0;
     uint64_t sync_id = 0;
@@ -61,7 +61,7 @@ struct Mac {
         ++grants;
     }
     void drain() const {
-        require(drained() && retried && lost.empty(), "missing MAC retry or unfinished handback");
+        require(drained() && (recovery_test || retried) && lost.empty(), "missing MAC retry or unfinished handback");
         require(write(manager, "D", 1) == 1, "lost handback");
     }
     // Guest syscalls can split. Measure the actual FUSE frames on the
@@ -132,6 +132,11 @@ struct Mac {
         auto request = move(sent.front());
         sent.pop_front();
         require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
+        if (recovery_test) {
+            require(replies.size() < 2, "too many pending MAC replies");
+            replies.push_back(move(reply));
+            return;
+        }
         if (files) check_file(request, reply);
         uint64_t sector;
         memcpy(&sector, request.data()+48, sizeof sector);
@@ -200,7 +205,7 @@ struct Mac {
         if (!online) {
             require(request.size() == 672, "lost a partial write on link failure");
             request.clear();
-        } else if (request.size() == 672 && request[20] == 'F' && !request[60] && !request[61] &&
+        } else if (!recovery_test && request.size() == 672 && request[20] == 'F' && !request[60] && !request[61] &&
                    request[132] == 20 && !sync_returned) {
             // Schedule the first FSYNC on the test wire, not by sleeping
             // in Linux. Neither the MAC nor either clock stops here.
@@ -496,14 +501,14 @@ struct Board {
             tick();
             if (!bar_done) continue;
             uint32_t answer = (result >> shift) & (UINT32_MAX >> (32-8*n));
-            if (released && port.grants < (function ? 3 : 4)) replace(function);
+            if (released && !port.recovery_test && port.grants < (function ? 3 : 4)) replace(function);
             if (!write && at == 0x200) require(!(answer & 2), "queue needs reset");
             return answer;
         }
         throw runtime_error("BAR timeout");
     }
-    void reset(bool function) {
-        require(!function || !file.packets, "unexpected live function reset");
+    void reset(bool function, bool shutting_down = false) {
+        require(shutting_down || !function || !file.packets, "unexpected live function reset");
         (function ? c.fs_flr : c.blk_flr) = 1;
         for (int i = 0; i < 200000; ++i) {
             tick();
@@ -530,26 +535,38 @@ struct Board {
             if (fds[1].revents && !fs.handle(b, *this)) break;
             for (int j = 0; j < 32; ++j) tick();
         }
-        require(file.grants == 3 && net.grants == 4, "missing driver replacement");
-        require(net.disk_written >= 131072 && net.disk_flushed && net.disk_read >= 131072,
-                "missing disk filesystem traffic");
-        cerr << "Disk filesystem block bytes written/remounted " << net.disk_written << '/'
-             << net.disk_read << endl;
-        require(file.refusals >= 3, "missing inherited EROFS replies");
-        require(file.full_write && file.full_read, "missing full-size FUSE transfer");
-        require(resetting_file && c.file_fenced, "file session not retired on shutdown");
-        require(block.interrupts && fs.interrupts && net.packets && file.packets,
-                "missing interrupt or storage traffic");
-        require(volume.complete() && hip.complete() && ordinary.complete(), "DDR traffic");
-        require(bar_count && bar_count == bar_replies, "lost BAR access");
-        cerr << "BAR replies " << bar_replies << endl;
-        cerr << "IRQ " << block.interrupts << '/' << fs.interrupts << ", MAC frames "
-             << net.packets << '/' << file.packets << ", DDR words " << volume.total << '/'
-             << ordinary.total << '/' << hip.total << endl;
-        for (auto *port : {&block, &fs}) {
-            require(port->reads && port->drains && port->drains <= port->writes, "missing DMA");
-            cerr << "DMA function " << port->function << " reads/writes/drains "
-                 << port->reads << '/' << port->writes << '/' << port->drains << endl;
+        if (net.recovery_test) {
+            require(block.interrupts && fs.interrupts, "missing recovery guest I/O");
+            // Linux's driver unbind can leave ACKNOWLEDGE set. After
+            // proxy disconnect, explicitly reset and drain each function
+            // before certifying retirement and the owners' handback.
+            for (bool files : {false, true}) {
+                enable(this, files, false);
+                reset(files, true);
+                confirmed(tidefs_retire(&bus, files, 4096), "recovery test retirement");
+            }
+        } else {
+            require(file.grants == 3 && net.grants == 4, "missing driver replacement");
+            require(net.disk_written >= 131072 && net.disk_flushed && net.disk_read >= 131072,
+                    "missing disk filesystem traffic");
+            cerr << "Disk filesystem block bytes written/remounted " << net.disk_written << '/'
+                 << net.disk_read << endl;
+            require(file.refusals >= 3, "missing inherited EROFS replies");
+            require(file.full_write && file.full_read, "missing full-size FUSE transfer");
+            require(resetting_file && c.file_fenced, "file session not retired on shutdown");
+            require(block.interrupts && fs.interrupts && net.packets && file.packets,
+                    "missing interrupt or storage traffic");
+            require(volume.complete() && hip.complete() && ordinary.complete(), "DDR traffic");
+            require(bar_count && bar_count == bar_replies, "lost BAR access");
+            cerr << "BAR replies " << bar_replies << endl;
+            cerr << "IRQ " << block.interrupts << '/' << fs.interrupts << ", MAC frames "
+                 << net.packets << '/' << file.packets << ", DDR words " << volume.total << '/'
+                 << ordinary.total << '/' << hip.total << endl;
+            for (auto *port : {&block, &fs}) {
+                require(port->reads && port->drains && port->drains <= port->writes, "missing DMA");
+                cerr << "DMA function " << port->function << " reads/writes/drains "
+                     << port->reads << '/' << port->writes << '/' << port->drains << endl;
+            }
         }
         require(file.drained() && net.drained(), "MAC still active at shutdown");
         c.final();
@@ -561,7 +578,8 @@ struct Board {
         uint8_t extra;
         for (auto *port : {&net, &file})
             require(read(port->manager, &extra, 1) == 0, "unexpected final grant");
-        cerr << "PASSED identical terminal write retries on both MACs" << endl;
+        if (!net.recovery_test)
+            cerr << "PASSED identical terminal write retries on both MACs" << endl;
     }
 };
 
@@ -572,8 +590,10 @@ int main(int argc, char **argv) try {
         contention();
         return 0;
     }
-    require(argc == 7, "expected two PCI proxies, two MACs and two management streams");
+    bool recovery_test = argc == 8 && string(argv[7]) == "--recovery";
+    require(argc == 7 || recovery_test, "expected two PCI proxies, two MACs and two management streams");
     Board board;
+    board.net.recovery_test = board.file.recovery_test = recovery_test;
     board.net.connect(stoi(argv[3]), stoi(argv[5]));
     board.file.connect(stoi(argv[4]), stoi(argv[6]));
     board.power_on();

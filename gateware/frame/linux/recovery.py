@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Cut real local owners after Linux sync, then boot on verified successors."""
+
+import os
+import signal
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from boot import launch_guest, stop
+from manager import REPORT, ROOT, enroll, receive
+from storage import manager, member_state, provision, refused, require
+
+
+CUT = b'RECOVERY: both commits acknowledged'
+PASS = b'PASSED Linux card reads after real owner loss'
+
+
+def kill_owner(child):
+    # The manager has exactly one worker. Signal that process incarnation,
+    # not a process name or a shell pipeline, and let the manager observe EOF.
+    children = Path(f'/proc/{child.pid}/task/{child.pid}/children').read_text().split()
+    require(len(children) == 1, 'expected a live storage owner at the cut')
+    pidfd = os.pidfd_open(int(children[0]))
+    try:
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    finally:
+        os.close(pidfd)
+
+
+def run_guest(kernel, initrd, card, peer, attachments, recover):
+    with ExitStack() as stack:
+        def pair(kind=socket.SOCK_STREAM):
+            return [stack.enter_context(sock) for sock in socket.socketpair(type=kind)]
+
+        def launch(args, **kw):
+            child = sp.Popen(args, start_new_session=True, **kw)
+            stack.callback(stop, child)
+            return child
+
+        ports, owners = [], []
+        for selection, root, history, token in attachments:
+            proxy, pci = pair()
+            mac, ethernet = pair(socket.SOCK_SEQPACKET)
+            board, local = pair()
+            child, setup, errors = stack.enter_context(
+                manager(peer, history, selection, root, local, ethernet))
+            local.close()
+            ethernet.close()
+            setup.settimeout(120)
+            if recover:
+                require(receive(setup, ROOT.size) == token, 'recovery root changed')
+                setup.sendall(token)
+            ports.append((proxy, pci, mac, board))
+            owners.append((child, setup, errors, token))
+        blk, fs = ports
+        fds = tuple(sock.fileno() for sock in (blk[0], fs[0], blk[2], fs[2], blk[3], fs[3]))
+        model = launch([card, *map(str, fds), '--recovery'], stdin=sp.DEVNULL, pass_fds=fds)
+        vm, serial = launch_guest(stack, launch, kernel, initrd, blk[1], fs[1],
+                                  ' tidefs-recovery-read' if recover else ' tidefs-recovery-write')
+        for sock in (*blk, *fs):
+            sock.close()
+        try:
+            until = time.monotonic() + 600
+            while True:
+                data = os.pread(serial.fileno(), 1 << 20, 0).splitlines()
+                if not recover and CUT in data:
+                    for child, _, _, _ in owners:
+                        kill_owner(child)
+                    for child, setup, errors, _ in owners:
+                        require(child.wait(timeout=120) != 0 and not setup.recv(1),
+                                'lost owner reported clean handback')
+                        errors.seek(0)
+                        require(b'owner stopped before drain' in errors.read(),
+                                'manager did not observe the owner loss')
+                    # No old card clocks, DMA proxies or worker survive into
+                    # the two replacement attachments used by the next boot.
+                    stop(vm)
+                    stop(model)
+                    break
+                if recover and vm.poll() is not None:
+                    require(vm.returncode == 0 and PASS in data, 'guest recovery read failed')
+                    require(model.wait(timeout=120) == 0, 'replacement card did not drain')
+                    for child, setup, _, token in owners:
+                        require(child.wait(timeout=120) == 0, 'recovered owner did not export')
+                        expected, _ = ROOT.unpack(token)
+                        session, opened, closed, *ops = REPORT.unpack(receive(setup, REPORT.size))
+                        require(session == 2 and closed >= opened >= expected and not setup.recv(1),
+                                'invalid recovered session return')
+                    break
+                require(all(child.poll() is None for child, *_ in owners) and
+                        model.poll() is None and vm.poll() is None, 'unexpected owner, model or guest exit')
+                require(time.monotonic() < until, 'recovery guest timed out')
+                time.sleep(0.1)
+        finally:
+            sys.stdout.buffer.write(os.pread(serial.fileno(), 1 << 20, 0))
+            sys.stdout.buffer.flush()
+            for _, _, errors, _ in owners:
+                errors.seek(0)
+                sys.stderr.buffer.write(errors.read())
+
+
+def approve(peer, selection, root, history, member):
+    before = history.read_bytes(), member_state(member)
+    wire, ethernet = socket.socketpair(type=socket.SOCK_SEQPACKET)
+    with wire, ethernet:
+        refused(peer, history, selection, root, b'unresolved attachment handback', ethernet)
+        refused(peer, history, dict(selection, retired_session=0), root,
+                b'exact retired session', ethernet)
+        selection = dict(selection, retired_session=1)
+        # Same generation, different root is not permission. Neither an
+        # old session nor a refused approval may advance the history.
+        board, local = socket.socketpair()
+        with board, local, manager(peer, history, selection, root, local, ethernet) as (child, setup, errors):
+            local.close()
+            setup.settimeout(120)
+            board.settimeout(120)
+            token = receive(setup, ROOT.size)
+            generation, digest = ROOT.unpack(token)
+            setup.sendall(ROOT.pack(generation, bytes([digest[0] ^ 1]) + digest[1:]))
+            require(not board.recv(1), 'wrong root sent a grant')
+            require(child.wait(timeout=120) != 0 and not setup.recv(1), 'wrong root reported success')
+            errors.seek(0)
+            require(b'recovery root not confirmed' in errors.read(), 'unexpected root refusal')
+        require(before == (history.read_bytes(), member_state(member)),
+                'refused recovery modified history or media')
+        return selection, root, history, token
+
+
+def run(kernel, initrd, card, peer, cli):
+    require(os.geteuid() != 0 and os.access('/dev/kvm', os.W_OK), 'need unprivileged KVM')
+    with tempfile.TemporaryDirectory() as work:
+        fresh, members = [], []
+        for files in (False, True):
+            directory = Path(work) / ('file' if files else 'block')
+            directory.mkdir(mode=0o700)
+            selection, root, member = provision(cli, directory, files)
+            history = directory / 'history'
+            enroll(history, selection, 0)
+            fresh.append((selection, root, history, None))
+            members.append(member)
+        run_guest(kernel, initrd, card, peer, fresh, False)
+        successors = [approve(peer, selection, root, history, member)
+                      for (selection, root, history, _), member in zip(fresh, members)]
+        print('PASSED unresolved restart, stale session and wrong root refusal on both devices', flush=True)
+        run_guest(kernel, initrd, card, peer, successors, True)
+
+
+if __name__ == '__main__':
+    run(*sys.argv[1:])

@@ -3,12 +3,12 @@
 # Run unprivileged on a disposable x86-64 KVM host. No host disks or NICs.
 set -eu
 boot=boot.py
-if [ "${1:-}" = --tap ]; then
-    boot=tap.py
-    shift
-fi
+case ${1:-} in
+    --tap) boot=tap.py; shift ;;
+    --recovery) boot=recovery.py; shift ;;
+esac
 if [ "$#" != 2 ]; then
-    echo "usage: $0 [--tap] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 fi
 kernel=$(realpath "$1")
