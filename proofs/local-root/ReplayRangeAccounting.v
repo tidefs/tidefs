@@ -34,3 +34,38 @@ Proof. intros. unfold overlay. destruct (a i), (b i); reflexivity. Qed.
 Print Assumptions range_data_growth.
 Print Assumptions range_reservation_conversion.
 Print Assumptions overlapping_writes_count_once.
+
+(* An admitted shrink drops the entire allocated suffix. EOF does not bound
+   the predecessor's unwritten reservations. The replay uses the same cut. *)
+Definition shrink (staged : bool) (old_eof new_eof : nat) (old : nat -> Kind) i :=
+  if staged && (new_eof <? old_eof) && (new_eof <=? i) then Hole else old i.
+
+Lemma shrink_releases_reservations_past_old_eof old old_eof new_eof i :
+  new_eof < old_eof -> old_eof <= i ->
+  shrink true old_eof new_eof old i = Hole.
+Proof.
+  intros Cut Past; unfold shrink; cbn [andb].
+  assert (new_eof <= i) as InSuffix by lia.
+  now rewrite (proj2 (Nat.ltb_lt _ _) Cut), (proj2 (Nat.leb_le _ _) InSuffix).
+Qed.
+
+Lemma shrink_preserves_prefix staged old old_eof new_eof i :
+  i < new_eof -> shrink staged old_eof new_eof old i = old i.
+Proof. intros H; unfold shrink; now rewrite (proj2 (Nat.leb_gt _ _) H), andb_false_r. Qed.
+
+Lemma refused_or_nonshrinking_request_keeps_charges staged old old_eof new_eof i :
+  staged = false \/ old_eof <= new_eof -> shrink staged old_eof new_eof old i = old i.
+Proof.
+  intros [-> | H]; [reflexivity |].
+  unfold shrink. now rewrite (proj2 (Nat.ltb_ge _ _) H), !andb_false_r.
+Qed.
+
+Lemma shrink_replay_does_not_release_twice staged old old_eof new_eof i :
+  shrink staged old_eof new_eof (shrink staged old_eof new_eof old) i =
+  shrink staged old_eof new_eof old i.
+Proof. unfold shrink; now destruct (staged && (new_eof <? old_eof) && (new_eof <=? i)). Qed.
+
+Print Assumptions shrink_releases_reservations_past_old_eof.
+Print Assumptions shrink_preserves_prefix.
+Print Assumptions refused_or_nonshrinking_request_keeps_charges.
+Print Assumptions shrink_replay_does_not_release_twice.

@@ -15262,49 +15262,10 @@ impl PoolDatasetOwner {
         }
         let record = self.committed_inode_record(inode_id)?;
         let old_size = record.size.max(old_effective_size);
-        let mut committed_truncate_only = false;
-        if size < old_size {
-            let truncated_len = old_size - size;
-            let (data_bytes, reserved_bytes) =
-                self.accounted_extent_bytes(inode_id, size, truncated_len);
-            let freed_bytes = data_bytes.saturating_add(reserved_bytes);
-            let truncates_committed_record = record.size > size;
-
-            if freed_bytes > 0 || truncates_committed_record {
-                self.begin_mutation("truncate file")?;
-                if data_bytes > 0 && truncates_committed_record {
-                    self.record_reclaim_delta(inode_id, data_bytes);
-                }
-                if freed_bytes > 0 {
-                    let _ = self
-                        .extent_allocator
-                        .free_extent(inode_id.0, size, truncated_len);
-                    self.filesystem.state.dirty_extent_maps.insert(inode_id);
-                    self.filesystem.dataset_capacity.record_free(freed_bytes);
-                    self.filesystem
-                        .state
-                        .space_accounting
-                        .accumulate_delta(SpaceDelta::new_punch_hole(data_bytes, reserved_bytes));
-                    self.filesystem
-                        .state
-                        .space_accounting
-                        .track_physical_free(data_bytes);
-                    if record.size == size {
-                        self.mark_inode_content_dirty(inode_id);
-                        committed_truncate_only = true;
-                    }
-                }
-                // Also remove intent log entries for this inode so the
-                // fsync fast path does not replay pre-truncation writes.
-                self.filesystem
-                    .intent_log
-                    .remove_entries_for_inode_from_store(
-                        inode_id,
-                        self.store.pool_mut().raw_primary_store_mut(),
-                    );
-            }
-        }
         let result = if let Some(mut pending_record) = pending_record {
+            if size < old_size {
+                self.discard_truncated_extents(inode_id, size, record.size > size)?;
+            }
             self.begin_mutation("truncate buffered file")?;
             let tick = self.bump_generation();
             pending_record.size = size;
@@ -15326,7 +15287,8 @@ impl PoolDatasetOwner {
                 .or_insert_with(|| WriteBuffer::new(write_buffer_config));
             self.commit_mutation(pending_record)?
         } else if record.size == size {
-            if committed_truncate_only {
+            if size < old_size && self.discard_truncated_extents(inode_id, size, false)? {
+                self.mark_inode_content_dirty(inode_id);
                 self.commit_mutation(record)?
             } else {
                 record
@@ -15352,6 +15314,39 @@ impl PoolDatasetOwner {
         });
         Ok(result)
     }
+    fn discard_truncated_extents(
+        &mut self, inode_id: InodeId, size: u64, truncates_committed_record: bool,
+    ) -> Result<bool> {
+        // KEEP_SIZE reservations can extend beyond the old EOF. Once a
+        // shrink is admitted, drop every allocation above its new EOF.
+        let length = u64::MAX - size;
+        let (data_bytes, reserved_bytes) = self.accounted_extent_bytes(inode_id, size, length);
+        let freed_bytes = data_bytes.saturating_add(reserved_bytes);
+        if freed_bytes == 0 && !truncates_committed_record {
+            return Ok(false);
+        }
+        self.begin_mutation("truncate file")?;
+        if freed_bytes != 0 {
+            self.extent_allocator.free_extent(inode_id.0, size, length)
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "could not remove accounted truncated extents",
+                })?;
+            if data_bytes != 0 && truncates_committed_record {
+                self.record_reclaim_delta(inode_id, data_bytes);
+            }
+            self.filesystem.state.dirty_extent_maps.insert(inode_id);
+            self.filesystem.dataset_capacity.record_free(freed_bytes);
+            self.filesystem.state.space_accounting
+                .accumulate_delta(SpaceDelta::new_punch_hole(data_bytes, reserved_bytes));
+            self.filesystem.state.space_accounting.track_physical_free(data_bytes);
+        }
+        // The fsync fast path must not replay pre-truncation writes.
+        self.filesystem.intent_log.remove_entries_for_inode_from_store(
+            inode_id, self.store.pool_mut().raw_primary_store_mut(),
+        );
+        Ok(freed_bytes != 0)
+    }
+
     /// Free extents in the given byte range for a block-level inode, updating
     /// the spacemap and reclaim ledger. This is the block-device discard path:
     /// no path resolution, no namespace mutation — just extent deallocation.
@@ -18054,19 +18049,19 @@ impl PoolDatasetOwner {
         let (rewrite_trim_plan, receipted_allocation_entries) = match staged {
             Ok(staged) => staged,
             Err(error) => {
-                if let Some(reservation) = reservation {
-                    self.refuse_staged_range_mutation(
-                        reservation.bytes,
-                        opened_group,
-                        was_recorded,
-                    );
-                } else {
-                    // Truncate may already have changed the extent map.
-                    self.rollback_mutation_delta();
-                }
+                let reserved = reservation.map_or(0, |reservation| reservation.bytes);
+                self.refuse_staged_range_mutation(reserved, opened_group, was_recorded);
                 return Err(error);
             }
         };
+        if new_size < old_record.size {
+            // Stage the replacement before changing the live allocation or
+            // discarding pre-truncation write intents.
+            if let Err(error) = self.discard_truncated_extents(inode_id, new_size, true) {
+                self.refuse_staged_range_mutation(0, opened_group, was_recorded);
+                return Err(error);
+            }
+        }
         let actual = self.bump_generation();
         debug_assert_eq!(actual, tick);
         if let Some(UnwrittenReservation {

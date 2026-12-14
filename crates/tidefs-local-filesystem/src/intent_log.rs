@@ -2622,9 +2622,11 @@ impl ReplayExtents {
     }
 
     fn shrink(&mut self, inode: InodeId, size: u64, old_size: u64) -> Result<()> {
-        let Some(length) = old_size.checked_sub(size).filter(|length| *length > 0) else {
+        if size >= old_size {
             return Ok(());
-        };
+        }
+        // A selected truncate releases reservations even past the old EOF.
+        let length = u64::MAX - size;
         let (data, unwritten) = crate::accounted_extent_bytes(&self.allocator, inode, size, length);
         if data == 0 && unwritten == 0 {
             return Ok(());
