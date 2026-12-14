@@ -1760,6 +1760,22 @@ fn print_live_owner_response(
             }
             Ok(exit_code)
         }
+        LivePoolAdminResponseBody::Text(text)
+            if !route.json && (route.command, route.operation) == ("snapshot", "holds") =>
+        {
+            let result = {
+                let mut stdout = io::stdout().lock();
+                writeln!(stdout, "{text}").and_then(|()| stdout.flush())
+            };
+            if let Err(error) = result {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "tidefsctl snapshot holds: failed to write live hold report to stdout: {error}"
+                );
+                return Ok(1);
+            }
+            Ok(exit_code)
+        }
         LivePoolAdminResponseBody::Text(text) => {
             let response_json = live_owner_status_text_json(route, &text);
             if route.json {
