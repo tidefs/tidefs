@@ -2724,12 +2724,23 @@ copy. A corrupted selected delta caused refusal; the same damage in an
 unselected tail did not prevent access. Removing digest verification
 made the wrong-attempt test fail.
 
-These are file-image recovery cases, not a power-cut test. Before a
-mounted performance trial, bind the format to exclusive custody and
-test takeover with old custody held. The epoch-change case tested the
-wire transition but did not exercise external fencing. Then compare
-full write, fold, sync, and reopen cycles against the
-immediate-tree control and matched OpenZFS. Require exact retained and
+A separate Linux process test exercised the real import-record lock
+and host WRITE queue with the private format. After accepting one
+two-grain job, the worker held custody while the old owner closed its
+reply socket and was killed. A new claim returned `MemberIoInFlight`.
+The old import record, both checkpoint banks, and the selector copies
+remained unchanged. After the worker drained, the new owner selected
+an epoch in the other bank. Both bodies had reached their physical
+slots, but neither was in the recovered allocation map; the live and
+retained bytes were unchanged. Removing the stale-record exclusion in
+an isolated control made the takeover test fail.
+
+Only the test binary handles the private stamp. Both the ordinary
+import paths and the ordinary host WRITE worker refused it. These
+checks do not qualify mounted recovery, power-loss behavior, or live
+owner handling of an uncertain terminal reply. Verify the mounted
+carrier before comparing full write, fold, sync, and reopen cycles
+against the immediate-tree control and matched OpenZFS. Require exact retained and
 live bytes, no added barrier, and lower metadata I/O over complete
 cycles. Count checkpoint turns in latency and lost or refused work.
 If the design saves bytes without improving the measured bottleneck,
@@ -2759,6 +2770,10 @@ keep it off the runtime path.
 | Rocq compile and kernel check; 14 closed results | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
 | Compact file-image oracle on `experiment/arena-compact-checkpoint` | `7d598b3c9ee820157100c2f917beaec95c3ee908` |
 | Linux oracle, digest-removal control and focused regressions | `20fe6cde663037611942d7ad2f90a9a1b955f73be91280b704f4acb0e70a9235` |
+| Compact custody and epoch tests | `8bb78257c1b2de4e0f82f894c94dcca578f02420` |
+| Linux custody tests and focused regressions | `2895fa62cc472d337b96ac68445d4e259c05747b87e533f273aa88b9de401dcd` |
+| Stale-record exclusion control and restored run | `9ce3fe1f8320c23307d287ee7605347f15aa51d9018ed71c9ca5be4a3705c57f` |
+| Rocq checkpoint and import custody checks | `6b7b81e9e9e6411935565ab1c384e9fc7be3d37426a327e71ddd049a612bd5f5` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
