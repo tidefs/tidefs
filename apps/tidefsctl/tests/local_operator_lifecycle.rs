@@ -1126,28 +1126,10 @@ fn live_import_refuses_a_blank_member_substituted_after_discovery() {
     assert_eq!(exact["already_owned"], true);
     assert_eq!(exact["pid"], owner["pid"]);
 
-    // Let discovery read both label locations on the original descriptor,
-    // then replace the name before the next open can check its geometry.
-    let trace = work.path().join("discovery.trace");
-    let mut child = Command::new("timeout").args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"])
-        .arg(&selected).args(["-e", "trace=lseek,close", "-e", "inject=close:delay_enter=2s:when=1", "-o"])
-        .arg(&trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args(["pool", "import", &pool.name, "--no-mount", "--json", "--devices"])
-        .arg(&selected).env(KEY, "42".repeat(32))
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !fs::read_to_string(&trace).is_ok_and(|log| log.contains("SEEK_END")) {
-        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
-            panic!("discovery did not read the originally selected member: {:?}; trace: {}",
-                child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    if let Err(error) = fs::rename(&replacement, &selected) {
-        let _ = child.wait();
-        panic!("replace the discovery path: {error}");
-    }
-    let output = child.wait_with_output().unwrap();
+    let output = replace_discovered_pool_member(
+        &work.path().join("discovery.trace"), &selected, &replacement,
+        &["pool", "import", &pool.name, "--no-mount", "--json"],
+    );
     let status = json(ctl().args(["pool", "status", &pool.name]));
     assert_eq!(status["pid"], owner["pid"]);
     assert_eq!(fs::read(&claim).unwrap(), held);
@@ -1159,6 +1141,83 @@ fn live_import_refuses_a_blank_member_substituted_after_discovery() {
     assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
     assert!(report["error"].as_str().unwrap().contains("decode label"), "{report}");
     pool.export();
+}
+
+fn replace_discovered_pool_member(
+    trace: &Path, selected: &Path, replacement: &Path, args: &[&str],
+) -> Output {
+    // Let discovery read both label locations on the original descriptor,
+    // then replace the name before the next open can check its geometry.
+    File::create(trace).unwrap();
+    let mut child = Command::new("timeout").args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"])
+        .arg(selected).args(["-e", "trace=lseek,close", "-e", "inject=close:delay_enter=2s:when=1", "-o"])
+        .arg(trace).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(args).arg("--devices").arg(selected).env(KEY, "42".repeat(32))
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::read_to_string(&trace).is_ok_and(|log| log.contains("SEEK_END")) {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            panic!("discovery did not read the originally selected member: {:?}; trace: {}",
+                child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    if let Err(error) = fs::rename(replacement, selected) {
+        let _ = child.wait();
+        panic!("replace the discovery path: {error}");
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn explicit_live_pool_commands_refuse_a_blank_member_substituted_after_discovery() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-admin-member-reopen");
+    let created = json(pool.create().arg("--no-mount"));
+    let selected = work.path().join("selected.img");
+    let replacement = work.path().join("replacement.img");
+    let trace = work.path().join("discovery.trace");
+    let copy = || fs::copy(&pool.member, &selected).unwrap();
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let held = fs::read(&claim).unwrap();
+    let get_workers = || json(ctl().args(["pool", "get", &pool.name, "perf.write-workers"]));
+    copy();
+    success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"]).arg(&selected).output().unwrap());
+    assert_eq!(get_workers()["value"], 2);
+    let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&selected));
+    assert_eq!(status["pid"], owner["pid"]);
+
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let substitute = |args: &[&str]| {
+        let size = copy();
+        File::create(&replacement).unwrap().set_len(size).unwrap();
+        let before = digest(&replacement);
+        let output = replace_discovered_pool_member(&trace, &selected, &replacement, args);
+        assert_eq!(digest(&selected), before);
+        output
+    };
+    let status = substitute(&["pool", "status", &pool.name, "--json"]);
+    let set = substitute(&["pool", "set", &pool.name, "perf.write-workers=3"]);
+    let workers = get_workers();
+    let export = substitute(&["pool", "export", &pool.name, "--force"]);
+    assert_eq!([&status, &set, &export].map(|output| output.status.code()), [Some(1); 3],
+        "status={status:?}, set={set:?}, workers={workers}, export={export:?}, claim_exists={}", claim.exists());
+    assert!(status.stderr.is_empty(), "{status:?}");
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("decode label"), "{report}");
+    for output in [set, export] {
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("decode label"), "{output:?}");
+    }
+    assert_eq!(workers["value"], 2);
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name]))["pid"], owner["pid"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    copy();
+    success(ctl().args(["pool", "export", &pool.name, "--devices"]).arg(&selected).output().unwrap());
 }
 
 #[test]
