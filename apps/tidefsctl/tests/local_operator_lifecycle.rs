@@ -3110,6 +3110,13 @@ fn live_pool_destroy_reports_headless_and_child_only_imports() {
         assert_eq!(text.status.code(), Some(1), "{text:?}");
         assert!(text.stdout.is_empty(), "{text:?}");
         assert!(String::from_utf8_lossy(&text.stderr).contains(reason), "{text:?}");
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let lost = command.stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&lost.stderr);
+        assert_eq!(lost.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live Pool destroy JSON to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("Pool '{}' ({uuid}):", pool.name)), "{stderr}");
+        assert!(stderr.contains(reason) && !stderr.contains("panicked"), "{stderr}");
         assert_eq!(member_state(), before);
         assert_eq!(fs::read(&claim).unwrap(), held);
         assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
