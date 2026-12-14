@@ -3805,9 +3805,12 @@ verified JSON diagnostics for the bad extent and a corrupt layout checksum,
 unchanged member bytes, and no mountpoint or claim. An intact member still
 mounted. The child's checks on opened members are unchanged.
 
-**Taken — snajpagent deeb, device-class agreement before fresh background Pool import.**
-Report disagreement between selected member device classes before starting an
-owner. Preserve the checks on opened members and the separate feature-word work.
+**Fresh background Pool import reports conflicting device classes before launch.**
+On Linux, two mirror labels marked HDD and SSD previously started a child
+and returned a generic owner-exit error. The caller now sees both classes
+in a JSON refusal in either input order. Neither image changes, and no
+mountpoint or import claim is created. Matching members still import and
+reuse their owner; the child's checks on opened members are unchanged.
 
 **Fresh background Pool import reports divergent transaction groups before launch.**
 On Linux, two mirror labels with different committed transaction groups used
