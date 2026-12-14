@@ -42423,6 +42423,16 @@ fill passed at 266,469,376 bytes; all five refills stayed short despite
 `6e77b3efd556480fd40c30fd356b0fdf04a427287ddce4d691abd040236a2441` and
 `7441f03c19f91a71fde4c36cd590c04a25c3cd318f59bf5050b23c3984acf33b`.
 
+**Taken — session three, pack mapped placements with a small tail.**
+Try keeping the aligned run of a large detached body separate from its
+small tail and sharing the tail's sector with existing same-publication
+small writes. Use the existing authenticated fragment map, retain whole
+sector custody and recovery credit, and keep the contiguous fast path
+when it fits just as well. Compare the unchanged six-pass 256 MiB Strict
+and Writeback FUSE/ublk fixture, cold verification and selector cuts. This
+owns mapped Store planning only, not stock serial replay, mounted pricing,
+retirement policy or physical-media behavior.
+
 **Taken — session three, quote the mapped placement tree before assigning
 payload offsets.** The current Store chooses body offsets before it knows
 which COW pages the same transaction requires. Try one immutable plan for
