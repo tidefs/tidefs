@@ -28913,6 +28913,10 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
+**Taken — use dataset-scoped node RAM for local FUSE snapshots.**
+Test two independently claimed snapshot mounts sharing a configured
+host slot without weakening exact export reads or whole-Pool exclusion.
+
 **Local Linux FUSE snapshot exports share the host RAM budget.**
 With one configured 40 MiB slot, the old snapshot export left the slot
 free for a live mount. The new export reserves it when available and
