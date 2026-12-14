@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, VecDeque}, ffi::OsStr, io, os::{fd::BorrowedFd
     path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tidefs_canonical_frame::{overwrite_arena::{view::InodeKey, Identity, GRAIN_BYTES}, DatasetId};
 use tidefs_pool_import::overwrite_arena::{admit, Locator, MappingKey, writer::{Dispatch, HostOutcome,
-    PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, Writer}};
+    PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, WriteAdmission, WritePressure, Writer}};
 
 pub struct Mount {
     pub member: PathBuf,
@@ -165,9 +165,13 @@ impl Arena {
         }
         // Waiting and posted requests share the same two-slot byte budget.
         // Credit is spent only after the owner collects the exact retirement.
-        while self.owner().has_free_grain() {
-            let Some(write) = self.waiting.pop_front() else { break; };
-            self.post_write(write);
+        let mut pressure = None;
+        while let Some(write) = self.waiting.pop_front() {
+            if let Some((reason, write)) = self.post_write(write) {
+                self.waiting.push_front(write);
+                pressure = Some(reason);
+                break;
+            }
         }
         if self.selecting.is_some() { return Ok(()); }
         if let Some((index, mapping, placed)) = self.writes.iter().enumerate().find_map(|(index, job)| {
@@ -179,29 +183,30 @@ impl Arena {
             self.selecting = Some(Selecting::Write(index));
             return Ok(());
         }
-        if self.waiting.is_empty() { return Ok(()); }
-        match self.owner_mut().begin_retirement().map_err(|error| io::Error::other(error.to_string()))? {
-            Some(work) => {
+        let Some(pressure) = pressure else { return Ok(()); };
+        if pressure == WritePressure::Retirement {
+            if let Some(work) = self.owner_mut().begin_retirement().map_err(|error| io::Error::other(error.to_string()))? {
                 self.control.submit(work)?;
                 self.selecting = Some(Selecting::Retire);
+                return Ok(());
             }
-            None if self.writes.iter().any(Option::is_some) || self.reads.iter().any(Option::is_some) => {},
-            None => {
-                while let Some(write) = self.waiting.pop_front() {
-                    self.fail_write(write.mapping.0, Some(write.reply), libc::ENOSPC);
-                }
-            }
+            // A read completion may release a pin that blocked the drain.
+            if self.reads.iter().any(Option::is_some) { return Ok(()); }
+        }
+        if self.writes.iter().any(Option::is_some) { return Ok(()); }
+        while let Some(write) = self.waiting.pop_front() {
+            self.fail_write(write.mapping.0, Some(write.reply), libc::ENOSPC);
         }
         Ok(())
     }
 
-    fn post_write(&mut self, write: BlockedWrite) {
+    fn post_write(&mut self, write: BlockedWrite) -> Option<(WritePressure, BlockedWrite)> {
         let BlockedWrite { mapping, bytes, reply, early } = write;
         let slot = self.writes.iter().position(Option::is_none).expect("charged WRITE slot");
-        let work = match self.owner_mut().reserve(mapping, bytes) {
-            Ok(Some(work)) => work,
-            Ok(None) => { self.fail_write(mapping.0, Some(reply), libc::EAGAIN); return; }
-            Err(_) => { self.fail_write(mapping.0, Some(reply), libc::EIO); return; }
+        let work = match self.owner_mut().admit_write(mapping, bytes) {
+            Ok(WriteAdmission::Ready(work)) => work,
+            Ok(WriteAdmission::Wait(reason, bytes)) => return Some((reason, BlockedWrite { mapping, bytes, reply, early })),
+            Err(_) => { self.fail_write(mapping.0, Some(reply), libc::EIO); return None; }
         };
         match work.submit(&self.sockets) {
             Dispatch::Posted(pending) => self.writes[slot] = Some(Write { mapping, pending: Some(pending), placed: None, reply: Some(reply), early }),
@@ -210,6 +215,7 @@ impl Arena {
                 self.fail_write(mapping.0, Some(reply), error.raw_os_error().unwrap_or(libc::EIO));
             }
         }
+        None
     }
 
     fn has_write(&self, ino: u64) -> bool {

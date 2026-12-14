@@ -29,6 +29,20 @@ const CONTROL_FLOOR: usize = 20;
 const RETIREMENT_LIMIT: usize = 128;
 const OUTSTANDING: usize = 2;
 
+/// Why the owner cannot charge a placement from its current selected view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WritePressure {
+    Pending,
+    Metadata,
+    Retirement,
+}
+
+/// The waiting request retains the same buffer until it receives a grant.
+pub enum WriteAdmission {
+    Ready(Placement),
+    Wait(WritePressure, Box<[u8]>),
+}
+
 pub struct Writer {
     member: AdmittedMember,
     choice: Choice,
@@ -158,20 +172,33 @@ impl Writer {
     /// Accept only a supported edit with one grain, one completion slot,
     /// a retirement row, and worst-case COW pages, excluding control floors.
     pub fn reserve(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<Option<Placement>> {
+        Ok(match self.admit_write(mapping, input)? {
+            WriteAdmission::Ready(work) => Some(work),
+            WriteAdmission::Wait(_, _) => None,
+        })
+    }
+
+    pub fn admit_write(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<WriteAdmission> {
         self.check_selected_view()?;
         if input.len() as u64 != GRAIN_BYTES {
             return Err(refusal("arena overwrite requires one full grain"));
         }
         let predecessor = *self.state.live.mappings.get(&mapping)
             .ok_or_else(|| refusal("arena overwrite requires an allocated file grain"))?;
-        let Some(index) = self.pending.iter().position(Option::is_none) else { return Ok(None); };
+        use WritePressure::{Metadata, Pending, Retirement};
+        let Some(index) = self.pending.iter().position(Option::is_none) else { return Ok(WriteAdmission::Wait(Pending, input)); };
         let pending = self.pending.iter().flatten();
-        if pending.clone().any(|entry| entry.grant.mapping.0 == mapping.0) { return Ok(None); }
+        if pending.clone().any(|entry| entry.grant.mapping.0 == mapping.0) {
+            return Ok(WriteAdmission::Wait(Pending, input));
+        }
         let reserved = pending.count();
-        if self.state.retired.len() + reserved >= RETIREMENT_LIMIT
-            || ARENA_SLOTS as usize - self.state.pages.len() < (reserved + 1) * WRITE_PAGES + CONTROL_FLOOR
-        { return Ok(None); }
-        let Some(&grain) = self.free.first() else { return Ok(None); };
+        if ARENA_SLOTS as usize - self.state.pages.len() < (reserved + 1) * WRITE_PAGES + CONTROL_FLOOR {
+            return Ok(WriteAdmission::Wait(Metadata, input));
+        }
+        if self.state.retired.len() + reserved >= RETIREMENT_LIMIT {
+            return Ok(WriteAdmission::Wait(Retirement, input));
+        }
+        let Some(&grain) = self.free.first() else { return Ok(WriteAdmission::Wait(Retirement, input)); };
         if self.state.ranges.contains_key(&grain) {
             return Err(refusal("arena free-space summary disagrees with the selected range map"));
         }
@@ -185,7 +212,7 @@ impl Writer {
         let grant = Grant { mapping, predecessor, grain, birth };
         self.free.remove(&grain);
         self.pending[index] = Some(Reservation { grant, state: PlacementState::Issued });
-        Ok(Some(Placement { custody, owner: Arc::clone(&self.owner), grant,
+        Ok(WriteAdmission::Ready(Placement { custody, owner: Arc::clone(&self.owner), grant,
             #[cfg(any(test, target_os = "linux"))] member,
             #[cfg(target_os = "linux")] identity: self.member.identity(),
             #[cfg(test)] offset,
