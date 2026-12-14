@@ -12956,6 +12956,31 @@ impl LocalObjectStore {
         {
             return None;
         }
+        self.selected_consecutive_raw_canonical_locations(key)
+    }
+
+    pub(crate) fn ingest_startup_locations(&self, key: ObjectKey) -> Result<(ObjectLocation, ObjectLocation)> {
+        let invalid = || StoreError::InvalidOptions { reason: "ingest startup requires one exact settled canonical root" };
+        let active = self.raw_span.filter(|active| !active.needs_repair()).ok_or_else(invalid)?;
+        if self.raw_span_transition_uncertain
+            || self.location_of(ObjectKey::from_bytes32(crate::pool_keys_wire::REBAKE_ATTEMPT_KEY)).is_some()
+            || self.current_offset.checked_add(RECORD_HEADER_LEN_U64)
+                .is_none_or(|end| end > active.end.min(self.capacity_bytes()))
+        {
+            return Err(invalid());
+        }
+        let mut stop = [0; RECORD_HEADER_LEN];
+        self.current_file.read_exact_at(&mut stop, self.current_offset)
+            .map_err(|source| io_error("read ingest startup stop", &self.root, source))?;
+        if stop != [0; RECORD_HEADER_LEN] {
+            return Err(invalid());
+        }
+        self.selected_consecutive_raw_canonical_locations(key)
+            .filter(|(root, receipt)| root.payload_len <= 64 * 1024 && receipt.payload_len <= 4096)
+            .ok_or_else(invalid)
+    }
+
+    fn selected_consecutive_raw_canonical_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
         let chosen = self.raw_receipt_selection?.receipt()?;
         let receipt = self.location_of(crate::pool::canonical_root_receipt_key())?;
         let root = self.raw_selected_root_location(key, self.location_of(key)?, receipt)?;

@@ -2011,6 +2011,7 @@ pub struct PendingCanonicalRootSelection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PoolOpenMode {
     Writable,
+    IngestStartupInspection,
     OfflineRebake,
     ReadOnlyExisting,
     OfflineInspection,
@@ -2034,6 +2035,9 @@ pub enum AdmittedPoolOpen {
     Writable,
     /// Open an exported raw singleton without startup writeback.
     OfflineRebake,
+    /// Validate one retained raw singleton before startup cleanup. Never arms
+    /// mutation or admits a serving writer.
+    IngestStartupInspection,
 }
 
 /// One exact open raw member and its selected label bytes from import.
@@ -3033,6 +3037,7 @@ pub struct Pool {
     /// granting that probe any mutation capability.
     standalone_volume_probe: bool,
     offline_rebake: bool,
+    ingest_startup_inspection: bool,
     /// Whether one explicit missing-member rebuild may arm raw mutation.
     missing_member_rebuild_only: bool,
     /// Scoped mutation capability held only by the live rebuild command.
@@ -5140,6 +5145,7 @@ impl Pool {
             named_packs: None,
             standalone_volume_probe: false,
             offline_rebake: false,
+            ingest_startup_inspection: false,
             missing_member_rebuild_only: false,
             missing_member_rebuild_active: false,
             classes,
@@ -5298,6 +5304,7 @@ impl Pool {
             AdmittedPoolOpen::OfflineInspection => PoolOpenMode::OfflineInspection,
             AdmittedPoolOpen::Writable => PoolOpenMode::Writable,
             AdmittedPoolOpen::OfflineRebake => PoolOpenMode::OfflineRebake,
+            AdmittedPoolOpen::IngestStartupInspection => PoolOpenMode::IngestStartupInspection,
         };
         Self::open_with_mode(config, properties, options, mode, Some(members))
     }
@@ -5341,6 +5348,20 @@ impl Pool {
             (BTreeMap::new(), None)
         };
         let admitted_roster = admitted_files.is_some();
+        if mode == PoolOpenMode::IngestStartupInspection {
+            let invalid = || StoreError::InvalidOptions { reason: "ingest startup requires a retained raw singleton" };
+            let [member] = config.devices.as_slice() else { return Err(invalid()); };
+            let file = admitted_files.as_mut().and_then(|files| files.get_mut(&member.path))
+                .ok_or_else(invalid)?;
+            let size = file.seek(SeekFrom::End(0)).map_err(|source| StoreError::Io {
+                operation: "size retained ingest member", path: member.path.clone(), source,
+            })?;
+            let copies = read_open_pool_label_copies(file, size);
+            let label = &selected_label_bytes[&member.path];
+            if !matches!(copies.as_slice(), [left, right] if &left.bytes == label && &right.bytes == label) {
+                return Err(StoreError::InvalidOptions { reason: "ingest startup requires both exact admitted labels" });
+            }
+        }
         let mut properties = properties;
         if mode.has_read_only_namespace() {
             if !config.root_path.is_dir() {
@@ -5905,8 +5926,7 @@ impl Pool {
         // its original handle. Existing block Store replay does not write,
         // and a singleton cannot repair a split receipt ceiling. Keep the
         // separate preflight on other carriers, including path-based opens.
-        let held_plain_singleton = matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake)
-            && admitted_roster
+        let held_plain_singleton = admitted_roster
             && !locked
             && !label_is_encrypted
             && selected_lifecycle.is_none()
@@ -5918,6 +5938,14 @@ impl Pool {
             && matches!(config.devices.as_slice(), [member]
                 if member.class == DeviceClass::Data
                     && member.encryption.is_none() && member.compression.is_none());
+        if mode == PoolOpenMode::IngestStartupInspection
+            && (!cfg!(target_os = "linux") || !held_plain_singleton || topology_roster_label_count != 1
+                || saved_features_ro_compat != 0 || saved_features_incompat != features::POOL_LABEL_V1)
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "ingest startup requires a plain singleton with a settled roster",
+            });
+        }
         if mode == PoolOpenMode::OfflineRebake
             && (!cfg!(target_os = "linux") || !held_plain_singleton
                 || saved_features_ro_compat != 0
@@ -5927,7 +5955,8 @@ impl Pool {
                 reason: "offline rebake requires a plain, settled, retained raw singleton",
             });
         }
-        let preflight_ceiling = if mode.opens_writable_devices() && !held_plain_singleton {
+        let one_pass_writer = held_plain_singleton && matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake);
+        let preflight_ceiling = if mode.opens_writable_devices() && !one_pass_writer {
             let preflight_devices =
                 open_devices_preflight_existing(&config, options, &identities, &held)?;
             let ceiling = OpenReceiptCeiling::observe(&preflight_devices, pg, allow_split)?;
@@ -5946,6 +5975,7 @@ impl Pool {
                 open_devices_existing(&config, options, &identities, &mut held)?
             }
             PoolOpenMode::ReadOnlyExisting
+            | PoolOpenMode::IngestStartupInspection
             | PoolOpenMode::OfflineInspection
             | PoolOpenMode::MountAccessProbe
             | PoolOpenMode::StandaloneVolumeProbe => {
@@ -5988,6 +6018,7 @@ impl Pool {
             }
             PoolOpenMode::Writable
             | PoolOpenMode::OfflineRebake
+            | PoolOpenMode::IngestStartupInspection
             | PoolOpenMode::ReadOnlyExisting
             | PoolOpenMode::OfflineInspection
             | PoolOpenMode::MountAccessProbe
@@ -6053,6 +6084,7 @@ impl Pool {
             named_packs: None,
             standalone_volume_probe: mode == PoolOpenMode::StandaloneVolumeProbe,
             offline_rebake: mode == PoolOpenMode::OfflineRebake,
+            ingest_startup_inspection: mode == PoolOpenMode::IngestStartupInspection,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
             missing_member_rebuild_active: false,
             classes,
@@ -6151,6 +6183,13 @@ impl Pool {
         }
 
         Ok(pool)
+    }
+
+    /// Whether this owner can only inspect one selected composition before
+    /// ingest startup. There is no conversion to a writer.
+    #[must_use]
+    pub fn is_ingest_startup_inspection(&self) -> bool {
+        self.ingest_startup_inspection
     }
 
     /// Whether this Pool was opened for one offline rebake without writeback.
@@ -13559,6 +13598,26 @@ impl Pool {
     /// arbitrary receipt from the append history or chooses by generation alone.
     pub fn read_canonical_root_for_open(&self) -> Result<(Option<Vec<u8>>, Option<PendingCanonicalRootSelection>)> {
         let key = Self::canonical_root_key();
+        if self.ingest_startup_inspection {
+            let unavailable = || StoreError::InvalidOptions {
+                reason: "ingest startup requires one exact settled canonical root",
+            };
+            if !self.has_single_raw_checkpoint_inventory() || !self.devices[0].is_online_direct_member()
+                || self.raw_singleton_has_subject_handoff(key)
+            {
+                return Err(unavailable());
+            }
+            let store = self.raw_primary_store();
+            let (root, receipt) = store.ingest_startup_locations(key)?;
+            store.verify_raw_receipt_selector()?;
+            let receipt = decode_strict_receipt(&store.read_raw_replacement_receipt_once(receipt)?, key)?;
+            if !self.raw_replacement_predecessor_matches_roster(&receipt) {
+                return Err(unavailable());
+            }
+            let bytes = store.read_raw_plain_frame_once(root)?.ok_or_else(unavailable)?;
+            verify_detached_payload(&bytes, &receipt)?;
+            return Ok((Some(bytes), None));
+        }
         let indices = self.class_map.get(IoClass::Data);
         let failure = match self.get_with_current_receipt(IoClass::Data, key) {
             Ok(value) => return Ok((value.map(|(bytes, _)| bytes), None)),

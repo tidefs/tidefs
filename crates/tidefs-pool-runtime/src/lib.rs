@@ -729,6 +729,11 @@ impl PoolRuntime {
         {
             return Err(PoolRuntimeError::InvalidFilesystem("offline rebake requires a settled local composition"));
         }
+        if pool.is_ingest_startup_inspection() && (pending_selection.is_some() || root.generation == 0
+            || root.pack_directory.is_some() || root.replicated_volume.is_some())
+        {
+            return Err(PoolRuntimeError::InvalidFilesystem("ingest startup requires a settled local composition"));
+        }
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         replicated_volume::verify_head(&pool, &root)?;
