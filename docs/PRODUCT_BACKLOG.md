@@ -42736,6 +42736,18 @@ compact native VFS and block
 and userspace cuts
 `92660a238c791233640383424185cf2e67c7114cc05493ea69fd5d543cdc742d`.
 
+**Bounded native read-only admission on the private layout.** The
+clean read-only extent path from `d214905c1` mounted a plain Strict
+256 MiB first-fill member that the previous private VFS module refused.
+Linux 7.3.8 checked all 72 file digests (266,600,448 bytes), the guard's
+contents and mode, and the full 8 MiB named volume. Both native carriers
+refused one damaged selected chunk body with `EUCLEAN`. The restored
+image returned the same bytes, and none of these read-only opens changed
+the member. This does not cover the ACL/xattr-bearing refill fixture,
+which still refuses native VFS, or the private writer's capacity and
+performance gates. Evidence SHA-256:
+`073bd462621bcc6bf2c3de722e1f460b92f625b9338e3dadee4acc2cb0d7a93e`.
+
 **Taken — session three, preserve first fill with detached body placement.**
 On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
