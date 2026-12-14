@@ -852,6 +852,21 @@ writer ticket. A third writer verifies the first two blocks, syncs and
 reads back one new block, then returns its grant. This covers host refusal
 before attachment, not failures after device allocation.
 
+### Return an unused writer grant after preflight
+
+Run the installed Linux runner with `--blocks 2 --member-mib 96
+--late-writer-host-refusal` without `--rxe-root`. The switch briefly holds
+the second writer's acquisition reply. The writer guest confirms the
+committed grant through `cluster volume-status`, masks its own
+`/dev/ublk-control`, then receives the original reply. The CLI must report
+the host refusal, remove the socket without exposing a device, and return
+the exact grant through quorum. A third writer verifies both original
+blocks, syncs a third, reads all three back, and returns its grant.
+
+This covers failure before Linux attempts device allocation. To check a
+live writer is not released while Linux still has an opener, use
+`--writer-handoff --blocks 2 --member-mib 192` separately.
+
 ## Read the recovered volume through RXE
 
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
