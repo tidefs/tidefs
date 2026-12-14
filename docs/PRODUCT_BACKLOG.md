@@ -15683,6 +15683,13 @@ Guest b851 artifacts: `m3-native-eof-torn-control.rvwNAG`, checkset SHA-256
 validation `d35c15466` in the guest branch; package SHA-256
 `ed005e59bf4c15906ecb5d907dcd0e2a56409b7e775a0cdc646ea5599ff4596a`.
 
+**Taken — session b851, restore the pinned native VFS package build.**
+After the verified-read AVX2 change, the locked Clang 19 native package
+cannot find `immintrin.h`. Its unwrapped compiler and builtin headers
+live in different Nix outputs. Supply the matching compiler headers to
+this one Kbuild object, then build and boot the locked native module. No
+change to the accelerated algorithm, fallback, or cached-read authority.
+
 **Taken — session b851, bound native record digest stack use.**
 The signed intent-selection candidate reached a kernel NULL instruction fetch
 while rejecting a selected-header fault. Its compiled native VFS module
