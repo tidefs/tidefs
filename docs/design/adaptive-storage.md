@@ -982,6 +982,36 @@ or if startup cost moves into memory pressure on the bounded guest. This
 can shorten reopen, not remove the ordinary close barrier that dominates
 archive extraction.
 
+The private trial did not qualify. Stock `tidefs/tidefs@f3a6b7e4` and
+candidate `tidefs/tidefs@6569b00e` ran three alternating writable FUSE pairs
+from one cleanly exported Linux 7.0 prefix. Each import had a private
+cold copy on a raw loop member and the same four-CPU affinity. Each arm
+matched all 34,582 paths, including 8 symlink targets, and all 239,782,833
+file bytes in two passes before clean export. Time through the first read
+includes the name, metadata, data, and inode checks.
+
+| Pair | Ready, stock / candidate (s) | First verified read, stock / candidate (s) |
+| --- | ---: | ---: |
+| 1 | 7.51 / 7.70 | 51.43 / 52.61 |
+| 2 | 11.26 / 7.61 | 72.38 / 53.00 |
+| 3 | 9.03 / 7.53 | 53.04 / 72.22 |
+| Median | 9.03 / 7.61 | 53.04 / 53.00 |
+
+Median peak owner memory was 393,700 / 393,500 KiB. Readiness did not
+improve in every pair, and moving decoding did not give a repeatable gain
+through readback. The six focused tests passed, including ordering when
+several rows fail. The trial did not exercise a damaged mounted member or
+an owner cut. The stock path remains in use.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock installed CLI | `7e47786a5f5ec02900169a1b09029d1c812f39d98920d8d8c4a43351ab006458` |
+| Candidate installed CLI | `d2e21b70c02f016387b9be08120bc25fb28d37ec8b35d6169594c9badfdba724` |
+| Archive prefix | `5bec31fbf4ee1cc4c790670f2c20bf0b41e3b1a36bae08a83f75838224a03ed2` |
+| Exact byte readback digest | `db52c30ef2a563c1cfaa41fadc558573a5c43f85c3c71b5faa03ac4c709fdec6` |
+| Focused tests and installed builds | `313b57cb875e040209f5f1356a2da16b09b0ddb7a7327c9b5825ab84f26283bb` |
+| Mounted comparison log | `2538c5f756789d1c70e03b6f9511cc957ebc2f2bd5882ae7b11a27afca3a49a8` |
+
 ### Check a mirror ceiling without two maps of receipts
 
 **Memory alternative for the same task.** The earlier buffer-only trial
