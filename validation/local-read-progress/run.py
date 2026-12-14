@@ -142,17 +142,19 @@ PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
                    PUNCH_SHORT_TAIL: (6 * CHUNK + 4096, 3 * CHUNK),
                    PUNCH_SHORT_TAIL_WHOLE: (7 * CHUNK, CHUNK),
                    PUNCH_SHORT_TAIL_BUFFERED: (7 * CHUNK, CHUNK)}
-ZERO_RANGE_EDGES = {"zero-range-partial": 0, "zero-range-partial-right": CHUNK,
+ZERO_RANGE_EDGES = {"zero-range-one-edge": 0, "zero-range-partial": 0, "zero-range-partial-right": CHUNK,
                     "zero-range-clipped": 0}
 ZERO_RANGE_GROWTH = ("zero-range-grow", "zero-range-grow-cross-eof")
 ZERO_RANGE_ADMISSION = {"zero-range-aligned": (0, CHUNK),
+                        "zero-range-one-edge": (4096, CHUNK - 4096),
                         "zero-range-partial": (4096, CHUNK),
                         "zero-range-partial-right": (4096, CHUNK),
                         "zero-range-clipped": (4096, len(PAYLOAD)),
                         "zero-range-grow": (CHUNK, CHUNK),
                         "zero-range-grow-cross-eof": (-2 * CHUNK, 3 * CHUNK)}
 MIRROR_RANGE_EDITS = ("punch-aligned", "punch-partial", PUNCH_SHORT_TAIL_WHOLE,
-                      "zero-range-aligned", "zero-range-clipped")
+                      PUNCH_SINGLE_EDGE, "punch-one-aligned-edge",
+                      "zero-range-one-edge", "zero-range-aligned", "zero-range-clipped")
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]

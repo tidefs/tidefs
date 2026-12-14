@@ -413,6 +413,10 @@ With `--mirror`, the peer manifest is held for `punch-aligned`,
 `punch-clipped-whole-short-tail`, and `zero-range-aligned`; use
 `--expect-wait` on the baseline and `--require-overlap` on the candidate.
 `punch-partial` and `zero-range-clipped` still use `--expect-wait`.
+For one partial boundary, pair `--mirror` with `punch-single-edge`,
+`punch-one-aligned-edge` or `zero-range-one-edge` to hold the actual
+peer chunk instead of the manifest. Use `--expect-wait` on the baseline
+and `--require-overlap` on the candidate.
 
 `allocate-aligned` holds the manifest read for default `fallocate` one
 chunk past an aligned EOF. Use `--expect-wait` on the baseline and
