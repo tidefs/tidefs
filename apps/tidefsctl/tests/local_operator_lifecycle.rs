@@ -4946,6 +4946,87 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_filesystem_destroy_refuses_an_unreadable_detached_root() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-destroy-detached-root");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let victim = format!("{}/victim", pool.name);
+    for path in [&pool.name, &victim] {
+        success(
+            ctl()
+                .args(["filesystem", "create", path, "--no-mount", "--devices"])
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+    }
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let inspect = |member: &PathBuf, pool_name: &str| {
+        PoolRuntime::open_block_devices_read_only(
+            &metadata,
+            std::slice::from_ref(member),
+            pool_name,
+            PoolRedundancyPolicy::replicated(1),
+            &StoreOptions::default(),
+        )
+        .unwrap()
+    };
+    let (reference, bytes) = {
+        let runtime = inspect(&pool.member, &pool.name);
+        let id = runtime.dataset_catalog().lookup("victim").unwrap();
+        let reference = *runtime.dataset_root(id).unwrap();
+        (reference, runtime.load_root_reference(reference).unwrap())
+    };
+    let offset = record_payload_offset(&pool.member, &reference.object_key.as_bytes32(), &bytes);
+
+    pool.mount_again(&[]);
+    let payload = pool.mount.join("live.txt");
+    fs::write(&payload, b"surviving live data").unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    let destroy = || {
+        ctl()
+            .args(["filesystem", "destroy", &victim, "--force"])
+            .output()
+            .unwrap()
+    };
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[bytes[0] ^ 1], offset).unwrap();
+    raw.sync_all().unwrap();
+    let refused = destroy();
+    raw.write_all_at(&bytes[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "destroy removed an unreadable detached filesystem: {refused:?}"
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("referenced immutable object is missing"),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&payload).unwrap(), b"surviving live data");
+    success(destroy());
+    pool.export();
+    let runtime = inspect(&pool.member, &pool.name);
+    assert!(!runtime.dataset_catalog().contains("victim"));
+    assert!(runtime.dataset_catalog().contains("root"));
+}
+
+#[test]
 fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "volume-destroy-claim");
