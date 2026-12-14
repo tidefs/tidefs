@@ -52050,6 +52050,10 @@ held 63 captures and gated the 64th open. A new majority filled that
 slot. One voter refused both the open and a retained listing. After
 quorum returned, all 64 captures were exact and a 65th open hit the limit.
 
+**Taken — session 6952, retain the first clustered FUSE directory observation failure.**
+Distinguish root `GETATTR`, `OPENDIR`, and retained `READDIR` failures
+in the stopped holder's report without logging from the mounted loop.
+
 **Intermittent clustered FUSE directory capture remains open.** Earlier
 `--shared-directories` runs failed while opening additional handles, with
 all three journals on the same committed term at cleanup. That does not
