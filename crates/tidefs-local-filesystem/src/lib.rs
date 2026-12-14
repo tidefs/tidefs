@@ -802,8 +802,8 @@ pub fn create_filesystem_dataset_in_pool_runtime(
 }
 
 /// Admit detached destruction without mounting or replaying the target.
-/// The caller must hold the exported Pool claim throughout preflight and
-/// publication, and recheck this filesystem after opening the writer.
+/// A mounted caller must hold the Pool writer. An exported caller must hold
+/// the Pool claim and check again after opening the writer.
 pub fn check_detached_filesystem_destroy(
     runtime: &PoolRuntime,
     dataset_id: DatasetId,
@@ -813,7 +813,7 @@ pub fn check_detached_filesystem_destroy(
         Some((_, _, DatasetType::Filesystem, _, _, lifecycle)) if lifecycle.to_u8() == 0)
     {
         return Err(FileSystemError::CorruptState {
-            reason: "offline filesystem destroy requires an active filesystem",
+            reason: "filesystem destroy requires an active filesystem",
         });
     }
     if !runtime.dataset_catalog().contains("root") {
@@ -828,12 +828,12 @@ pub fn check_detached_filesystem_destroy(
         || raw.location_of(keys.orphan_index()).is_some()
     {
         return Err(FileSystemError::CorruptState {
-            reason: "offline filesystem destroy requires an empty intent log and orphan index; recover the target first",
+            reason: "filesystem destroy requires an empty intent log and orphan index; recover the target first",
         });
     }
     if !runtime.pool().pending_replicated_repair_recovery_evidence_all(DeviceIoClass::Data)?.is_empty() {
         return Err(FileSystemError::CorruptState {
-            reason: "offline filesystem destroy refuses an unfinished replicated repair transition",
+            reason: "filesystem destroy refuses an unfinished replicated repair transition",
         });
     }
     Ok(())
@@ -5529,6 +5529,11 @@ impl PoolDatasetOwner {
                 reason: "unmount the target filesystem before destroying it",
             });
         }
+        check_detached_filesystem_destroy(
+            &self.store,
+            target_id,
+            self.filesystem.root_authentication_key,
+        )?;
         let result = self.store.destroy_filesystem(path);
         if self.store.publication_requires_reopen() {
             self.arm_mutation_reopen_fence();

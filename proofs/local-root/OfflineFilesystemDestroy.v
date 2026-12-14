@@ -22,6 +22,12 @@ Proof.
   repeat rewrite andb_true_iff. rewrite Nat.eqb_eq. tauto.
 Qed.
 
+(* A mounted owner supplies the exclusive claim, not authentication for a
+   different detached filesystem selected through the shared catalog. *)
+Theorem live_owner_still_requires_detached_authentication quiet leaf admitted recovered :
+  select_destroy true false quiet leaf admitted recovered = false.
+Proof. reflexivity. Qed.
+
 Definition remove_selected {Root : Type} (previous : nat -> option Root)
     (admitted recovered : nat) (selectable : bool) :=
   fun id => if selectable && Nat.eqb admitted recovered && Nat.eqb id recovered
@@ -39,4 +45,5 @@ Qed.
 
 Print Assumptions no_claim_no_destroy.
 Print Assumptions destroy_requires_authenticated_quiescent_leaf.
+Print Assumptions live_owner_still_requires_detached_authentication.
 Print Assumptions remove_selected_preserves_sibling.

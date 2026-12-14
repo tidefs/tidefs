@@ -18711,7 +18711,7 @@ fn detached_filesystem_destroy_refuses_a_selected_intent_head() {
     let before = fs.store.pool().raw_member_next_records();
     assert!(matches!(check_detached_filesystem_destroy(fs.pool_runtime(), id, key),
         Err(FileSystemError::CorruptState {
-            reason: "offline filesystem destroy requires an empty intent log and orphan index; recover the target first",
+            reason: "filesystem destroy requires an empty intent log and orphan index; recover the target first",
         })
     ));
     assert_eq!(fs.store.pool().raw_member_next_records(), before);
