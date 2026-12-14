@@ -44999,6 +44999,31 @@ publisher off `master`. The [selected file mapping design](design/recovered-inge
 must handle the mixed tree's complete truncate and replacement, not just
 fit a detached body or drain the serial transaction.
 
+**Not shipped — carrying the inventory before Data credit reaches zero.**
+On VM 104, the `1af0421e4` control and the private early-carry build
+both preserved every pinned mixed first-copy length (257,357,566 bytes,
+194 complete files). On the second copy, Strict went from 176,047,466
+bytes and 51 short files to 201,489,812 bytes and 38 short files.
+Writeback went from 173,324,760 bytes and 50 short files to 203,122,694
+bytes and 39 short files. Both builds recovered the exact 231 paths after
+`fsync`, owner `SIGKILL`, and fresh read-only import. This is recovery of
+accepted work, not successful refill.
+
+The separate uniform six-copy gate kept the same first fill in all 12
+runs (257,556,480 bytes and 61 complete files). All stopped on copy two;
+the candidate left more files short in four of six matched pairs even
+though it wrote more bytes in four pairs. The focused raw Runtime test
+verified a carry from nonzero Data credit and exact reopen; the fault-free
+model checked the search threshold, not the next allocation. Keep the
+runtime patch off `master`. A carry that funds only the current closure
+can choose a worse layout for subsequent replacement.
+
+A separate trial of the newer private detached mapper (`96c6941d…` CLI)
+left both warm mixed trees empty on copy two after a 257,126,394-byte
+first copy. It reported no write `EIO` in either profile but refused
+teardown with `ENOSPC` and never reached the owner-loss check. Do not
+substitute the earlier concurrent named-volume fixture for this test.
+
 **Mounted `generic/077` — refresh parent link counts.**
 After the first copy, Writeback reported two directories with link count 2
 although their child directories required counts of 3 and 14. `mkdir` and
@@ -54373,6 +54398,32 @@ bytes, including an unchanged guard and a zero-filled gap. This was a
 clean-close rollback, not an interrupted restore or a clone test.
 
 An ordinary named ublk volume at `37750462` (Linux 7.0.0-44, 64 MiB volume on a disposable 768 MiB loop member) accepted ext4 format, mount, file and directory fsync, clean detach/export, fresh attach, read-only `e2fsck`, and exact readback. Eight fsynced overwrites of one 4 KiB file block, with a second file as a guard, grew Pool-reported used bytes from 10,497,014 after the first write to 32,540,560 after the eighth, and objects from 99 to 302. These are logical Pool accounting, not media writes. The fixed working set passed clean reopen but did not reach steady space use. Require both a bounded logical footprint and actual crash-safe allocation reuse under continuing load; do not treat a deletion receipt or an in-place full-device rewrite as proof of that gate.
+
+**Named ublk durable 4 KiB comparison on `1af0421e4`.** VM 104 ran four
+alternating pairs per profile: 192 single-threaded `O_DIRECT` 4 KiB
+overwrites, each followed by `fsync`, on an 8 MiB named ublk volume and
+an OpenZFS 2.4.1 sparse 4 KiB zvol (`sync=standard`, compression and
+dedup off, checksums on). Both used fresh 256 MiB loop members on the
+same private tmpfs-backed ext4 image and the same Linux 7.0.0-44 guest.
+A fresh disk incarnation returned the same full 8 MiB image in all 16
+runs, including the guard and untouched space. The TideFS test build
+used reduced optimization for three crates to fit the VM; these results
+are not release timings or directly comparable with the older ext4
+system-disk run.
+
+| Profile | TideFS IOPS / p95 | OpenZFS IOPS / p95 |
+| --- | ---: | ---: |
+| Strict | 652 / 1.618 ms | 3,249 / 0.335 ms |
+| Writeback | 636 / 1.660 ms | 3,232 / 0.337 ms |
+
+Loop issue counters per overwrite: TideFS 25,109 bytes, five writes and
+two flushes; OpenZFS 8,192 bytes, two writes and one flush. The test
+checks the same acknowledgement and reopen boundary, not physical
+persistence or steady-state reuse; its private backing does not survive
+a guest reboot. The target remains open. Run an optimized build on a
+fitting carrier and reduce the selecting write work without weakening
+recovery. VM log SHA-256:
+`af6d34edeffab805b17a2ebd3b1d041388a9b6fd0780570df9e6e6a1d97c9170`.
 
 | Origin | Carry-forward work |
 | --- | --- |

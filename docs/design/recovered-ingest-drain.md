@@ -1870,6 +1870,16 @@ A clean refusal leaves the accepted image and both frontiers unchanged;
 an uncertain selector fences the owner. Bytes retired by the new root
 cannot fund staging that root while the predecessor is recoverable.
 
+Moving the existing inventory when the bound exceeds positive Data
+credit is not enough. The trial left fewer files short on the mixed tree,
+but more files short on four of six paired uniform-copy runs. The next
+planner must check the current selecting append and a disjoint, fundable
+continuation at the proposed frontier before committing a move. Build
+that check from actual framed records, inventory staging and live holds,
+not leftover byte count or a smaller reserve. A search result says only
+that this layout is a candidate; actual successor admission still prices
+the exact whole publication under the same owner.
+
 After a verified selection, price the next complete publication again at
 its actual frontier. Do not turn the first quote, a queued deletion, or
 an offline range assignment into ordinary admission credit. The mounted
