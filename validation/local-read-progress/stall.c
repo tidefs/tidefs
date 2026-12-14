@@ -175,6 +175,27 @@ static int fail_reserved_history(ssize_t (*read_at)(int, void *, size_t, off64_t
 
 /* A normal manifested chunk is 128 KiB. Ignore the header, receipt and
  * manifest reads, and hold the first sizeable payload pread instead. */
+/* Count only the exact committed root after the peer fault. */
+static void count_guarded_map_root(int fd, const void *buf, ssize_t result, off64_t offset) {
+    const char *trace = getenv("TIDEFS_TEST_GUARDED_MAP_READS");
+    const char *fault = getenv("TIDEFS_TEST_SHORT_PEER_MAP");
+    if (!trace || !fault || access(fault, F_OK) || result < 8) return;
+    const char *bytes = buf;
+    size_t start = result >= 104 && !memcmp(bytes + 96, "TFSVMAP1", 8) ? 96 : 0;
+    if (memcmp(bytes + start, "TFSVMAP1", 8)) return;
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    const char *peer = getenv("TIDEFS_TEST_STALL_MAP_PEER");
+    const char *target = member && exact_member(fd, member) ? getenv("TIDEFS_TEST_GUARDED_MAP_OFFSET")
+        : peer && exact_member(fd, peer) ? getenv("TIDEFS_TEST_GUARDED_MAP_PEER_OFFSET") : NULL;
+    if (!target) return;
+    FILE *file = fopen(target, "r");
+    unsigned long long wanted;
+    if (!file || fscanf(file, "%llu", &wanted) != 1 || fclose(file)) _exit(197);
+    if ((unsigned long long)offset + start != wanted) return;
+    int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(197);
+}
+
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(195);
@@ -200,6 +221,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             errno = EIO;
             return -1;
         }
+        count_guarded_map_root(fd, buf, result, offset);
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
         if (!strcmp(manifest, "shrink-tail")) {

@@ -486,6 +486,8 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
             start = PLAN_WIDE_STARTS.get(kind, PLAN_WIDE_START)
             block_io(fd, start, data, write=True)
             print('written', flush=True)
+            if branch_offset == 1:
+                assert sys.stdin.buffer.read(1) == b'g'
             left, right = ((PAIR_PREFIX[:BLOCK], PAIR_PREFIX[-BLOCK:])
                            if kind == 'plan-wide-full-fresh' else (bytes(BLOCK), bytes(BLOCK)))
             block_io(fd, start - BLOCK, left + data + right)
@@ -522,7 +524,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
 
 
 def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, read_split=False,
-             outer_padding=False, single_padding=None):
+             outer_padding=False, single_padding=None, guarded_root_reads=None):
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
@@ -749,6 +751,10 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                                        TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(row / 'peer-map-offset'))
                     if short_peer:
                         mounted_env['TIDEFS_TEST_SHORT_PEER_MAP'] = str(row / 'short-peer-map')
+                    if guarded_root_reads is not None:
+                        mounted_env.update(TIDEFS_TEST_GUARDED_MAP_READS=str(row / 'guarded-map-reads'),
+                                           TIDEFS_TEST_GUARDED_MAP_OFFSET=str(row / 'guarded-map-offset'),
+                                           TIDEFS_TEST_GUARDED_MAP_PEER_OFFSET=str(row / 'guarded-map-peer-offset'))
                 if short_map:
                     mounted_env.update(TIDEFS_TEST_SHORT_MAP_MARKER=str(row / 'short-map'),
                                        TIDEFS_TEST_VOLUME_NODE_READS=str(row / 'map-reads'))
@@ -1474,6 +1480,16 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                         assert peer_at >= 96 and media[peer_at - 96:peer_at - 88] == b'VLOSREC1'
                         assert media.find(prefix, peer_at + 1) == -1
                     (row / 'peer-map-offset').write_text(str(peer_at))
+            if guarded_root_reads is not None:
+                level = 4 if five_level_edit else 0
+                entries = 1 if five_level_edit else 2
+                root = b'TFSVMAP1\x01\0' + bytes([level, entries, 0])
+                for name, path in zip(('guarded-map-offset', 'guarded-map-peer-offset'), images, strict=True):
+                    with path.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                        root_at = media.find(root)
+                        assert root_at >= 96 and media[root_at - 96:root_at - 88] == b'VLOSREC1'
+                        assert media.find(root, root_at + 1) == -1
+                    (row / name).write_text(str(root_at))
             if payload_hold:
                 allocations = [allocation_positions(path)[0] for path in images]
                 for name, allocation_at in zip(('allocation-offset', 'peer-allocation-offset'), allocations):
@@ -1566,7 +1582,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                 else:
                     fresh = mode == 'plan-fresh' or plan_empty or plan_committed
                     kind = 'plan-fresh' if fresh else 'plan-dirty'
-                block = start(kind, disks['volume'])
+                block = start(kind, disks['volume'], *(['1'] if guarded_root_reads is not None else []))
             elif scan:
                 maximum = Path('/sys/block') / disks['volume'].name / 'queue/max_sectors_kb'
                 assert int(maximum.read_text()) * 1024 >= len(SCAN_WRITES[scan_kind])
@@ -1657,6 +1673,13 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
             if copy or scan or plan:
                 assert select([block.stdout], [], [], 10)[0]
                 assert block.stdout.readline() == b'written\n'
+                if guarded_root_reads is not None:
+                    assert (row / 'short-peer-map').is_file(), 'did not shorten the exact peer leaf'
+                    trace = row / 'guarded-map-reads'
+                    reads = len(trace.read_bytes()) if trace.exists() else 0
+                    print(f'{reads} guarded root reads before write completion', flush=True)
+                    assert reads == guarded_root_reads, (reads, guarded_root_reads)
+                    go(block)
             if pending_read and gated and overlap:
                 assert block.wait(timeout=15) == 0
             else:
@@ -2033,7 +2056,13 @@ if __name__ == '__main__':
                             help='include a hole at each end of a mirrored allocation pair')
         parser.add_argument('--single-padding', choices=('same', 'left', 'right'),
                             help='hold a sole allocation receipt with holes in or across a leaf')
+        parser.add_argument('--guarded-root-reads', type=int, choices=(1, 2),
+                            help='expected exact root reads after a short peer leaf, before WRITE replies')
         args = parser.parse_args()
+        if args.guarded_root_reads is not None and (not args.mirror or not args.short_peer_map
+                or args.mode not in ('plan-wide-committed-leaf-overlap',
+                                     'plan-wide-committed-leaf-five-level-shared-overlap')):
+            parser.error('--guarded-root-reads requires a supported mounted mirror write and --short-peer-map')
         if args.single_padding and (not args.mirror or args.mode not in (
                 'block-read-allocation-receipt-serial', 'block-read-allocation-receipt-overlap')):
             parser.error('--single-padding requires a mounted mirror single receipt hold')
@@ -2061,6 +2090,8 @@ if __name__ == '__main__':
                                               'flush-map-six-level-last-branches-serial',
                                               'flush-map-six-level-last-branches-overlap',
                                               'flush-map-six-level-three-branches-nine-serial',
+                                              'plan-wide-committed-leaf-overlap',
+                                              'plan-wide-committed-leaf-five-level-shared-overlap',
                                               'plan-wide-committed-leaf-cross-branch-serial',
                                               'plan-wide-committed-leaf-cross-branch-overlap',
                                               'plan-committed-leaf-deep-overlap'):
@@ -2069,4 +2100,4 @@ if __name__ == '__main__':
             parser.error('--short-peer-map requires a mirror overlap run')
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.mirror, args.short_peer_map, args.read_map_level, args.read_split,
-                 args.outer_padding, args.single_padding)
+                 args.outer_padding, args.single_padding, args.guarded_root_reads)
