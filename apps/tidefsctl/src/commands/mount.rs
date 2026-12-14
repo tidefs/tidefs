@@ -932,6 +932,12 @@ fn start_userspace(
     expected_pool_uuid: Option<[u8; 16]>,
 ) {
     let operation = if managed_root { "pool import" } else { "filesystem probe-selected-root" };
+    #[cfg(feature = "cluster")]
+    let clustered = args.cluster;
+    #[cfg(not(feature = "cluster"))]
+    let clustered = false;
+    // Rebuild and lease-authorized imports retain their own mount lifecycle.
+    let ordinary_import = managed_root && !args.rebuild_only && !clustered;
     validate_rebuild_only_mount(&args).unwrap_or_else(|error| {
         eprintln!("tidefsctl {operation}: {error}");
         process::exit(1);
@@ -995,6 +1001,15 @@ fn start_userspace(
     // Reject invalid key input before creating runtime state or acquiring a
     // claim or lease. The adapter authenticates the root with this parsed key.
     runtime.root_authentication_key = Some(super::root_authentication_key_or_exit(operation));
+
+    #[cfg(target_os = "linux")]
+    if ordinary_import && mount {
+        // Check before taking custody; the adapter rechecks before mounting.
+        if let Err(error) = tidefs_posix_filesystem_adapter_daemon::live_owner::inspect_mount_directory(&mountpoint, true) {
+            eprintln!("tidefsctl {operation}: {error}");
+            process::exit(1);
+        }
+    }
 
     let backing_dir =
         std::path::PathBuf::from("/run/tidefs/pools").join(hex_uuid(&existing_config.pool_uuid));
@@ -1288,14 +1303,7 @@ fn start_userspace(
         runtime,
     };
 
-    // The rebuild carrier cannot serve ordinary namespace mutations or
-    // independent mount requests. Keep its original read-only lifetime.
-    // Lease-authorized imports retain their existing carrier/lease teardown.
-    #[cfg(feature = "cluster")]
-    let clustered = args.cluster;
-    #[cfg(not(feature = "cluster"))]
-    let clustered = false;
-    let run = if managed_root && !args.rebuild_only && !clustered {
+    let run = if ordinary_import {
         tidefs_posix_filesystem_adapter_daemon::run_imported_pool(config, mount, exit_on_unmount)
     } else {
         tidefs_posix_filesystem_adapter_daemon::run_mount(config)

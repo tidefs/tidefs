@@ -396,6 +396,25 @@ Proof. apply andb_false_r. Qed.
 
 Print Assumptions renamed_retained_member_denies_foreground_start.
 
+(* Ordinary Linux imports that mount need a usable directory before taking
+   custody and again before mounting. Headless imports need neither check. *)
+Definition foreground_mount_custody mounted directory_ok :=
+  negb mounted || directory_ok.
+
+Definition foreground_mount_start mounted preflight rechecked :=
+  foreground_mount_custody mounted preflight && (negb mounted || rechecked).
+
+Theorem invalid_mount_directory_denies_foreground_custody :
+  foreground_mount_custody true false = false.
+Proof. reflexivity. Qed.
+
+Theorem foreground_mount_still_requires_directory_recheck preflight :
+  foreground_mount_start true preflight false = false.
+Proof. destruct preflight; reflexivity. Qed.
+
+Print Assumptions invalid_mount_directory_denies_foreground_custody.
+Print Assumptions foreground_mount_still_requires_directory_recheck.
+
 (* A zero unsupported mask and a supported transform are necessary for
    either route. They do not replace the child's retained-member checks. *)
 Definition selected_filesystem_features_supported unsupported encrypted :=
