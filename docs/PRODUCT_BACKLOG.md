@@ -53020,13 +53020,19 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: assemble the LiteX board target.**
-Move the board-side integration beyond the generated simulation top.
-Bind the two virtio functions to a 7-series-class shell with standard
-external LiteDRAM, SFP+ or faster MAC streams, and an external PCIe
-endpoint. Check startup and fault isolation at the actual core boundary.
-Keep the endpoint, MAC and DDR controller outside TideFS. Distinguish
-synthesis from physical bring-up.
+**Taken — FPGA gateware maintainer: provision the reference board from named owners.**
+Wire the private owner-grant and handback transport to the SUME management
+application. Keep keys out of logs and reject partial grants or ambiguous
+bus outcomes. Exercise both exported datasets through the resulting
+management path. Physical validation still requires the external
+endpoint and MAC sources, routed constraints and a board.
+
+The [NetFPGA-SUME reference design](../gateware/frame/README.md#generate-the-netfpga-sume-reference-design)
+now elaborates with the upstream LiteDRAM Virtex-7 PHY and a compiled
+management BIOS. Its generated pin, clock and register interfaces passed
+structural checks. The board-specific register bridge distinguishes ACK,
+ERR and an uncertain result. The external I/O IP has not been placed,
+routed or run on a card.
 
 [Named snapshots](../gateware/frame/README.md#attach-an-immutable-snapshot)
 now serve over both guest devices. Linux read the captured bytes and block
