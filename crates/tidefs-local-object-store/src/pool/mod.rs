@@ -37621,6 +37621,68 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cross_process_witness_sync_retains_publication_custody() {
+        use crate::store::{witness_sync::process::{Mode, Worker}, WITNESS_SYNC};
+        use std::{cell::RefCell, io, rc::Rc};
+
+        for mode in [Mode::Sync, Mode::IoError, Mode::Stale, Mode::Disconnect] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = single_regular_file_pool_config(dir.path());
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let root = Pool::canonical_root_key();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+            let worker = Rc::new(RefCell::new(Worker::spawn().unwrap()));
+            let task = Rc::clone(&worker);
+            let probe_config = config.clone();
+            let probe_properties = properties.clone();
+            let probe_options = options.clone();
+            let probe_prior = prior.clone();
+            WITNESS_SYNC.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |job| Some(job.run_with(|member| {
+                    task.borrow_mut().issue(member, mode, || {
+                        let reader = Pool::open_read_only_existing(probe_config, probe_properties, &probe_options).unwrap();
+                        assert_eq!(reader.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(probe_prior));
+                    })
+                }))));
+            });
+            let mut started = false;
+            let leaf = ObjectKey::from_name(b"cross-process witness dependency");
+            let result = pool.try_put_canonical_root_with_shared_dependencies(
+                &[(leaf, b"immutable")], 9, 0, false, &mut started, &mut || {},
+                |_| b"successor".to_vec(),
+            );
+            assert!(started);
+            WITNESS_SYNC.with(|hook| assert!(hook.borrow().is_none()));
+            match mode {
+                Mode::Sync => assert!(result.unwrap()),
+                Mode::IoError => assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()))),
+                Mode::Stale => assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData)),
+                Mode::Disconnect => {
+                    assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::BrokenPipe));
+                    assert!(worker.borrow_mut().still_running().unwrap());
+                }
+            }
+            if !matches!(mode, Mode::Sync) {
+                assert!(pool.mutation_requires_reopen());
+                assert!(pool.sync_all().is_err());
+            }
+            // Reap the child (even after a result is lost) before releasing the Pool.
+            drop(worker);
+            drop(pool);
+            let reader = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            let selected = reader.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+            if matches!(mode, Mode::Sync) { assert_eq!(selected.0, b"successor"); }
+            else { assert_eq!(selected, prior); }
+            eprintln!("cross_process mode={mode:?} exact_reopen=true");
+        }
+    }
+
     #[test]
     fn ordinary_raw_root_barrier_reuses_only_current_selector() {
         let dir = tempfile::tempdir().unwrap();

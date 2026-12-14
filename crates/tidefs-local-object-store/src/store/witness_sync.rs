@@ -2,6 +2,8 @@
 use super::RawPositionedIo;
 use std::{fs::File, io, sync::Arc};
 
+pub(crate) mod process;
+
 // Private carrier trial. `File` is the already admitted member, not opened
 // from a path. No Store or pending selector state leaves the owner.
 pub(crate) struct WitnessSyncJob {

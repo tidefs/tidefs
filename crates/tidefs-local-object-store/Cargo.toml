@@ -82,6 +82,9 @@ tidefs-replication-model = { workspace = true }
 tidefs-erasure-coding = { workspace = true }
 criterion = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["net"] }
+
 [[bench]]
 name = "object_store"
 harness = false
