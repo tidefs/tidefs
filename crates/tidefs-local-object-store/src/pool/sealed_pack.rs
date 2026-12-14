@@ -232,6 +232,16 @@ impl Pool {
         self.pack_directory()?.read(key, page, blocks, digest)
     }
 
+    /// Read adjacent selected allocations from one sealed inode. Each length
+    /// and digest is for a whole allocation, not the caller's visible slice.
+    pub fn read_contiguous_named_pack_allocations(
+        &self, key: ObjectKey, page: u16, allocations: &[(u16, [u8; 32])],
+    ) -> Result<Vec<u8>> {
+        let directory = self.pack_directory()?;
+        let file = directory.open_sealed(key)?;
+        read_contiguous_allocations(&directory.path, &file, page, allocations)
+    }
+
     /// Read and authenticate one complete, bounded source pack. The key must
     /// bind the exact contents in this Pool, not just match the file name.
     pub fn read_complete_named_pack(&self, key: ObjectKey) -> Result<Vec<u8>> {
@@ -525,6 +535,30 @@ impl Directory {
         self.read_range(&file, page, blocks, digest, &mut bytes)?;
         Ok(bytes)
     }
+}
+
+fn read_contiguous_allocations(
+    path: &Path, file: &File, page: u16, allocations: &[(u16, [u8; 32])],
+) -> Result<Vec<u8>> {
+    let at = u64::from(page) * PAGE;
+    let end = allocations.iter().try_fold(at, |offset, (blocks, _)| {
+        let end = offset + u64::from(*blocks) * PAGE;
+        (*blocks != 0 && end <= LIMIT).then_some(end)
+    }).filter(|&end| end > at).ok_or(StoreError::InvalidOptions {
+        reason: "selected named pack range is out of bounds",
+    })?;
+    let mut bytes = vec![0; (end - at) as usize];
+    let err = |error| pack_io(path, error);
+    file.read_exact_at(&mut bytes, at).map_err(err)?;
+    let mut tail = bytes.as_slice();
+    for (blocks, digest) in allocations {
+        let (payload, rest) = tail.split_at(usize::from(*blocks) * PAGE as usize);
+        if blake3::hash(payload).as_bytes() != digest {
+            return Err(err(io::Error::other("named pack allocation digest differs")));
+        }
+        tail = rest;
+    }
+    Ok(bytes)
 }
 
 fn private(meta: &std::fs::Metadata) -> bool {

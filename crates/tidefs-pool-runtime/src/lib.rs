@@ -8222,7 +8222,41 @@ fn read_volume_spans(
     within: usize,
     output: &mut [u8],
 ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if !output.is_empty() {
+        let selected = overlapping_volume_spans(spans, within, within + output.len());
+        if let Some((key, page)) = contiguous_pack_range(selected) {
+            let allocations: Vec<_> = selected.iter()
+                .map(|span| (span.object_blocks, span.reference.digest)).collect();
+            // Nothing is copied until the store has checked every digest.
+            let bytes = pool.read_contiguous_named_pack_allocations(key, page, &allocations)?;
+            let mut payload = bytes.as_slice();
+            for &span in selected {
+                let (whole, tail) = payload.split_at(usize::from(span.object_blocks) * volume_ranges::BLOCK);
+                copy_volume_span(span, within, output, whole)?;
+                payload = tail;
+            }
+            return Ok(());
+        }
+    }
     copy_volume_spans(spans, within, output, |span| load_volume_span(pool, span))
+}
+
+#[cfg(target_os = "linux")]
+fn contiguous_pack_range(spans: &[volume_ranges::Span]) -> Option<(ObjectKey, u16)> {
+    let [first, _, ..] = spans else { return None; };
+    let key = first.reference.object_key;
+    let page = first.pack_page?;
+    let mut next = page;
+    for span in spans {
+        if span.reference.object_key != key || span.pack_page != Some(next)
+            || span.object_blocks == 0
+        {
+            return None;
+        }
+        next = next.checked_add(span.object_blocks)?;
+    }
+    Some((key, page))
 }
 
 fn copy_volume_spans(
@@ -8235,7 +8269,6 @@ fn copy_volume_spans(
         return Ok(());
     }
     let end = within + output.len();
-    let block = volume_ranges::BLOCK;
     // Leaf validation and dirty edits preserve increasing, disjoint ranges.
     let spans = overlapping_volume_spans(spans, within, end);
     let mut grouped = Vec::new();
@@ -8256,18 +8289,24 @@ fn copy_volume_spans(
             payload = load(span)?;
             reference = Some(binding);
         }
-        if payload.len() != usize::from(span.object_blocks) * block {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "inconsistent span payload length",
-            ));
-        }
-        let origin = usize::from(span.start) * block;
-        let start = within.max(origin);
-        let stop = end.min(usize::from(span.end()) * block);
-        let source = usize::from(span.offset) * block + start - origin;
-        output[start - within..stop - within]
-            .copy_from_slice(&payload[source..source + stop - start]);
+        copy_volume_span(span, within, output, &payload)?;
     }
+    Ok(())
+}
+
+fn copy_volume_span(
+    span: volume_ranges::Span, within: usize, output: &mut [u8], payload: &[u8],
+) -> Result<()> {
+    let block = volume_ranges::BLOCK;
+    if payload.len() != usize::from(span.object_blocks) * block {
+        return Err(PoolRuntimeError::InvalidVolume("inconsistent span payload length"));
+    }
+    let origin = usize::from(span.start) * block;
+    let start = within.max(origin);
+    let stop = (within + output.len()).min(usize::from(span.end()) * block);
+    let source = usize::from(span.offset) * block + start - origin;
+    output[start - within..stop - within]
+        .copy_from_slice(&payload[source..source + stop - start]);
     Ok(())
 }
 
