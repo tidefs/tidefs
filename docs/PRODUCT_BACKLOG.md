@@ -52339,6 +52339,10 @@ console archive `938e2a41d2057e98033da15a109193e386257a9cb594bb2627f25853f01fce0
 writer read EIO after issuance recovery. Observe the exact selected route
 and server-side refusal without adding retries to the consumer or changing
 Pool/journal apply, read-only peer fills, or the guest block carrier.
+Session nine is resuming this slice on the native pre-vote build. Separate
+failures before the issuance cut from the successor's first failure on
+its original descriptor. Keep the deliberate missed-quorum control
+separate from any unexpected refusal on healthy routes.
 
 A diagnostics-only build of the same revision logged failures at the writer
 read client and server boundaries. The full ordinary writer restart run
