@@ -26649,13 +26649,15 @@ cursor identity, generation and physical births before adopting a walk.
 The worker rotation is unchanged; mirrors and foreground pressure stay
 on their guarded paths.
 
-**Taken — snajpagent, reserve the handoff when singleton idle protection becomes ready.**
-Let the ordinary mounted raw singleton consume a completed signed walk
-before yielding its current owner turn, with the existing small reclaim
-batch and remaining visit budget. Hold the final member check, queue a
-foreground writer, and verify exact retirement precedes the writer's
-next selection. Leave incomplete walks, foreground pressure and mirrors
-unchanged; no deadline for a busy or failed member.
+**Completed singleton idle protection can hand off a batch in the same turn.**
+In three [matched Linux FUSE pairs](../validation/local-read-progress/README.md#give-completed-singleton-protection-its-current-reclaim-turn),
+a root writer queued behind the last signed child manifest row. The
+baseline reached the writer's selector first; the candidate retired the
+exact discarded child payload first. Both exported and reopened with
+exact live bytes, and the retained snapshot passed scrub. The handoff
+uses the remaining visit budget and the existing small batch. It cannot
+jump ahead of a due checkpoint, and does not guarantee initial admission
+or bound member I/O. Foreground pressure and mirrors are unchanged.
 
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh

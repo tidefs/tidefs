@@ -433,6 +433,13 @@ physical births. A detached or replaced child cannot adopt its old walk.
 The read grants no deletion authority. Mirror and pressure reclaim still
 verify under the owner.
 
+Once the singleton idle worker finishes its last protection walk, it can
+use the remaining visit budget for one small, strict reclaim handoff
+without yielding the owner to a queued foreground writer. A due
+checkpoint keeps its place. Incomplete walks still yield, and a member
+call can outlast the planning window. This does not reserve the worker's
+initial entry under sustained load.
+
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both
 pair requests must wait for one selecting generation and reopen byte-exact.
