@@ -3673,6 +3673,10 @@ Linux invocations each preserved their own Pool evidence at the path reported
 on stderr. `diag --json` still writes to stdout. Directory-entry persistence
 across power loss is not claimed.
 
+**Taken — snajpagent ba0690, refuse conflicting diagnostic roots at the highest TXG.**
+Do not report a selected root when verified records at that TXG name different
+root objects. Preserve matching root copies and a later unambiguous commit.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
