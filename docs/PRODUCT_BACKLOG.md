@@ -5364,9 +5364,11 @@ volume intact. After repair, deletion survived reopen. The writer still checks
 the admitted identity and repeats reclaim validation against the recovered
 state. The live path is unchanged.
 
-**Taken — session e384, report quorum authority for ordinary volume destruction.**
-Reject a voter-bound volume before reclaim planning rather than reporting its
-healthy Pool as corrupt. Verify that an unbound sibling can still be removed.
+**Ordinary volume destruction reports the quorum requirement before reclaim.**
+On Linux, offline `volume destroy` already refused a voter-bound volume
+without member writes, but incorrectly reported Pool corruption. The command
+now reports the quorum requirement with or without `--force`. An unbound
+sibling still deletes, and cold reopen preserves the bound root and journal.
 
 **Uncertain offline dataset creation releases the stopped import claim.**
 A failed selector write on the second mirror member returned an error asking
