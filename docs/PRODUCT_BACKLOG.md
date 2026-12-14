@@ -40198,10 +40198,13 @@ snapshot verified after reclaim ran. An injected prepublication failure
 left the predecessor root and queue unchanged. This verifies durable
 reclaim work, not additional usable space on mirrors.
 
-**Taken — session e384, preserve bounded reclaim work on named filesystem rollback.**
-On a complete raw Pool, roll back a named filesystem and verify its selected
-queue after reopen. The parent filesystem and any retained snapshots must
-stay unchanged. This does not cover destruction or unbounded differences.
+**Bounded rollback preserves a named filesystem's own reclaim queue.**
+On a raw singleton and a complete two-member mirror, cold read-only reopen
+found the named filesystem's queue and the unchanged parent root and
+queue. A prepublication failure preserved the predecessor, and a later
+snapshot stayed readable after a reclaim attempt. Linux FUSE also verified
+live routing to the child and read its retained snapshot after reopen.
+This verifies queue custody, not refill capacity or filesystem destruction.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
