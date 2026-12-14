@@ -19722,11 +19722,13 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, strace, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_strategy_lists_the_selected_named_filesystems_flags() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "named-strategy-list");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let selected = format!("{}/selected", pool.name);
     let sibling = format!("{}/sibling", pool.name);
     for name in [&selected, &sibling] {
@@ -19746,7 +19748,9 @@ fn offline_strategy_lists_the_selected_named_filesystems_flags() {
     );
     let live_rows = success(
         ctl()
-            .args(["filesystem", "set-strategy", &selected, "--list"])
+            .args(["filesystem", "set-strategy", &selected, "--list", "--devices"])
+            .arg(&pool.member)
+            .env_remove(KEY)
             .output()
             .unwrap(),
     );
@@ -19775,6 +19779,32 @@ fn offline_strategy_lists_the_selected_named_filesystems_flags() {
         )
     };
     let before = digest();
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(uuid);
+    let trace_path = work.path().join("strategy-claim.trace");
+    for mode in [Some("--list"), None] {
+        for key in [None, Some("not-a-key")] {
+            let mut command = Command::new("timeout");
+            command.args(["--kill-after=2s", "8s", "strace", "--kill-on-exit", "-f", "-P"])
+                .arg(lock_dir).arg("-P").arg(&claim).args(["-e", "trace=%file", "-o"]).arg(&trace_path)
+                .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+                .args(["filesystem", "set-strategy", &selected]).args(mode)
+                .arg("--devices").arg(&pool.member).env("TMPDIR", work.path());
+            match key {
+                Some(key) => { command.env(KEY, key); }
+                None => { command.env_remove(KEY); }
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("root authentication key is required") && !error.contains("not-a-key"), "{output:?}");
+            let trace = fs::read_to_string(&trace_path).unwrap();
+            assert!(!trace.contains("/run/tidefs/import"), "key refusal touched import custody: {trace}");
+            assert!(!claim.exists());
+            assert_eq!(digest(), before);
+        }
+    }
     assert_eq!(success(list(&selected).output().unwrap()), live_rows);
     assert_eq!(
         success(list(&sibling).output().unwrap()),
