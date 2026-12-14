@@ -3249,8 +3249,8 @@ def run(opts, tmp, expiry_window):
                 for name, fetch in (('RAM', False),
                                     ('FIRST', opts.peer_disk == 'control'),
                                     ('LAST', opts.peer_disk == 'control'),
-                                    ('DAMAGED', True), ('REFILLED', False)):
-                    if opts.peer_disk == 'control' and name in ('DAMAGED', 'REFILLED'):
+                                    ('DAMAGED', True), ('EVICT', False), ('REFILLED', False)):
+                    if opts.peer_disk == 'control' and name in ('DAMAGED', 'EVICT', 'REFILLED'):
                         continue
                     rx, control, dials = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
                     commands.write(f'PEER-DISK-{name}\n'.encode())

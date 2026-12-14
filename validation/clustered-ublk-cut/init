@@ -1927,7 +1927,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         if [ -n "${peer_disk:-}" ]; then
             while [ "$action" != PEER-DISK-DONE ]; do
                 case "$action" in
-                    PEER-DISK-RAM|PEER-DISK-LAST) block=2;;
+                    PEER-DISK-RAM|PEER-DISK-LAST|PEER-DISK-EVICT) block=2;;
                     PEER-DISK-FIRST|PEER-DISK-REFILLED) block=1;;
                     PEER-DISK-DAMAGED)
                         # This fixture owns the anonymous file and corrupts only
