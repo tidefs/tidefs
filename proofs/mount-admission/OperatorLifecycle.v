@@ -1085,6 +1085,25 @@ Qed.
 
 Print Assumptions live_integrity_evidence_requires_exact_checked_pool.
 
+(* A nonzero verifier result can still supply findings. The checked scope
+   and Pool must agree, and the reported verdict must match the exit code. *)
+Definition live_integrity_findings success expected reply live_filesystem reported_pass :=
+  lists_pool true expected reply && live_filesystem && Bool.eqb success reported_pass.
+
+Theorem live_integrity_findings_require_exact_scope_and_verdict
+    success expected reply live_filesystem reported_pass :
+  live_integrity_findings success expected reply live_filesystem reported_pass = true ->
+  reply = Some expected /\ live_filesystem = true /\ reported_pass = success.
+Proof.
+  unfold live_integrity_findings. rewrite !andb_true_iff.
+  intros [[Matches Scope] Verdict].
+  apply pool_list_requires_matching_live_identity in Matches as [_ Identity].
+  split; [exact Identity | split; [exact Scope |]].
+  symmetry. apply Bool.eqb_true_iff. exact Verdict.
+Qed.
+
+Print Assumptions live_integrity_findings_require_exact_scope_and_verdict.
+
 (* Reusing a live owner needs the exact identity and a receipt for reuse,
    not a status reply for the same Pool. Projection happens afterward. *)
 Definition live_pool_import_reuse success expected reply reuse_receipt :=
