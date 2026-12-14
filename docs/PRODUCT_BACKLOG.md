@@ -32438,10 +32438,11 @@ for committed returns. The command authority checks passed after the
 upstream admission fix. This command does not create policy, resize live
 caches, or enforce a cluster-wide limit.
 
-**Taken — snajpagent 326b, preserve host RAM slot policy receipts on stdout failure.**
-When `pool cache-ram-slots` initializes or updates the policy, report the
-confirmed count on stderr if writing or flushing stdout fails. Keep policy
-admission, refusal, and normal output unchanged.
+**Host RAM slot policy commands preserve their receipts when stdout fails.**
+On Linux, `pool cache-ram-slots` now exits 1 and reports the confirmed count
+on stderr instead of panicking. An isolated test verified initialization,
+the update to zero, and unchanged slot inodes across the update. Duplicate
+initialization still refuses, and normal output is unchanged.
 
 Configured host RAM admission also refuses the entire `cache-ram`
 directory when it is mounted separately beneath `/run/tidefs`. On Linux
