@@ -1109,6 +1109,16 @@ Theorem mirror_payload_refusal_drops_both_pins :
   mirror_payload_pins None = (false, false).
 Proof. reflexivity. Qed.
 
+(* The checked map and leaf supply the padding. A refusal of the only
+   overlapping allocation cannot turn the entire request into zeros. *)
+Definition mirror_padded_read prefix suffix (payload : option (list nat)) :=
+  option_map (fun bytes => (prefix ++ bytes ++ suffix)%list) payload.
+
+Theorem mirror_padded_read_only_pads_verified_bytes prefix suffix payload reply :
+  mirror_padded_read prefix suffix payload = Some reply ->
+  exists bytes, payload = Some bytes /\ reply = (prefix ++ bytes ++ suffix)%list.
+Proof. destruct payload; cbn; intros H; [inversion H; eauto|discriminate]. Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}

@@ -4993,19 +4993,34 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     return Ok(None);
                 }
                 let [left, right] = path.leaves;
-                // Only a range contained in one ordinary span can pin its
-                // two receipt slots for detached payload selection.
                 if first_len == self.len {
                     if let Some((_, spans)) = &left {
-                        if let Ok(Some(read)) = PoolVolume::prepare_read_spans(
-                            spans, self.within, self.len, false, |keys| {
-                                let [(key, digest, len)] = keys else { return Ok(None); };
-                                pool.prepare_mirror_payload_read(*key, *digest, *len)
-                            },
-                        ) {
-                            return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
-                                _volume: self.volume, deferred_range_receipt: false, edit: None, read,
-                            })));
+                        use volume_ranges::BLOCK;
+                        let end = self.within + self.len;
+                        if let [span] = overlapping_volume_spans(spans, self.within, end) {
+                            let origin = usize::from(span.start) * BLOCK;
+                            let start = self.within.max(origin);
+                            let stop = end.min(usize::from(span.end()) * BLOCK);
+                            let padding = ReadPadding { before: start - self.within, after: end - stop };
+                            // Only standalone admits padding. Both carriers still
+                            // pin one ordinary allocation and authenticate all of it.
+                            if defer_pair_receipt || (padding.before == 0 && padding.after == 0) {
+                                if let Some((key, digest, len)) = volume_span_read_binding(span) {
+                                    if let Ok(Some(plan)) = pool.prepare_mirror_payload_read(key, digest, len) {
+                                        let offset = usize::from(span.offset) * BLOCK + start - origin;
+                                        let padding = (padding.before != 0 || padding.after != 0).then_some(padding);
+                                        let read = VolumeReadPlan {
+                                            plan: plan.into(),
+                                            output: VolumeReadOutput::Range {
+                                                first: offset..offset + stop - start, second: None, padding,
+                                            },
+                                        };
+                                        return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                                            _volume: self.volume, deferred_range_receipt: false, edit: None, read,
+                                        })));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
