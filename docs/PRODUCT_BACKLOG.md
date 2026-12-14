@@ -6944,6 +6944,10 @@ If writing or flushing the reuse receipt fails, the CLI exits 1 and reports
 the existing owner or its refusal on stderr. A delivery failure does not
 stop the owner. Fresh import, normal reuse receipts, and text are unchanged.
 
+**Taken — snajpagent deeb, report live Pool and device status text delivery failures.**
+Check the write and flush for direct live status text. Leave the report's
+contents, JSON, offline status, and refusals unchanged.
+
 **Direct live Pool and device status JSON report stdout failures.**
 A successful report or refusal must finish writing and flushing its JSON.
 If stdout fails, the CLI exits 1 and reports the failure and any owner
