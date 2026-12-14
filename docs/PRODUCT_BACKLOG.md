@@ -26705,6 +26705,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, keep fixed FUSE hits moving during a member read.**
+Try a bounded detached noatime direct read on a fixed Linux read-only
+import, using an already authorized open view and the host worker budget.
+Check same-session buffered cache hits, fallback and teardown without
+changing the mutable or clustered paths.
+
 **Local buffered reads carry file length into cache admission.**
 Use the same owner view for bytes and visible size instead of looking up
 attributes after the read. The fill ticket still fences writes and rollback.
