@@ -28314,6 +28314,11 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery: measure sibling reads during experimental range reuse.**
+Use independently enrolled warm readers and a queued writer on real ublk.
+Compare the sibling's latency with and without overlap. Check grant returns
+before the writer serves. Do not change voter or cache policy.
+
 **Measured — experimental range reads reuse a connection, not quorum authority.**
 The [installed stream runs](../validation/clustered-ublk-cut/README.md#reuse-a-range-witness-connection)
 opened eight TLS connections per 256 warm requests, down from 256.
