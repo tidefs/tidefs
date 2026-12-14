@@ -20537,6 +20537,50 @@ fn mounted_snapshot_extract_refuses_existing_destinations() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn mounted_snapshot_extract_keeps_output_when_confirmation_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "extract-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let payload = pool.mount.join("payload");
+    let saved = b"binary snapshot payload\0\xff";
+    fs::write(&payload, saved).unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    let target = format!("{}@saved", pool.name);
+    success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+    fs::write(&payload, b"new live bytes").unwrap();
+    let extract = || {
+        let mut cmd = ctl();
+        cmd.args(["snapshot", "extract", &target, "payload"]);
+        cmd
+    };
+    let normal_path = work.path().join("normal");
+    let receipt = String::from_utf8(success(extract().arg("-o").arg(&normal_path).output().unwrap())).unwrap();
+    assert!(receipt.contains("from snapshot 'saved' path '/payload'"), "{receipt}");
+    assert_eq!(fs::read(&normal_path).unwrap(), saved);
+
+    let destination = work.path().join("published");
+    let full = || Stdio::from(File::options().write(true).open("/dev/full").unwrap());
+    let failed = extract().arg("-o").arg(&destination).stdout(full()).output().unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), saved);
+    let error = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "{error}");
+    let (diagnostic, retained) = error.split_once('\n').unwrap();
+    assert!(diagnostic.starts_with("tidefsctl snapshot extract: failed to write live extract text to stdout:"), "{error}");
+    assert_eq!(retained, receipt.replace(normal_path.to_str().unwrap(), destination.to_str().unwrap()));
+
+    let retry = extract().arg("-o").arg(&destination).stdout(full()).output().unwrap();
+    let error = String::from_utf8_lossy(&retry.stderr);
+    assert_eq!(retry.status.code(), Some(1), "{error}");
+    assert!(error.contains("requires a new output file") && !error.contains("wrote "), "{error}");
+    assert_eq!(fs::read(&destination).unwrap(), saved);
+    assert_eq!(success(extract().output().unwrap()), saved);
+    assert_eq!(fs::read(&payload).unwrap(), b"new live bytes");
+    pool.export();
+}
+
+#[test]
 fn offline_snapshot_edits_respect_readonly_root() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
