@@ -3592,6 +3592,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve ordinary offline snapshot deletion confirmation on stdout failure.**
+After the selected filesystem or volume snapshot is deleted and the Pool
+exports, preserve its confirmation and any volume reclaim report on stderr
+if stdout fails. Leave the live path and deletion behavior unchanged.
+
 **Ordinary offline snapshot create reports the confirmed outcome when stdout fails.**
 If stdout fails after the snapshot commits and the Pool exports, the CLI
 exits with an error and reports the completed creation on stderr. Linux QA
