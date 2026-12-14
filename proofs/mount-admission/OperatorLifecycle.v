@@ -971,6 +971,34 @@ Qed.
 
 Print Assumptions live_snapshot_property_report_requires_selected_pool_and_target.
 
+(* The Pool name appears in both the structured identity and the report
+   subject. A single property and an all-property report are distinct. *)
+Definition live_pool_property_report expected reply legacy_name (subject : nat)
+    (requested reported : option nat) (success_shape : bool) :=
+  live_pool_scrub_report expected reply legacy_name && Nat.eqb (fst expected) subject &&
+  match requested, reported with
+  | None, None => success_shape
+  | Some property, Some returned => Nat.eqb property returned && success_shape
+  | _, _ => false
+  end.
+
+Theorem live_pool_property_report_requires_selected_pool_and_property
+    expected reply legacy_name subject requested reported success_shape :
+  live_pool_property_report expected reply legacy_name subject requested reported success_shape = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ subject = fst expected /\
+  requested = reported /\ success_shape = true.
+Proof.
+  unfold live_pool_property_report. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[Pool Subject] Report].
+  apply live_scrub_findings_require_matching_identity in Pool.
+  destruct requested, reported; try discriminate.
+  - apply andb_true_iff in Report as [Property Shape]. apply Nat.eqb_eq in Property.
+    subst. intuition congruence.
+  - intuition congruence.
+Qed.
+
+Print Assumptions live_pool_property_report_requires_selected_pool_and_property.
+
 (* The owner resolves the member selector as a GUID or a runtime path. The
    CLI publishes a report only with the selected Pool and a valid member ID. *)
 Definition live_device_property_report expected reply legacy_name member_guid_valid :=

@@ -129,6 +129,16 @@ impl PropertyRows {
         }
     }
 
+    pub fn render_pool(
+        self, pool: &str, pool_uuid: [u8; 16], selector: &str, json: bool, units: ByteUnits,
+    ) -> LivePoolAdminResponse {
+        if json {
+            self.render_json(pool, pool, "pool", selector, Some(pool_uuid))
+        } else {
+            self.render(pool, pool, "pool", selector, false, units)
+        }
+    }
+
     fn render_json(mut self, pool: &str, object: &str, kind: &str, selector: &str, pool_uuid: Option<[u8; 16]>) -> LivePoolAdminResponse {
         let mut value = if selector == "all" {
             self.0.sort_unstable_by(|a, b| a.name.cmp(&b.name));

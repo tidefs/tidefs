@@ -1275,6 +1275,11 @@ fn print_live_owner_response(
                 println!("{value:#}");
                 return Ok(exit_code);
             }
+            ("pool", "get") if route.json => {
+                let value = parse_live_pool_property_report(&response.body, route)?;
+                println!("{value:#}");
+                return Ok(exit_code);
+            }
             ("device", "get") if route.json => {
                 let value = parse_live_device_property_report(&response.body, route)?;
                 println!("{value:#}");
@@ -1725,6 +1730,39 @@ fn parse_live_integrity_report(
         || value["state_source"].as_str() != Some("live-owner")
     {
         return Err(malformed("live integrity report did not confirm a passing live filesystem check"));
+    }
+    Ok(value)
+}
+
+fn parse_live_pool_property_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON Pool property report"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route)
+        || value["pool"].as_str() != Some(route.pool)
+        || value["name"].as_str() != Some(route.pool)
+    {
+        return Err(malformed("live Pool property report did not confirm the requested Pool name and UUID"));
+    }
+    let Some(LivePoolAdminArg::String(property)) = route.args.0.get("property") else {
+        return Err(malformed("missing requested Pool property"));
+    };
+    let matches_selector = if property == "all" {
+        value["items"].is_array() && value.get("property").is_none()
+    } else {
+        value["property"].as_str() == Some(property.as_str()) && value.get("items").is_none()
+    };
+    if value["ok"].as_bool() != Some(true)
+        || value["type"].as_str() != Some("pool")
+        || value["operation"].as_str() != Some("get")
+        || !matches_selector
+    {
+        return Err(malformed("live Pool property report did not confirm the requested property selection"));
     }
     Ok(value)
 }

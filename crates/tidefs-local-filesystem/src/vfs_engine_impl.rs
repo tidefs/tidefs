@@ -3787,13 +3787,16 @@ impl SharedPoolDatasetOwner {
     }
 
 
-    fn live_pool_get(&self, pool: &str, args: &Value, wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
+    fn live_pool_get(&self, args: &Value, wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
         let property = match live_admin_arg(args, "property") {
             Ok(value) => value,
             Err(err) => return live_admin_error(2, err),
         };
-        self.borrow().operator_pool_properties(property, true)
-            .render(pool, pool, "pool", property, wants_json, units)
+        let fs = self.borrow();
+        let pool = fs.pool_runtime().pool();
+        fs.operator_pool_properties(property, true).render_pool(
+            &pool.config().name, pool.pool_guid(), property, wants_json, units,
+        )
     }
 
     fn live_pool_set(&self, args: &Value, units: ByteUnits) -> LivePoolAdminResponse {
@@ -4198,7 +4201,7 @@ impl SharedPoolDatasetOwner {
         let args = live_admin_args_to_json(&request.args);
         let wants_json = request.output.wants_json();
         match request.command {
-            LivePoolAdminCommand::PoolGet => self.live_pool_get(&request.pool, &args, wants_json, request.byte_units),
+            LivePoolAdminCommand::PoolGet => self.live_pool_get(&args, wants_json, request.byte_units),
             LivePoolAdminCommand::PoolSet => self.live_pool_set(&args, request.byte_units),
             LivePoolAdminCommand::PoolListProps => self.live_pool_list_props(&args, request.byte_units),
             LivePoolAdminCommand::PoolIntegrityCheck => {

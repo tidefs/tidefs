@@ -3371,7 +3371,10 @@ fn standalone_block_admin_request(
                 Ok(property) => property,
                 Err(error) => return live_admin_typed_error(error),
             };
-            pool_properties(&runtime, property, true, std::iter::empty()).render(&request.pool, &request.pool, "pool", property, wants_json, units)
+            let pool = runtime.pool();
+            pool_properties(&runtime, property, true, std::iter::empty()).render_pool(
+                &pool.config().name, pool.pool_guid(), property, wants_json, units,
+            )
         }
         LivePoolAdminCommand::DatasetGet | LivePoolAdminCommand::DatasetListProps => {
             let (path, kind) = match (

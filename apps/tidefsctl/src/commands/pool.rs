@@ -2564,7 +2564,7 @@ fn read_offline_pool_properties(
     selector: &str,
     json: bool,
     live_args: LivePoolAdminArgs,
-) -> tidefs_local_filesystem::operator_properties::PropertyRows {
+) -> (tidefs_local_filesystem::operator_properties::PropertyRows, [u8; 16]) {
     let (devs, config, selected) = route_pool_property_devices(pool, devices, operation, json, &live_args);
     let metadata_dir = super::offline_pool::metadata_dir("pool", operation, &config.pool_uuid);
     let options = StoreOptions::default();
@@ -2578,10 +2578,11 @@ fn read_offline_pool_properties(
             if read_only.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
+            let pool_uuid = read_only.pool_guid();
             tidefs_local_filesystem::operator_properties::inspect_offline_pool_properties(
                 read_only, options.clone(), selector,
                 || super::required_root_authentication_key(&format!("pool {operation}")),
-            )
+            ).map(|rows| (rows, pool_uuid))
         },
     );
     let error = match report {
@@ -2601,12 +2602,12 @@ fn read_offline_pool_properties(
 
 fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str, json: bool) {
     let (pool, property) = crate::output::property_operands(pool, property, tidefs_local_filesystem::operator_properties::known_pool_property);
-    let rows = read_offline_pool_properties(
+    let (rows, pool_uuid) = read_offline_pool_properties(
         pool, devices, "get", property, json,
         super::live_owner::live_admin_args([("property", LivePoolAdminArg::String(property.into()))]),
     );
-    crate::output::print_property_report(rows.render(
-        pool, pool, "pool", property, json, crate::output::units(),
+    crate::output::print_property_report(rows.render_pool(
+        pool, pool_uuid, property, json, crate::output::units(),
     ), json);
 }
 
@@ -2699,7 +2700,7 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
 }
 
 fn handle_pool_list_props(pool: &str, devices: Option<&[PathBuf]>, family: Option<&str>) {
-    let rows = read_offline_pool_properties(
+    let (rows, _) = read_offline_pool_properties(
         pool,
         devices,
         "list-props",
