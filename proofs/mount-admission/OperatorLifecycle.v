@@ -317,6 +317,16 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions filesystem_carrier_json_output_failure_preserves_outcome.
 
+(* Human confirmations are also delivered only after the mount or unmount
+   completed. A delivery error returns the original confirmation for stderr. *)
+Theorem filesystem_carrier_text_output_failure_preserves_confirmation
+    {Receipt : Type} (receipt : Receipt) written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery receipt 0 written flushed = (1, Some receipt).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions filesystem_carrier_text_output_failure_preserves_confirmation.
+
 (* Report failure preserves both a confirmed deletion's identity and the
    reason for a refusal; it does not change the owner's decision. *)
 Inductive DatasetDestroyOutcome (Identity Reason : Type) :=

@@ -1548,7 +1548,8 @@ fn print_live_owner_response(
             )));
         }
     }
-    let filesystem_carrier_json = route.json && is_filesystem_carrier_route(route);
+    let filesystem_carrier = is_filesystem_carrier_route(route);
+    let filesystem_carrier_json = route.json && filesystem_carrier;
     if filesystem_carrier_json {
         if exit_code == 0 {
             let value = parse_live_filesystem_carrier_receipt(&response.body, route)?;
@@ -1871,7 +1872,8 @@ fn print_live_owner_response(
             Ok(exit_code)
         }
         LivePoolAdminResponseBody::Text(text)
-            if !route.json && (is_scrub_route(route) || is_pool_check_route(route)) =>
+            if !route.json && (is_scrub_route(route) || is_pool_check_route(route)
+                || (filesystem_carrier && exit_code == 0)) =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();
