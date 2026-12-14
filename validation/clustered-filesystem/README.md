@@ -177,6 +177,28 @@ In each case the test checks that the inherited pipe stays in blocking
 mode. The CLI may drop a diagnostic rather than wait for a pipe reader.
 Check the command status and the replacement mount, not stderr alone.
 
+Run `--mounted --mount-election majority` to stop the leader after the
+holder acquires its grant but before it checks the current view and
+attaches to FUSE. The fixture watches the kernel mount table without
+issuing a lookup. It checks the original bytes, grant return, a second
+holder's readback, and an empty edit history. With `minority`, the mount
+must not attach. Restore quorum after the view check has timed out to
+verify that the holder can return the unused grant.
+
+On OpenRaft `0.9.26`, both baseline holders returned `EIO` without
+attaching. With the
+[bounded view check](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#check-the-selected-view-before-mounting),
+all four trials that reached the cut attached in 1.831–2.577 seconds.
+Three passed readback and grant return. In the fourth, the first file
+read after attachment returned `EIO`. Another run did not reach the
+cut because its initial election stalled. The minority and kernel
+refusal checks passed. These runs do not establish a timing bound or
+explain the separate read failure.
+
+With OpenRaft `0.10.2`, both majority trials passed readback and grant
+return after attaching in 1.818 and 1.859 seconds. The minority,
+kernel-refusal, and gated rename controls also passed.
+
 Pass `--mount-refused` to test grant return when Linux rejects FUSE
 setup. The fixture replaces `/dev/fuse` with `/dev/null` in the first
 holder's private mount namespace only. The command must report the

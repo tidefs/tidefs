@@ -9,6 +9,23 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static void hold_request(unsigned long long node)
+{
+    const char *held = getenv("TIDEFS_TEST_FUSE_OPEN_HELD");
+    const char *resume = getenv("TIDEFS_TEST_FUSE_OPEN_RESUME");
+    if (!held || !resume)
+        _exit(81);
+    FILE *marker = fopen(held, "wx");
+    if (!marker || fprintf(marker, "%llu\n", node) < 0 || fclose(marker))
+        _exit(82);
+    for (unsigned i = 0; i < 8000; i++) {
+        if (unlink(resume) == 0)
+            return;
+        usleep(1000);
+    }
+    _exit(83);
+}
+
 ssize_t read(int fd, void *buf, size_t count)
 {
     ssize_t (*real_read)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
@@ -29,17 +46,38 @@ ssize_t read(int fd, void *buf, size_t count)
         fstat(fd, &stream) || stat("/dev/fuse", &device) ||
         !S_ISCHR(stream.st_mode) || stream.st_rdev != device.st_rdev || unlink(arm))
         return n;
-    const char *held = getenv("TIDEFS_TEST_FUSE_OPEN_HELD");
-    const char *resume = getenv("TIDEFS_TEST_FUSE_OPEN_RESUME");
-    if (!held || !resume)
-        _exit(81);
-    FILE *marker = fopen(held, "wx");
-    if (!marker || fprintf(marker, "%llu\n", (unsigned long long)header.nodeid) < 0 || fclose(marker))
-        _exit(82);
-    for (unsigned i = 0; i < 8000; i++) {
-        if (unlink(resume) == 0)
-            return n;
-        usleep(1000);
-    }
-    _exit(83);
+    hold_request(header.nodeid);
+    return n;
+}
+
+/* Mount setup checks this device after acquiring its grant and before
+   sending the first observation. These wrappers do not change its metadata. */
+static void hold_setup(const char *path)
+{
+    const char *arm = getenv("TIDEFS_TEST_FUSE_OPEN_ARM");
+    if (getenv("TIDEFS_TEST_FUSE_SETUP") && arm &&
+        strcmp(path, "/dev/fuse") == 0 && unlink(arm) == 0)
+        hold_request(0);
+}
+
+int statx(int dirfd, const char *path, int flags, unsigned int mask, struct statx *out)
+{
+    int (*real_statx)(int, const char *, int, unsigned int, struct statx *) = dlsym(RTLD_NEXT, "statx");
+    if (!real_statx)
+        _exit(80);
+    int result = real_statx(dirfd, path, flags, mask, out);
+    if (result == 0)
+        hold_setup(path);
+    return result;
+}
+
+int stat64(const char *path, struct stat64 *out)
+{
+    int (*real_stat64)(const char *, struct stat64 *) = dlsym(RTLD_NEXT, "stat64");
+    if (!real_stat64)
+        _exit(80);
+    int result = real_stat64(path, out);
+    if (result == 0)
+        hold_setup(path);
+    return result;
 }

@@ -207,6 +207,8 @@ def main():
                           help='read an acknowledged overwrite immediately after leader loss')
     election.add_argument('--stat-election', action='store_true',
                           help='stat a retained file descriptor immediately after leader loss')
+    election.add_argument('--mount-election', choices=('majority', 'minority'),
+                          help='stop voters after grant acquisition but before mounting')
     election.add_argument('--open-election', choices=('majority', 'minority'),
                           help='stop voters after the kernel sends a non-truncating OPEN')
     election.add_argument('--opendir-election', choices=('majority', 'minority'),
@@ -355,7 +357,7 @@ def main():
             p.error('each interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
     request_cut = args.open_election or args.opendir_election or args.rename_election
-    if request_cut and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
+    if (request_cut or args.mount_election) and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                      or args.cold_takeover or args.reclaim_follower or args.exhaust_overwrite
                      or args.reply_cut or args.observe_stream or args.shared_directories
                      or args.mount_refused or waiter):
@@ -1158,6 +1160,13 @@ def main():
             raise
         return target, proc, log
 
+    def gate_environment(arm, held, resume):
+        shim = args.work / 'fuse-open-gate.so'
+        sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+                Path(__file__).with_name('fuse_open_gate.c'), '-o', shim, '-ldl'], check=True)
+        return dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_TEST_FUSE_OPEN_ARM=str(arm),
+                    TIDEFS_TEST_FUSE_OPEN_HELD=str(held), TIDEFS_TEST_FUSE_OPEN_RESUME=str(resume))
+
     mounted = []
     stack = ExitStack()
     directory = ExitStack()
@@ -1325,6 +1334,70 @@ def main():
                 result = 'ticket withdrew' if withdraw else 'queued writer mounted and returned its grant'
             print(f'cluster FUSE: {result}; distinct successor read exact bytes', flush=True)
             return
+        if args.mount_election:
+            arm, held, resume = (args.work / f'setup-{stage}' for stage in ('arm', 'held', 'resume'))
+            env = gate_environment(arm, held, resume)
+            env['TIDEFS_TEST_FUSE_SETUP'] = '1'
+            target, argv = mount_cmd(1)
+            log = args.work / 'holder-1.log'
+            encoded = os.fsencode(target)
+            for char, escape in ((b'\\', br'\134'), (b' ', br'\040'), (b'\t', br'\011'), (b'\n', br'\012')):
+                encoded = encoded.replace(char, escape)
+
+            def attached():
+                return any(line.split()[4] == encoded for line in Path('/proc/self/mountinfo').read_bytes().splitlines())
+
+            arm.touch()
+            with log.open('wb') as out:
+                client = sp.Popen([args.cli, *argv], stdout=out, stderr=out, env=env)
+            mounted.append((target, client, log))
+            try:
+                wait_for(lambda: held.exists() and held.stat().st_size != 0,
+                         'holder did not reach the setup gate', seconds=8, interval=.01)
+                require(held.read_text().strip() == '0' and not attached(), 'wrong setup phase')
+                leader, term = current_leader()
+                with trace_election(leader, term) as (pair, _):
+                    if args.mount_election == 'minority':
+                        kill(pair[1])
+                    started = time.monotonic()
+                    resume.touch()
+                    if args.mount_election == 'majority':
+                        def mounted_or_failed():
+                            require(client.poll() is None, f'mount returned after the cut: {log.read_text()}')
+                            return attached()
+
+                        wait_for(mounted_or_failed, 'FUSE did not attach on the surviving pair', seconds=8)
+                        print(f'FUSE attached after {time.monotonic() - started:.3f}s', flush=True)
+                        wait_for(lambda: ready(term, pair), 'attachment did not reach a newer majority')
+                        require((target / 'source').read_bytes() == DATA, 'mount returned the wrong bytes')
+                        sp.run(['umount', target], timeout=10, check=True)
+                        require(client.wait(timeout=25) == 0, f'writer did not return after mount: {log.read_text()}')
+                    else:
+                        # Stay below quorum beyond the view check's budget,
+                        # then restore it while the unused grant can be returned.
+                        while time.monotonic() - started < 3.5:
+                            require(not attached(), 'mount attached with a lone voter')
+                            time.sleep(.025)
+            finally:
+                resume.touch(exist_ok=True)
+            for slot in SLOTS:
+                if slot not in running:
+                    start('setup-rejoin', slot)
+            wait_for(lambda: ready(0) and common_leader([boundary(s) for s in SLOTS]) is not None,
+                     'voters did not recover after the setup cut')
+            if args.mount_election == 'minority':
+                require(client.wait(timeout=25) == 1 and not attached(), 'minority did not fail cleanly')
+                require('Input/output error' in log.read_text() and 'unconfirmed' not in log.read_text(),
+                        f'minority did not return the unused grant: {log.read_text()}')
+                print('minority mount refused and unused grant returned after quorum restored', flush=True)
+            successor, owner, log = start_mount(2)
+            mounted.append((successor, owner, log))
+            require((successor / 'source').read_bytes() == DATA, 'successor read different bytes')
+            sp.run(['umount', successor], timeout=10, check=True)
+            require(owner.wait(timeout=25) == 0, f'successor could not return after setup: {log.read_text()}')
+            require(all(not filesystem_decisions(journal(s), committed_only=False) for s in SLOTS),
+                    'mount election changed the edit history')
+            return
         if args.mount_refused:
             target, argv = mount_cmd(1)
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
@@ -1463,11 +1536,7 @@ def main():
             arm = args.work / 'open-arm'
             held = args.work / 'open-held'
             resume = args.work / 'open-resume'
-            shim = args.work / 'fuse-open-gate.so'
-            sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
-                    Path(__file__).with_name('fuse_open_gate.c'), '-o', shim, '-ldl'], check=True)
-            env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_TEST_FUSE_OPEN_ARM=str(arm),
-                       TIDEFS_TEST_FUSE_OPEN_HELD=str(held), TIDEFS_TEST_FUSE_OPEN_RESUME=str(resume))
+            env = gate_environment(arm, held, resume)
             if args.opendir_election:
                 env['TIDEFS_TEST_FUSE_OPENDIR'] = '1'
             elif args.rename_election:
@@ -2811,7 +2880,7 @@ def main():
             # Detach the known test mount without another observation and
             # let the holder report its first EIO before killing it.
             report = (args.exhaust_overwrite or args.measure_overwrite or cut_leader
-                      or args.observe_stream or interruptions or request_cut)
+                      or args.observe_stream or interruptions or request_cut or args.mount_election)
             if (report and client.poll() is None) or mount.is_mount():
                 sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
             if report and client.poll() is None:

@@ -50837,9 +50837,12 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
-**Taken — session 6952, clustered FUSE mount barrier during leader loss.**
-Stop the leader after the mount acquires a grant but before its first
-view check. Verify fresh attachment or safe failure and grant return.
+**Clustered FUSE mount barrier during leader loss.** The mounted
+view check now waits for a verified majority after a qualifying route
+refusal. Both baseline trials failed before attaching. On OpenRaft
+`0.9.26`, four patched trials attached and one later received `EIO` on
+read. On `0.10.2`, both trials passed readback and grant return. A lone
+voter still cannot attach a mount.
 
 **Clustered FUSE setup failure returns the unused grant.** Linux
 rejected a mount backed by a non-FUSE character device. The previously
