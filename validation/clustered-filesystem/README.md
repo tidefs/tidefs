@@ -67,6 +67,30 @@ and members committed term 9 within 2.015 seconds. The old entries and
 member bytes matched. This shows recovery on those inputs, not why the
 initial election stalled or how long a restart can take.
 
+#### Distinguish election from readiness
+
+Stopped journals from the OpenRaft `0.10.2` startup checks showed two
+different results. In the publication-lag control, all three voters
+persisted a vote for voter 1 in term 3 but no entry committed. In the
+directory-capture control, both cold survivors committed term 4 at index
+2, but the fixture did not see a fresh-majority report. The saved journals
+do not show whether applying that entry or confirming the majority stalled.
+
+A local trace recorded election, commit, apply, and the readiness barrier
+without changing election settings. Two fresh starts and their cold
+restarts passed. Copies of the three publication-lag journals and members
+also reopened without bootstrap. All three committed term 4 at index 2,
+and the fixture confirmed readiness in 2.433 seconds. The copied
+members and prior journal entries stayed unchanged, as did the saved
+originals. The trace did not reproduce either stall. No product or
+fixture defaults changed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI with local startup trace | `f8bdbbc3d226ccea206a2d870727d74b33ed4785fdb6d3f4e413fd83bfe2717f` |
+| Fresh startup controls (identical output) | `e551229ac9941990d6d5baf85ac9719dfce2ce81068964aafe23c84d6c9f69bb` |
+| Reopen of the stalled startup journals | `5cdb67fcbf528ce08148d329865899c2d09837f71ba3973e4d4b3889ba0db851` |
+
 ### Voter restart with unavailable stderr
 
 Run `voter.py --mounted --overwrite --voter-stderr full-pipe` or use
