@@ -46468,11 +46468,12 @@ sibling synced while span decoding was still held. The baseline waited.
 The read replied only after release and passed the byte check. Both
 volumes reopened exactly. Live birth checks and mounted reads are unchanged.
 
-**Taken — keep an expired standalone checkpoint turn from staging its edit (snajpagent).**
-Hold the reserved checkpoint's actual member sync past its deadline.
-Let an already-started inventory transition settle, but leave the
-original zeroout unstaged and reopen its exact predecessor. Compare
-with a timely completion and keep physical failure fencing unchanged.
+**A late standalone checkpoint no longer admits the expired edit.**
+On Linux the baseline applied a zeroout after a held member sync crossed
+the admission deadline. The candidate selected the inventory but returned
+`ENOSPC` without staging the zeroout. The waiting clean FLUSH resumed and
+the predecessor reopened byte-for-byte. Timely checkpoint completion still
+admits the original edit. Expiry does not cancel member I/O in flight.
 
 **The standalone checkpoint deadline also covers owner admission.** On
 Linux, releasing the last read pin woke the turn before expiry, but a

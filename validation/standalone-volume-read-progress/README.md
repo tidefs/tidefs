@@ -653,6 +653,13 @@ send a clean FLUSH while the read pin is still held.
   hold the pin past expiry. The FLUSH must then enter its real barrier,
   with the selector unchanged and the predecessor exact on reopen.
 
+Use `--zeroout timeout --expired-turn settle-refuse` to hold the
+checkpoint's own member sync past the admission deadline. The checkpoint
+must settle, the original zeroout must return `ENOSPC`, and the waiting
+clean FLUSH must resume. Reopen must show the exact predecessor. Use
+`--zeroout resume --expired-turn settle-resume` on the baseline, which
+applies the zeroout after the deadline.
+
 For the earlier pin-free case, use `terminal-hole` instrumentation with
 `--hold-volume-leaf --exhaust-while-pinned --resume-at 220 --mapped-hole
 --terminal-hole overlap --late-clean-flush defer` on the candidate.
