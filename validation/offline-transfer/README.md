@@ -1258,3 +1258,27 @@ qualify repeated split votes, RXE after source rejoin, or throughput.
 | Signed transfer manifest | `2991d4b9e9d44f98e7491d28d33b0b5c947e0bd621af021c70e2a6fae53735c6` |
 | Receiver runtime manifest | `28ed881eb7362ec36c72df81ca895138eac89594066079a9452171bcd20d6925` |
 | Offline install and local recovery | `08bf556463ed565577f01ef28e867787b2082b294aa9132ef5670bb1cd8f2abd` |
+
+<a id="offline-verified-333038d3e"></a>
+
+### Signed receiver on the shipped clustered overwrite revision
+
+On December 14, 2026 UTC, the disconnected installer accepted
+`tidefs/tidefs@333038d3e8d5162ffca43102ba0fdc1f38df0b32` in an empty store.
+It verified 28 closure paths and the Linux 7.3.8 kernel and modules. It
+refused six invalid inputs before import and two signed bundles with
+inconsistent closure metadata or swapped modules before profile publication.
+
+The local VM recovered the FUSE rename and ublk flush after a guest cut
+and refused corrupted reads on both carriers. The native filesystem
+reopened the FUSE-selected root and verified file bytes and a hard link.
+The native block run cut the VM with index growth pending, replayed it,
+and verified all 2,048 4 KiB blocks through ublk. The test did not use an
+official release signer, remove hardware power, or measure performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Install and local recovery log | `89cf9aa31f5cc3926c47b2c6733050aa8580f3ac59f84e9853296ad2349b36a0` |
+| Transferred archive (78,133,024 bytes) | `b51e1e24a1a14cfef5edb33897888f3373ee59f9be3d2ba28fa96ae8149e8c3c` |
+| Identical producer and receiver closure manifests | `6a8ec0ca2dd9498f0399b5a1c3097896637c8194b180c75d796f8936f0531bb8` |
+| Receiver runtime hash list | `d7f1424c6988310c1cf5e92d2054d5143f94dfd7a634e74f87b409d6a434b58e` |
