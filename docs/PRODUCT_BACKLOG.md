@@ -1247,11 +1247,11 @@ evidence that it used combined file preparation.
     reversed direction between repeats on both carriers. All eight guest
     cuts recovered exact bytes. Keep the existing defaults and sustained
     acceptance workload.
-  - **Taken — session 926a: bound the serial mirror cost of the outer filesystem.**
-    Compare the same two carriers on raw files and disposable persistent
-    virtual block members without the intermediate ext4 filesystem. Keep
-    the inner geometry, flushes, cuts and byte checks. Do not treat shared
-    physical backing as independent device survival.
+  - **Persistent virtual block backing sped up both serial carriers.** In
+    the [bounded comparison](../validation/sustained-mirror-zvol/README.md#persistent-block-backing-diagnostic),
+    all eight guest cuts recovered exact bytes. Bypassing the intermediate
+    ext4 filesystem did not close the gap: TideFS remained below half
+    OpenZFS throughput on the same virtual block backing.
   - **Ordinary mirror waits dominate the serial write.** The [sustained stage
     trace](../validation/sustained-mirror-zvol/README.md#which-stage-the-serial-mirror-waits-for)
     observed the ordered prepare and selection on 12,224 of 12,288 writes.

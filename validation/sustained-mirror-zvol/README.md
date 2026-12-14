@@ -1022,6 +1022,52 @@ Timing log, separate TideFS cold log, and console manifest SHA-256:
 `25b3d33d68cc546471d4e7ebcc339db333cc579407d6e88d893e2a380115061b`,
 `96e517fc00096c2157df067f2d2562e8264be84e505dcccde59cbb67fc82977a`.
 
+## Persistent block backing diagnostic
+
+Bypassing the intermediate ext4 filesystem made both carriers faster
+in both repeats. It did not close the serial durability gap. On the
+persistent block path, TideFS reached 171–181 writes/s at 6.48–6.81 ms
+p95, versus 412–419 writes/s at 2.81–3.07 ms for OpenZFS.
+
+Each inner KVM guest used two identical 256 MiB partitions, QEMU 8.2.2
+with `cache=none`, and Linux `7.0.0-44-generic`. The control used fresh
+raw files on the outer guest's ext4 root. For the block path, two
+separate persistent 3 GiB virtual SCSI disks in the outer guest each
+supplied fresh slices through device-mapper linear mappings. Their
+Proxmox zvols used 16 KiB blocks and `sync=standard`. Both backing
+paths ultimately used the same host storage pool. This was not a test
+of independent physical device survival, nor does it isolate ext4
+software time from differences in the virtual disk paths.
+
+The release TideFS CLI from `tidefs/tidefs@fc2d18456` and OpenZFS
+`2.4.1-1ubuntu5.1` with `2.2.2-0ubuntu9.5` tools each ran 1,024 serial
+4 KiB direct writes, each with its own `fdatasync`. The second block
+reversed the order of the backing settings and the carriers.
+
+| Carrier | Outer backing | Writes/s, by repeat | p95 ms, by repeat |
+| --- | --- | --- | --- |
+| TideFS ublk | ext4 files | 145.046; 131.107 | 8.445; 9.701 |
+| TideFS ublk | persistent block | 171.029; 180.638 | 6.803; 6.481 |
+| OpenZFS zvol | ext4 files | 291.824; 315.476 | 3.997; 3.665 |
+| OpenZFS zvol | persistent block | 419.401; 412.102 | 2.810; 3.066 |
+
+Every writer acknowledged all writes before the host killed the inner
+QEMU with the original descriptor still open. Fresh guests verified
+all 16,384 pages per arm and exported. The timing runner's span
+inspector expected a regular file and stopped before the two TideFS
+block-backed cold boots. After the runs, a separate check read the same
+cut block devices into files for span inspection and booted the
+original block pair for each byte check. No timing sample was replaced.
+All short TideFS arms remained at inventory generation 2; they do not
+qualify sustained reuse. No default, publisher, or acceptance threshold
+changed.
+
+CLI SHA-256: `38f194e87246d3cebc7c729a8a6b135d31b93ab540b54cad5e4a607691c9cabe`.
+Timing log, separate block-backed cold log, and console manifest SHA-256:
+`762e761eb7f730fc48b168691d5c0daaf7bd80e6ebb5557ee508da0a6410fe70`,
+`0623ba94aee7647a849d87cbfb87f86277c19776da2ede873ddff5b42d895e02`,
+`9c05236c3f4f76ba09c523104cf79c67a96561f88fcd60ad2a763954433f3fed`.
+
 ## Two ordered member writes
 
 A diagnostic probe tested whether two ordered durability stages alone
