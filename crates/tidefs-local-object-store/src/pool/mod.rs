@@ -30178,6 +30178,34 @@ mod tests {
     }
 
     #[test]
+    fn detached_mirror_parked_read_releases_partial_pin_and_rejects_replaced_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        }, &StoreOptions::default()).unwrap();
+        let key = ObjectKey::from_name(b"one repeated allocation");
+        let bytes = [0x42; 4096];
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, &bytes).unwrap();
+        let park = || {
+            let read = pool.prepare_mirror_payload_read(key, digest32(&bytes), 4096).unwrap().unwrap();
+            let (payload, plan) = Box::new(read).read_and_park().unwrap();
+            assert_eq!(payload, bytes);
+            assert!(plan.is_current(&pool));
+            assert!(pool.devices.iter().all(|member| !member.store().raw_read_pins_active()));
+            plan
+        };
+        let plan = park();
+        let exclusive = pool.devices[1].store().lease_raw_read().unwrap().unwrap();
+        assert!(plan.resume().is_none());
+        assert!(!pool.devices[0].store().raw_read_pins_active());
+        drop(exclusive);
+        let plan = park();
+        pool.devices[1].put_pool_internal(placement_receipt_object_key(key), &receipt.encode().unwrap()).unwrap();
+        assert!(!plan.is_current(&pool));
+    }
+
+    #[test]
     fn detached_mirror_payload_pair_shares_member_slots_and_refuses_a_stale_receipt() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = Pool::create(two_regular_file_pool_config(dir.path()), PoolProperties {

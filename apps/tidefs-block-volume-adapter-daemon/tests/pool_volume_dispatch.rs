@@ -303,6 +303,50 @@ fn volume_export_mounted_backend_uses_same_runtime_pin() {
 }
 
 #[test]
+fn mounted_repeat_read_progresses_with_owner_held_and_rechecks_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let images = [dir.path().join("member"), dir.path().join("peer")];
+    for image in &images {
+        OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+            .set_len(64 << 20).unwrap();
+    }
+    let mut owner = PoolDatasetOwner::open_with_block_devices_and_recovery_policy(
+        dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), Default::default(),
+    ).unwrap();
+    owner.create_volume_dataset("vol", DatasetId::from_bytes([14; 16]), 8 << 20,
+        Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+    let shared = SharedPoolDatasetOwner::new(owner);
+    let mut disk = PoolVolumeBackend::open_mounted(shared.clone(), "vol", false).unwrap();
+    let body = [[0x45; 4096], [0x93; 4096]].concat();
+    disk.write_blocks(0, &body, 4096).unwrap();
+    disk.flush().unwrap();
+    assert_eq!(disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), body[4096..]);
+    let guard = shared.borrow();
+    let turn = guard.pool_runtime().offer_mounted_volume_read().expect("parked plan");
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let bytes = disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap();
+            assert_eq!(bytes, body[4096..]);
+        }
+        let _ = tx.send(());
+        disk
+    });
+    let progress = rx.recv_timeout(Duration::from_secs(5));
+    drop(turn);
+    drop(guard);
+    let mut disk = reader.join().unwrap();
+    progress.expect("both repeated reads must complete before the file turn releases the owner");
+    disk.write_blocks(1, &[0x67; 4096], 4096).unwrap();
+    assert_eq!(disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), [0x67; 4096]);
+    disk.flush().unwrap();
+    assert_eq!(disk.read_blocks(1, 1, 4096).unwrap().payload.unwrap(), [0x67; 4096]);
+    drop(disk);
+    assert!(shared.borrow().pool_runtime().offer_mounted_volume_read().is_none());
+}
+
+#[test]
 fn mounted_pool_capacity_tracks_volume_and_preserves_mutation_fence() {
     let dir = tempfile::tempdir().expect("tempdir");
     let device = dir.path().join("mounted-capacity.img");

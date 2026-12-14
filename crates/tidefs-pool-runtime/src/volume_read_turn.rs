@@ -139,3 +139,84 @@ impl PoolVolume {
         Complete(bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::OpenOptions;
+    use volume_ranges::BLOCK;
+    use MountedVolumeRead::*;
+
+    fn prime(pool: &PoolRuntime, volume: &PoolVolume) {
+        let read = volume.prepare_volume_map_read(pool, 1, 1, false).unwrap().unwrap()
+            .read().unwrap().finish(pool, false).unwrap().unwrap();
+        let LocalExportBlockRead::Detached(plan) = read else { panic!("expected a pinned read"); };
+        assert_eq!(plan.read().unwrap().unwrap(), [4; BLOCK]);
+        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+    }
+
+    #[test]
+    fn file_turn_rechecks_both_maps_and_refuses_a_dirty_or_relocated_leaf() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let images = [dir.path().join("a"), dir.path().join("b")];
+        for image in &images {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                .set_len(32 << 20).unwrap();
+        }
+        let mut pool = PoolRuntime::open_block_devices(
+            dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 },
+            &StoreOptions::default(),
+        ).unwrap();
+        pool.create_volume("vol", DatasetId::from_bytes([6; 16]), 1 << 40,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 0, &[[3; BLOCK], [4; BLOCK]].concat()).unwrap();
+        volume.flush(&mut pool).unwrap();
+        prime(&pool, &volume);
+        let turn = pool.offer_mounted_volume_read().unwrap();
+        assert!(matches!(volume.read_during_file_turn(0, 1), Miss));
+        assert!(matches!(volume.read_during_file_turn(1, 2), Miss));
+        for _ in 0..2 {
+            assert!(matches!(volume.read_during_file_turn(1, 1), Complete(data) if data == [4; BLOCK]));
+        }
+        drop(turn);
+        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+        // Both raw member slots must be free between requests.
+        let map = volume.root.map_root.unwrap();
+        let pin = || pool.pool().prepare_mirror_map_pair([Some((map.object_key, map.digest)), None]).unwrap();
+        let a = pin().unwrap();
+        let b = pin().unwrap();
+        let turn = pool.offer_mounted_volume_read().unwrap();
+        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+        drop((turn, a, b));
+        let offset = pool.pool().raw_primary_store().location_of(map.object_key).unwrap().payload_offset;
+        let root = load_immutable_ref(pool.pool(), map).unwrap();
+        for path in &images {
+            prime(&pool, &volume);
+            let turn = pool.offer_mounted_volume_read().unwrap();
+            let mut image = OpenOptions::new().read(true).write(true).open(path).unwrap();
+            image.seek(SeekFrom::Start(offset)).unwrap();
+            let mut bytes = vec![0; root.len()];
+            image.read_exact(&mut bytes).unwrap();
+            assert_eq!(bytes, root);
+            image.seek(SeekFrom::Start(offset)).unwrap();
+            image.write_all(&[root[0] ^ 1]).unwrap();
+            assert!(matches!(volume.read_during_file_turn(1, 1), Guarded));
+            image.seek(SeekFrom::Start(offset)).unwrap();
+            image.write_all(&root[..1]).unwrap();
+            drop(turn);
+            assert!(pool.offer_mounted_volume_read().is_none());
+        }
+        prime(&pool, &volume);
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, map.object_key, &root).unwrap();
+        assert!(pool.offer_mounted_volume_read().is_none());
+        prime(&pool, &volume);
+        volume.write_blocks(&pool, 1, &[6; BLOCK]).unwrap();
+        let turn = pool.offer_mounted_volume_read().unwrap();
+        assert!(matches!(volume.read_during_file_turn(1, 1), Miss));
+        drop(turn);
+        volume.flush(&mut pool).unwrap();
+        assert!(pool.offer_mounted_volume_read().is_none());
+    }
+}
