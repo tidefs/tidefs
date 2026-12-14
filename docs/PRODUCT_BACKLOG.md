@@ -4728,6 +4728,11 @@ and reported the Pool UUID, owner PID, and effective access on stderr. The
 headless read-only owner and the writable FUSE mount stayed available. Both
 exported normally. Live reuse, kernel import, and refusals are unchanged.
 
+**Taken — snajpagent ba0690, keep foreground Pool import progress from interrupting startup.**
+Treat the startup messages in `mount.rs` as best-effort progress, not an
+admission or readiness result. Exercise stdout failure before and after the
+ordinary foreground import claim. Leave background import receipts unchanged.
+
 **Fresh userspace Pool import retains the text receipt when stdout fails.**
 On Linux, plain-text `pool import` directed to `/dev/full` exited with status
 1 and reported the Pool UUID, owner PID, effective access, and mount state on
