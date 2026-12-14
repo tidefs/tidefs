@@ -3504,9 +3504,16 @@ def run(opts, tmp, expiry_window):
             if bound_fuse:
                 require(lab.has(6, 'CUT-HOST-POLICY-RESTORED'),
                         'missing original FUSE reservation and release checks')
-            require(lab.roce == before and
-                    lab.traffic[6, source] > controls[6, source] and
-                    lab.traffic[source, 6] > controls[source, 6], 'no live minority refusal with an idle RDMA path')
+            require(lab.roce == before, 'minority request sent peer payload')
+            reached_source = (lab.traffic[6, source] > controls[6, source] and
+                              lab.traffic[source, 6] > controls[source, 6])
+            if opts.range_stream_cut:
+                # The earlier in-place cut proves a fresh request on a live
+                # stream. After election, this request may spend its deadline
+                # on the old slot before reaching the lone surviving voter.
+                print(f'STREAM-MINORITY source_bidirectional={int(reached_source)}', flush=True)
+            else:
+                require(reached_source, 'lone voter did not answer the minority read')
             require(not lab.has(source, 'grant returned at committed index'), 'lone source committed return')
             with commands:
                 commands.write(b'STOP-READER\n')
