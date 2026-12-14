@@ -28996,9 +28996,11 @@ address-space limit. A second process took the Pool claim while the pipe
 was not being drained. A temporary-file write failure returned no stdout
 bytes. Named output still refuses replacement; live extraction is unchanged.
 
-**Taken — Pool cache delivery: charge auxiliary placement maps to host RAM.**
-Bound the installed map and replacement plan together before retaining
-rows. Check optional bypass and live isolation on real Linux block exports.
+**Verified experimentally — charge auxiliary placement maps to host RAM.**
+The [two-volume Linux ublk trial](../validation/auxiliary-project-quota/README.md#share-node-ram-for-auxiliary-placement-maps)
+confirmed optional bypass on a full node and a configured row ceiling on
+a live volume. A sibling kept its pack hits during the refusal and
+refresh. The runtime remains experimental; performance is unqualified.
 
 **Experimental — limit auxiliary pack placement-map rows.**
 On `tidefs/tidefs@d88dbf184`, `--pack-map-max-rows` checks the selected

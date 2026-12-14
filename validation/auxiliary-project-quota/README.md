@@ -901,3 +901,43 @@ objects without a new client write or attachment. Both packs must serve
 direct reads, the sibling stays cached, and fresh read-only attaches verify
 the exact member data. This does not test remote garbage collection or an
 external gateway.
+
+## Share node RAM for auxiliary placement maps
+
+Compare full CLIs from `tidefs/tidefs@60259ab3e` and
+`experiment/auxiliary-map-ram` at `tidefs/tidefs@0e07c226b`. In an isolated
+Linux `7.0.0-44-generic` guest, use the experiment's runner with `map-ram`.
+The runner creates a private `/run` and disposable ext4 project quotas
+for two canonical ublk volumes in different Pools.
+
+Each admitted pack worker uses one 128 KiB node RAM cell for its exact
+Pool and dataset. With a configured policy, it accepts up to 128
+canonical rows per map or plan. The charge allows four row copies per
+entry: the captured placement, accepted receipt row, installed row, and
+replacement row. This is a logical charge, not a process memory limit.
+The budget does not include staging buffers, the authoritative volume
+map, or kernel page cache. Without a configured policy, the legacy row
+limit is unchanged.
+
+With the only host slot occupied, the old build installed and read an
+auxiliary pack. The candidate kept serving exact writes without retaining
+an auxiliary map. With room, both volumes held their own cells. Growing
+the first volume past 128 canonical rows refused its replacement plan;
+shrinking it let the same ublk device install a new map. The sibling kept
+its own pack and exact hits. Both workers released their cells on detach,
+and cold read-only attachments verified the final data and the hole.
+The existing unconfigured quota-reuse fixture also passed.
+
+The 37 member tests and the Rocq checks for refusal and overlapping row
+charges passed. This test does not qualify performance, physical NVMe,
+or cluster-wide accounting for auxiliary maps.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Previous CLI | `53812f4198c0b49a81400d50baeff0a58e6ed9d881b1f307090347ba73167b26` |
+| Candidate CLI | `cc14b3300dd60edb46e95663d06c121027c6b7d16e022250582d863b021034c7` |
+| Runner shell script | `a49615a7be3624345cda85bd69f49a8c420a80b3a05d07c9311ea1c5cb0161aa` |
+| Runner Python source | `a13bc167ee5bcebfb2f4fb448bcc88fd789c3e7ad65859cd3864e652548bcdc5` |
+| Previous build console | `9c8da19b905c4a314a01b1a58c6265cdb0e232e0f468c9d61102f71615de9757` |
+| Candidate console | `db2012f5def30ce71ba648a958f49fe9c4b84f5d040037c9f3d02906e64cd021` |
+| Candidate unconfigured quota-reuse console | `65df19c29cdb8a2e39f8f2e0815bae335df0302056657a55618242c09f31ce80` |
