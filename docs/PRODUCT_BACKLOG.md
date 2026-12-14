@@ -1926,14 +1926,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     receipt selection. Readback-only changes cannot close this gap. Keep
     the two ordered receipt choices while testing the serial overwrite
     route below without a full checkpoint for each reply.
-    **Taken — session four: mixed comparison on a common Linux 7.3.8 kernel.**
-    The packaged kernel lacks the kernel deflate symbols OpenZFS needs.
-    Try a comparison-only kernel with those symbols enabled; both arms
-    must use the same image, workload, and durability checks. Do not change
-    the packaged kernel or use this comparison as packaged-kernel evidence.
-    [Both mirrored block arms](../validation/sustained-mirror-zvol/README.md#shared-linux-738-mirror-smoke)
-    booted the same comparison image and recovered all pages after a guest
-    cut. The sustained mixed gate remains open.
+    **Verified — mixed recovery on a common Linux 7.3.8 kernel.**
+    All six [timed mixed arms](../validation/sustained-mirror-zvol/README.md#sustained-mixed-comparison-on-shared-linux-738)
+    reopened exact after export. TideFS reached 39.531 writes/s versus
+    310.875 for OpenZFS. Both arms exceeded the 5% stability bound, and
+    outer-VM steal rose after preflight. The comparison-only kernel
+    enables deflate for OpenZFS; the packaged kernel is unchanged.
+    Performance remains open. Test the serial durable path below; do
+    not drop a prepare or a member selection to shorten the wait.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit

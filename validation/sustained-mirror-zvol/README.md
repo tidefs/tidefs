@@ -1938,6 +1938,57 @@ qualifies neither sustained throughput nor hardware power loss.
 | Exact OpenZFS cold read | `6347a69c8461d38c40ecd6cc50f79e88cb73c1913ed38255adc5a406cca07bcb` |
 | Exact TideFS cold read | `eebbb4049f6d6629e0572ebb86c96413b7bc9c248d6b75b3326af7abf23fb170` |
 
+## Sustained mixed comparison on shared Linux 7.3.8
+
+On December 14, 2026 UTC, all six arms passed exact cold recovery on
+[the shared comparison image](#shared-linux-738-mirror-smoke). The
+unchanged `--profile mixed` runner used the same signed
+`tidefs/tidefs@333038d3e` CLI and OpenZFS 2.4.5 as the block cut smoke.
+Every fresh mirror ran 12,289 volume writes and 1,536 file writes with
+per-write sync and a clean export. Independent cold boots checked the
+live file and volume, saved file, retained clone, and volume rollback
+against the exact expected bytes. Unlike the smoke, these boots followed
+clean export, not a cut with the writer alive.
+
+**Performance did not qualify.** Through-export throughput varied from
+the median by up to 10.4% on TideFS and 75.1% on OpenZFS, outside the 5%
+limit. TideFS's median throughput was 12.7% of OpenZFS's. Even the
+fastest observed TideFS arm was slower than the slowest observed
+OpenZFS arm. Median file and volume p95 latency were 59.1 and 25.2 times
+as high, respectively. These are measurements from this run, not stable
+ratios or a cross-revision regression estimate.
+
+The outer QA VM passed the quiet preflight (1.11–1.49% CPU steal across
+three 15-second intervals). It then lost 16.0% of aggregate CPU time
+to the hypervisor over the measured run. Per-arm steal brackets the
+write console's lifetime with five-second outer-VM samples. It is not
+a per-process or physical-device metric. The comparison does not show
+how much of the throughput gap is due to contention.
+
+| Arm in run order | Writes/s through export | File writes/s | File p95 (ms) | Volume writes/s | Volume p95 (ms) | Drain (ms) | Import through exact file read (ms) | Outer VM steal during write guest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| OpenZFS 1 | 77.460 | 36.239 | 74.548 | 68.918 | 57.333 | 165.348 | 404.645 | 31.7% |
+| TideFS 1 | 35.423 | 6.663 | 271.075 | 31.526 | 153.002 | 482.144 | 912.422 | 14.8% |
+| TideFS 2 | 39.531 | 6.497 | 354.161 | 35.213 | 141.814 | 737.258 | 1684.749 | 14.7% |
+| OpenZFS 2 | 310.875 | 264.228 | 5.991 | 277.296 | 5.624 | 153.943 | 418.229 | 8.0% |
+| OpenZFS 3 | 398.247 | 333.114 | 3.408 | 355.682 | 3.285 | 164.090 | 566.119 | 1.6% |
+| TideFS 3 | 43.528 | 6.418 | 358.186 | 38.778 | 139.440 | 709.008 | 867.562 | 9.9% |
+| **TideFS median** | 39.531 | 6.497 | 354.161 | 35.213 | 141.814 | 709.008 | 912.422 | — |
+| **OpenZFS median** | 310.875 | 264.228 | 5.991 | 277.296 | 5.624 | 164.090 | 418.229 | — |
+
+The TideFS volume writer still spent 63.264–134.942 s inside sync calls
+after the last file sync. Reducing the end-of-run drain alone cannot
+remove that wait. Keep the two writers and the cold checks in the next
+matched comparison. This result does not qualify performance on the
+shipped kernel or hardware power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| All six timed arms and recovery results | `22b5f2e48eb23f1cb23b9a6aef3ababc73d0d2108d963332293cfd6210af8487` |
+| Outer VM CPU and pressure samples | `a13a5c961641fd640ea3b1772b36baccab7b2b0b4c8fa55e56fc02c21233b558` |
+| Quiet preflight samples | `35633b5797db989f2251d4973e5f46424609c68e13bdc28ef054e8fb182dd2b1` |
+| Runner and comparator input hash list | `8e9d75754b46d31799041345a9ee61e5398b2e3f53c300ffe3c3d0f7cf33b541` |
+
 ## File writer alone on the saved mixed mirror
 
 On the same signed `tidefs/tidefs@2001ca6ca` CLI, removing the volume
