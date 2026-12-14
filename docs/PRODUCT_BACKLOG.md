@@ -5522,6 +5522,10 @@ writes for either a missing volume or a filesystem target after the fix.
 The same test grew a valid volume from 8 to 16 MiB and read the committed
 capacity on an exported reopen. Mounted resize and tail protection are unchanged.
 
+**Taken — snajpagent bb61, refuse offline volume resize before taking the claim when metadata setup fails.**
+Preserve the requested error format and leave the exported members and claim
+unchanged. Verify that the same volume can grow on retry.
+
 **Ordinary volume growth verifies the map entry node before publishing.**
 On Linux, the old offline CLI reported success at 8 MiB while retaining an
 unreadable map. The fixed command refuses growth without member writes,
