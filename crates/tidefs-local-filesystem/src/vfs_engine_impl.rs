@@ -735,11 +735,10 @@ impl VfsLocalFileSystem {
 
         let now_ns = crate::types::current_posix_time_ns();
         let mut changed = false;
-        let mut should_bump_ctime = false;
+        // An explicit chmod or chown changes ctime even if the value stays equal.
+        let mut should_bump_ctime = attr.valid & (FATTR_MODE | FATTR_UID | FATTR_GID) != 0;
 
         if attr.valid & FATTR_MODE != 0 {
-            // An explicit chmod changes ctime even when the mode stays equal.
-            should_bump_ctime = true;
             let mode = (updated.mode & S_IFMT) | (attr.mode & !S_IFMT);
             if updated.mode != mode {
                 updated.mode = mode;
@@ -758,19 +757,13 @@ impl VfsLocalFileSystem {
                 changed = true;
             }
         }
-        if attr.valid & FATTR_UID != 0 {
-            if updated.uid != attr.uid {
-                updated.uid = attr.uid;
-                changed = true;
-                should_bump_ctime = true;
-            }
+        if attr.valid & FATTR_UID != 0 && updated.uid != attr.uid {
+            updated.uid = attr.uid;
+            changed = true;
         }
-        if attr.valid & FATTR_GID != 0 {
-            if updated.gid != attr.gid {
-                updated.gid = attr.gid;
-                changed = true;
-                should_bump_ctime = true;
-            }
+        if attr.valid & FATTR_GID != 0 && updated.gid != attr.gid {
+            updated.gid = attr.gid;
+            changed = true;
         }
         if attr.valid & FATTR_ATIME != 0 {
             if updated.posix_time.atime_ns != attr.atime_ns {

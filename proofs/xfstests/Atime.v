@@ -181,28 +181,44 @@ Print Assumptions directory_request_flag_does_not_change_other_carriers.
 Definition write_time (now : Z) t := Times (access t) now now.
 Definition rename_time (now : Z) t := Times (access t) (modify t) now.
 
-(* An admitted mode request counts even if the permission bits stay equal. *)
-Definition chmod_time (requested : bool) (explicit : option Z) now t :=
+(* An admitted mode or ownership request counts even when the value stays equal. *)
+Definition mode_or_owner_time (requested : bool) (explicit : option Z) now t :=
   match explicit with
   | Some c => Times (access t) (modify t) c
   | None => if requested then Times (access t) (modify t) (Z.max now (change t + 1)) else t
   end.
 
 Lemma same_mode_chmod_advances_only_ctime now t :
-  let after := chmod_time true None now t in
+  let after := mode_or_owner_time true None now t in
   access after = access t /\ modify after = modify t /\ change t < change after.
 Proof. simpl; intuition lia. Qed.
 
-Lemma absent_mode_and_ctime_keep_times now t : chmod_time false None now t = t.
+Lemma absent_mode_and_ctime_keep_times now t : mode_or_owner_time false None now t = t.
 Proof. reflexivity. Qed.
 
 Lemma explicit_chmod_ctime_wins requested c now t :
-  change (chmod_time requested (Some c) now t) = c.
+  change (mode_or_owner_time requested (Some c) now t) = c.
 Proof. reflexivity. Qed.
 
 Print Assumptions same_mode_chmod_advances_only_ctime.
 Print Assumptions absent_mode_and_ctime_keep_times.
 Print Assumptions explicit_chmod_ctime_wins.
+
+Definition chown_time uid_requested gid_requested explicit now t :=
+  mode_or_owner_time (uid_requested || gid_requested) explicit now t.
+
+Lemma same_owner_chown_advances_only_ctime uid_requested gid_requested now t :
+  uid_requested || gid_requested = true ->
+  let after := chown_time uid_requested gid_requested None now t in
+  access after = access t /\ modify after = modify t /\ change t < change after.
+Proof. intro Requested. unfold chown_time. rewrite Requested. apply same_mode_chmod_advances_only_ctime. Qed.
+
+Lemma explicit_chown_ctime_wins uid_requested gid_requested c now t :
+  change (chown_time uid_requested gid_requested (Some c) now t) = c.
+Proof. reflexivity. Qed.
+
+Print Assumptions same_owner_chown_advances_only_ctime.
+Print Assumptions explicit_chown_ctime_wins.
 
 Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->
   delta Z.eqb t (write_time now t) = changes WriteTimes.
