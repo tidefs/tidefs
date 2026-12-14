@@ -48654,6 +48654,12 @@ passed with a full pipe and with `/dev/full`. The separate interrupted
 first election recovered on the original journals without bootstrapping
 again. Neither result changes the quorum rules or election timings.
 
+**Taken — session 6952, clustered FUSE pathname lookup after leader loss.**
+Check a fresh lookup across the first election after a leader cut. Keep
+transport failure distinct from a majority-confirmed absence. Cover the
+mounted lookup, without changing guest lookups, directory captures or
+the pending-edit gate.
+
 **Clustered FUSE read after leader loss.** An open file can now
 [wait for a new leader](../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-open-file-after-leader-loss)
 when the preferred voter refuses the connection and both other routes
