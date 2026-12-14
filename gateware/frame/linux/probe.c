@@ -260,6 +260,15 @@ static void file_sync_loss(int recover) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "quorum-lost-edit")) {
+        static const char patch[] = "persisted by the LiteX card";
+        int fd = open("/mnt/source", O_RDWR);
+        CHECK(fd >= 0);
+        CHECK(pwrite(fd, patch, sizeof patch - 1, 0) == -1 && errno == EIO);
+        CHECK(close(fd) == 0 || errno == EIO);
+        puts("Linux: quorum edit returned EIO");
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "file-sync-loss") || !strcmp(argv[1], "file-sync-recover"))) {
         file_sync_loss(!strcmp(argv[1], "file-sync-recover"));
         return 0;

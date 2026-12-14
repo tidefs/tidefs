@@ -670,10 +670,18 @@ def quorum_file(kernel, initrd, card, peer, cli, work, spec):
     config = mapping(live)
     # Allow for a quorum operation, not just a local-memory round trip.
     config['file']['timeout'] = 1_000_000_000
-    reports = run_guest(kernel, initrd, card, peer, live, 'quorum-file', 1,
-                        b'PASSED Linux synced quorum virtio-fs and local virtio-blk',
+    lost_edit = selected.get('lost_edit', False)
+    mode, marker = (('quorum-lost-edit', b'PASSED Linux saw quorum edit EIO and synced local virtio-blk')
+                    if lost_edit else ('quorum-file', b'PASSED Linux synced quorum virtio-fs and local virtio-blk'))
+    reports = run_guest(kernel, initrd, card, peer, live, mode, 1, marker,
                         board_map=json.dumps(config).encode(), configured=True,
                         quorum=(cli, selected['holder_args']))
+    if lost_edit:
+        with live[1][2].open('rb') as state:
+            session, opened, busy = load_history(state.fileno(), binding(file))
+            require(session == 1 and opened >= 1 and busy, 'unresolved edit cleared the file history')
+        print('PASSED unresolved quorum edit retained the card history', flush=True)
+        return
     returned = reports[2]
     with live[1][2].open('rb') as state:
         require(returned['closed'] > returned['opened']

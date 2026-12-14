@@ -99,7 +99,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
     file_sync_loss = mode == 'file-sync-loss'
-    failed_return = bridge_loss or file_sync_loss
+    lost_edit = mode == 'quorum-lost-edit'
+    failed_return = bridge_loss or file_sync_loss or lost_edit
     require(not file_sync_loss or (configured and board_map is not None),
             'file failure requires configured serial management')
     require(not bridge_loss or tap, 'bridge loss requires TAP')
@@ -187,7 +188,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 if replace_pair:
                     args.insert(-1, '--replace-pair')
                 reports = stack.enter_context(tempfile.TemporaryFile())
-                if paired and file_sync_loss:
+                if (paired and file_sync_loss) or lost_edit:
                     broker_errors = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
@@ -323,8 +324,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         require((broker.wait(timeout=120) != 0) == failed_return,
                                 'wrong configured management outcome')
                         if broker_errors is not None:
-                            require(b'incomplete paired handback' in os.pread(broker_errors.fileno(), 65536, 0),
-                                    'shared owner did not refuse incomplete handback')
+                            reason = b'outcome unresolved; writer grant not returned' if lost_edit else b'incomplete paired handback'
+                            require(reason in os.pread(broker_errors.fileno(), 65536, 0),
+                                    'owner did not refuse the unresolved handback')
                         fences.close()  # Keep the MAC descriptors live until the owners return.
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
                     if cut_retirement_reply:
@@ -343,7 +345,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             require(len(actual) == 6 and all(item['opened'] >= actual[1]['closed'] for item in actual[4:]),
                                     'paired rebind lost the durable generation floor')
                             actual = actual[3:]
-                        healthy = (() if paired and file_sync_loss else (0,) if file_sync_loss
+                        healthy = (() if paired and file_sync_loss else (0,) if file_sync_loss or lost_edit
                                    else (1,) if bridge_loss else (0, 1))
                         require(len(actual) == 1 + len(healthy) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')

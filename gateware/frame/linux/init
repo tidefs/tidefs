@@ -35,18 +35,25 @@ attach() {
 }
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
-*\ tidefs-quorum-file\ *)
+*\ tidefs-quorum-file\ *|*\ tidefs-quorum-lost-edit\ *)
     $bb mount -t virtiofs "$tag" /mnt
-    printf 'persisted by the LiteX card' >/patch
-    $bb dd if=/patch of=/mnt/source bs=4096 count=1 conv=notrunc,fsync
-    $bb mv /mnt/source /mnt/renamed
-    $bb sync /mnt
+    case " $cmdline " in
+        *\ tidefs-quorum-lost-edit\ *) /bin/probe quorum-lost-edit ;;
+        *)
+            printf 'persisted by the LiteX card' >/patch
+            $bb dd if=/patch of=/mnt/source bs=4096 count=1 conv=notrunc,fsync
+            $bb mv /mnt/source /mnt/renamed
+            $bb sync /mnt ;;
+    esac
     $bb dd if=/bin/busybox of=/payload bs=4096 count=1
     $bb dd if=/payload of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /payload /observed
     finish_pair
-    echo 'PASSED Linux synced quorum virtio-fs and local virtio-blk'
+    case " $cmdline " in
+        *\ tidefs-quorum-lost-edit\ *) echo 'PASSED Linux saw quorum edit EIO and synced local virtio-blk' ;;
+        *) echo 'PASSED Linux synced quorum virtio-fs and local virtio-blk' ;;
+    esac
     exit 0 ;;
 *\ tidefs-paired-replace\ *)
     $bb mount -t virtiofs "$tag" /mnt

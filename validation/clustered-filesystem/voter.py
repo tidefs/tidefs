@@ -178,6 +178,8 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     p.add_argument('--litex-card', type=lambda path: Path(path).resolve(strict=True), metavar='PROFILE',
                    help='boot the LiteX card model with an x86-64 guest and a matched owner/CLI profile')
+    p.add_argument('--litex-card-lost-edit', action='store_true',
+                   help='withhold an edit reply and check retained card and quorum custody')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
     p.add_argument('--lost-grant', action='store_true',
@@ -365,6 +367,8 @@ def main():
         if (waiter or args.mount_refused or os.geteuid() != 0 or int(os.environ.get('SUDO_UID', '0')) <= 0
                 or args.cli != (args.litex_card / 'bin/tidefsctl').resolve(strict=True)):
             p.error('run the card fixture with sudo and the same CLI from the card profile')
+    if args.litex_card_lost_edit and not args.litex_card:
+        p.error('--litex-card-lost-edit requires --litex-card')
     if args.reclaim_follower and (not args.mounted or args.exhaust_overwrite or args.overwrite or args.resize
                                   or args.rename_preflight or args.reply_cut or args.observe_stream
                                   or args.measure_overwrite):
@@ -1039,7 +1043,7 @@ def main():
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
-             or streams is not None or hold is not None)
+             or args.litex_card_lost_edit or streams is not None or hold is not None)
     port = 17670 if relay else 17660
     def fail_with(err, action, failure):
         try:
@@ -1668,10 +1672,14 @@ def main():
                     shutil.copyfile(arg, copy)
                     flags[n] = copy
                 spec = private / 'selection.json'
-                spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root, holder_args=list(map(str, flags)))))
+                spec.write_text(json.dumps(dict(pool=POOL, dataset=FS, root=root,
+                                                lost_edit=args.litex_card_lost_edit,
+                                                holder_args=list(map(str, flags)))))
                 for entry in private.iterdir():
                     os.chown(entry, uid, gid)
                 os.chown(private, uid, gid)
+                if args.litex_card_lost_edit:
+                    cutting.set()  # The relay matches edits, not startup/observations.
                 with (args.work / 'litex-card.log').open('xb') as log:
                     # Teardown on timeout includes the card, QEMU and owner sessions.
                     sp.run(['unshare', '--mount', '--propagation', 'private', '--pid', '--fork',
@@ -1680,6 +1688,30 @@ def main():
                             carrier, '--quorum-file', spec, '--wide-ddr', '--profile', args.litex_card,
                             args.guest_kernel, args.guest_module or 'builtin'],
                            stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=900, check=True)
+            if args.litex_card_lost_edit:
+                cutting.clear()
+                with dropped.mutex:
+                    require(any(n > 68 for _, n in dropped.queue), 'no protected edit reply was lost')
+                wait_for(lambda: all(len(filesystem_decisions(journal(i), committed_only=True)) == 1 for i in SLOTS),
+                         'expected exactly one committed edit on every voter')
+                ((index, edit),) = committed_edits(journal(1), 1)
+                require(edit.startswith(b'TFSWRIT1') and edit[184:] == bytes(8) + b'persisted by the LiteX card'
+                        and all(committed_edits(journal(i), 1) == ((index, edit),) for i in SLOTS),
+                        'voters did not agree on the exact committed overwrite')
+                term = max(boundary(i)['committed']['leader_id'] for i in SLOTS)
+                stop()
+                for i in SLOTS:
+                    start('card-lost-edit-cold', i)
+                wait_for(lambda: ready(term), 'cold voters did not reach a new majority')
+                require(all(committed_edits(journal(i), 1) == ((index, edit),) for i in SLOTS),
+                        'cold restart changed the committed edit')
+                before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+                check_blocked_writer(SLOTS, recalled=False)
+                require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
+                        'denied successor changed an enrolled member')
+                print('cluster LiteX card: one committed edit, unresolved handback and cold successor refusal',
+                      flush=True)
+                return
             target, owner, log = start_mount(2)
             mounted.append((target, owner, log))
             patch = b'persisted by the LiteX card'
