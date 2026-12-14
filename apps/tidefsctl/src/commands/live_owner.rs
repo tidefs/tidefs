@@ -1378,6 +1378,22 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
+    if (route.command, route.operation) == ("volume", "detach")
+        && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })
+    {
+        let text = named_volume_detach_confirmation(&response, route)?;
+        let result = {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{text}").and_then(|()| stdout.flush())
+        };
+        if let Err(error) = result {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "tidefsctl volume detach: failed to write detach confirmation to stdout: {error}");
+            let _ = writeln!(stderr, "tidefsctl volume detach: {text}");
+            return Ok(1);
+        }
+        return Ok(exit_code);
+    }
     let pool_destroy = (route.command, route.operation) == ("pool", "destroy");
     if pool_destroy && (exit_code == 0 || !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })) {
         return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
@@ -1981,6 +1997,25 @@ fn print_live_owner_response(
             Err(LiveOwnerRequestError::Owner { exit_code, message, detail })
         }
     }
+}
+
+fn named_volume_detach_confirmation<'a>(
+    response: &'a LivePoolAdminResponse,
+    route: &LivePoolRoute<'_>,
+) -> Result<&'a str, LiveOwnerRequestError> {
+    let malformed = || live_admin_error_to_request_error(LivePoolAdminError::malformed(
+        "live volume detach did not confirm close of the requested volume",
+    ));
+    let Some(LivePoolAdminArg::String(volume)) = route.args.0.get("volume") else {
+        return Err(malformed());
+    };
+    let LivePoolAdminResponseBody::Text(text) = &response.body else {
+        return Err(malformed());
+    };
+    if response.exit_code != 0 || text != &format!("Detached {}/{volume}", route.pool) {
+        return Err(malformed());
+    }
+    Ok(text)
 }
 
 fn live_pool_destroy_error_detail(
@@ -4541,6 +4576,30 @@ mod tests {
         }
         let reply = LivePoolAdminResponse::ok_machine_json(report.to_string());
         assert_eq!(parse_live_device_property_report(&reply.body, &route).unwrap(), report);
+    }
+
+    #[test]
+    fn named_volume_detach_confirmation_requires_the_exact_target_and_success() {
+        let route = LivePoolRoute {
+            command: "volume",
+            operation: "detach",
+            pool: "tank",
+            pool_uuid: Some([0x42; 16]),
+            json: false,
+            args: live_admin_args([("volume", LivePoolAdminArg::String("parent/vol".into()))]),
+        };
+        let matching = "Detached tank/parent/vol";
+        let receipt = LivePoolAdminResponse::ok_text(matching);
+        assert_eq!(named_volume_detach_confirmation(&receipt, &route).unwrap(), matching);
+        for response in [
+            LivePoolAdminResponse::ok_text("Detached other/parent/vol"),
+            LivePoolAdminResponse::ok_text("Detached tank/parent/vol-other"),
+            LivePoolAdminResponse::ok_machine_json("{}"),
+            LivePoolAdminResponse { exit_code: 1, ..receipt },
+        ] {
+            let error = print_live_owner_response(response, &route).unwrap_err();
+            assert!(matches!(error, LiveOwnerRequestError::Owner { exit_code: 2, .. }), "{error:?}");
+        }
     }
 
     #[test]

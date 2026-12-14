@@ -224,6 +224,16 @@ Theorem detach_success_requires_exact_attachment_close exact stop :
   may_report_detached exact stop = true -> exact = true /\ stop = ClosedStop.
 Proof. now destruct exact, stop. Qed.
 
+Definition detach_confirmation_exit exact stop written flushed :=
+  if may_report_detached exact stop && written && flushed then 0 else 1.
+
+Theorem detach_command_success_requires_close_and_complete_output exact stop written flushed :
+  detach_confirmation_exit exact stop written flushed = 0 ->
+  exact = true /\ stop = ClosedStop /\ written = true /\ flushed = true.
+Proof. destruct exact, stop, written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions detach_command_success_requires_close_and_complete_output.
+
 Inductive NativeMountCaller := OperatorMountNative | CanonicalValidation.
 Definition may_attempt_native_mount caller exact_identity :=
   match caller with
