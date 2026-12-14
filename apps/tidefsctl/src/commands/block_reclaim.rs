@@ -339,8 +339,13 @@ fn serve_one(
 ) -> io::Result<()> {
     peer(s)?;
     let (request, n) = bounded::<{ capture::REQUEST_SIZE }>(s, TIMEOUT)?;
-    if n == capture::REQUEST_SIZE && &request[..8] == capture::MAGIC {
-        return capture::serve(s, &request, token, control);
+    if n == capture::REQUEST_SIZE {
+        if &request[..8] == capture::MAGIC {
+            return capture::serve(s, &request, token, control);
+        }
+        if &request[..8] == capture::STATUS_MAGIC {
+            return capture::serve_status(s, &request, token, control);
+        }
     }
     if n != REQUEST {
         return Err(bad("unknown control record"));

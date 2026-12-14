@@ -205,6 +205,14 @@ impl NodeJobControl {
             v.owner.capture_attached(v.id, snapshot, expected)
         })
     }
+    /// Observe the published lifecycle leaf of the current attachment, not
+    /// the uncheckpointed write intent or an earlier request's receipt.
+    pub fn snapshot_status(
+        &self,
+        snapshot: [u8; 16],
+    ) -> Result<(RootStamp, Option<NonZeroU64>), Error> {
+        self.with_owner(|v| v.owner.held_volume_snapshot(v.id, snapshot))
+    }
     pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
         self.apply_with_frames(action, 1)
     }

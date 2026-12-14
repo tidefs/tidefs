@@ -250,6 +250,25 @@ Proof. apply live_reclaim_output_failure_preserves_only_confirmed_change. Qed.
 
 Print Assumptions live_local_pack_output_failure_keeps_mutation_observation.
 
+(* The original attachment and a verified held lifecycle frame are required.
+   A missing row is a confirmed observation, not an unavailable response.
+   No observation applies, retries, or attributes a capture. *)
+Definition live_block_snapshot_observation {State Row : Type}
+    (state : State) same_instance writer_ready verified
+    (lookup : State -> option Row) :=
+  (state, if same_instance && writer_ready && verified
+          then Some (lookup state) else None).
+
+Theorem live_block_snapshot_observation_is_read_only_and_exact {State Row : Type}
+    (state : State) same_instance writer_ready verified (lookup : State -> option Row) :
+  fst (live_block_snapshot_observation state same_instance writer_ready verified lookup) = state /\
+  forall observed,
+    snd (live_block_snapshot_observation state same_instance writer_ready verified lookup) = Some observed ->
+    same_instance = true /\ writer_ready = true /\ verified = true /\ observed = lookup state.
+Proof. destruct same_instance, writer_ready, verified; simpl; intuition congruence. Qed.
+
+Print Assumptions live_block_snapshot_observation_is_read_only_and_exact.
+
 (* A dataset property edit can succeed without its human receipt reaching
    stdout. Fallback retains the subject and action, not the assigned value. *)
 Definition live_dataset_set_text_delivery {Subject Value : Type}

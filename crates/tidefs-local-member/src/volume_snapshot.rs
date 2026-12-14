@@ -199,6 +199,41 @@ impl PoolView<'_> {
     }
 }
 impl LocalPool {
+    pub(super) fn held_volume_snapshot(
+        &self,
+        source: DatasetId,
+        snapshot: [u8; 16],
+    ) -> Result<(RootStamp, Option<NonZeroU64>), Error> {
+        self.member.require_writer()?;
+        let (stamp, roots) = self.member.head.ok_or(Error::NoPublishedRoot)?;
+        // The admitted writer pins this confirmed root under its lock. Verify
+        // the frame named by that root; do not walk payloads, flush pending
+        // intents, or interpret a fenced head as recovered state.
+        self.member.reader().with_frame(&roots.lifecycle, |bytes| {
+            if bytes.get(10..12) != Some(&(Tree::VolumeSnapshots as u16).to_le_bytes()) {
+                return if Tree::Lifecycle.rows(bytes)?.next().is_none() {
+                    Ok((stamp, None))
+                } else {
+                    Err(Error::InvalidLeaf)
+                };
+            }
+            let rows = Tree::VolumeSnapshots.rows(bytes)?;
+            if rows.len() == 0 {
+                return Err(Error::InvalidLeaf);
+            }
+            for row in rows {
+                if row[..16] == source.0 && row[16..32] == snapshot {
+                    let captured = NonZeroU64::new(u64_at(row, 32))
+                        .filter(|g| g.get() < roots.lifecycle.frame.key.version)
+                        .ok_or(Error::InvalidLeaf)?;
+                    valid_capacity(u64_at(row, 40))?;
+                    return Ok((stamp, Some(captured)));
+                }
+            }
+            Ok((stamp, None))
+        })?
+    }
+
     pub fn snapshot_volume_offline(
         path: &Path,
         member: MemberIdentity,

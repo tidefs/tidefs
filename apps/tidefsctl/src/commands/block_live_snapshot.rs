@@ -5,8 +5,10 @@ use super::*;
 use std::num::NonZeroU64;
 use tidefs_local_member::RootStamp;
 pub(super) const MAGIC: &[u8; 8] = b"TFSCAP01";
+pub(super) const STATUS_MAGIC: &[u8; 8] = b"TFSOBS01";
 pub(super) const REQUEST_SIZE: usize = 48;
 const SIZE: usize = 88;
+const STATUS_SIZE: usize = SIZE + 8;
 // Capture may checkpoint pending writes, publish a new root, and verify
 // readback. Only the client wait for this receipt gets the longer deadline.
 const CAPTURE_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,20 +66,31 @@ pub(super) fn serve(
     s.write_all(&b)?;
     s.shutdown(Shutdown::Write)
 }
-pub(in super::super) fn client(a: Args) -> io::Result<()> {
-    let socket = SocketName::open(&a.socket)?;
+fn send_request(
+    path: &Path,
+    magic: &[u8; 8],
+    instance: [u8; 16],
+    generation: u64,
+    snapshot: [u8; 16],
+) -> io::Result<UnixStream> {
+    let socket = SocketName::open(path)?;
     let mut s = UnixStream::connect(&socket.path)?;
     peer(&s)?;
     let mut q = [0; REQUEST_SIZE];
-    q[..8].copy_from_slice(MAGIC);
-    q[8..24].copy_from_slice(&a.instance);
-    q[24..32].copy_from_slice(&a.expected_generation.get().to_le_bytes());
-    q[32..48].copy_from_slice(&a.snapshot);
+    q[..8].copy_from_slice(magic);
+    q[8..24].copy_from_slice(&instance);
+    q[24..32].copy_from_slice(&generation.to_le_bytes());
+    q[32..48].copy_from_slice(&snapshot);
     s.set_write_timeout(Some(TIMEOUT))?;
     s.write_all(&q)?;
     s.shutdown(Shutdown::Write)?;
+    Ok(s)
+}
+
+pub(in super::super) fn client(a: Args) -> io::Result<()> {
+    let s = send_request(&a.socket, MAGIC, a.instance, a.expected_generation.get(), a.snapshot)?;
     let b = record::<SIZE>(&s, CAPTURE_REPLY_TIMEOUT)
-        .map_err(|_| bad("snapshot result unknown; inspect the member before retrying"))?;
+        .map_err(|_| bad("snapshot result unknown; run `block snapshot-status` with the same snapshot ID, socket, and instance before retrying"))?;
     if &b[..8] != MAGIC || b[9..16] != [0; 7] || b[32..48] != a.snapshot {
         return Err(bad("invalid snapshot receipt"));
     }
@@ -137,4 +150,98 @@ pub(in super::super) fn client(a: Args) -> io::Result<()> {
     delivery.map_err(|error| io::Error::new(error.kind(), format!(
         "failed to write live snapshot receipt to stdout: {error}; attachment instance {instance} confirmed: {confirmation} Inspect the snapshot before retrying."
     )))
+}
+
+#[derive(clap::Args, Debug)]
+pub struct StatusArgs {
+    /// Source-scoped snapshot ID (32 hexadecimal digits).
+    #[arg(value_parser=super::super::super::pool::canonical_id)]
+    snapshot: [u8; 16],
+    /// The socket used for the capture.
+    #[arg(long)]
+    socket: PathBuf,
+    /// The original attachment instance; a replacement is refused.
+    #[arg(long,value_parser=super::super::super::pool::canonical_id)]
+    instance: [u8; 16],
+    #[arg(long)]
+    json: bool,
+}
+
+pub(super) fn serve_status(
+    s: &mut UnixStream,
+    q: &[u8; REQUEST_SIZE],
+    token: &[u8; 16],
+    control: &NodeJobControl,
+) -> io::Result<()> {
+    let snapshot: [u8; 16] = q[32..48].try_into().unwrap();
+    let mut reply = [0; STATUS_SIZE];
+    reply[..8].copy_from_slice(STATUS_MAGIC);
+    reply[16..32].copy_from_slice(token);
+    reply[32..48].copy_from_slice(&snapshot);
+    reply[8] = if &q[8..24] != token {
+        1
+    } else if q[24..32] != [0; 8] {
+        3
+    } else {
+        match control.snapshot_status(snapshot) {
+            Ok((stamp, captured)) => {
+                reply[48..56].copy_from_slice(&stamp.generation.get().to_le_bytes());
+                reply[56..88].copy_from_slice(&stamp.digest);
+                reply[88..].copy_from_slice(&captured.map_or(0, NonZeroU64::get).to_le_bytes());
+                0
+            }
+            Err(Error::MemberBusy) => 2,
+            Err(_) => 4,
+        }
+    };
+    s.set_write_timeout(Some(TIMEOUT))?;
+    s.write_all(&reply)?;
+    s.shutdown(Shutdown::Write)
+}
+
+pub(in super::super) fn status_client(a: StatusArgs) -> io::Result<()> {
+    let s = send_request(&a.socket, STATUS_MAGIC, a.instance, 0, a.snapshot)?;
+    let reply = record::<STATUS_SIZE>(&s, TIMEOUT)
+        .map_err(|_| bad("snapshot status unavailable; no presence or absence was confirmed"))?;
+    if &reply[..8] != STATUS_MAGIC || reply[9..16] != [0; 7] || reply[32..48] != a.snapshot {
+        return Err(bad("invalid snapshot status reply"));
+    }
+    if reply[8] == 1 {
+        return Err(bad("stale attachment instance; use offline snapshot inspection once the member is detached"));
+    }
+    if reply[16..32] != a.instance {
+        return Err(bad("snapshot status reply for another instance"));
+    }
+    match reply[8] {
+        0 => (),
+        2 => return Err(bad("live writer busy; retry the status check, not the capture")),
+        3 => return Err(bad("invalid snapshot status request")),
+        _ => return Err(bad("owner could not verify snapshot status; inspect the member after detaching")),
+    }
+    let generation = u64::from_le_bytes(reply[48..56].try_into().unwrap());
+    let captured = u64::from_le_bytes(reply[88..].try_into().unwrap());
+    if generation == 0 || captured >= generation {
+        return Err(bad("invalid snapshot status generation"));
+    }
+    let root_digest = hex(&reply[56..88]);
+    let snapshot = hex(&a.snapshot);
+    let instance = hex(&a.instance);
+    let captured_generation = NonZeroU64::new(captured);
+    let mut stdout = io::stdout().lock();
+    let delivery = if a.json {
+        writeln!(stdout, "{}", serde_json::json!({
+            "instance": instance, "snapshot_id": snapshot, "present": captured_generation.is_some(),
+            "captured_generation": captured_generation, "observed_generation": generation,
+            "observed_root_digest": root_digest,
+        }))
+    } else {
+        let state = match captured_generation {
+            Some(captured) => format!("present (captured generation {captured})"),
+            None => "absent".into(),
+        };
+        writeln!(stdout, "Snapshot {snapshot} is {state} on attachment {instance} at generation {generation} ({root_digest}).")
+    };
+    delivery.and_then(|()| stdout.flush()).map_err(|error| io::Error::new(
+        error.kind(), format!("failed to write live snapshot status to stdout: {error}"),
+    ))
 }

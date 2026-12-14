@@ -648,6 +648,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "block-volume", target_os = "linux"))]
     CommandSurface {
+        path: "block snapshot-status",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "observe a snapshot on its exact live canonical block attachment",
+    },
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
         path: "block checkpoint-native",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,

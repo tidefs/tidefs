@@ -254,6 +254,9 @@ pub enum BlockCommand {
     /// Capture the current volume through its serving writer; never reopen the member.
     #[cfg(target_os = "linux")]
     Snapshot(reclaim::capture::Args),
+    /// Check a snapshot on the same live canonical attachment without capturing again.
+    #[cfg(target_os = "linux")]
+    SnapshotStatus(reclaim::capture::StatusArgs),
     /// Inspect or queue a verified replica move on a native pack-backed disk.
     #[cfg(target_os = "linux")]
     PackMove(pack_move::Args),
@@ -476,6 +479,16 @@ pub fn handle_block(cmd: BlockCommand) {
             let _guard = super::authz::require_local_only("block snapshot");
             if let Err(e) = reclaim::capture::client(args) {
                 let _ = writeln!(io::stderr().lock(), "tidefsctl block snapshot: {e}");
+                process::exit(1)
+            }
+        }
+        #[cfg(target_os = "linux")]
+        BlockCommand::SnapshotStatus(args) => {
+            use std::io::{self, Write};
+
+            let _guard = super::authz::require_local_only("block snapshot-status");
+            if let Err(e) = reclaim::capture::status_client(args) {
+                let _ = writeln!(io::stderr().lock(), "tidefsctl block snapshot-status: {e}");
                 process::exit(1)
             }
         }
