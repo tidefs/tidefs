@@ -5470,12 +5470,13 @@ record and member bytes stay unchanged, and a refused send creates no file.
 Reads still succeed with an empty claim slot. Catalog edits, live routing,
 and the snapshot wire format are unchanged.
 
-**Taken — snajpagent 065d, one claim policy for retained exported Pool readers.**
-Preserve preexisting import records during volume property and filesystem
-strategy reads, snapshot metadata inspection, extraction, and read-only
-snapshot mounts. Consolidate the redundant retained-reader entrypoints.
-Verify refusal, unchanged member bytes, and exact snapshot file recovery
-with an empty claim slot. Leave explicit recovery and mutations unchanged.
+**Retained exported Pool readers preserve existing import records.**
+Offline snapshot extraction previously returned the saved file and removed
+a dead owner's record. It now refuses without changing the record or
+member bytes or publishing an output file. With no record, it still
+returns the exact saved bytes. Volume properties, filesystem strategy,
+snapshot metadata, and read-only snapshot mounts use the same claim policy.
+Explicit recovery and mutations are unchanged.
 
 **Offline filesystem property reads respect the import claim.** With explicit
 devices, `filesystem get` and `filesystem list-props` collect rows while the
