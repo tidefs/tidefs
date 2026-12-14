@@ -88,6 +88,9 @@ if [ -n "$test_expiry" ]; then
     set_test_expiry_clock "$test_expiry"
 fi
 . /role.env
+if [ "${read_window_phases:-0}" = 1 ]; then
+    export TIDEFS_TEST_RANGE_PHASES=1
+fi
 live_clock() {
     echo CUT-LIVE-CLOCK-READY
     read -r cmd bounds </dev/ttyS0 || fail 'missing live clock command'
@@ -1846,6 +1849,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                     kill -0 "$pid" && [ "$(cat "$sys/diskseq")" = "$diskseq" ] || fail 'batch changed device'
                     echo "CUT-WIDE-DONE $batch $((end_ios - ios)) $((end_sectors - sectors))"
                 done
+                if [ "${read_window_phases:-0}" = 1 ]; then
+                    grep -F 'CUT-RANGE-PHASE reader 768 ' /holder.log || fail 'missing range phase summary'
+                fi
                 read_window_order=
             fi
             for kind in $read_window_order; do

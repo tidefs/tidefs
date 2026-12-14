@@ -460,6 +460,8 @@ def stage(opts, report, tmp):
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
+            if opts.read_window_phases:
+                role_env.write('read_window_phases=1\n')
             if opts.peer_ram_change_count and slot == 6:
                 role_env.write('initialize_ram_slots=1\n')
             if opts.zero_blocks:
@@ -3153,6 +3155,11 @@ def run(opts, tmp, expiry_window):
                                 sum(lab.traffic[s, 6] - control[s, 6] for s in votes) > 0,
                                 'wrong I/O counts, peer payload, or absent voter traffic')
                         print(f'WIDE-SAMPLES ublk {batch} {elapsed} ' + ' '.join(map(str, ns)), flush=True)
+                    if opts.read_window_phases:
+                        lab.wait('one full voter and reader phase sample set', lambda: (
+                            lab.has(6, 'CUT-RANGE-PHASE reader 768 ') and
+                            any(lab.has(s, 'CUT-RANGE-PHASE voter 768 ') for s in votes)), 15,
+                            holders=(6,))
                 order = () if opts.read_window_timing else (
                     ('wide', 'split') if opts.read_window_order == 'wide-first' else ('split', 'wide'))
                 for kind in order:
@@ -3761,6 +3768,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--read-window-phases', action='store_true',
+                        help='collect bounded process-local phase summaries from the diagnostic binary')
     parser.add_argument('--read-window-timing', action='store_true',
                         help='time three 64-read warm batches for the kernel RBD reference')
     parser.add_argument('--read-window-late-miss', action='store_true',
@@ -4030,6 +4039,8 @@ def main():
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
     require(opts.read_window_queue == 'single' or opts.read_window_order,
             '--read-window-queue range requires --read-window-order')
+    require(not opts.read_window_phases or opts.read_window_timing,
+            '--read-window-phases requires --read-window-timing')
     require(not opts.read_window_timing or (opts.read_window_queue == 'range' and not opts.read_window_late_miss
             and opts.member_mib == 2048), '--read-window-timing requires a 2 GiB range run without a late miss')
     require(not opts.read_window_late_miss or opts.read_window_queue == 'range',
@@ -4037,7 +4048,7 @@ def main():
     if opts.read_window_order:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
-                not any(value is True and name not in ('warm_minority_read', 'read_window_late_miss', 'read_window_timing')
+                not any(value is True and name not in ('warm_minority_read', 'read_window_late_miss', 'read_window_timing', 'read_window_phases')
                         for name, value in vars(opts).items()),
                 '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
     if opts.peer_resident_bytes:
