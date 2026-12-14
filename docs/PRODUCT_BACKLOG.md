@@ -10419,6 +10419,13 @@ cold-reopen evidence, not physical power-cut or performance qualification.
 | Fixed cold console SHA-256 | `c86165e22f86024f84fa1fd9c3057af03b7e82226b1106e4401af81e63e71423` |
 | Focused control/runtime test log SHA-256 | `c3105c09b267a360821d09446cf73f08f5c9ade3a5ae832136e2b4c0c1afc500` |
 
+**Taken — snajpagent 841f, retire fresh ublk startup records on clean pre-start unwind.**
+After a fresh standalone attach refuses before kernel allocation and
+successfully releases its Pool claim, remove the pending startup record.
+Keep the original refusal and any cleanup failure. Leave failed takeover
+and uncertain claim release fenced. Verify with a missing-volume request
+through real Linux ublk preflight; this does not change importer admission.
+
 ### Fresh standalone queue refusal releases the Pool for FUSE import
 
 On installed `dea779b74`, Linux granted two of eight requested queues and
