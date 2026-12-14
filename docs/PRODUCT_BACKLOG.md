@@ -13589,6 +13589,13 @@ acceptance. The measured cold path now has one full scalar digest per
 miss; do not remove it. Exact bench and fault logs SHA-256:
 `41bdf7ac38b4eee0f84b4197d8d6ddb2e8d79340842047ed19d98a45a00659ad`.
 
+**Taken — session three, bound the raw checkpoint hash stack.**
+The Ubuntu comparator hit its stack guard in multi-chunk BLAKE3 while
+opening a clean checkpointed member; pinned Linux uses the same deep call
+chain. Bound the scratch for that checkpoint digest without changing bytes,
+root or selector rules, serial replay or other hash callers. Verify exact
+cold open with the guard enabled and refusal of a damaged checkpoint.
+
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
 listed a 161-entry directory created by host FUSE, opened files across its
