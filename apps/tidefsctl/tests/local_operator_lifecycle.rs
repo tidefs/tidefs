@@ -3370,9 +3370,12 @@ fn live_snapshot_send_refuses_existing_destinations() {
     }
     assert_eq!(fs::read(existing).unwrap(), b"existing output");
     assert_eq!(fs::metadata(&pool.member).unwrap().len(), capacity);
-    let fresh = work.path().join("fresh.vfs");
-    success(send(&fresh));
-    let stream = fs::read(fresh).unwrap();
+    let output_dir = work.path().join("output");
+    let linked_dir = work.path().join("output-link");
+    fs::create_dir(&output_dir).unwrap();
+    std::os::unix::fs::symlink(&output_dir, &linked_dir).unwrap();
+    success(send(&linked_dir.join("fresh.vfs")));
+    let stream = fs::read(output_dir.join("fresh.vfs")).unwrap();
     assert!(stream.starts_with(b"VFSSEND1"));
     assert!(stream.windows(payload.len()).any(|bytes| bytes == payload));
 
@@ -3449,6 +3452,48 @@ fn assert_invalid_snapshot_send_base(command: &mut Command, destination: &Path) 
         "tidefsctl snapshot send: invalid --from-root: expected 48 hex chars (24 bytes), got 4 hex chars"
     );
     assert!(!destination.exists());
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
+fn snapshot_file_output_requires_a_parent_before_source_selection() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "missing-output-parent");
+    let selector = format!("{}@saved", pool.name);
+    let member = work.path().join("missing-member");
+    let missing = work.path().join("missing-parent");
+    let dangling = work.path().join("dangling-parent");
+    std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+    let regular = work.path().join("regular-parent");
+    fs::write(&regular, b"not a directory").unwrap();
+
+    for (parent, reason) in [(&missing, "output directory"), (&dangling, "output directory"),
+        (&regular, "Not a directory")]
+    {
+        let destination = parent.join("stream");
+        for (operation, args) in [
+            ("send", vec!["snapshot", "send", pool.name.as_str()]),
+            ("extract", vec!["snapshot", "extract", selector.as_str(), "file"]),
+        ] {
+            for explicit in [false, true] {
+                let mut command = ctl();
+                command.args(&args).arg("--output").arg(&destination);
+                if explicit {
+                    command.arg("--devices").arg(&member);
+                }
+                let outcome = command.output().unwrap();
+                assert_eq!(outcome.status.code(), Some(1), "{outcome:?}");
+                assert!(outcome.stdout.is_empty(), "{outcome:?}");
+                let error = String::from_utf8_lossy(&outcome.stderr);
+                assert!(error.starts_with(&format!("tidefsctl snapshot {operation}: "))
+                    && error.contains(destination.to_str().unwrap())
+                    && error.contains(reason), "explicit={explicit}, {error}");
+            }
+        }
+    }
+    assert!(!missing.exists());
+    assert!(fs::symlink_metadata(&dangling).unwrap().is_symlink());
+    assert_eq!(fs::read(regular).unwrap(), b"not a directory");
 }
 
 #[cfg(feature = "replication-io")]
