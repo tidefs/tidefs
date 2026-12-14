@@ -5028,8 +5028,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     let divergent_features = PoolLabelV1 { features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED, ..label.clone() };
     let feature_words = [original.features_compat, divergent_features.features_compat]
         .map(|word| format!("compat=0x{word:016x}"));
-    let refuse_before_launch = |label, expected: &[&str]| {
-        write_second_label(label);
+    let refuse_before_launch = |expected: &[&str]| {
         let before = fingerprints();
         for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
             let output = import(paths).arg("--json").output().unwrap();
@@ -5046,21 +5045,48 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     };
     assert_eq!(original.pool_state, PoolState::Exported);
     assert_eq!(label.pool_state, original.pool_state);
-    refuse_before_launch(
-        PoolLabelV1 { pool_state: PoolState::Active, ..label.clone() },
-        &["pool_state", "ACTIVE", "EXPORTED"],
-    );
+    write_second_label(PoolLabelV1 { pool_state: PoolState::Active, ..label.clone() });
+    refuse_before_launch(&["pool_state", "ACTIVE", "EXPORTED"]);
     assert_eq!(original.device_class, DeviceClass::Hdd);
     assert_eq!(label.device_class, original.device_class);
-    refuse_before_launch(
-        PoolLabelV1 { device_class: DeviceClass::Ssd, ..label.clone() },
-        &["device_class", "HDD", "SSD"],
-    );
-    refuse_before_launch(
-        divergent_group.clone(),
-        &[commit_group_error, &stale_group_report],
-    );
-    refuse_before_launch(divergent_features.clone(), &["feature_flags", &feature_words[0], &feature_words[1]]);
+    write_second_label(PoolLabelV1 { device_class: DeviceClass::Ssd, ..label.clone() });
+    refuse_before_launch(&["device_class", "HDD", "SSD"]);
+
+    let first_member = File::options().read(true).write(true).open(&copied[0]).unwrap();
+    let first_tail = first_member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64;
+    let mut original_tail = vec![0; POOL_LABEL_SIZE];
+    first_member.read_exact_at(&mut original_tail, first_tail).unwrap();
+    let member_guids = [original.device_guid, label.device_guid];
+    // Both records name the same roster. Rewrite both copies of each member
+    // so no complete lifecycle family can win selection.
+    let write_lifecycle_conflict = || {
+        for (index, (label, layout)) in [(original.clone(), first_layout), (label.clone(), layout)].into_iter().enumerate() {
+            assert_eq!(label.device_index as usize, index);
+            let lifecycle = Some(PoolLifecycleRecordV1::new(
+                index as u64 + 1, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
+            ).unwrap());
+            let label = seal_label_with_all_extensions(label, layout.as_ref(), Some(&member_guids), lifecycle).unwrap();
+            let mut bytes = vec![0; POOL_LABEL_SIZE];
+            encode_label_with_all_extensions(&label, layout.as_ref(), Some(&member_guids), lifecycle, &mut bytes).unwrap();
+            let member = File::options().write(true).open(&copied[index]).unwrap();
+            for offset in [0, member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+                member.write_all_at(&bytes, offset).unwrap();
+            }
+            member.sync_all().unwrap();
+        }
+    };
+    let restore_first_member = || {
+        first_member.write_all_at(&first, 0).unwrap();
+        first_member.write_all_at(&original_tail, first_tail).unwrap();
+        first_member.sync_all().unwrap();
+    };
+    write_lifecycle_conflict();
+    refuse_before_launch(&["pool_lifecycle_v1", copied[0].to_str().unwrap(), copied[1].to_str().unwrap()]);
+    restore_first_member();
+    write_second_label(divergent_group.clone());
+    refuse_before_launch(&[commit_group_error, &stale_group_report]);
+    write_second_label(divergent_features.clone());
+    refuse_before_launch(&["feature_flags", &feature_words[0], &feature_words[1]]);
 
     fs::create_dir(&pool.mount).unwrap();
     let owner = json(&mut import(members));
@@ -5178,34 +5204,11 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     refuse("pool_state");
     refuse_snapshot("pool_state");
 
-    // Both records are well formed and name the same roster. Rewrite both
-    // redundant copies so no complete lifecycle family can win selection.
-    let first_member = File::options().read(true).write(true).open(&copied[0]).unwrap();
-    let first_tail = first_member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64;
-    let mut original_tail = vec![0; POOL_LABEL_SIZE];
-    first_member.read_exact_at(&mut original_tail, first_tail).unwrap();
-    let second_label = decode_label(&second).unwrap();
-    let member_guids = [original.device_guid, second_label.device_guid];
-    for (index, (label, layout)) in [(original, first_layout), (second_label, layout)].into_iter().enumerate() {
-        assert_eq!(label.device_index as usize, index);
-        let lifecycle = Some(PoolLifecycleRecordV1::new(
-            index as u64 + 1, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
-        ).unwrap());
-        let label = seal_label_with_all_extensions(label, layout.as_ref(), Some(&member_guids), lifecycle).unwrap();
-        let mut bytes = vec![0; POOL_LABEL_SIZE];
-        encode_label_with_all_extensions(&label, layout.as_ref(), Some(&member_guids), lifecycle, &mut bytes).unwrap();
-        let member = File::options().write(true).open(&copied[index]).unwrap();
-        for offset in [0, member.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
-            member.write_all_at(&bytes, offset).unwrap();
-        }
-        member.sync_all().unwrap();
-    }
+    write_lifecycle_conflict();
     refuse("pool_lifecycle_v1");
     refuse_snapshot("pool_lifecycle_v1");
     // The exported snapshot check below changes only the second member.
-    first_member.write_all_at(&first, 0).unwrap();
-    first_member.write_all_at(&original_tail, first_tail).unwrap();
-    first_member.sync_all().unwrap();
+    restore_first_member();
     write_second_label(decode_label(&second).unwrap());
     // Keep the valid primary but remove part of the second copied member.
     // The genuine live member stays whole and is not changed by the probe.
