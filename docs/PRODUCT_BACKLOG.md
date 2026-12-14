@@ -57856,10 +57856,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: recover a shared Pool after a lost file sync reply.**
-Exercise the paired launcher with both devices on one import. Check that the
-block function still syncs after the file fence, an incomplete pair is not
-reported as clean, and exact-root recovery returns both payloads.
+**Taken — FPGA gateware maintainer: grow a virtio-blk volume across reattach.**
+Retire only the block function, expand its named volume, and let Linux
+reprobe it on the same card. Check the original bytes, the expanded range,
+and continued virtio-fs access while the volume is offline.
+
+Linux verified lost file sync replies with both datasets on one writable
+Pool import. The block function still synced after the file fence. The
+shared owner refused handback and both histories stayed busy. A cold boot
+read both payloads after exact common-root approval and closed both
+histories at the same generation. This used the LiteX model, not a board.
 
 Linux verified lost file sync replies with independent Pool owners. The
 LiteX model dropped two identical successful replies after commit; Linux
