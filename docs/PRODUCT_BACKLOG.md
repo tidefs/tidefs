@@ -28891,6 +28891,10 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, retain manifests on writable child workers.**
+Use the existing checked view and dataset budget. Show active dataset
+rows and keep the Pool's activity when a child detaches.
+
 **Writable child mounts can dispatch pinned direct reads.**
 On a writable Linux child, a held direct payload read no longer blocked a
 warm buffered read or a same-file overwrite. The direct reply returned
