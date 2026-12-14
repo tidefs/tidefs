@@ -5294,10 +5294,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, Linux aggregate inventory with a full owner socket queue.**
-Keep `pool list` and the shared aggregate inventory path from waiting for a
-full Unix listener queue. Report that candidate as an error while retaining
-verified rows from other owners. Leave connected exchanges unchanged.
+**Linux aggregate inventory reports a full owner socket queue without waiting.**
+The old `pool list` stalled before querying the healthy owner. It now reports
+the busy Pool and retains verified rows from other owners in text and JSON.
+Pool list, aggregate Pool status, and dataset list still work with a real
+headless owner. This does not change how inventory waits for a connected reply.
 
 **Linux Pool startup does not wait on a full readiness socket queue.**
 The old readiness probe blocked in `connect` while the listener queue was
