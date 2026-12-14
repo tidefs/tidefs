@@ -221,6 +221,28 @@ The expected seal outcomes come from the Linux 7.0
 [shared mapping checks](https://github.com/torvalds/linux/blob/v7.0/include/linux/fs.h),
 and [shmem write path](https://github.com/torvalds/linux/blob/v7.0/mm/shmem.c).
 
+`python3 test-prepaid-pipe.py` tests a fresh pipe per offer into a
+broker-private buffer. It checks exact bytes after EOF, refuses short and
+oversized input, and completes a second offer while the first is stalled.
+It also duplicates a writer to show why receiving the promised byte count
+is not EOF. On abandonment, close the old read end before reusing the
+buffer. The stale writer in the fixture gets `EPIPE` and cannot affect
+the replacement body. This does not account for kernel memory retained by
+other references to the retired pipe.
+
+A pipe transports bytes without accepting ancillary descriptors, but its
+write end can change the pipe capacity under the
+[Linux 7.0 resize rules](https://github.com/torvalds/linux/blob/v7.0/fs/pipe.c).
+`python3 prepaid-pipe.py --disposable-host <exact-hostname>` sets a fresh
+pipe to one page on the reader and attempts to grow it from the writer.
+It checks whether the extra bytes fit or the guest refuses the resize.
+The probe also checks that the old writer gets `EPIPE` while `FIONREAD`
+still reports unread bytes in the retired pipe. A policy refusal is not
+an immutable per-offer limit. Before choosing this transport, account
+for outstanding kernel pages and descriptors
+separately, and compare copies and wakeups with the sealed-file control.
+Neither probe mounts a Pool or measures foreground performance.
+
 Use `--compare-compact mixed` to compare this workload against
 immediate-tree TideFS and both OpenZFS controls. Use `--compare-compact
 idle` with each `--compact-width` to compare one writer on the same
