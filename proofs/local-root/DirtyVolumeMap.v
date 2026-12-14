@@ -1170,6 +1170,19 @@ Proof.
   apply Nat.leb_le in L, G, B, R. apply Nat.ltb_lt in S, E. lia.
 Qed.
 
+(* The caller has proved that only these two spans intersect the read.
+   Clip the data to their outside edges; the interior gap is unchanged. *)
+Theorem mirror_padded_pair_partition start stop left_start left_end right_start right_end :
+  left_start < left_end -> right_start < right_end ->
+  start < left_end -> right_start < stop ->
+  left_end <= right_start -> right_start - left_end <= 1 ->
+  let first := Nat.max start left_start in
+  let last := Nat.min stop right_end in
+  first < left_end /\ right_start < last /\ right_start - left_end <= 1 /\
+  stop - start = (first - start) + (left_end - first) +
+    (right_start - left_end) + (last - right_start) + (stop - last).
+Proof. cbn. lia. Qed.
+
 (* An offered pack can join. A private pack cannot block serial
    publication, but it does not free the slot for a new pair. *)
 Definition flush_pair_join (offered : bool) := offered.

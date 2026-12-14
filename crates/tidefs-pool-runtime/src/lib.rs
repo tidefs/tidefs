@@ -5378,19 +5378,25 @@ fn prepare_mirror_span_pair(
     let right_start = right_leaf + usize::from(right.start) * BLOCK;
     let right_end = right_leaf + usize::from(right.end()) * BLOCK;
     let gap = right_start.checked_sub(left_end)?;
-    if range.start < left_start || range.end > right_end || gap > BLOCK {
+    if gap > BLOCK {
         return None;
     }
+    let start = range.start.max(left_start);
+    let stop = range.end.min(right_end);
+    let padding = (start != range.start || stop != range.end).then_some(ReadPadding {
+        before: start - range.start,
+        after: range.end - stop,
+    });
     let bindings = [volume_span_read_binding(left)?, volume_span_read_binding(right)?];
     let plan = pool.prepare_mirror_payload_pair(bindings).ok().flatten()?;
-    let first = usize::from(left.offset) * BLOCK + range.start - left_start;
+    let first = usize::from(left.offset) * BLOCK + start - left_start;
     let second = usize::from(right.offset) * BLOCK;
     Some(VolumeReadPlan {
         plan: plan.into(),
         output: VolumeReadOutput::Range {
-            first: first..first + left_end - range.start,
-            second: Some((gap, second..second + range.end - right_start)),
-            padding: None,
+            first: first..first + left_end - start,
+            second: Some((gap, second..second + stop - right_start)),
+            padding,
         },
     })
 }
