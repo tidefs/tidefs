@@ -91,13 +91,10 @@ impl From<CacheReadError> for FillError {
     }
 }
 impl<'a> FrameSink<'a> {
-    /// Admit a disposable tier before exposing the device. It is consulted
-    /// only after the exact witness and a RAM miss.
+    /// Bind an empty local reservation to the admitted reader's exact scope.
     #[cfg(target_os = "linux")]
-    pub fn enable_frame_disk(&mut self, directory: &std::path::Path,
-        identity: tidefs_local_member::PackQuotaIdentity, ceilings: tidefs_local_member::PackQuotaCeilings,
-    ) -> io::Result<()> {
-        self.disk = Some(super::frame_disk::DiskFrames::open(directory, self.lookup.own.scope, identity, ceilings)?);
+    pub fn enable_frame_disk(&mut self, reservation: super::FrameDiskReservation) -> io::Result<()> {
+        self.disk = Some(reservation.bind(self.lookup.own.scope)?);
         Ok(())
     }
 

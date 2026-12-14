@@ -10,6 +10,26 @@ const BYTES: u64 = (SLOTS * FRAME_BYTES) as u64;
 #[repr(align(4096))]
 struct Sector([u8; FRAME_BYTES]);
 
+/// Holds node pages and an empty disposable extent, but cannot serve data.
+pub struct FrameDiskReservation {
+    scope: tidefs_delegation_rpc::Scope,
+    frames: DiskFrames,
+}
+
+impl FrameDiskReservation {
+    pub fn reserve(path: &Path, scope: tidefs_delegation_rpc::Scope, identity: PackQuotaIdentity,
+        ceilings: PackQuotaCeilings) -> io::Result<Self> {
+        Ok(Self { scope, frames: DiskFrames::open(path, scope, identity, ceilings)? })
+    }
+
+    pub(super) fn bind(self, scope: tidefs_delegation_rpc::Scope) -> io::Result<DiskFrames> {
+        if self.scope != scope {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(self.frames)
+    }
+}
+
 pub(super) struct DiskFrames {
     extent: DisposableFrames,
     populated: u16,

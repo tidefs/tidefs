@@ -10,6 +10,8 @@ pub use reader_queue::ReaderQueue;
 mod frame_sink;
 #[cfg(all(feature = "delegated-frame-sink", target_os = "linux"))]
 mod frame_disk;
+#[cfg(all(feature = "delegated-frame-sink", target_os = "linux"))]
+pub use frame_disk::FrameDiskReservation;
 #[cfg(feature = "delegated-frame-sink")]
 pub use frame_sink::{FrameSink, PeerSource};
 #[cfg(feature = "delegated-frame-source")]

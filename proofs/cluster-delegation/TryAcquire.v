@@ -99,3 +99,15 @@ Proof.
   assert (E : (n =? S n) = false) by (apply Nat.eqb_neq; lia).
   now rewrite E, Nat.eqb_refl.
 Qed.
+
+(* An empty node reservation has no read authority. Ordering a disk charge
+   requires it; only the exact ordered offer can use the reservation. *)
+Definition request_disk (node_reserved : bool) := node_reserved.
+Definition ordered_disk (node_reserved room : bool) := andb (request_disk node_reserved) room.
+Definition use_disk (node_reserved room exact_scope : bool) :=
+  andb (ordered_disk node_reserved room) exact_scope.
+Theorem refused_node_does_not_spend_disk_credit room : ordered_disk false room = false.
+Proof. reflexivity. Qed.
+Theorem disk_use_requires_both_admissions_and_exact_scope node room exact :
+  use_disk node room exact = true -> node = true /\ room = true /\ exact = true.
+Proof. destruct node, room, exact; simpl; intros; auto; discriminate. Qed.
