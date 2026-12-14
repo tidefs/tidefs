@@ -481,7 +481,7 @@ fn refuse_active_without_owner(
             "error": "devices identify an imported pool but no live owner interface is reachable",
             "recovery": "repair or restart the kernel UAPI or userspace daemon owner before operating on live state; do not open cached imported-pool state directly",
         });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        write_live_owner_routing_refusal(command, operation, &out);
     } else {
         eprintln!(
             "tidefsctl {command} {operation}: devices identify imported pool '{pool}' uuid {pool_uuid_hex}, but no live owner interface is reachable"
@@ -508,7 +508,7 @@ fn refuse_cached_without_owner(
 ) -> ! {
     if json {
         let out = cached_without_owner_json(command, operation, pool, pool_uuid);
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        write_live_owner_routing_refusal(command, operation, &out);
     } else {
         for line in cached_without_owner_lines(command, operation, pool, pool_uuid) {
             eprintln!("{line}");
