@@ -234,6 +234,21 @@ This does not move receipt-ceiling repair, roster upgrades, or canonical
 selector completion behind a recovered ingest hold. Protected startup
 must explicitly defer those writes or refuse before doing them.
 
+The closed ingest owner has no live receipt-generation cursor. Its
+append quote still sets aside the first cold writer's generation refill,
+including any bounded span gap that the refill barrier may consume. A
+ceiling with no usable next generation yields zero credit. The Runtime's
+unreserved quote also keeps selected file grants charged. Neither quote
+reserves a physical scratch range or authorizes a write. In particular,
+the refill allowance is not permission to append a fresh marker on every
+retry of an assigned completion.
+
+Linux singleton tests checked the exact refill deduction against ordinary
+inspection, zero credit at generation exhaustion, and the Runtime quote
+with a selected 4 MiB file grant and pending volume reclaim. Inspection
+left the images unchanged. Linux log SHA-256:
+`092317610eb8eba969086fbb640bc98753ad9402a53c704e981915d3bd3716e7`.
+
 Writable open on an already admitted plain singleton now replays the
 Store once on the retained member handle. It validates the full receipt
 inventory against the durable generation ceiling before opening the

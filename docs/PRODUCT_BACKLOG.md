@@ -19901,9 +19901,10 @@ On a loop block member, `O_EXCL` did not exclude ordinary writable opens.
 The installer candidate retains the exact import record and uses checked
 native block write exclusion. The installer and its combined test are open.
 
-**Taken — snajpagent: price receipt refill in the closed ingest startup quote.**
-Make the retained singleton's observed append budget account for the
-first cold writer's generation refill without arming mutation.
+**Closed ingest startup withholds the cold writer's receipt refill.**
+Linux verified the refill deduction without writes and confirmed that
+the Runtime quote still withholds selected file grants. This does not
+restore an ingest hold or grant write access.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

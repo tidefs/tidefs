@@ -11284,6 +11284,18 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let grant = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2,
+            bytes: b"selected grant",
+            unwritten_bytes: 4 << 20,
+        };
+        owner.publish_metadata_with_roots(&[grant]).unwrap();
         create_volume(&mut owner, "released", 43);
         let mut volume = owner.open_volume("released").unwrap();
         volume.write_blocks(&owner, 0, &[0x43; 4096]).unwrap();
@@ -11314,6 +11326,16 @@ mod tests {
         assert_eq!(closed.generation(), selected_generation);
         assert_eq!(closed.pending_volume_reclaim_objects(), candidates.len() as u64);
         assert_eq!(closed.pool.raw_member_next_records(), frontier);
+        let read_only = PoolRuntime::open(Pool::open_read_only_existing(
+            config.clone(), PoolProperties::default(), &options,
+        ).unwrap()).unwrap();
+        let available = closed.unreserved_capacity(std::iter::empty()).unwrap().available_bytes;
+        let uncharged = read_only.unreserved_capacity(std::iter::empty()).unwrap().available_bytes;
+        assert!(available > 0 && available < uncharged);
+        assert_eq!(closed.filesystem_reserved_bytes(ROOT_DATASET_ID), grant.unwritten_bytes);
+        assert_eq!(closed.physical_capacity().unwrap().available_bytes - available,
+            closed.file_append_floor(grant.unwritten_bytes).unwrap());
+        drop(read_only);
         assert!(closed.pool_mut().sync_data().is_err());
         drop(closed);
         assert!(std::fs::read(&member).unwrap() == before);

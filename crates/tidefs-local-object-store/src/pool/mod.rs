@@ -26596,6 +26596,21 @@ mod tests {
             assert!(pending.is_none() && closed.is_read_only());
             assert!(!closed.raw_store_mutation_allowed.allows_mutation());
             assert_eq!(frontier(&closed), before);
+            let inspection = inspect();
+            let uncharged = inspection.raw_data_append_credit().unwrap().unwrap();
+            let refill = closed.raw_primary_store().receipt_generation_append_cost(
+                RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
+            );
+            assert!(uncharged > refill && refill > 0);
+            assert_eq!(closed.raw_data_append_credit().unwrap(), Some(uncharged - refill));
+            assert_eq!(closed.next_placement_receipt_generation, 0);
+            drop(inspection);
+
+            // Exhaustion cannot turn the closed cursor into a usable quote.
+            let ceiling = closed.reserved_placement_receipt_generation_through;
+            closed.reserved_placement_receipt_generation_through = u64::MAX - 1;
+            assert_eq!(closed.raw_data_append_credit().unwrap(), Some(0));
+            closed.reserved_placement_receipt_generation_through = ceiling;
             assert_eq!(closed.pending_deletions[&handoff].phase, PendingDeletionPhase::Committed);
             check_view(&closed);
             assert!(closed.put(IoClass::Data, guard, b"must not write").is_err());
