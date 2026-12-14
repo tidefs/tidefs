@@ -5762,6 +5762,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, reject report bodies on failed live Pool export.**
+Require a typed refusal when the export exit code is nonzero. Reject a
+contradictory completion report without printing its payload in text or JSON.
+
 **Linux name-only preflight reports a full owner queue without waiting.**
 Device status, device removal, Pool integrity and cluster status now report a
 full queue rather than waiting or treating the owner as absent. The existing
