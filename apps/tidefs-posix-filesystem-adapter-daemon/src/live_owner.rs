@@ -6283,6 +6283,24 @@ mod tests {
         assert!(FuseExportUnmount::mount_from_table(path, b"").is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn self_parented_mount_root_is_not_a_cover() {
+        let path = PathBuf::from("/parent/mnt");
+        let table = b"1 1 0:2 / / rw - rootfs rootfs rw\n\
+                      28 1 0:25 / /parent/mnt rw - fuse tidefs rw\n";
+        let identity = FuseExportUnmount::mount_from_table(&path, table).unwrap();
+        let mount = FuseExportUnmount { path, identity };
+        let open: Vec<_> = mountinfo_rows(table).collect();
+        assert_eq!(mount.check_visible_mount(&open), Ok(true));
+        assert!(mount.is_visible_in_inventory(&open));
+
+        let covered = [table.as_slice(), b"29 1 0:29 / /parent rw - tmpfs tmpfs rw\n"].concat();
+        let hidden: Vec<_> = mountinfo_rows(&covered).collect();
+        assert!(mount.check_visible_mount(&hidden).unwrap_err().contains("hidden by an ancestor mount"));
+        assert!(!mount.is_visible_in_inventory(&hidden));
+    }
+
     #[test]
     fn pool_export_malformed_args_fail_before_shutdown() {
         let manifest = manifest();
