@@ -3791,6 +3791,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, distinguish a published full receive from a failed parent sync.**
+If the directory rename succeeds but its final sync fails, report that the
+receipt was withheld after publication and that durability is unconfirmed.
+
 **Snapshot receive opens a resume checkpoint only from a staging directory.**
 Linux loopback verified that a symlink or regular file at the staging path
 causes refusal without changing the entry or the directory named by the link.
