@@ -5723,6 +5723,74 @@ fn offline_dataset_create_admits_before_any_member_write() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_dataset_creation_preserves_the_receipt_on_stdout_failure() {
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "create-output");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    for (kind, name, extra) in [
+        ("filesystem", "files", &["--no-mount", "--json"][..]),
+        ("volume", "disk", &["--size", "1MiB"][..]),
+    ] {
+        let target = format!("{}/{name}", pool.name);
+        let create = || {
+            let mut command = ctl();
+            command.args([kind, "create", &target, "--units", "raw", "--devices"])
+                .arg(&pool.member).args(extra).env("TMPDIR", work.path());
+            command
+        };
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = create().stdout(Stdio::from(full)).output().unwrap();
+        assert!(!claim.exists(), "{}", claim.display());
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        let runtime = PoolRuntime::open_block_devices_read_only(
+            &metadata, std::slice::from_ref(&pool.member), &pool.name,
+            PoolRedundancyPolicy::replicated(1), &StoreOptions::default(),
+        ).unwrap();
+        let id = runtime.dataset_catalog().lookup(name).unwrap();
+        let geometry = if kind == "volume" {
+            let geometry = runtime.open_volume(name).unwrap().geometry();
+            assert_eq!(geometry.capacity_bytes, 1 << 20);
+            Some(geometry)
+        } else {
+            let root = *runtime.dataset_root(id).unwrap();
+            assert!(!runtime.load_root_reference(root).unwrap().is_empty());
+            None
+        };
+        drop(runtime);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("{kind} '{name}' created in pool '{}'", pool.name)), "{stderr}");
+        assert!(stderr.contains(&id.to_string()) && stderr.contains("Pool exported"), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+        if let Some(geometry) = geometry {
+            assert!(stderr.contains(&format!("size={}  block_size={}", geometry.capacity_bytes, geometry.block_size_bytes)), "{stderr}");
+        } else {
+            assert!(stderr.contains("filesystem_root=published"), "{stderr}");
+        }
+        let settled = digest();
+        let modified = fs::metadata(&pool.member).unwrap().modified().unwrap();
+        let retry = create().output().unwrap();
+        assert_eq!(retry.status.code(), Some(1), "{retry:?}");
+        let refusal = [retry.stdout, retry.stderr].concat();
+        assert!(String::from_utf8_lossy(&refusal).contains("already exists"), "{refusal:?}");
+        assert_eq!(digest(), settled);
+        assert_eq!(fs::metadata(&pool.member).unwrap().modified().unwrap(), modified);
+        assert!(!claim.exists(), "{}", claim.display());
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn explicit_offline_root_create_preserves_named_filesystem() {
     let work = tempfile::tempdir().unwrap();

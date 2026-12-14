@@ -6311,10 +6311,12 @@ a missing key before writing. Valid creations keep every member write inside
 one Pool claim and export cleanly. The exact volume capacity and an empty
 named filesystem were verified after reopen. Mounted creation is unchanged.
 
-**Taken — snajpagent ba0690, preserve ordinary offline dataset creation receipts when stdout fails.**
-After clean export, identify the created filesystem or volume on stderr if
-the receipt cannot be delivered. Verify that a duplicate retry does not write.
-Live and canonical-member creation are unchanged.
+**Ordinary offline dataset creation preserves the outcome when stdout fails.**
+On Linux, undeliverable filesystem JSON and volume text receipts exited 1
+and named the created dataset and its full ID on stderr. A fresh reader
+found the published filesystem root and the exact volume geometry. The Pool
+reopened exported with no retained claim, and duplicate retries left the
+member unchanged. Live and canonical-member creation are unchanged.
 
 **Offline dataset creation prepares metadata before taking the import claim.**
 When setup fails, `filesystem create` and `volume create` with explicit exported
