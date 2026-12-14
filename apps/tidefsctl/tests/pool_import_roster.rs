@@ -1342,7 +1342,7 @@ fn offline_extract_preserves_failures_and_withholds_output_until_claim_release()
 
 #[test]
 #[cfg(feature = "replication-io")]
-#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+#[ignore = "requires an isolated Linux guest with /dev/full, cc, and a writable /run/tidefs"]
 fn offline_send_preserves_failures_and_withholds_output_until_claim_release() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -1375,7 +1375,7 @@ fn offline_send_preserves_failures_and_withholds_output_until_claim_release() {
     let destination = output_dir.join("send.vfs");
     let absent_base = "00".repeat(24);
     let before = digest(&member);
-    let send = |format, invalid_base, fail_release| {
+    let send = |format, invalid_base, fail_release, full_stdout| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32));
         command.args(["snapshot", "send", name, "--format", format, "--devices"]).arg(&member)
@@ -1386,11 +1386,15 @@ fn offline_send_preserves_failures_and_withholds_output_until_claim_release() {
         if fail_release {
             command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
         }
+        if full_stdout {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            command.stdout(std::process::Stdio::from(full));
+        }
         command.output().unwrap()
     };
     for (format, magic) in [("vfssend1", b"VFSSEND1"), ("vfssend2", b"VFSSEND2")] {
         for (invalid_base, fail_release) in [(true, false), (true, true), (false, true)] {
-            let output = send(format, invalid_base, fail_release);
+            let output = send(format, invalid_base, fail_release, false);
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             if fail_release {
                 assert!(fs::symlink_metadata(&claim).unwrap().is_file());
@@ -1404,12 +1408,31 @@ fn offline_send_preserves_failures_and_withholds_output_until_claim_release() {
             assert_eq!(error.contains("resolve --from-root"), invalid_base, "{error}");
             assert_eq!(error.contains("release import lock"), fail_release, "{error}");
         }
-        let output = send(format, false, false);
+        let output = send(format, false, false, false);
         assert!(output.status.success(), "{output:?}");
+        let receipt = String::from_utf8_lossy(&output.stdout);
+        assert!(receipt.starts_with(&format!("wrote stream to {} (", destination.display())), "{receipt}");
         assert!(!claim.exists());
         let bytes = fs::read(&destination).unwrap();
         assert!(bytes.starts_with(magic));
         assert!(bytes.windows(saved.len()).any(|part| part == saved));
+        fs::remove_file(&destination).unwrap();
+
+        let output = send(format, false, false, true);
+        assert!(!claim.exists());
+        let published = fs::read(&destination).unwrap();
+        assert!(published.starts_with(magic));
+        assert!(published.windows(saved.len()).any(|part| part == saved));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&format!("wrote stream to {destination:?} (")), "{stderr}");
+        assert!(stderr.contains(&format!("format={format}")), "{stderr}");
+        assert!(stderr.contains("failed to write receipt to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+        let retry = send(format, false, false, false);
+        assert_eq!(retry.status.code(), Some(1), "{retry:?}");
+        assert!(retry.stdout.is_empty(), "{retry:?}");
+        assert!(String::from_utf8_lossy(&retry.stderr).contains("requires a new output file"), "{retry:?}");
+        assert!(fs::read(&destination).unwrap() == published, "retry changed the published stream");
         fs::remove_file(&destination).unwrap();
     }
     assert_eq!(digest(&member), before);
