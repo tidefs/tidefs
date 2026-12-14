@@ -18247,9 +18247,13 @@ directory syncs. Two full trace attempts did not complete TideFS's cut and
 readback. This is diagnostic evidence, not a close-policy change or full
 performance acceptance.
 
-**Taken — snajpagent a013, raw directory replies after local mounted removal.**
-Compare `getdents64` on a retained directory with ext4 after name reuse.
-Keep this separate from fixed read-only listing caches.
+**Raw Linux directory reads match ext4 after local mounted removal.**
+On Linux `6.8.0-147-generic`, `getdents64` returned `ENOENT` on the retained
+zero-link directory after `rmdir` or replacement rename, and after reopening
+`.` on the removed descriptor. `listdir` returned no children. The linked
+replacement still returned `.` and `..` and its own child. The matched
+owner-kill and reopen check preserved the replacement. No runtime or listing
+cache change was needed.
 
 **Local FUSE reopens a detached directory by inode.**
 After `rmdir` and name reuse, `openat(dirfd, ".", O_DIRECTORY)` now opens
