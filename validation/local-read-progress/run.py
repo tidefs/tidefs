@@ -953,7 +953,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         else:
             # Allow the peer-range writer to reach its real fsync on a busy
             # guest. Both arms still wait less than the interposer's 15 s gate.
-            timeout = 5 if mirror and overwrite_admission in MIRROR_RANGE_EDITS else 1.5
+            timeout = 5 if mirror and overwrite_admission in (*MIRROR_RANGE_EDITS, *SPARSE_SEEK) else 1.5
             completed = bool(select([second.stdout], [], [], timeout)[0])
         if completed and not pressure:
             assert second.stdout.readline() == b"verified\n"
@@ -1459,8 +1459,8 @@ if __name__ == "__main__":
                                                           "overwrite-eof", "overwrite-eof-crossing-tail",
                                                           "overwrite-eof-earlier-chunk", "overwrite-eof-gap", "overwrite-eof-gap-crossing",
                                                           "overwrite-eof-gap-new-chunk", *SYNC_OVERWRITE,
-                                                          *MIRROR_APPEND_CASES, *MIRROR_RANGE_EDITS):
-            parser.error("--mirror requires a supported overwrite, sync, append or range-edit case")
+                                                          *MIRROR_APPEND_CASES, *MIRROR_RANGE_EDITS, *SPARSE_SEEK):
+            parser.error("--mirror requires a supported overwrite, sync, append, range-edit or sparse seek case")
         if args.overwrite_admission == "append-mirror-conflict" and not (args.mirror and args.require_overlap):
             parser.error("append-mirror-conflict requires --mirror and --require-overlap")
         if args.overwrite_admission in SYNC_OVERWRITE and not args.mirror:

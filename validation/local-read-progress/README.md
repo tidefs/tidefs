@@ -496,8 +496,8 @@ through the new EOF and the block charge for newly reserved bytes.
 `seek-data` and `seek-hole` hold the manifest read for a sparse seek. Use
 `--expect-wait` on the baseline and `--require-overlap` on the candidate.
 `seek-data-buffered --expect-wait` stages a write in an earlier hole and
-checks that the seek finds it before sync. All three check exact bytes
-after reopen.
+checks that the seek finds it before sync. Add `--mirror` to hold the peer
+manifest on a complete mirror. All three check exact bytes after reopen.
 
 `punch-conflicting-rewrite --expect-wait` holds the partial chunk read and
 tries to overwrite that chunk through another handle on the same inode.
