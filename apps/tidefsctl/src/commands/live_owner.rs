@@ -1717,6 +1717,14 @@ fn print_live_import_receipt(
         Some(serde_json::Value::String(path)) => path,
         _ => return Err(malformed("live import receipt is missing its mountpoint field")),
     };
+    if matches!(route.args.0.get("read_only"), Some(LivePoolAdminArg::Bool(true))) && !read_only {
+        return Err(malformed("live import receipt did not confirm the requested read-only mode"));
+    }
+    if matches!(route.args.0.get("no_mount"), Some(LivePoolAdminArg::Bool(true)))
+        && !value["mountpoint"].is_null()
+    {
+        return Err(malformed("live import receipt did not confirm the requested no-mount mode"));
+    }
     if route.json {
         println!("{value:#}");
     } else {

@@ -890,6 +890,22 @@ Qed.
 
 Print Assumptions explicit_live_import_requires_local_admission_without_wire_paths.
 
+(* A qualified reuse receipt must also honor the requested access and
+   mount constraints; omitting a flag does not change the existing owner. *)
+Definition live_import_reuse_modes request_read_only request_no_mount reported_read_only reports_mount :=
+  (negb request_read_only || reported_read_only) && (negb request_no_mount || negb reports_mount).
+
+Theorem live_import_reuse_requires_requested_modes read_only no_mount owner_read_only mounted :
+  live_import_reuse_modes read_only no_mount owner_read_only mounted = true ->
+  (read_only = true -> owner_read_only = true) /\ (no_mount = true -> mounted = false).
+Proof.
+  unfold live_import_reuse_modes.
+  destruct read_only, no_mount, owner_read_only, mounted; simpl; intro Accepted;
+    try discriminate Accepted; split; intro Requested; try discriminate Requested; reflexivity.
+Qed.
+
+Print Assumptions live_import_reuse_requires_requested_modes.
+
 (* An exported-state report requires a receipt for the selected Pool and
    completion of shutdown, not merely acceptance of the request. *)
 Definition live_pool_export_receipt success expected reply export_result requested completed :=
