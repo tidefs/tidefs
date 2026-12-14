@@ -711,7 +711,11 @@ fn exit_owner_error(
             out["pool_uuid"] = serde_json::Value::String(hex_uuid(&pool_uuid));
         }
         annotate_live_owner_status_refusal_json(&route, detail, &mut out);
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        if is_direct_status_route(&route) {
+            write_direct_status_json_or_exit(&route, &out, Some(message));
+        } else {
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        }
         process::exit(if exit_code == 0 { 1 } else { exit_code });
     }
     for line in live_owner_status_refusal_human_lines(&route, detail) {
@@ -724,6 +728,25 @@ fn exit_owner_error(
         "tidefsctl {command} {operation}: refusing to fall back to direct device access for imported pool state"
     );
     process::exit(if exit_code == 0 { 1 } else { exit_code });
+}
+
+fn write_direct_status_json_or_exit(
+    route: &LivePoolRoute<'_>,
+    value: &serde_json::Value,
+    refusal: Option<&str>,
+) {
+    let result = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{value:#}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = result {
+        let command = route.command;
+        eprintln!("tidefsctl {command} status: failed to write live status JSON to stdout: {error}");
+        if let Some(message) = refusal {
+            eprintln!("tidefsctl {command} status: {message}");
+        }
+        process::exit(1);
+    }
 }
 
 fn live_owner_error_detail_json(
@@ -1596,7 +1619,7 @@ fn print_live_owner_response(
             )));
         }
     }
-    let identified_status = matches!((route.command, route.operation), ("pool" | "device", "status"));
+    let identified_status = is_direct_status_route(route);
     if identified_status && exit_code != 0
         && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })
     {
@@ -1604,9 +1627,12 @@ fn print_live_owner_response(
             "failed live status response must carry an error, not a report",
         )));
     }
-    let checked_status = if exit_code == 0 && identified_status {
-        let value = parse_identified_status_reply(&response.body, route)?;
-        if !route.json {
+    if exit_code == 0 && identified_status {
+        let mut value = parse_identified_status_reply(&response.body, route)?;
+        if route.json {
+            annotate_live_owner_status_json(route, &mut value);
+            write_direct_status_json_or_exit(route, &value, None);
+        } else {
             let text = value.get("text").and_then(serde_json::Value::as_str)
                 .filter(|text| !text.is_empty())
                 .ok_or_else(|| live_admin_error_to_request_error(LivePoolAdminError::malformed(
@@ -1614,12 +1640,9 @@ fn print_live_owner_response(
                 )))?;
             print_live_owner_status_classification(route);
             println!("{text}");
-            return Ok(exit_code);
         }
-        Some(value)
-    } else {
-        None
-    };
+        return Ok(exit_code);
+    }
     match response.body {
         LivePoolAdminResponseBody::BytesHex {
             bytes_hex,
@@ -1659,10 +1682,7 @@ fn print_live_owner_response(
             Ok(exit_code)
         }
         LivePoolAdminResponseBody::MachineJson(machine_json) => {
-            let mut value = match checked_status {
-                Some(value) => value,
-                None => parse_live_owner_machine_json(&machine_json)?,
-            };
+            let mut value = parse_live_owner_machine_json(&machine_json)?;
             if route.json {
                 annotate_live_owner_status_json(route, &mut value);
                 println!(
@@ -1980,6 +2000,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_direct_status_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("pool" | "device", "status"))
 }
 
 fn is_status_route(route: &LivePoolRoute<'_>) -> bool {
