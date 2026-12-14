@@ -13397,7 +13397,8 @@ fn offline_volume_clone_resolves_both_operands_before_activation() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "clone-create-admission");
     File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
     let volume = format!("{}/source", pool.name);
     let snapshot = format!("{volume}@base");
     let missing = format!("{volume}@missing");
@@ -13436,7 +13437,11 @@ fn offline_volume_clone_resolves_both_operands_before_activation() {
     ).unwrap();
     assert_eq!(digest(), before);
     assert_eq!(fs::metadata(&pool.member).unwrap().modified().unwrap(), modified);
-    assert!(String::from_utf8_lossy(&success(create(&clone, &snapshot))).contains("volume clone 'copy'"));
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = ctl().args(["snapshot", "clone", "create", &clone, &snapshot, "--devices"])
+        .arg(&pool.member).stdout(Stdio::from(full)).output().unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    assert!(!Path::new("/run/tidefs/import").join(uuid).exists());
     let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
     let rows = catalog["items"].as_array().unwrap();
     for present in [&clone, &snapshot] {
@@ -13444,10 +13449,15 @@ fn offline_volume_clone_resolves_both_operands_before_activation() {
     }
     assert!(!rows.iter().any(|row| row["name"] == nested), "{catalog}");
     assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "clone confirmation stdout failure: {diagnostic}");
+    assert!(diagnostic.contains("failed to write creation confirmation to stdout"), "{diagnostic}");
+    assert!(diagnostic.contains(&format!("exported after creation of '{clone}': volume clone 'copy' source_snapshot='source@base'")), "{diagnostic}");
+    assert!(diagnostic.lines().any(|line| line.ends_with(" created")), "{diagnostic}");
 }
 
 #[test]
-#[ignore = "requires strace and writable TideFS runtime directories"]
+#[ignore = "requires strace, /dev/full, and writable TideFS runtime directories"]
 fn offline_volume_clone_mutations_admit_the_target_before_writes() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "clone-change-admission");
@@ -13463,26 +13473,32 @@ fn offline_volume_clone_mutations_admit_the_target_before_writes() {
     };
     success(offline(&["volume", "create", &volume, "--size", "1MiB"]));
     success(offline(&["snapshot", "create", &snapshot]));
-    for clone in [&promoted, &deleted] {
-        success(offline(&["snapshot", "clone", "create", clone, &snapshot]));
+    for (clone, name) in [(&promoted, "promoted"), (&deleted, "deleted")] {
+        let output = success(offline(&["snapshot", "clone", "create", clone, &snapshot]));
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.starts_with(&format!("volume clone '{name}' source_snapshot='source@base' ")) && text.ends_with(" created\n"), "{text}");
     }
     let member_fd = format!("<{}>", pool.member.display());
     let claim = Path::new("/run/tidefs/import")
         .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
     let claim_path = format!("\"{}\"", claim.display());
     let trace_path = work.path().join("clone-change.trace");
-    let change = |operation, target| {
-        let output = Command::new("strace")
+    let change = |operation, target, full: bool| {
+        let mut command = Command::new("strace");
+        command
             .args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2,rename,renameat,renameat2,unlink,unlinkat", "-o"])
             .arg(&trace_path).arg(env!("CARGO_BIN_EXE_tidefsctl"))
             .args(["snapshot", "clone", operation, target, "--devices"])
-            .arg(&pool.member).output().unwrap();
-        (output, fs::read_to_string(&trace_path).unwrap())
+            .arg(&pool.member);
+        if full {
+            command.stdout(Stdio::from(File::options().write(true).open("/dev/full").unwrap()));
+        }
+        (command.output().unwrap(), fs::read_to_string(&trace_path).unwrap())
     };
     let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
     let refuse = |operation, target, reason: &str| {
         let before = digest();
-        let (output, trace) = change(operation, target);
+        let (output, trace) = change(operation, target, false);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
@@ -13494,13 +13510,13 @@ fn offline_volume_clone_mutations_admit_the_target_before_writes() {
         refuse(operation, &missing, "not found");
         refuse(operation, &volume, "not an unpromoted volume clone");
     }
-    for (operation, target, outcome) in [
-        ("promote", &promoted, "promoted"),
-        ("delete", &deleted, "logically destroyed"),
+    let mut confirmations = Vec::new();
+    for (operation, target, action, name, outcome) in [
+        ("promote", &promoted, "promotion", "promoted", "promoted"),
+        ("delete", &deleted, "deletion", "deleted", "logically destroyed"),
     ] {
-        let (output, trace) = change(operation, target);
-        let text = String::from_utf8(success(output)).unwrap();
-        assert!(text.contains(outcome), "{text}");
+        let (output, trace) = change(operation, target, true);
+        confirmations.push((output, target, action, name, outcome));
         let mut held = false;
         let mut wrote = false;
         for row in trace.lines() {
@@ -13521,6 +13537,16 @@ fn offline_volume_clone_mutations_admit_the_target_before_writes() {
     let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
     assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == deleted), "{catalog}");
     assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+    for (output, target, action, name, outcome) in confirmations {
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "clone confirmation stdout failure: {diagnostic}");
+        assert!(diagnostic.contains(&format!("failed to write {action} confirmation to stdout")), "{diagnostic}");
+        assert!(diagnostic.contains(&format!("exported after {action} of '{target}': volume clone '{name}'")), "{diagnostic}");
+        assert!(diagnostic.lines().any(|line| line.ends_with(outcome)), "{diagnostic}");
+        if name == "deleted" {
+            assert!(diagnostic.lines().any(|line| line.starts_with("reclaim authority=pool-delete ") && line.contains("pending_plans=") && line.contains("secure_erasure=false")), "{diagnostic}");
+        }
+    }
 }
 
 #[test]
