@@ -34,11 +34,14 @@ fallocate -l 768M "$img"; L=$(losetup --find --show "$img"); udevadm settle --ti
 "$B" volume create "$pool/vol" --size 67108864 --devices "$L"
 attach() {
   local phase=$1 bytes=$2 seq
+  local log="attach-$phase.log"
   name=; dev=; test -z "$(ls -A /sys/class/ublk-char)"
-  "$B" block attach "$pool/vol" --devices "$L" --queue-depth 8 --drain-deadline-secs 5 >"attach-$phase.log" 2>&1 & owner=$!
+  # The first readiness probe can run before the child opens its output.
+  : >"$log"
+  "$B" block attach "$pool/vol" --devices "$L" --queue-depth 8 --drain-deadline-secs 5 >>"$log" 2>&1 & owner=$!
   for ((i=0;i<450;i++)); do
-    if ! kill -0 "$owner" 2>/dev/null; then cat "attach-$phase.log"; return 1; fi
-    name=$(sed -nE 's@^tidefs ublk carrier: serving /dev/(ublkb[0-9]+)$@\1@p' "attach-$phase.log")
+    if ! kill -0 "$owner" 2>/dev/null; then cat "$log"; return 1; fi
+    name=$(sed -nE 's@^tidefs ublk carrier: serving /dev/(ublkb[0-9]+)$@\1@p' "$log")
     if [[ $name =~ ^ublkb[0-9]+$ && -b /dev/$name && -e /sys/block/$name ]]; then dev=/dev/$name; break; fi
     sleep .1
   done
