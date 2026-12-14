@@ -5205,6 +5205,11 @@ refusal only to stderr. Both now return `created: false` without changing
 members or creating an envelope. Text diagnostics and the separate envelope
 and unconfirmed member initialization reports are unchanged.
 
+**Taken — snajpagent ba0690, check Pool create media policy on the opened member.**
+Apply the ordinary `pool create` block-device requirement to the descriptors
+that will be written, not just to path metadata. Reject unsupported media
+before zeroing, labeling or envelope publication. Canonical create is separate.
+
 **Live integrity JSON confirms the checked Pool.**
 On Linux, two mounted Pools with the same name returned distinct UUIDs
 from their checked filesystems. The CLI rejects a successful live JSON
