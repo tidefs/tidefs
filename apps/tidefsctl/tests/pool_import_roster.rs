@@ -893,6 +893,83 @@ fn offline_send_preserves_failures_and_withholds_output_until_claim_release() {
 }
 
 #[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_snapshot_list_reports_both_errors_without_inventory() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let name = "snapshot-list-claim-release";
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let mut filesystem = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("fixture-root"), std::slice::from_ref(&member), name,
+        PoolRedundancyPolicy::default(), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    filesystem.create_file("/file", 0o644).unwrap();
+    filesystem.write_file("/file", 0, b"retained data").unwrap();
+    filesystem.sync_all().unwrap();
+    filesystem.create_snapshot("saved").unwrap();
+    filesystem.close_mounted().unwrap();
+
+    let library = import_claim_unlink_fault(work.path());
+    let before = digest(&member);
+    let list = |machine, wrong_key, fail_release| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TMPDIR", work.path())
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", if wrong_key { "43" } else { "42" }.repeat(32));
+        command.args(["snapshot", "list", name, "--devices"]).arg(&member);
+        if machine {
+            command.arg("--json");
+        }
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        command.output().unwrap()
+    };
+    for machine in [false, true] {
+        for (wrong_key, fail_release) in [(true, false), (true, true), (false, true)] {
+            let output = list(machine, wrong_key, fail_release);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            if fail_release {
+                assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+                fs::remove_file(&claim).unwrap();
+            } else {
+                assert!(!claim.exists());
+            }
+            let error = if machine {
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["operation"], "list", "{report}");
+                assert_eq!(report.as_object().unwrap().len(), 3, "{report}");
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                String::from_utf8(output.stderr).unwrap()
+            };
+            assert_eq!(error.contains("root authentication"), wrong_key, "{error}");
+            assert_eq!(error.contains("release import lock"), fail_release, "{error}");
+        }
+    }
+    let output = list(true, false, false);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["pool_uuid"], uuid, "{report}");
+    assert_eq!(report["snapshots"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(report["snapshots"][0]["name"], "saved", "{report}");
+    assert!(!claim.exists());
+    assert_eq!(digest(&member), before);
+}
+
+#[test]
 fn offline_pool_property_setup_refusals_use_the_requested_format() {
     let work = tempfile::tempdir().unwrap();
     let (members, _, pool) = fixture(work.path(), false);
