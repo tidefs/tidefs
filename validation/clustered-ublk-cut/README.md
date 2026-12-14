@@ -2377,6 +2377,13 @@ descriptor lets the original holder retire its device and commit its return.
 The successor verifies the original bytes, writes and flushes one new
 block, verifies all three, and retires its own device and grant.
 
+Add `--live-writer-pipe-full` to fill the original writer's stderr after
+the two blocks are synced. Leave the pipe full, blocking and unread until
+the writer exits. The successor must still queue without a device while
+the old opener is held. After closing that opener, check device removal,
+the drained checkpoint, and quorum status for the old grant. A missing
+stderr message is not a return receipt.
+
 Run the VM gate with `--rxe-root … --handoff` to check writer-initiated recall
 without signaling the source or sink. A fresh seventh VM verifies prior
 bytes, writes and flushes only one new block, then verifies both the old

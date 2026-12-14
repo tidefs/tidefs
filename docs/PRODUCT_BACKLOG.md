@@ -7660,10 +7660,22 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, recalled block writer with full stderr.**
-After exact synced writes and a confirmed recall, the old writer blocked in
-stderr even after its Linux opener closed. Keep diagnostics off the drain
-and return path; retain the exact successor and no-early-issue checks.
+**Fixed — a full stderr pipe no longer strands a recalled live block writer.**
+In the [installed Linux handoff check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
+the prior CLI blocked on stderr after two synced writes and a confirmed
+recall. Quorum still showed the recalled grant after the Linux opener closed.
+With the same full, unread pipe, the candidate retired the device, saved the
+drained checkpoint, and committed the grant return. The successor queued
+without a device while the opener was held. After return, it verified both
+original blocks, synced and verified a third, and returned its own grant.
+The ordinary handoff, two-block software RXE restart and Rocq checks passed.
+The pipe can drop diagnostics; it cannot substitute for teardown or quorum.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `c8da97c80788fae60f53088d10356c08ed5b14871a3095c45579c18b86b2ca1a` |
+| Prior CLI console archive | `fb62880fb4d6cc874cfa2c7e1802f9241d374f70935b258ff102419850f9b52b` |
+| Candidate console and switch archive | `c7adbfe776634bd531359a2554ad3ac7997ceff9b1e539fd8e15a476f8aa5769` |
 
 **Fixed — a full stderr pipe no longer strands an unused block writer grant.**
 The [installed Linux check](../validation/clustered-ublk-cut/README.md#return-an-unused-writer-grant-after-preflight)

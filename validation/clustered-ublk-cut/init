@@ -1233,7 +1233,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1737,6 +1737,12 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
     fi
     if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = write-successor ]; then
         writer --handoff-timeout 60 >/holder.log 2>&1 &
+    elif [ "$mode" = write-recall-pipe ]; then
+        busybox mkfifo -m 600 /writer-stderr || fail 'make live writer stderr pipe'
+        exec 4<>/writer-stderr
+        cat </writer-stderr >/holder.log 4>&- &
+        stderr_reader=$!
+        writer 2>/writer-stderr 4>&- &
     elif [ "$source" = 0 ]; then
         writer >/holder.log 2>&1 &
     else
@@ -2133,9 +2139,14 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         echo CUT-WRITER-MACHINE-ARM
         while :; do sleep 1; done
     fi
-    if [ "$mode" = write-recall ] || [ "$mode" = write-planned-recall ]; then
+    if [ "$mode" = write-recall ] || [ "$mode" = write-planned-recall ] || [ "$mode" = write-recall-pipe ]; then
         consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before writer recall'; }
         exec 3</dev/ublkb0
+        if [ "$mode" = write-recall-pipe ]; then
+            kill -TERM "$stderr_reader" || fail 'stop draining live writer stderr'
+            wait "$stderr_reader" 2>/dev/null || :
+            consumer fill-source-pipe || fail 'fill live writer stderr pipe'
+        fi
         echo 'CUT-OLD-WRITER-PINNED'
         if [ "$mode" = write-planned-recall ]; then
             recall() { tidefsctl cluster volume-recall --deployment /deployment.toml \
@@ -2164,6 +2175,40 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             cat /recall.log
             grep -Fq 'return and fencing not confirmed' /recall.log || fail 'recall described as a completed fence'
             echo 'CUT-PLANNED-RECALL-CONFIRMED'
+        fi
+        if [ "$mode" = write-recall-pipe ]; then
+            i=0
+            until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                    --private-key /cert/writer.key --json >/status.log 2>&1 &&
+                    grep -Fq '"recall_requested":true' /status.log; do
+                i=$((i+1))
+                [ "$i" -lt 100 ] || { cat /status.log; fail 'no confirmed recall of the live writer'; }
+                sleep .1
+            done
+            printf 'CUT-LIVE-PIPE-RECALL '; cat /status.log
+            echo 'CUT-OLD-WRITER-RECALLED'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = CLOSE-OPENER ] || fail 'missing writer opener release'
+            kill -0 "$pid" && [ -b /dev/ublkb0 ] || fail 'writer retired before its opener closed'
+            exec 3<&-
+            i=0
+            while kill -0 "$pid" && [ "$i" -lt 100 ]; do
+                i=$((i+1))
+                sleep .1
+            done
+            consumer check-source-pipe || fail 'live writer stderr is no longer full and blocking'
+            grant_view CUT-LIVE-PIPE-AFTER
+            if kill -0 "$pid"; then
+                cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fq 'pipe_write' || fail 'live writer was not blocked on stderr'
+                echo 'CUT-LIVE-PIPE-BLOCKED'
+            else
+                wait "$pid" || fail 'recalled writer did not retire'
+                set -- /state/private/*.returned
+                [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing drained writer checkpoint'
+                [ ! -S "$socket" ] && [ ! -e /dev/ublkb0 ] || fail 'old writer left its endpoint or disk'
+                echo 'CUT-OLD-WRITER-RETURNED'
+            fi
+            poweroff -f
+            exit 0
         fi
         i=0
         until grep -Fq 'delegated block device: quorum recall observed' /holder.log; do

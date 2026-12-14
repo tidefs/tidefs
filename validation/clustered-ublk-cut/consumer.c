@@ -522,7 +522,8 @@ static int source_pipe(int fill) {
     int pending = -1;
     if (fill) {
         char bytes[capacity] = {0};
-        if (fcntl(4, F_SETPIPE_SZ, capacity) != capacity ||
+        if (ioctl(4, FIONREAD, &pending) < 0 || pending != 0 ||
+            fcntl(4, F_SETPIPE_SZ, capacity) != capacity ||
             write(4, bytes, sizeof(bytes)) != sizeof(bytes)) return 1;
     }
     int flags = fcntl(4, F_GETFL);

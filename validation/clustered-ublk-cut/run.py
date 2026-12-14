@@ -656,7 +656,7 @@ class Lab:
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'read-source-name',
-                                    'write-recall', 'write-successor')
+                                    'write-recall', 'write-recall-pipe', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-late-host-refusal', 'write-late-pipe',
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
@@ -1304,7 +1304,9 @@ def linux_zeroout(lab, votes, leader):
 
 def writer_handoff(lab, elected):
     planned = lab.opts.planned_recall
-    lab.spawn(4, 'write-planned-recall' if planned else 'write-recall')
+    mode = ('write-planned-recall' if planned else
+            'write-recall-pipe' if lab.opts.live_writer_pipe_full else 'write-recall')
+    lab.spawn(4, mode)
     lab.wait('exact old writer guard and retained Linux opener',
              lambda: lab.has(4, 'CUT-OLD-WRITER-PINNED'), 90)
     if planned:
@@ -1332,7 +1334,25 @@ def writer_handoff(lab, elected):
             'a writer advanced before the old opener was released')
     with lab.vm[4].stdin as commands:
         commands.write(b'CLOSE-OPENER\n')
-    lab.wait('both writer devices retire', lambda: 4 not in lab.vm and 5 not in lab.vm, 120, holders=(4, 5))
+    lab.wait('old writer retires or demonstrably blocks on stderr', lambda: 4 not in lab.vm, 50, holders=(4,))
+    if lab.opts.live_writer_pipe_full:
+        def view(marker):
+            prefix = marker + ' '
+            report, = [json.loads(line[len(prefix):]) for line in lab.lines[4] if line.startswith(prefix)]
+            require(report['status'] == 'confirmed' and report['source'] == 'quorum', f'{marker}: {report}')
+            return report
+        recall = view('CUT-LIVE-PIPE-RECALL')
+        grant, = recall['grants']
+        require(grant['mode'] == 'write' and grant['holder'] == WRITERS[0] and
+                grant['serial'] > 0 and grant['recall_requested'], f'wrong recalled grant: {grant}')
+        after = view('CUT-LIVE-PIPE-AFTER')
+        if lab.has(4, 'CUT-LIVE-PIPE-BLOCKED'):
+            require(grant in after['grants'], f'pipe blocked only after the grant cleared: {after}')
+            require(False, 'a full stderr pipe retained the recalled live writer grant')
+        require(after['applied_index'] > recall['applied_index'] and
+                all(g['holder'] != grant['holder'] for g in after['grants']),
+                f'old grant did not return after retirement: {after}')
+    lab.wait('successor retires after exact I/O', lambda: 5 not in lab.vm, 120, holders=(5,))
     require(lab.has(4, 'CUT-OLD-WRITER-RETURNED'), 'old writer did not retire and commit return')
     check_successor(lab, 5, 'write-successor', lab.opts.blocks)
     print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
@@ -4166,6 +4186,8 @@ def main():
                         help='return an unused writer grant when ublk control fails after acquisition')
     parser.add_argument('--writer-machine-cut', action='store_true',
                         help='cut the writer VM with its grant held; refuse another writer before and after voter reopen')
+    parser.add_argument('--live-writer-pipe-full', action='store_true',
+                        help='with --writer-handoff, fill writer stderr after syncing data')
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
     parser.add_argument('--cancel-writer-ticket', action='store_true',
                         help='recover the exact abandoned writer ticket after the waiter kernel is killed')
@@ -4411,12 +4433,16 @@ def main():
             opts.minority_write or opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain or
             opts.fragment_control_cut)), '--writer-leader-cut requires --blocks 2 and no simultaneous fault or handoff')
+    require(not opts.live_writer_pipe_full or opts.writer_handoff,
+            '--live-writer-pipe-full requires --writer-handoff')
     if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket:
         selected = next(name for name in ('writer_handoff', 'planned_recall', 'writer_machine_cut', 'cancel_writer_ticket')
                         if getattr(opts, name))
         allowed = {selected}
         if selected == 'cancel_writer_ticket':
             allowed.add('cancel_after_expiry')
+        if selected == 'writer_handoff':
+            allowed.add('live_writer_pipe_full')
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and opts.reader_host_ram == 'none' and
