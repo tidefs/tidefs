@@ -353,6 +353,17 @@ Proof. destruct preflight, present, well_formed; cbn; intuition discriminate. Qe
 
 Print Assumptions missing_or_malformed_key_denies_foreground_custody.
 
+(* Claiming the UUID cannot substitute for matching the name on the
+   retained member. Both checks precede owner startup. *)
+Definition foreground_import_may_start claim retained_uuid retained_name :=
+  claim && retained_uuid && retained_name.
+
+Theorem renamed_retained_member_denies_foreground_start claim uuid :
+  foreground_import_may_start claim uuid false = false.
+Proof. apply andb_false_r. Qed.
+
+Print Assumptions renamed_retained_member_denies_foreground_start.
+
 (* A zero unsupported mask and a supported transform are necessary for
    either route. They do not replace the child's retained-member checks. *)
 Definition selected_filesystem_features_supported unsupported encrypted :=

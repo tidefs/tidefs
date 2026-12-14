@@ -1221,7 +1221,7 @@ fn start_userspace(
         devices,
         &lock_dir,
         args.read_only,
-        Some(existing_config.pool_uuid),
+        Some((existing_config.pool_uuid, &args.pool_name)),
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { .. }) => {

@@ -854,12 +854,12 @@ pub fn pool_import_owned(
 /// supported by the mounted raw-only recovery path. Refuse encrypted media
 /// before taking import custody. Take the claim without changing labels;
 /// the mounted owner activates them only after its access probe succeeds.
-/// A caller that already selected a Pool supplies its exact UUID.
+/// A caller that already selected a Pool supplies its exact UUID and name.
 pub fn pool_import_owned_for_filesystem_mount(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     read_only: bool,
-    expected_pool: Option<[u8; 16]>,
+    expected_pool: Option<([u8; 16], &str)>,
 ) -> Result<PoolImportOwner, ImportError> {
     pool_import_owned_inner(
         device_paths,
@@ -869,7 +869,7 @@ pub fn pool_import_owned_for_filesystem_mount(
         true,
         true,
         ImportClaim::Ordinary,
-        expected_pool.map(|uuid| ExpectedPool { uuid, name: None }),
+        expected_pool.map(|(uuid, name)| ExpectedPool { uuid, name: Some(name) }),
     )
 }
 
