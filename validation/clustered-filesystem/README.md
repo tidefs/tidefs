@@ -1371,19 +1371,31 @@ The first 19-frame run stopped on overwrite 21 with `EIO` and an
 unexpected EOF while awaiting the edit reply. The stopped journals
 contained the first 20 overwrites on the live pair and no record for
 overwrite 21. The holder reported the outcome as unresolved and did
-not return the grant. The 18-frame runs did not reach the expected
+not return the grant. Two early 18-frame runs did not reach the expected
 `ENOSPC` check: one failed on `fstat` before any edit, and one stopped
 at the election before mounting.
 
 The successful run used a local fixture copy that waited for enrollment
 listeners and skipped the preliminary cold-pair check. The mounted
-checks and deadlines were unchanged. This test does not qualify
-independent raw-member crash recovery or explain the earlier `EIO`.
+checks and deadlines were unchanged.
+
+A focused 18-frame follow-up kept the initial three-voter election
+through mount. With voter 2 stopped, the live pair published the first
+overwrite. The second returned `ENOSPC` and left all three member images
+unchanged. Voter 2 replayed the accepted write and subsequent rename,
+then served the accepted bytes with the remaining voter after voter 1
+stopped. The retained descriptor and cold successor read the same bytes,
+and both holders returned their grants. All three journals agreed on the
+accepted write, capacity refusal, and rename at indices 3, 4, and 5.
+
+These are mounted process tests. They do not qualify independent
+raw-member crash recovery or explain the earlier `EIO`.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | Successful 19-frame run | `4e82634728f5efbc9df49508e6928554cb3121a6cf2b0da4607a7872c6df2a04` |
 | 19-frame write failure | `679b54f8958e763539ab6363da26e5fb1507cd9f607f0aef4b70079030f8bcb3` |
+| Successful 18-frame run | `b49a20852a159a7c9f90fa7c686f96e2c895501ac9d9b81f30a19fd3e949f511` |
 
 #### Reused-frame replay with pre-vote
 
