@@ -2531,13 +2531,51 @@ usable headroom did not. The candidate still consumed two flushes per
 write. It removed local admission refusals for this workload, but its
 placements did not overlap while one request owned both slots.
 
-Keep both runtime changes off `master`. The waiting budget bounds
-retained bytes and proves admission in this workload, not fairness at
-the host service or progress with two wide writers. Before widening,
-test the split host post under saturation: the second post can be
-busy, unsent, or uncertain after the first has been accepted. Account
-for exact terminal custody without publishing a prefix or allowing
-owner restart to reclaim an uncertain grain.
+Keep the runtime changes off `master`. The waiting budget bounds
+retained bytes at the Pool owner. It does not govern host admission.
+In mounted tests, a genuine Busy reply on the second post came from
+both the per-Pool and the host-wide caps. A separate fault prevented
+the second send. In each case the first job drained before the owner
+replied with the error. Neither grain became visible. The selected
+view and retained bytes survived reimport.
+
+When both jobs reached their workers and the second result was lost,
+the owner returned `EIO` and fenced itself. After owner death, import
+refused takeover while either worker held the predecessor claim.
+Both bodies reached the member. After both workers drained, reimport
+found the old view and both destinations free. These are host-service
+and process-failure tests, not power-loss tests. The fault harness
+uses a libc-routed mount client; the host service is unchanged.
+
+#### Admit one complete request at the host
+
+The split transport can spend device bandwidth on a request that
+cannot succeed. Start with one bounded host WRITE packet for an
+eligible wide submission. Fund both destination births at the Pool
+owner, then send both exact placement descriptions and one sealed
+payload under the exact import claim. Validate the entire packet,
+payload, and claim before issuing any body I/O. If admission refuses,
+no member bytes should change. Once admitted, the worker may write
+the bodies in sequence. A failed second transfer can leave the first
+on media, but neither can be selected. A lost result still fences the
+Pool and retains worker custody until the entire job drains.
+
+Charge two grains of work and buffer space even when one worker runs
+the packet. Preserve separate READ and WRITE services, the per-node
+and per-Pool limits, and one ordered publisher with both barriers.
+A two-worker group grant would retain body-level overlap but could
+needlessly wait for two free workers. Compare it only if the one-job
+version loses measurable work to serial body placement.
+
+At saturation, require an accepted pair to make progress when one
+eligible worker is free and a refused pair to leave both destinations
+untouched. Check disjoint READs and an independent Pool WRITE on the
+same host services. Cover clean refusal, short second placement, lost
+result, owner death with custody held, and exact reimport at both
+selector cuts. Compare both the mixed and single-client workload
+against the split baseline and OpenZFS; measure handoff, bytes copied,
+per-client latency and refusals. Do not equate packet admission order
+with fairness under sustained host contention.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2550,6 +2588,8 @@ owner restart to reclaim an uncertain grain.
 | Mounted candidate on `experiment/arena-wide-admission` | `a90e18f27411fa6dd4d412eefb08c3d649ad3d70` |
 | Mixed admission and process-stall transcript | `9e846f0377892feed9016f0ed2a12995b16ecbb763e78651c05ea2657cacd849` |
 | 18 mixed two-client comparison runs, 12 completed | `2df251c3d315c242a7c30db295b78e48a763c3144852cc8685dcbab45f994a54` |
+| Split-post fault harness on `experiment/arena-split-host-post` | `955263c0790509b14a5ad3543d145244ba35621d` |
+| Four-case split-post transcript, repeated byte-for-byte | `395927a33ae41c6bb79830bff48bbc9580dd08106aa0ecd04a2ba2caebb5c3df` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

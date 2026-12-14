@@ -20954,8 +20954,9 @@ found the two barriers dominate publisher time. The experimental
 same application write fragmented by FUSE. A separate waiting budget
 lets a narrow and a wide writer finish without retries in one Pool,
 but does not overlap their placements. The mixed workload still trails
-OpenZFS. Keep the runtime off `master`; qualify host credit and exact
-custody when the second half of a wide post cannot enter the lane.
+OpenZFS. Split-post tests verified exact custody, but the first body
+still spends I/O on a refused pair. Keep the runtime off `master`; test
+one host admission for the complete request with both grain charges.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
