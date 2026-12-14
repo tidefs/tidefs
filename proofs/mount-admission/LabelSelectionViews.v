@@ -128,6 +128,22 @@ End RetainedSegmentEvidence.
 
 Print Assumptions retained_segment_read_uses_selected_member_and_label.
 
+(* The diagnostic path map may name only one observation per input key,
+   independently of whether that key resolves to the same backing twice. *)
+Definition diagnostic_path_admitted (seen : list nat) key :=
+  negb (existsb (Nat.eqb key) seen).
+
+Theorem repeated_diagnostic_path_denies_retention seen key :
+  In key seen -> diagnostic_path_admitted seen key = false.
+Proof.
+  intro Hin. unfold diagnostic_path_admitted.
+  assert (existsb (Nat.eqb key) seen = true) as Seen.
+  { apply existsb_exists. exists key. now rewrite Nat.eqb_refl. }
+  now rewrite Seen.
+Qed.
+
+Print Assumptions repeated_diagnostic_path_denies_retention.
+
 (* Label inventory can describe a Pool that the current reader cannot interpret.
    Only agreeing, supported feature words permit a deeper diagnostic read. *)
 Definition diagnostic_features_admitted agree supported := andb agree supported.

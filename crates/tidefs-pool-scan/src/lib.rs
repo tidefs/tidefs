@@ -40,7 +40,7 @@ pub use segment::{
 };
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -1489,6 +1489,17 @@ pub struct DiagnosticLabelScan {
 pub fn scan_diagnostic_pools(
     device_paths: &[PathBuf],
 ) -> Result<DiagnosticLabelScan, ScanError> {
+    // The retained file map needs unique keys even if a repeated path would
+    // resolve to different backings, or cannot be opened at all.
+    let mut paths = BTreeSet::new();
+    for path in device_paths {
+        if !paths.insert(path) {
+            return Err(ScanError::LabelEvidence {
+                path: path.clone(),
+                msg: "device path supplied more than once for offline diagnostics".into(),
+            });
+        }
+    }
     let mut files = BTreeMap::new();
     let mut unreadable_devices = 0;
     let scanned = read_member_labels(
