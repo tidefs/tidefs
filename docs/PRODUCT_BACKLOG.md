@@ -5115,6 +5115,11 @@ grouped deletion design. Preserve held snapshots and the current reporting
 of completed deletions on interruption, or explicitly define and verify a
 replacement failure contract before changing it.
 
+**Taken — snajpagent 841f, attribute the mounted root-prune performance miss.**
+Measure authority checks, durable publication and reclaim handoff separately
+on the existing Linux FUSE command. Keep its failure and durability behavior
+unchanged and use the measured costs to choose the next design step.
+
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
 fail. Linux syscall tracing now shows no member writes on missing and
