@@ -121,6 +121,21 @@ Theorem clone_delete_needs_reclaim_before_activation lineage graph count limit :
   lineage = true /\ graph = true /\ count <= limit.
 Proof. apply offline_volume_destroy_requires_valid_catalog_and_reclaim. Qed.
 
+(* After logical deletion and clean export, output failure must not hide
+   the deleted identity or promote the reclaim outcome to secure erasure. *)
+Definition deliver_offline_volume_destroy {identity reclaim : Type}
+    (deleted : identity) (outcome : reclaim) (written flushed : bool) :=
+  if written && flushed then (true, None) else (false, Some (deleted, outcome, false)).
+
+Theorem failed_volume_destroy_receipt_preserves_logical_deletion
+    {identity reclaim : Type} (deleted : identity) (outcome : reclaim) written flushed :
+  written = false \/ flushed = false ->
+  deliver_offline_volume_destroy deleted outcome written flushed =
+    (false, Some (deleted, outcome, false)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_volume_destroy_receipt_preserves_logical_deletion.
+
 Theorem clone_promotion_does_not_require_reclaim lineage graph count limit :
   admits_offline_volume_clone_change false lineage graph count limit = lineage.
 Proof. destruct lineage; reflexivity. Qed.

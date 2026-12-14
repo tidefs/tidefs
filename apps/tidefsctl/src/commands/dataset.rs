@@ -3013,14 +3013,17 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             |runtime| runtime.check_volume_destroy(&name).map_err(|error| error.to_string()),
             |runtime, ()| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
         ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
-        if args.json {
-            print_json_or_exit(serde_json::json!({
+        let reclaim = volume_reclaim_line(&result.reclaim);
+        let id = result.dataset_id.to_string();
+        let outcome = format!("volume '{}/{name}' ({id}) logically destroyed; {reclaim}", target.pool);
+        let report = if args.json {
+            encode_json_or_exit(&serde_json::json!({
                 "ok": true,
                 "operation": "destroy",
                 "pool": target.pool,
                 "name": name,
                 "type": object_type.label(),
-                "id": result.dataset_id.to_string(),
+                "id": id,
                 "force": args.force,
                 "destroyed_entries": 1,
                 "reclaim": volume_reclaim_json(&result.reclaim),
@@ -3029,13 +3032,11 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
                     "snapshots": 0,
                     "live_mount": false,
                 },
-            }));
+            }))
         } else {
-            println!(
-                "volume '{name}' logically destroyed; {}",
-                volume_reclaim_line(&result.reclaim),
-            );
-        }
+            format!("volume '{name}' logically destroyed; {reclaim}")
+        };
+        write_dataset_stdout(command, &report, Some(&outcome));
         return;
     }
 
