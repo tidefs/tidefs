@@ -858,6 +858,24 @@ one overwrite, at index 3.
 This source-build trial used VM stops on one physical host. It does not
 qualify a signed package, physical power loss, or a time to recover.
 
+#### Reopen an older clustered filesystem after a committed rename
+
+After all OpenRaft `0.9.26` voters and the original holder stopped,
+the test copied their three member and journal pairs. The agreed
+journal ended at term 3, index 7, with one committed rename and the
+original holder's grant return. OpenRaft `0.10.2` reopened all three
+pairs without bootstrapping and committed term 4 at index 8. A new
+FUSE holder listed only `renamed`, read the exact bytes, and returned
+its grant. The previous committed commands and every member's bytes
+were unchanged. An old-version control on separate copies also passed;
+its quorum resumed in term 3. This tests a cold switch, not a rolling
+upgrade or downgrade.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Cold cutover and readback log | `6e1999e6846e410d622027012bf586cd8b002126a42e169c0d016cd77aea37b1` |
+| Same-version control log | `2b2f131d42d8b35f9dd05dd51219ced49f41b990c75b7b91719432935c309b53` |
+
 #### Interrupt follower replay
 
 Use `--raw-members --replay-cut` for a second crash during recovery. The
@@ -1466,11 +1484,17 @@ its reservation entries offline reconstructed the offer at index 3,
 the recall at index 6, and the successor's `Busy` attempt at index 8.
 The status lookup for that exact writer and attempt returned recalled
 grant 1 in the replayed state. This rules out a missing `Busy` record
-in the saved prefix, but it does not identify what the live lookup
-received. Reopening copies with the original credentials and either
-two or three voters reached the listeners without committing a newer
-term. Those runs did not reach a live status lookup. The replay log's
-SHA-256 is `cdbfb3e506af5e55166c3af94e81b24cdd6a9360fa7855650d23094010603446`.
+in the saved prefix. The replay log's SHA-256 is
+`cdbfb3e506af5e55166c3af94e81b24cdd6a9360fa7855650d23094010603446`.
+
+The first standalone reopen probes left loopback down in their private
+network namespace. Discard those no-quorum results. With loopback up,
+the copied survivors committed term 4 at index 9. Three repeats of the
+same denied writer attempt named recalled grant 1 at index 9. Neither
+the term nor the commit index changed during the requests. This checks
+status for a saved `Busy` attempt after election, not the initial live
+failure. The repeat log's SHA-256 is
+`e754d0d8ebd2361cebd07ae432072da46a87fab560a2744a4cd7e43929625d77`.
 
 The other runs did not reach the return cut. Initial quorum, the
 fixture's cold-pair check before mounting, and grant acquisition each

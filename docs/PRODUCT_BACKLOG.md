@@ -51420,9 +51420,10 @@ withheld, the cold pair preserved the recall and refused a successor,
 but the refusal did not identify the grant. The remaining return cuts
 did not reach handback and are still unverified on this build. Offline
 replay of the cold pair's agreed prefix recovered the exact `Busy`
-attempt and returned the recalled grant for that attempt. Reopened
-copies did not confirm a new majority, so the live status failure
-remains open.
+attempt and returned the recalled grant for that attempt. After fixing
+the standalone probe's loopback setup, the copied pair elected and
+reported that grant on three exact replays of the denied attempt. The
+original live status failure remains open.
 
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
@@ -51600,10 +51601,11 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
-**Taken — session 6952, clustered FUSE cold cutover with a committed rename.**
-Open copies of a stopped OpenRaft `0.9.26` cluster with `0.10.2`.
-Check that the exact rename, member bytes, and prior grant return
-survive the cutover. Use a new FUSE holder and do not bootstrap.
+**Clustered FUSE cold cutover with a committed rename.** The
+[cutover check](../validation/clustered-filesystem/README.md#reopen-an-older-clustered-filesystem-after-a-committed-rename)
+reopened stopped `0.9.26` journal and member copies with `0.10.2`.
+A new FUSE holder read the renamed file and returned its grant, with the
+original committed commands and member bytes unchanged.
 
 **Four-kernel clustered FUSE cold quorum with pre-vote.** The
 [raw-member VM test](../validation/clustered-filesystem/README.md#retain-handles-through-a-full-voter-restart-with-pre-vote)
