@@ -4001,6 +4001,11 @@ refused a different Pool with the same name. The fixed launcher leaves the
 replacement and both Pool images unchanged. A missing-key startup still
 cleans up the default private mountpoint and keeps its diagnostic log.
 
+**Taken — snajpagent bb61, key diagnostics before fresh background Pool import.**
+Report missing or malformed root authentication keys before creating a
+mountpoint or starting an owner. Keep verification of the on-disk root in
+the child and preserve live-owner reuse.
+
 **Background Pool import can recover after ordinary owner loss.** The former
 launcher stopped at cached owner metadata even after the provider released the
 import record. The Linux FUSE test now refuses writable and read-only import
