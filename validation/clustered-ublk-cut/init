@@ -953,7 +953,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             tidefsctl pool cache-pack-pages "$pool_pages" --initialize || fail 'initialize node pages'
         fi
         case "$peer_disk" in
-            node-full|node-room)
+            node-full|node-room|node-drain)
                 mkdir /pack
                 mount -t ext4 -o prjquota,grpquota /dev/vdc /pack || fail 'mount separate local pack filesystem'
                 mkdir -m 700 /pack/private
@@ -1550,7 +1550,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
     done
     peer_device=ublkb0
     case "${peer_disk:-}" in
-        node-full|node-room)
+        node-full|node-room|node-drain)
             for sysfs in /sys/class/block/ublkb*; do
                 if [ "${sysfs##*/}" != "${local_disk##*/}" ] && [ "$(cat "$sysfs/size")" = 131072 ]; then
                     peer_device=${sysfs##*/}
@@ -2008,12 +2008,12 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                     [ "$(node_ranges)" = '0:2' ] || fail 'refused peer changed node charge';;
                 node-absent)
                     grep -Fq 'auxiliary pack node custody policy required' /holder.log || { cat /holder.log; fail 'missing policy did not bypass'; };;
-                disk|disk-only|isolated|node-room)
+                disk|disk-only|isolated|node-room|node-drain)
                     grep -Fxq 'cluster frame disk: admitted' /holder.log || { cat /holder.log; fail 'no disk tier'; };;
             esac
             p=$(tier-quota /dev/vdb 21) && g=$(tier-quota --group /dev/vdb 24601) || fail 'live quota charges'
             case "$peer_disk" in
-                disk|disk-only|node-room)
+                disk|disk-only|node-room|node-drain)
                     [ "$p" = '72 73728' ] && [ "$g" = '144 81920' ] || fail "wrong charged tier: $p $g";;
                 isolated)
                     q=$(tier-quota /dev/vdb 22) || fail 'neighbor project charge'
@@ -2022,7 +2022,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 *) [ "$p" = "$baseline_p" ] && [ "$g" = "$baseline_g" ] || fail "bypass changed disk charge: $p $g";;
             esac
             echo "CUT-PEER-DISK-QUOTA-LIVE $p $g"
-            if [ "$peer_disk" = node-room ]; then
+            if [ "$peer_disk" = node-room ] || [ "$peer_disk" = node-drain ]; then
                 [ "$(node_ranges)" = "$(printf '0:2\n3:18')" ] || fail 'missing two disjoint node ranges'
                 if tidefsctl pool cache-pack-pages 16 >/resize.log 2>&1; then fail 'live node limit resized'; fi
                 echo 'CUT-NODE-DISK-RANGES 0:2 3:18'
@@ -2075,12 +2075,12 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 IFS= read -r action </dev/ttyS0 || fail 'missing disk route test command'
             done
             case "$peer_disk" in
-                node-full|node-room)
+                node-full|node-room|node-drain)
                     consumer local-pack-read "$local_disk" || fail 'independent local read changed'
                     kill -TERM "$local_pid" && wait "$local_pid" || { cat /local.log; fail 'local pack did not drain'; }
                     grep -Eq 'auxiliary pack reads=[1-9][0-9]*' /local.log || { cat /local.log; fail 'local reads did not use pack'; }
                     [ "$(tier-quota /dev/vdc 22)" = '40 8192' ] || fail 'local pack disk charge not returned'
-                    if [ "$peer_disk" = node-room ]; then
+                    if [ "$peer_disk" = node-room ] || [ "$peer_disk" = node-drain ]; then
                         [ "$(node_ranges)" = '3:18' ] || fail 'peer lost node charge when local pack drained'
                         if tidefsctl pool cache-pack-pages 16 >/resize.log 2>&1; then fail 'peer range did not guard policy'; fi
                     else
@@ -2089,6 +2089,18 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                     echo CUT-LOCAL-PACK-DRAINED;;
             esac
             echo 'CUT-PEER-DISK-DONE'
+            if [ "$peer_disk" = node-drain ]; then
+                IFS= read -r action </dev/ttyS0 && [ "$action" = DRAIN-PEER-DISK ] || fail 'missing peer drain command'
+                kill -TERM "$pid" && wait "$pid" || { cat /holder.log; fail 'peer reader did not drain'; }
+                check_reader_return
+                [ ! -e "/sys/class/block/$peer_device" ] && [ ! -e "$socket" ] || fail 'peer carrier remains'
+                [ -z "$(node_ranges)" ] || fail 'peer range survived extent close'
+                [ "$(tier-quota /dev/vdb 21)" = "$baseline_p" ] &&
+                    [ "$(tier-quota --group /dev/vdb 24601)" = "$baseline_g" ] || fail 'peer charge not returned'
+                tidefsctl pool cache-pack-pages 16 || fail 'closed peer still guards policy'
+                echo CUT-NODE-DISK-DRAINED
+                poweroff -f
+            fi
         elif [ "$action" = PROBE-ONE-FRAME ]; then
             for probe in 1 2 3; do
                 if [ "$probe" != 1 ]; then

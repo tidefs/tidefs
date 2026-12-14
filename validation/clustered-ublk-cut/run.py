@@ -651,7 +651,7 @@ class Lab:
                 disks.append(self.opts.out / f'pool-{slot}.raw')
             if slot == 6 and self.opts.peer_disk:
                 disks.append(self.opts.out / 'tier-6.raw')
-                if self.opts.peer_disk in ('node-full', 'node-room'):
+                if self.opts.peer_disk in ('node-full', 'node-room', 'node-drain'):
                     disks.append(self.opts.out / 'pack-6.raw')
             for i, path in enumerate(disks):
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
@@ -3277,15 +3277,28 @@ def run(opts, tmp, expiry_window):
                     require(any(lab.traffic[s, 6] > control[s, 6] for s in votes), 'missing voter reply')
                     [row] = [line for line in lab.lines[6] if line.startswith(marker + ' ')]
                     sectors = int(row.split()[1])
-                    disk_read = not blocked and opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk in ('disk-only', 'isolated', 'node-room'))
+                    disk_read = not blocked and opts.peer_disk != 'control' and (name != 'RAM' or opts.peer_disk in ('disk-only', 'isolated', 'node-room', 'node-drain'))
                     require(sectors == (16 if disk_read else 0), f'{name}: unexpected tier reads {sectors}')
                     print(f'DISK-ROUTE {name} sectors={sectors} demands={lab.frame_connects - dials}', flush=True)
                 commands.write(b'PEER-DISK-DONE\n')
                 commands.flush()
                 lab.wait('all successful tier probes complete', lambda: lab.has(6, 'CUT-PEER-DISK-DONE'), 60)
-                if opts.peer_disk in ('node-full', 'node-room'):
+                if opts.peer_disk in ('node-full', 'node-room', 'node-drain'):
                     require(lab.has(6, 'CUT-LOCAL-PACK-EXACT') and lab.has(6, 'CUT-LOCAL-PACK-DRAINED'),
                             'no local pack reads or drain across peer admission')
+                if opts.peer_disk == 'node-drain':
+                    with commands:
+                        commands.write(b'DRAIN-PEER-DISK\n')
+                    lab.wait('peer extent close and committed return', lambda: 6 not in lab.vm, 90, holders=(6,))
+                    require(lab.has(6, 'CUT-NODE-DISK-DRAINED'), 'missing returned peer cache charges')
+                    with lab.vm[source].stdin as stop:
+                        stop.write(b'STOP-SOURCE\n')
+                    lab.wait('source return after node budget drain', lambda: source not in lab.vm, 90, holders=(source,))
+                    require(lab.has(source, 'CUT-SOURCE-DONE') and
+                            lab.has(source, 'cluster frame source: grant returned at committed index'),
+                            'missing committed source return')
+                    print('PASS: peer close returned both disk and node charges; source and reader returned', flush=True)
+                    return
             elif opts.peer_resident_bytes:
                 require(lab.has(6, 'CUT-EXACT direct-sweep 32') and lab.frame_connects == 32,
                         'each cold block must fetch its single nonzero frame')
@@ -3873,7 +3886,7 @@ def main():
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
     parser.add_argument('--tier-quota-modules', type=Path,
                         help='uncompressed matching quota_tree.ko and quota_v2.ko if modular')
-    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'isolated', 'project-full', 'group-full', 'wrong-owner', 'node-full', 'node-room', 'node-absent'],
+    parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'isolated', 'project-full', 'group-full', 'wrong-owner', 'node-full', 'node-room', 'node-absent', 'node-drain'],
                         help='test an independent virtio ext4 tier after a peer RAM miss')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
@@ -4357,7 +4370,7 @@ def main():
                     f.truncate(opts.member_mib << 20)
         if opts.peer_disk:
             images = ['tier-6.raw']
-            if opts.peer_disk in ('node-full', 'node-room'):
+            if opts.peer_disk in ('node-full', 'node-room', 'node-drain'):
                 images.append('pack-6.raw')
             for name in images:
                 tier = opts.out / name
