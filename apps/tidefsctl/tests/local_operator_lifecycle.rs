@@ -225,6 +225,8 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
     let refused = child.wait_with_output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["pool_uuid"], selected["pool_guid"].as_str().unwrap().replace('-', ""));
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
     let error = report["error"].as_str().unwrap();
     let (_, log) = error.rsplit_once("; log: ").expect("launched child log");
     let log = fs::read_to_string(log).unwrap();
@@ -284,6 +286,7 @@ fn background_import_reports_invalid_key_before_launch() {
             assert!(output.stderr.is_empty(), "{output:?}");
             let report: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], uuid, "{report}");
             assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
             let diagnostic = report["error"].as_str().unwrap();
             assert!(diagnostic.contains(error) && diagnostic.contains(KEY), "{report}");
@@ -1854,6 +1857,7 @@ fn live_filesystem_requests_refuse_reopened_device_encryption() {
     assert!(rejected_import.stderr.is_empty(), "{rejected_import:?}");
     let report: Value = serde_json::from_slice(&rejected_import.stdout).unwrap();
     assert_eq!(report["error"], reason, "{report}");
+    assert_eq!(report["pool_uuid"], owner["pool_uuid"], "{report}");
     assert!(report.get("already_owned").is_none() && report.get("pid").is_none(), "{report}");
     assert_eq!(rejected_hold.status.code(), Some(1), "{rejected_hold:?}");
     assert!(rejected_hold.stdout.is_empty(), "{rejected_hold:?}");
@@ -15062,6 +15066,11 @@ fn explicit_pool_commands_report_early_refusals_as_json() {
             ("integrity-check", "pass", "pool"),
             ("import", "ok", "pool_name"),
         ] {
+            let detail = if operation == "import" && device == &blank {
+                "every supplied device to be a selected Pool member"
+            } else {
+                detail
+            };
             let request = || {
                 let mut cmd = ctl();
                 cmd.args(["pool", operation, name]);
@@ -15080,6 +15089,7 @@ fn explicit_pool_commands_report_early_refusals_as_json() {
             if operation == "import" {
                 assert_eq!(report["command"], "pool import", "{report}");
                 assert!(report.get("pid").is_none(), "{report}");
+                assert!(report.get("pool_uuid").is_none(), "{report}");
             }
             assert!(report["pool_uuid"].is_null(), "{report}");
             assert!(report["error"].as_str().unwrap().contains(detail), "{report}");
