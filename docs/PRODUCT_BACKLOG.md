@@ -6747,12 +6747,16 @@ the transition. The original source failure after TLS still lacks a
 voter-stage diagnosis. Standby and signed qualification are outside this
 slice. Repeat with the [source Raft split](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff).
 
-**Taken — session nine, OpenRaft 0.9 quorum fixes.** Move the sole
-`tidefs-pool-log` OpenRaft pin from 0.9.24 to 0.9.26, which includes the
-0.9.25 commit-quorum and membership-state fixes. Keep the existing TideFS
-journal, wire codec and read barriers. Check committed block recovery,
-minority refusal and the installed replacement workflow before landing.
-This does not add pre-vote or close the source rejoin failure.
+**Fixed — OpenRaft 0.9 commit-quorum and membership fixes.** `tidefs-pool-log`
+uses OpenRaft 0.9.26 without changing the TideFS journal, wire codec or read
+barriers. On installed Linux 7.0.0-44, `--minority-read --mixed-zero-head local`
+recovered exact ublk data over RXE after minority refusal. `--block-replace`
+refused the old majority during joint membership and after full restart;
+the successor majority read the old bytes and committed new data. Both runs
+used two blocks and 192 MiB members. Mounted FUSE `--mounted --overwrite
+--sync-minority` refused sync in minority and recovered the acknowledged edits
+on the same descriptor. These checks do not qualify a mixed-version cluster.
+This update does not add pre-vote or close the source rejoin failure.
 
 **Fixed — source block witness after voter transport loss.** The installed
 [voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)

@@ -46,6 +46,17 @@ Theorem joint_refuses_old_or_new_minority answers :
   (~ majority old answers \/ ~ majority next answers) -> ~ quorum Joint answers.
 Proof. intros [N|N] [A B]; contradiction. Qed.
 
+(* Replication progress counts only voters that actually matched the index.
+   Reordering the progress table does not supply another matching voter. *)
+Definition matched_quorum p (matched : slot -> nat) index :=
+  quorum p (fun voter => index <= matched voter).
+
+Theorem joint_commit_requires_matching_majorities matched index :
+  (~ majority old (fun voter => index <= matched voter) \/
+   ~ majority next (fun voter => index <= matched voter)) ->
+  ~ matched_quorum Joint matched index.
+Proof. apply joint_refuses_old_or_new_minority. Qed.
+
 Theorem old_quorum_can_be_disjoint_from_new_quorum :
   exists a b : slot -> Prop, majority old a /\ majority next b /\
     (forall s, a s -> ~ b s).
