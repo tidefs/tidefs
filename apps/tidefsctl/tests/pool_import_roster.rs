@@ -733,6 +733,91 @@ fn offline_integrity_reports_both_filesystem_and_claim_release_failures() {
 }
 
 #[test]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
+fn offline_dataset_inventory_reports_stdout_failures() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
+    let name = "inventory-stdout";
+    let filesystem = format!("{name}/files");
+    let volume = format!("{name}/disk");
+    let ctl = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command
+            .env("TMPDIR", work.path())
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32));
+        command
+    };
+    let created = ctl()
+        .args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    for args in [
+        &["filesystem", "create", filesystem.as_str()][..],
+        &["volume", "create", volume.as_str(), "--size", "1MiB"][..],
+    ] {
+        let output = ctl().args(args).arg("--devices").arg(&member).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let before = digest(&member);
+    let absent = work.path().join("missing.img");
+    for (kind, expected) in [
+        ("dataset", &[volume.as_str(), filesystem.as_str()][..]),
+        ("filesystem", &[filesystem.as_str()][..]),
+        ("volume", &[volume.as_str()][..]),
+    ] {
+        for (json, device) in [(true, &member), (false, &member), (true, &absent)] {
+            let list = || {
+                let mut command = ctl();
+                command.args([kind, "list", "--pool", name])
+                    .args(json.then_some("--json")).arg("--devices").arg(device);
+                command
+            };
+            let control = list().output().unwrap();
+            assert!(control.stderr.is_empty(), "{control:?}");
+            let reason = if device == &absent {
+                assert_eq!(control.status.code(), Some(1), "{control:?}");
+                let report: serde_json::Value = serde_json::from_slice(&control.stdout).unwrap();
+                let reason = report["error"].as_str().unwrap();
+                assert!(reason.contains("label scan failed"), "{report}");
+                assert_eq!(report, serde_json::json!({"ok": false, "command": format!("{kind} list"), "operation": "list", "error": reason}));
+                Some(reason.to_owned())
+            } else {
+                assert!(control.status.success(), "{control:?}");
+                if json {
+                    let report: serde_json::Value = serde_json::from_slice(&control.stdout).unwrap();
+                    assert_eq!(report["pool"], name);
+                    let mut names: Vec<_> = report["items"].as_array().unwrap().iter()
+                        .map(|row| row["name"].as_str().unwrap()).collect();
+                    names.sort_unstable();
+                    assert_eq!(names, expected, "{report}");
+                } else {
+                    let rows = String::from_utf8_lossy(&control.stdout);
+                    for target in [volume.as_str(), filesystem.as_str()] {
+                        assert_eq!(rows.contains(target), expected.contains(&target), "{rows}");
+                    }
+                }
+                None
+            };
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let output = list().stdout(Stdio::from(full)).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{kind}: {stderr}");
+            assert!(stderr.contains(&format!("tidefsctl {kind} list: failed to write stdout:")), "{stderr}");
+            assert!(stderr.contains("No space left on device") && !stderr.contains("panicked"), "{stderr}");
+            if let Some(reason) = reason {
+                assert!(stderr.contains(&reason), "{stderr}");
+            }
+            assert!(!claim.exists(), "{}", claim.display());
+            assert_eq!(digest(&member), before);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires cc, an isolated writable /run/tidefs, and TIDEFS_TEST_NAMED_PACK_MOUNT on fs-verity ext4"]
 fn offline_dataset_inventory_preserves_catalog_and_claim_release_failures() {
     use std::os::unix::fs::DirBuilderExt;
