@@ -21812,19 +21812,26 @@ mod tests {
     }
 
     #[test]
-    fn fsyncdir_open_removed_directory_returns_enoent() {
+    fn fsyncdir_open_removed_directory_keeps_inode_until_last_release() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
         let dir = engine
             .mkdir(root, b"fsyncdir-removed", 0o755, &ctx())
             .unwrap();
         let dh = engine.opendir(dir.inode_id, &ctx()).unwrap();
+        let second = engine.opendir(dir.inode_id, &ctx()).unwrap();
         engine.rmdir(root, b"fsyncdir-removed", &ctx()).unwrap();
 
-        assert_eq!(engine.fsyncdir(&dh, false, &ctx()), Err(Errno::ENOENT));
-        assert_eq!(engine.fsyncdir(&dh, true, &ctx()), Err(Errno::ENOENT));
+        assert_eq!(engine.lookup(root, b"fsyncdir-removed", &ctx()).unwrap_err(), Errno::ENOENT);
+        let retained = engine.getattr(dir.inode_id, None, &ctx()).unwrap();
+        assert_eq!((retained.inode_id, retained.posix.nlink), (dir.inode_id, 0));
+        assert!(engine.readdir(&dh, 0, &ctx()).unwrap().0.is_empty());
+        engine.fsyncdir(&dh, false, &ctx()).unwrap();
         engine.releasedir(&dh).unwrap();
         assert_eq!(engine.fsyncdir(&dh, false, &ctx()), Err(Errno::EBADF));
+        engine.fsyncdir(&second, true, &ctx()).unwrap();
+        engine.releasedir(&second).unwrap();
+        assert!(!engine.fs.borrow().inode_id_is_allocated(dir.inode_id));
     }
 
     #[test]

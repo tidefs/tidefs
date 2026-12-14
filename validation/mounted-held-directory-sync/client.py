@@ -56,13 +56,38 @@ def run_write(root, witness, displaced_error, owner):
         assert (held.st_ino, held.st_nlink) == (displaced_id, 0)
         removed.mkdir(0o700)
         removed_fd = open_dir(removed)
+        removed_id = os.fstat(removed_fd).st_ino
         removed.rmdir()
-        if owner:
-            # Plain rmdir currently destroys the inode; do not turn absence
-            # into an acknowledged directory sync as part of this fix.
+        require_errno(errno.ENOENT, removed.stat)
+        removed.mkdir(0o750)
+        replacement_id = removed.stat().st_ino
+        assert replacement_id != removed_id
+        (removed / "replacement").write_bytes(PAYLOAD)
+        with (removed / "replacement").open("rb") as replacement:
+            os.fsync(replacement.fileno())
+        require_errno(errno.ENOTEMPTY, removed.rmdir)
+        if displaced_error:
             require_errno(errno.ENOENT, os.fsync, removed_fd)
         else:
-            os.fsync(removed_fd)
+            def describe_removed():
+                st = os.fstat(removed_fd)
+                return st.st_ino, st.st_nlink, st.st_mode
+
+            failures = []
+            for operation, call, expected in (
+                ("fstat", describe_removed, (removed_id, 0, stat.S_IFDIR | 0o700)),
+                ("listdir", lambda: os.listdir(removed_fd), []),
+                ("fsync", lambda: os.fsync(removed_fd), None),
+            ):
+                try:
+                    result = call()
+                except OSError as error:
+                    failures.append((operation, error.errno))
+                else:
+                    if result != expected:
+                        failures.append((operation, result, expected))
+            assert not failures, failures
+        os.fsync(open_dir(removed))
         os.fsync(open_dir(root))
 
         marker = dest / "new"
@@ -83,6 +108,7 @@ def run_write(root, witness, displaced_error, owner):
         stack.callback(os.close, empty_fd)
         witness.write_text(json.dumps({
             "directory": source_id, "file": file_id, "empty": os.fstat(empty_fd).st_ino,
+            "replacement": replacement_id,
         }))
         # No pathname lookup, descriptor close, or parent sync between the
         # directory acknowledgement and killing the exact mounted owner.
@@ -101,7 +127,7 @@ def verify(root, witness):
     ids = json.loads(witness.read_text())
     for i in range(1, 3):
         assert sorted(str(p.relative_to(root)) for p in root.rglob("*")) == [
-            "destination", "destination/empty", "destination/new"
+            "destination", "destination/empty", "destination/new", "removed", "removed/replacement"
         ]
         directory = (root / "destination").lstat()
         marker = root / "destination/new"
@@ -117,6 +143,9 @@ def verify(root, witness):
         )
         assert empty.read_bytes() == b""
         assert marker.read_bytes() == PAYLOAD
+        replacement = (root / "removed").stat()
+        assert (replacement.st_ino, replacement.st_mode) == (ids["replacement"], stat.S_IFDIR | 0o750)
+        assert (root / "removed/replacement").read_bytes() == PAYLOAD
         print(f"HELD_DIRECTORY_READBACK_PASS={i}", flush=True)
 
 
