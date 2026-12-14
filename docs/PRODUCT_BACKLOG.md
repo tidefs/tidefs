@@ -3667,6 +3667,11 @@ member is refused with its path and both sizes, without changing either image
 or leaving a claim. A full roster still reports `ONLINE`, and omitting the
 shortened member still reports `DEGRADED`. This is not a Store integrity check.
 
+**Taken — snajpagent ba0690, check committed-root extents for offline Pool status.**
+Refuse health reporting when a held, selected label puts its committed-root
+extent outside the system area declared by its layout. Keep live-owner status
+and label-only inspection of valid exported members unchanged.
+
 **Canonical Pool status preserves JSON on refusal.** On Linux, a missing
 member or a failed root verification now returns the offline status failure
 object under `--json`, without inventory or a verified generation. The
