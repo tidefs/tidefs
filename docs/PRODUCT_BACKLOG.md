@@ -4200,10 +4200,11 @@ In Linux QA, an injected hold selector failure left both members `ACTIVE`,
 removed the claim, and preserved the snapshot and file bytes on cold reopen.
 Read-only preflights, no-op prune, and live routing are unchanged.
 
-**Taken — session e384, respect the read-only root in offline snapshot edits.**
-For explicit-device holds, bookmarks, and manual prune, enforce the selected
-filesystem's `access.readonly` property before writable recovery. Inspection
-and a no-op prune must remain nonwriting and available.
+**Offline snapshot edits honor a read-only filesystem root.** On Linux, an
+explicit-device hold previously changed a read-only root. Hold, release,
+bookmark creation and deletion, and nonempty prune now refuse without writing
+the member. Inventory, hold inspection, and no-op prune remain available.
+Clearing the property enabled release and prune again. Live routing is unchanged.
 
 **A failed final offline snapshot export releases the ordinary claim.**
 In Linux QA, an injected export-label failure left both mirror members
