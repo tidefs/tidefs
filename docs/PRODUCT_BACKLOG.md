@@ -7002,9 +7002,11 @@ without inventory rows. The mounted Linux test covered secondary filesystem
 snapshots, a bookmark, and a volume snapshot. Snapshot get, text output,
 and offline listing are unchanged.
 
-**Taken — snajpagent deeb, preserve live Pool property confirmations on stdout failure.**
-Check the text write and flush after a live `pool set` assignment or clear.
-Keep the owner's confirmation on stderr. Offline updates are unchanged.
+**Live Pool property updates preserve their confirmations when stdout fails.**
+If writing or flushing a `pool set` confirmation fails, the CLI exits 1 and
+preserves the owner's confirmation on stderr. Linux verified the value and
+its source after reimport for both setting and clearing an override. Normal
+output, refusals, and offline updates are unchanged.
 
 **Live Pool property JSON prints values only on success.**
 The CLI requires a value field for each reported property and preserves
