@@ -40548,11 +40548,14 @@ layout receipt through a three-second idle window and clean export. The
 secondary mount does not register idle reclaim. Neither check measures
 allocatable capacity or guarantees a reclaim deadline.
 
-**Taken — session e384, give attached writable filesystems bounded idle reclaim turns.**
-Use the existing local raw singleton FUSE scheduler and Pool owner, not a
-worker per child. Verify that a mounted child retires its exact discarded
-receipt after reopen without changing a retained snapshot. Keep the
-in-flight singleton manifest read changes and the allocator out of scope.
+**Writable child mounts now take turns on the raw singleton's idle worker.**
+On Linux FUSE, the parent build left the discarded layout's original
+receipt after reopen and the idle window. With the shared worker rotation,
+the next cold inspection found no live receipt or raw slots for that layout.
+The parent and child witnesses and retained snapshot stayed readable. A
+separate check verified that read-only debt is skipped and detaching an
+attachment does not strand the cursor. This does not measure refill capacity
+or change scheduling on mirrors.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
