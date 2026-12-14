@@ -1269,14 +1269,7 @@ fn offline_export_reports_verified_labels_when_claim_release_fails() {
     let (members, _, pool) = fixture(work.path(), false);
     let uuid = uuid_hex(&pool.uuid);
     let claim = Path::new("/run/tidefs/import").join(&uuid);
-    let library = work.path().join("fail-export-claim.so");
-    assert!(Command::new("cc")
-        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
-        .arg(&library)
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_export_claim_unlink.c"))
-        .status()
-        .unwrap()
-        .success());
+    let library = import_claim_unlink_fault(work.path());
 
     let export = |json, fault| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
@@ -1285,7 +1278,7 @@ fn offline_export_reports_verified_labels_when_claim_release_fails() {
             command.arg("--json");
         }
         if fault {
-            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_EXPORT_CLAIM", &claim);
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
         }
         command.arg("--devices").args(&members).output().unwrap()
     };
@@ -1333,6 +1326,125 @@ fn offline_export_reports_verified_labels_when_claim_release_fails() {
     assert_eq!(report["state"], "Exported", "{report}");
     assert!(!claim.exists());
 }
+
+#[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_destroy_reports_verified_labels_when_claim_release_fails() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let library = import_claim_unlink_fault(work.path());
+    for (zero, state) in [(false, "Destroyed"), (true, "Zeroed")] {
+        let name = format!(
+            "destroy-release-{}-{state}",
+            work.path().file_name().unwrap().to_string_lossy()
+        );
+        let path = work.path().join(state);
+        File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+        let created = PoolCreator::create_pool(
+            std::slice::from_ref(&path),
+            &PoolCreateConfig {
+                pool_name: name.clone(),
+                pool_guid: None,
+                redundancy: RedundancyPolicy::replicated(1),
+                encryption_key: None,
+                clustered: false,
+            },
+        )
+        .unwrap();
+        let uuid = uuid_hex(&created.pool_guid);
+        let claim = Path::new("/run/tidefs/import").join(&uuid);
+        let destroy = |json, fault| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["pool", "destroy", &name, "--confirm-uuid", &uuid]);
+            if zero {
+                command.arg("--zero-superblock");
+            }
+            if json {
+                command.arg("--json");
+            }
+            if fault {
+                command
+                    .env("LD_PRELOAD", &library)
+                    .env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+            }
+            command.arg("--devices").arg(&path).output().unwrap()
+        };
+
+        for json in [true, false] {
+            let interrupted = destroy(json, true);
+            assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+            let file = File::open(&path).unwrap();
+            for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
+                let mut raw = vec![0; POOL_LABEL_SIZE];
+                file.read_exact_at(&mut raw, offset).unwrap();
+                if zero {
+                    assert!(raw.iter().all(|&byte| byte == 0));
+                } else {
+                    let label = decode_label(&raw).unwrap();
+                    assert_eq!(label.pool_guid, created.pool_guid);
+                    assert_eq!(label.pool_state, PoolState::Destroyed);
+                }
+            }
+            if json {
+                assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
+                let report: serde_json::Value =
+                    serde_json::from_slice(&interrupted.stdout).unwrap();
+                assert_eq!(
+                    report["kind"], "destroyed_labels_claim_release_failed",
+                    "{report}"
+                );
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["operation"], "destroy", "{report}");
+                assert_eq!(
+                    report["pool_uuid"].as_str().unwrap().replace('-', ""),
+                    uuid,
+                    "{report}"
+                );
+                assert_eq!(report["pool_name"], name, "{report}");
+                assert_eq!(report["label_state"], state, "{report}");
+                assert_eq!(report["claim_released"], false, "{report}");
+                assert_eq!(report["redundant_label_areas_zeroed"], zero, "{report}");
+            } else {
+                assert!(interrupted.stdout.is_empty(), "{interrupted:?}");
+                let error = String::from_utf8_lossy(&interrupted.stderr);
+                assert!(
+                    error.contains(&name) && error.replace('-', "").contains(&uuid),
+                    "{error}"
+                );
+                assert!(
+                    error.contains(&format!("labels verified as {state}")),
+                    "{error}"
+                );
+                assert!(error.contains("import claim was not released"), "{error}");
+            }
+        }
+        let healthy = destroy(true, false);
+        assert!(healthy.status.success(), "{healthy:?}");
+        let receipt: serde_json::Value = serde_json::from_slice(&healthy.stdout).unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        assert_eq!(receipt["redundant_label_areas_zeroed"], zero, "{receipt}");
+        assert!(!claim.exists());
+    }
+}
+
+fn import_claim_unlink_fault(work: &Path) -> PathBuf {
+    let library = work.join("fail-import-claim.so");
+    assert!(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/fail_import_claim_unlink.c"
+        ))
+        .status()
+        .unwrap()
+        .success());
+    library
+}
+
 
 fn limit_child_file_size(command: &mut Command, bytes: libc::rlim_t) {
     use std::os::unix::process::CommandExt;

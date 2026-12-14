@@ -9,7 +9,7 @@
 
 static int fail_claim(const char *path)
 {
-    const char *claim = getenv("TIDEFS_TEST_EXPORT_CLAIM");
+    const char *claim = getenv("TIDEFS_TEST_IMPORT_CLAIM");
     if (claim == NULL || strcmp(path, claim) != 0)
         return 0;
     errno = EIO;
