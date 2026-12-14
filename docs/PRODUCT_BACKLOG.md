@@ -5161,9 +5161,12 @@ both at the same map depth and when adding a level. After repair, growth to
 The writer rechecks the recovered map entry node. Shrink is unchanged, and
 the growth check is not a full scrub.
 
-**Taken — session e384, refuse offline resize of a voter-bound volume before activation.**
-Move the existing quorum-authority refusal into read-only preflight while
-retaining the recovered writer check. Clustered resize is unchanged.
+**Ordinary offline resize checks voter authority before activation.**
+On Linux, attempts to shrink or grow a voter-bound volume returned a quorum
+error but still wrote to the member. The fixed command refuses without
+member writes. An unbound sibling still resizes, and the bound root and
+journal identity survive reopen unchanged. The writer rechecks the binding;
+clustered resize is unchanged.
 
 **Volume resize reports size conversion refusals as JSON when requested.**
 On Linux, a short size suffix with `--units raw` previously produced only
