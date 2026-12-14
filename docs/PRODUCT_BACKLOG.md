@@ -3786,9 +3786,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, publish a full receive without replacing the destination.**
-Refuse an occupied destination, including a dangling symlink or an entry
-that appears just before publication. Keep the existing entry unchanged.
+**Full snapshot receive does not replace an occupied destination.**
+On Linux loopback, both remote protocols refused a dangling destination symlink
+before creating staging. A local publication test preserved an empty directory
+created after preflight, then published successfully after that directory was
+removed. Normal transfers reopened with the exact data. This does not qualify
+power-loss durability. See the [loopback test](../validation/remote-snapshot-receipt/README.md).
 
 **Snapshot receives share an exclusive guard on the destination parent.**
 Linux loopback verified that both remote protocols refuse while another process
