@@ -145,6 +145,15 @@ without recreating source state or starting a frame listener. A new writer
 must fail without opening a device, and quorum must report the original
 source grant unchanged.
 
+### Client-only certificate in the frame-source route
+
+Run with `--rxe-root RXE_TREE --source-client-only --blocks 2 --member-mib 192`.
+The source row has a client-only leaf signed by the deployment CA.
+`volume-voter --check` and reopen with that route must refuse before binding
+listeners or reserving a source grant. Without the route, the voter must
+reopen and a fresh ublk writer must read the two exact blocks, sync a third,
+read all three, and return its grant.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the

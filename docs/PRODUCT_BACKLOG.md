@@ -7422,10 +7422,22 @@ does not identify the cause of the uncut signed restart failure.
 | Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
 | Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
-**Taken — session nine, frame-source server certificate purpose.**
-Check whether a client-only reader credential can pass block voter preflight
-and reserve a frame-source read grant even though it cannot serve TLS.
-Keep sink credentials client-only and preserve the sealed roster and grant gates.
+**Fixed — a client-only frame-source certificate cannot start the source.**
+In the [installed test](../validation/clustered-ublk-cut/README.md#client-only-certificate-in-the-frame-source-route),
+the prior CLI accepted a signed recovery-only leaf and quorum reported its
+read grant. On Linux 7.0.0-44 the candidate refused both preflight and reopen
+with that route. Without the route, the same voter journal reopened. A
+fresh ublk writer read the two prior blocks, synced a third, verified all
+three, and returned its grant. A separate restart with a dual-purpose
+source and a client-only sink verified two exact blocks over software RXE.
+The Rocq model checks that a client-only source cannot start. This is not
+a fix for the signed cold TLS EOF.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `70a60d48df1c32bb9eb400620caa4904cd282117f0a7418e0fd3e5c6143ef554` |
+| Prior CLI console archive | `a06e7ffb9db2b704c6563901ec2a4caa07c55831b89dda621875a3104afebc78` |
+| Candidate console and switch archive | `a73831d78ede15e2c2d5dd802475a87be658e71f0576d39a972d4bdc29dd692b` |
 
 **Fixed — a missing optional frame-source directory no longer stops block voter reopen.**
 In the [installed test](../validation/clustered-ublk-cut/README.md#missing-frame-source-state-with-a-committed-grant),

@@ -157,6 +157,18 @@ original CA. It does not invalidate an older certificate that is still
 current. Do not reissue for a lost or compromised key. There is no operator
 key rotation, voter renewal, or CA replacement procedure here.
 
+### Check a frame-source certificate before startup
+
+Issue the enrolled source leaf with `volume-credentials issue --role
+frame-source` and the DNS name or IP used by the reader. A source must
+authenticate as a holder and serve TLS to readers. `volume-voter --check`
+and voter startup reject a configured source leaf that lacks TLS server
+authentication. A sink can still use a client-only holder leaf.
+
+The `frame-source-return` profile is for recovery only. If the optional
+source route is invalid, you can reopen the voter without
+`--frame-source-config`. This does not release a source grant.
+
 ### Recover a saved holder return after certificate expiry
 
 If `volume-recover-return` refuses an expired writer, block reader, or

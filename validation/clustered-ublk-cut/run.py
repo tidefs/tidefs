@@ -70,7 +70,7 @@ def certificates(out, readers=0):
 
 
 def block_credentials(cli, out, readers, operator=False, learners=0, replacement=False,
-                      expiring_leaves=()):
+                      expiring_leaves=(), source_client_only=False):
     # Each role gets its own request and key. Only the public request goes
     # through the issuer, and only the leaf and the public CA go back.
     def credential(*args):
@@ -89,6 +89,8 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
         for i in range(1, count + 1):
             name = f'{prefix}{i}'
             cert_role = 'holder' if prefix == 'r' and i % 2 == 0 else role
+            if source_client_only and name == 'r1':
+                cert_role = 'frame-source-return'
             local = hosts / name
             credential('request', local)
             # The signer gets the public copy, not access to a node directory.
@@ -220,7 +222,7 @@ def stage(opts, report, tmp):
         expiring_leaves = ('v1', 'v2', 'v3') if opts.consensus_reissue else ((expiring_leaf,) if expiring_leaf else ())
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
-                                         expiring_leaves=expiring_leaves)
+                                         expiring_leaves=expiring_leaves, source_client_only=opts.source_client_only)
 
     if opts.consensus_reissue:
         offline = certs / 'offline'
@@ -816,7 +818,8 @@ class Lab:
                           self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                           self.opts.live_consensus_leader_expiry or
                           self.opts.client_service_expiry or
-                          self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace) else 8 if self.opts.issue_cut else 7
+                          self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner or
+                          self.opts.block_replace or self.opts.source_client_only) else 8 if self.opts.issue_cut else 7
         if slot == successor and (dest <= 3 or (self.opts.block_replace and dest == 6)) and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
 
@@ -1075,7 +1078,7 @@ class Lab:
                                 self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
                                 self.opts.live_consensus_expiry or self.opts.live_service_expiry or
                                 self.opts.live_consensus_leader_expiry or self.opts.client_service_expiry or
-                                self.opts.member_rebuild or self.opts.source_port_busy or
+                                self.opts.member_rebuild or self.opts.source_port_busy or self.opts.source_client_only or
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
                                 self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
                                 self.opts.reader_return_reissue or self.opts.source_return_reissue or
@@ -2517,6 +2520,30 @@ def source_state_missing(lab, votes, leader):
     print('PASS: missing source state did not stop voter quorum or release the original source grant', flush=True)
 
 
+def source_client_only(lab, leader):
+    source = SOURCE_SLOT
+    lab.take_down(source, cut=True)
+    lab.spawn(source, 'reopen-source-client-only')
+    lab.wait('source credential refusal or erroneous source grant',
+             lambda: lab.has(source, 'CUT-CLIENT-ONLY-SOURCE-REFUSED') or
+                     lab.has(source, 'cluster frame source: grant '), 90)
+    if lab.has(source, 'cluster frame source: grant '):
+        lab.spawn(5, 'probe-source-grant')
+        lab.wait('inspect the reserved source grant', lambda: 5 not in lab.vm, 90, holders=(5,))
+        require(any(row['holder'] == READERS[0] for row in reissue_grants(lab, 5, 'CUT-CACHE-GRANTS')),
+                'source logged a grant not present in the committed view')
+        raise RuntimeError('client-only certificate passed preflight and reserved a frame-source read grant')
+    lab.wait('same voter reopens without the invalid frame route',
+             lambda: lab.has(source, 'holder service on') and leader(), 90)
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('fresh writer serves exact data without a stranded source grant',
+             lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    require(len(lab.boot_ids) == 6 and not lab.roce and not lab.has(source, 'cluster frame source: grant '),
+            'unexpected source activity or missing independent kernel boot')
+    print('PASS: frame-source preflight and reopen refuse a client-only leaf; exact ublk writer follows', flush=True)
+
+
 def source_route_expiry(lab, votes, leader, expiry_window):
     source = SOURCE_SLOT
     lab.spawn(4, 'write')
@@ -2952,6 +2979,9 @@ def run(opts, tmp, expiry_window):
             require(lab.has(4, 'CUT-MIXED-BLOCK-WRITTEN'), 'mixed block not written and verified')
         if opts.source_state_missing:
             source_state_missing(lab, votes, leader)
+            return
+        if opts.source_client_only:
+            source_client_only(lab, leader)
             return
         if opts.write_route_cut:
             require(set(lab.interrupted_write_routes) == set(votes) and
@@ -3957,6 +3987,8 @@ def main():
                         help='occupy the frame port while reopening the second voter needed for quorum')
     parser.add_argument('--source-state-missing', action='store_true',
                         help='hide the source state on reboot while retaining its committed grant')
+    parser.add_argument('--source-client-only', action='store_true',
+                        help='refuse a frame source enrolled with a client-only certificate')
     parser.add_argument('--source-pre-tls-pair-cut', action='store_true',
                         help='withhold only the frame source’s quorum pair checks before TLS on an armed cold read')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
@@ -4397,7 +4429,7 @@ def main():
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--source-route-expiry requires the isolated two-block RXE fixture')
     for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full',
-                     'source_pre_tls_pair_cut', 'source_port_busy', 'source_state_missing'):
+                     'source_pre_tls_pair_cut', 'source_port_busy', 'source_state_missing', 'source_client_only'):
         if getattr(opts, recovery):
             conflicting = {name for name, value in vars(opts).items()
                            if type(value) is bool and value and name != recovery}

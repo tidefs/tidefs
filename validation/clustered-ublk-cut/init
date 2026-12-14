@@ -252,7 +252,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-source-port-busy|reopen-source-state-missing|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-source-port-busy|reopen-source-state-missing|reopen-source-client-only|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = seed-resume ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -591,6 +591,29 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
         --slot "$slot" --deployment "$deployment" --private-key /cert/peer.key \
         --holder-service-key /cert/service.key; }
     case "$mode" in
+    reopen-source-client-only)
+        refuse_client_only() {
+            [ "$1" = 1 ] && grep -Fq 'frame source certificate must allow TLS server authentication' /client-only.log &&
+                ! grep -Eq 'listening on|holder service on|frame source: grant' /client-only.log ||
+                fail 'expected frame-source purpose refusal'
+        }
+        rc=0
+        check_source >/client-only.log 2>&1 || rc=$?
+        cat /client-only.log
+        if [ "$rc" = 0 ]; then
+            # The old carrier can start and reserve a grant with this leaf.
+            (voter "$@" --frame-source-config /source.json) || fail 'accepted preflight but source exited'
+            fail 'source stopped unexpectedly'
+        fi
+        refuse_client_only "$rc"
+        rc=0
+        (voter "$@" --frame-source-config /source.json) >/client-only.log 2>&1 || rc=$?
+        cat /client-only.log
+        refuse_client_only "$rc"
+        echo CUT-CLIENT-ONLY-SOURCE-REFUSED
+        (voter "$@") || fail 'voter without optional route could not reopen'
+        fail 'voter stopped unexpectedly'
+        ;;
     reopen-source-state-missing)
         dir=/state/private/source
         [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || fail 'source incarnation marker missing'
