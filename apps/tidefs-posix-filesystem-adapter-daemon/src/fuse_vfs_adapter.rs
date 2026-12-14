@@ -32087,7 +32087,8 @@ mod tests {
     #[test]
     #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
     fn mounted_readdirplus_does_not_resolve_attributes_past_first_reply() {
-        use std::os::fd::AsRawFd;
+        use rustix::fs::RawDir;
+        use std::mem::MaybeUninit;
 
         let scratch = tempfile::tempdir().expect("temporary mountpoint");
         let mut engine = AclMockEngine::new().with_root(1).with_attr_kind(
@@ -32099,8 +32100,7 @@ mod tests {
         // One Linux FUSE reply cannot contain these names; the
         // controlled engine supplies them all even when the kernel asks
         // for the first page. Refuse an attribute well after that page.
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        assert!(page_size > 0);
+        let page_size = rustix::param::page_size();
         let denied = (page_size as u64 / 180).max(70) * 2;
         let name = |i| format!("entry-{i:03}-{}", "x".repeat(180));
         engine.dir_entries = Some((
@@ -32126,32 +32126,25 @@ mod tests {
             .wait_until_initialized(Duration::from_secs(5))
             .unwrap());
         let directory = std::fs::File::open(scratch.path()).unwrap();
-        let mut bytes = [0u8; 512];
-        let read = |file: &std::fs::File, bytes: &mut [u8]| {
-            let n = unsafe {
-                libc::syscall(
-                    libc::SYS_getdents64,
-                    file.as_raw_fd(),
-                    bytes.as_mut_ptr(),
-                    bytes.len(),
-                )
-            };
-            if n < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(n as usize)
+        let mut bytes = [MaybeUninit::uninit(); 512];
+        let mut rows = RawDir::new(&directory, &mut bytes);
+        let expected = name(0);
+        // Inspect only the first getdents reply. A refill could find
+        // the name in a later reply, possibly from plain READDIR.
+        let found = loop {
+            let row = rows
+                .next()
+                .expect("directory entry")
+                .expect("first directory read");
+            if row.file_name().to_bytes() == expected.as_bytes() {
+                break true;
+            }
+            if rows.is_buffer_empty() {
+                break false;
             }
         };
-        let first = read(&directory, &mut bytes).unwrap();
-        assert!(first > 0);
+        assert!(found, "first directory read did not return {expected}");
         assert_eq!(refusals.load(Ordering::Relaxed), 0);
-        // A small user buffer gets the first entries while still requiring
-        // Linux to request a whole FUSE page. The old eager path fails that
-        // first call with EIO. Later calls may use plain READDIR because
-        // the mount negotiates adaptive PLUS.
-        assert!(bytes[..first]
-            .windows(10)
-            .any(|window| window == b"entry-000-"));
         drop(directory);
         session.join().expect("clean FUSE session close");
     }

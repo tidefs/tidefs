@@ -99,6 +99,9 @@ tidefs-block-volume-adapter-core = { workspace = true }
 
 tidefs-inode-attributes = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["fs", "param"] }
+
 [lib]
 path = "src/lib.rs"
 name = "tidefs_posix_filesystem_adapter_daemon"

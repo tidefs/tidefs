@@ -18755,9 +18755,10 @@ The Linux tests exercised an out-of-budget attribute fault, an in-budget
 and 1 GiB exactly after owner loss; the 150,000-name listing took 147 ms.
 This was a regression check, not an isolated throughput comparison.
 
-**Taken — Pavel Snajdr, mounted READDIRPLUS test build.** Keep the
-first-read assertion while building the Linux test with the daemon's
-unsafe-code lint enabled. No directory behavior or benchmark change.
+The mounted READDIRPLUS regression now compiles with the daemon's
+unsafe-code lint enabled. It still checks only the first small directory
+read. The test-only repair passed the Linux-target compiler check;
+execution on a disposable FUSE mount remains pending.
 
 Wide mounted commits now reuse exact immutable manifest pages from the
 receipt-verified, authenticated predecessor. Page references cannot point
