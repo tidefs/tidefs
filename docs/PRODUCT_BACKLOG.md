@@ -1332,13 +1332,19 @@ evidence that it used combined file preparation.
      **Runtime and Pool:** [run `--file-grant mirror-first` and `mirror-last`](../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
      before and after the shared admission change. Both still failed on
      `d2c3755d9`. The delayed case left 851,968 bytes reserved and failed
-     both FLUSH and detach. The new owner recovered the prior volume page.
+     both FLUSH and detach. On `7b91f05b1` the delayed run again failed
+     both, with 20,135,936 bytes synced and 835,584 still reserved. The
+     new owner recovered that file prefix, a zero tail and the old volume page.
      Require the entire grant, both syncs, clean export and the new live
      page alongside the unchanged clone in both orders.
-     **Taken — session six:** specify and check how to price one shared
-     conversion workspace when file grants can change before a pending
-     volume sync. Cover either selection outcome in `PublicationBudget.v`
-     and the writeback design. Session two retains the runtime ledger.
+     **Runtime ledger:** [price the conversion window once](design/pool-writeback-and-reuse.md#share-one-conversion-window-across-file-grants)
+     on grant growth, file conversion, queue updates and volume publication.
+     Compare the quote with both exits on each member. Hold a volume write
+     while two files cross the cap and spend the last partial grant. Cut
+     on either side of selection. Check the surviving grants, synced bytes
+     and the volume after import. Include the six-unit fit and a one-unit
+     shortage before staging. Measure usable space, admission time and sync
+     tails in both orders. The checked bound does not fund turnover by itself.
      **[Protect a pending sync across reclaim](design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).**
      Runtime: reproduce the [one-entry removal at root 2,266](../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt).
      Require the queue plan to leave the pending volume's full publication

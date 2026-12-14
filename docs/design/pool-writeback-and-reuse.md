@@ -1198,6 +1198,8 @@ once where exclusion is proved. Do not copy the volume formula into FUSE,
 or sum a fresh copy of the same workspace for every pending volume. Keep
 the existing grant and dirty claims until verified settlement. A replacement
 plan may lower the price only if it can still finish those obligations.
+Use the [shared conversion calculation](#share-one-conversion-window-across-file-grants)
+when the remaining grants can change before the sync.
 
 Take each [ordered step](#fund-reclaim-to-the-next-safe-stop) and its
 surviving budget `floor`. Before the first effect replace the step's
@@ -1226,6 +1228,78 @@ funded [turnover plan](#drain-accepted-writes-before-the-inventory-scan).
 Compare both sync orders, cuts around queue selection, full grant spend,
 sync tails, export and cold reads at equal durability. Reject a lower
 root count that delays required reclaim or still strands a writer.
+
+#### Share one conversion window across file grants
+
+**Price both outcomes before changing the grant.** A file sync can spend
+the last grant and need no further relocation space. If the old root wins,
+the same file still owns the grant. A waiting volume has to work in either
+case. Holding the workspace for the new balance alone can strand it. Adding
+the largest workspace to the largest write can reject a grant that fits.
+
+At `3f59c3909`, [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+prices one relocation on the eligible raw layouts as the smaller of the
+remaining unwritten bytes and 8 MiB. On each required member, use the
+following calculation **only** for a proven bound of the form
+`min(cap, sum of demands)`. Prove that the users share one window and
+that it can be reused in time, including on recovery. Concurrent copies
+need separate funding. Keep [grant backing](#price-the-shape-of-an-unwritten-range),
+stranded bytes and all other costs outside the cap. A byte count alone
+does not establish the bound or find the window.
+
+Pool Runtime should compute two [publication budgets](#budget-the-losing-outcome-too)
+over the **same** rows and cuts. Deduct backing for idle grants once from
+available capacity. Let `P` be their uncapped workspace demand. Move a
+grant's backing and demand into its converting row together. Keep the
+original backing until the owner accepts this replacement in one step.
+
+```text
+A = charge without the conversion window
+B = charge with each cut's uncapped conversion demand added to its cost
+quote(P) = min(A + cap, B + P)
+```
+
+For any cut costing `b` with demand `d`, `A` covers `b` and `B` covers
+`b + d`. Both sides therefore cover `b + min(cap, P + d)`. Apply the
+minimum once per member, never per writer or subtree. A volume adds its
+publication cost to both prices and no conversion demand. Keep both
+summaries even when one is cheaper. On selection, deduct the winning
+row's consumption and continuing backing, remove that row, and add only
+its surviving demand to `P`. On uncertain selection keep both outcomes
+funded and fence further spending. Rebuild from selected obligations at
+import. A change to peers' prices requires a new joint admission.
+
+**If the quote is too high**, reserve the next exclusive turn before using
+this tighter test. Do not start staging while waiting. For a live peak
+costing `c` with demand `d`, use the
+peers' sums of bases `a` and `b` from the two budgets. Take the largest
+of these three requirements:
+
+```text
+during the turn: c + min(a + cap, b + P + d)
+old root wins:   old consumption and backing + peers.quote(P + old demand)
+new root wins:   new consumption and backing + peers.quote(P + new demand)
+```
+
+Cover every live peak and exit, including cancellation. Other writers
+cannot use their exclusive extras during this turn. Restore their full
+quote before handing back control. If the owner cannot enforce that order,
+keep the ordinary quote. Never rely on this optimization to finish an
+earlier promise.
+
+For example, with cap 2 and no peers, the live peak and old root each cost
+4 with demand 4. The new root costs 6 with demand 0. The ordinary quote is
+`min(6 + 2, 8) = 8`, but the turn and both exits fit in 6. A failed upper
+bound is not proof of `ENOSPC`.
+
+[PublicationBudget.v](../../proofs/local-root/PublicationBudget.v) checks
+coverage and handoff for either outcome (`Conversion.covers`, `handoff`).
+The tighter test covers the turn and both exits without increasing the
+bound (`split_safe`, `refine`). These results assume sound inputs. They
+do not establish the Rust prices. Use [the same flat or tree ledger](#bound-the-cost-of-checking-other-writers)
+with two pairs of sums and maxima. Cache neither a capped subtotal nor an
+individual writer's share of the window. Compare at the same revision,
+including the last partial grant, before switching representations.
 
 #### Reserve whole groups before splitting them
 

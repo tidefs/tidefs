@@ -410,3 +410,86 @@ Print Assumptions exact.
 Print Assumptions take_first.
 Print Assumptions no_start.
 End Sealed.
+
+Module Conversion.
+(* One member, two prices for the SAME rows. False excludes the single
+   conversion window; true adds the uncapped demand at each cut. Parked
+   demand belongs to grants outside these rows, not to pending volumes. *)
+Definition window cap parked plain full := Nat.min (plain + cap) (full + parked).
+Definition quote cap parked (xs : list (@row bool)) :=
+  window cap parked (charge false xs) (charge true xs).
+
+(* Both bounds must cover this cut, though their worst cuts can differ. *)
+Theorem covers cap parked plain full cost demand :
+  cost <= plain -> cost + demand <= full ->
+  cost + Nat.min cap (parked + demand) <= window cap parked plain full.
+Proof. unfold window. lia. Qed.
+
+Definition due (q : @row bool) selected := retained (outcome_of (q false) selected).
+Definition priced (q : @row bool) (surviving : bool -> nat) :=
+  forall s, due q s + surviving s <= retained (outcome_of (q true) s).
+
+(* Transfer just the selected demand into parked. Keep both projections of
+   the other writers, even when the cheaper projection changes. *)
+Theorem handoff cap parked l q r surviving s : priced q surviving ->
+  due q s + quote cap (parked + surviving s) (l ++ r) <= quote cap parked (l ++ q :: r).
+Proof.
+  intro H. specialize (H s).
+  assert (B : forall i, retained (outcome_of (q i) s) + charge i (l ++ r)
+                        <= charge i (l ++ q :: r)).
+  { intro i. pose proof (settle_one i l q r s _ (Nat.le_refl _)) as A.
+    cbn zeta in A. unfold retained. lia. }
+  pose proof (B true). pose proof (B false). unfold quote, window, due in *. lia.
+Qed.
+
+(* Only after taking the next exclusive turn. Peers hold their bases but
+   cannot spend their extra until the handoff. Price the live peak apart
+   from the two outcomes, restoring the full peer quote on either exit. *)
+Definition turn cap parked peers cost demand :=
+  cost + window cap (parked + demand) (held false peers) (held true peers).
+Definition split_price cap parked peers q surviving cost demand :=
+  let exit s := due q s + quote cap (parked + surviving s) peers in
+  Nat.max (turn cap parked peers cost demand) (Nat.max (exit false) (exit true)).
+
+Theorem split_safe cap parked peers q surviving cost demand n :
+  split_price cap parked peers q surviving cost demand <= n ->
+  (forall b d, b <= held false peers -> b + d <= held true peers ->
+     cost + b + Nat.min cap (parked + demand + d) <= n) /\
+  (forall s, due q s + quote cap (parked + surviving s) peers <= n).
+Proof.
+  unfold split_price, turn. intro H. split.
+  - intros b d P F. pose proof (covers cap (parked + demand) _ _ _ _ P F). lia.
+  - intros []; lia.
+Qed.
+
+Theorem refine cap parked l q r surviving cost demand :
+  priced q surviving ->
+  cost <= base (q false) + extra (q false) ->
+  cost + demand <= base (q true) + extra (q true) ->
+  split_price cap parked (l ++ r) q surviving cost demand <= quote cap parked (l ++ q :: r).
+Proof.
+  intros H P F. unfold split_price. apply Nat.max_lub.
+  - assert (B : forall i, held i (l ++ r) + (base (q i) + extra (q i))
+                          <= charge i (l ++ q :: r)).
+    { intro i. pose proof (combine i l (q :: r)) as [A B].
+      pose proof (combine i l r) as [D _].
+      cbn [held scratch] in A, B. unfold charge. lia. }
+    pose proof (B true). pose proof (B false). unfold turn, quote, window. lia.
+  - apply Nat.max_lub; apply handoff; exact H.
+Qed.
+
+(* At cap 2 the predecessor keeps 4 units and needs 2 of workspace.
+   The successor needs 6, with no remaining grant. Neither needs 8. *)
+Definition convert (full : bool) :=
+  let live := if full then 8 else 4 in
+  Bill live (Cost 0 live) (Cost 6 0) live.
+Definition left_over (selected : bool) := if selected then 0 else 4.
+Example different_peaks :
+  priced convert left_over /\ quote 2 0 [convert] = 8 /\
+  split_price 2 0 [] convert left_over 4 4 = 6.
+Proof. split; [intros []; reflexivity|split; reflexivity]. Qed.
+Print Assumptions covers.
+Print Assumptions handoff.
+Print Assumptions split_safe.
+Print Assumptions refine.
+End Conversion.
