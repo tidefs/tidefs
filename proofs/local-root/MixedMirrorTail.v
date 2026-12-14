@@ -175,3 +175,80 @@ Qed.
 End Costs.
 Print Assumptions exact.
 End SerialPair.
+
+Module PacedFold.
+(* One serial offer per period. After the ordinary file work, slack slots
+   remain per period. Begin a cycle with a fold of the previous full prefix.
+   A slot can instead serve one ready, independent volume operation. No
+   pairing, dispatch gap, partial slot or overlap on this lane. *)
+Section Lane.
+Variable slack : nat.
+
+(* The first file starts behind by [due] slots, including the fold. Each
+   element records both lateness at reply and room until the next offer.
+   Equality with the next offer is on time. *)
+Fixpoint periods (n due : nat) : list (nat * nat) :=
+  match n with
+  | 0 => []
+  | S k => (due - slack, slack - due) :: periods k (due - slack)
+  end.
+Definition late (xs : list (nat * nat)) :=
+  length (filter (fun t => 0 <? fst t) xs).
+Definition room (xs : list (nat * nat)) := fold_right (fun t r => snd t + r) 0 xs.
+Definition pending due (xs : list (nat * nat)) := fold_left (fun _ t => fst t) xs due.
+
+Theorem one_cycle n due :
+  pending due (periods n due) = due - n * slack /\
+  room (periods n due) = n * slack - due.
+Proof.
+  revert due. induction n as [|k IH]; intro due; [simpl; lia|].
+  specialize (IH (due - slack)). unfold room, pending in *. simpl. lia.
+Qed.
+
+Theorem miss_limit n due m : late (periods n due) <= m <->
+  n <= m \/ due <= S m * slack.
+Proof.
+  unfold late. revert due m. induction n as [|k IH]; intros due m; [simpl; lia|].
+  cbn [periods filter fst].
+  specialize (IH (due - slack) (Nat.pred m)).
+  destruct (Nat.ltb_spec 0 (due - slack)); destruct m; simpl in *; lia.
+Qed.
+
+(* Repeating an overloaded cycle cannot hide its unfinished work by
+   changing the phase at which measurement stops. *)
+Fixpoint debt (k h rounds : nat) :=
+  match rounds with
+  | 0 => 0
+  | S r => let due := debt k h r + h in pending due (periods k due)
+  end.
+
+Theorem carry k h rounds : debt k h rounds = rounds * (h - k * slack).
+Proof.
+  induction rounds as [|r IH]; [reflexivity|].
+  cbn [debt]. rewrite (proj1 (one_cycle _ _)), IH, Nat.mul_succ_l.
+  destruct (Nat.le_gt_cases h (k * slack)); [replace (h - k * slack) with 0 by lia;
+    rewrite Nat.mul_0_r|]; lia.
+Qed.
+
+(* At equal debt, every complete cycle has the same slack. *)
+Theorem fits k h rounds allowed volume : 0 < rounds ->
+  (debt k h rounds = 0 /\ rounds * late (periods k h) <= allowed /\
+   volume <= rounds * room (periods k h)) <->
+  (h <= k * slack /\ (k <= allowed / rounds \/ h <= S (allowed / rounds) * slack) /\
+   volume + rounds * h <= rounds * (k * slack)).
+Proof.
+  intro R. rewrite carry, (proj2 (one_cycle _ _)).
+  assert (bound : forall x, rounds * x <= allowed <-> x <= allowed / rounds).
+  { intro x. split; [apply Nat.div_le_lower_bound; lia|].
+    intro L. pose proof (Nat.div_mod allowed rounds ltac:(lia)). nia. }
+  rewrite bound, miss_limit. split.
+  - intros (D & M & V). apply Nat.eq_mul_0 in D. split; [lia|].
+    split; [exact M|]. rewrite Nat.mul_sub_distr_l in V. nia.
+  - intros (H & M & V). rewrite Nat.mul_sub_distr_l. repeat split; try nia.
+Qed.
+End Lane.
+Print Assumptions one_cycle.
+Print Assumptions miss_limit.
+Print Assumptions carry.
+Print Assumptions fits.
+End PacedFold.

@@ -948,9 +948,12 @@ evidence that it used combined file preparation.
     the [serial control](../validation/sustained-mirror-zvol/README.md)
     through repeated folds and measure drain and recovery. Do not count
     paired FLUSH results as evidence for this workload.
-  - **Taken — session six:** size the shared publisher's foreground fold
-    budget against scheduled sync replies. Check whether a periodic fold
-    can meet the file deadline without hiding work in the volume tail.
+  - **Foreground fold budget:** compare earlier cuts with a full prefix
+    in the Pool publisher. The [scheduled sync model](design/adaptive-storage.md#how-long-can-a-foreground-fold-stop-both-writers)
+    rules out sizes that miss file deadlines or leave too little time for
+    the volume. Test the actual pauses on both mounted paths at equal
+    debt through export and cold reopen. The model and synthetic timing
+    check do not qualify a publisher or replace the unpaced comparison.
   - **Serial mirror budget:** the [two ordered raw writes](../validation/sustained-mirror-zvol/README.md#two-ordered-member-writes)
     left 0.48–0.80 ms per operation on average against paired zvol runs.
     These noisy diagnostic runs exclude verification and folding. Use the

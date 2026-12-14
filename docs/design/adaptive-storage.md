@@ -1407,3 +1407,85 @@ for acceptance. If solo service still exhausts the budget, change the
 [durability path](transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
 before tuning the pairing policy. Do not extend this two-writer schedule
 into a global queue across independent datasets or sites.
+
+#### How long can a foreground fold stop both writers?
+
+**Count from the offer, not just syscall entry.** In the [paced mirror
+check](../../validation/sustained-mirror-zvol/README.md#same-guest-loop-device-check),
+OpenZFS missed no 10 ms file deadlines. At 896.491 joint writes/s,
+13,825 writes through export took about 15.421 s. The last of 1,536 file
+offers was due at 15.350 s. That leaves **about 71 ms** for the last
+file sync, any remaining volume work and export together. The [TideFS
+repeat](../../validation/sustained-mirror-zvol/README.md#repeat-on-a-newer-block-enabled-build)
+at `e041b4e02` missed 1,535 deadlines and still had 11,291 volume replies
+over 47.355 s after the last file reply. Even an on-time file writer
+would lose with that tail. These loop-device diagnostics set a scale,
+not an acceptance threshold or an attribution to folding.
+
+Before choosing how many [selected overwrites](transaction-writeback.md#make-one-mirrored-overwrite-durable-without-a-root-per-sync)
+to fold into a checkpoint, test the pause as well as the average cost.
+Consider one serial publisher. Each cycle starts with a full prefix.
+Folding it blocks the first file operation for `h` slots, then `k` file
+writes refill the prefix. Each write and sync costs `a` slots, offered
+every `P >= a` slots. Serve the file as soon as possible. Each spare
+whole slot can finish one independent, ready volume write and sync.
+No pairing, gaps, or overlap. Start and end with the same fold obligation.
+
+Let `s = P - a`. For file reply `j` (from 1) in a cycle starting on time,
+lateness past its deadline is `max(0, h - j*s)`. A tie is on time.
+With `r > 0` complete cycles, at most `m` late replies and `v` required
+volume completions by the end of the last period, check all three:
+
+```text
+h <= k*s                                           catch up each cycle
+k <= floor(m/r) or h <= (1 + floor(m/r))*s         meet the miss limit
+v + r*h <= r*k*s                                   leave room for volume work
+```
+
+[PacedFold.fits](../../proofs/local-root/MixedMirrorTail.v) proves these
+conditions necessary and sufficient for this schedule with no time debt
+at the end. Failing the first adds `h - k*s` slots of delay per cycle
+even with no volume traffic. The last test counts capacity through
+`r*k*P`, not through the last file reply. Measure the actual tail from
+that reply separately. These tests do not bound an individual volume wait.
+
+**Example, not storage timings.** Take 1 ms slots, `P=10`, 1,536 offers
+and `v=12289`, including the extra allocation at page 48. A 10 ms file
+p95 permits 76 misses. Matching the observed zero misses requires `h <= s`.
+
+| File cost `a` | Prefix `k` | Pause `h` | File syscall p95 | File offer p95 | Late | Volume slots by 15.360 s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 32 | 18 | 1 ms | 10 ms | 48 | 12,960 |
+| 1 | 32 | 19 | 1 ms | 11 ms | 96 | 12,912 |
+| 1 | 16 | 9 | 10 ms | 10 ms | 0 | 12,960 |
+| 2 | 32 | 8 | 2 ms | 2 ms | 0 | 11,904 |
+
+Halving both the first row's prefix and pause clears all misses at the
+same total fold cost, despite a worse syscall p95. The last row leaves
+385 volume writes, at least 385 ms here, before export can start.
+The file columns matched the Linux [consumer](../../validation/power-cut/mixed-consumer.c)
+and [parser](../../validation/sustained-mirror-zvol/run.py) at `9e29da402`.
+To reproduce, drive `churn_file` with a simulated clock, advance to each
+absolute wake if early, make `pwrite` instantaneous and advance `fsync`
+by `a` plus `h` on zero-based indices divisible by `k`. This checks
+deadline and percentile accounting only. The volume column is arithmetic.
+
+**Implementation test.** In the Pool publisher compare the largest funded
+prefix with earlier cuts on the same overwrite stream. Price each cut
+separately: fixed barriers can make two half folds cost more than one
+full fold. With fixed costs, test each size in constant space and time.
+Compare total cost only among sizes that pass all three checks. On a
+small host keep only the current and next candidate's counters. On a
+wide host charge the time a fold actually blocks a shared resource,
+not the sum of parallel member or site times. Do not assume a remote
+quorum or page 48 fits an ordinary slot. Use the actual ordered reply
+samples for variable costs, not the table or a mean service time.
+
+If no funded size fits, change which work blocks publication. Try
+preparing a frozen prefix while writes continue against the verified
+suffix, charging both until the new selection and old pins settle.
+Keep the funded synchronous fold if preparation falls behind; throttle
+before exhausting recovery credit. Never extend replay or weaken dataset
+protection to meet a latency estimate. Compare both streams at equal
+debt, including drain, cold access and a cut across the fold. Keep the
+unpaced [performance gate](../TEST_SIGNAL_POLICY.md#performance-acceptance).
