@@ -3881,9 +3881,12 @@ paths and does not infer their Pool identity. Linux checked both argument
 orders and unchanged media; duplicate backing still refuses the scan, and
 ordinary inventory and import still reject read errors.
 
-**Taken — snajpagent ba0690, refuse repeated path keys in offline diagnostics.**
-Do not let a repeated spelling replace the retained backing for an earlier
-label observation. Distinct paths naming the same backing still refuse.
+**Offline diagnostics refuse repeated paths before opening devices.** A
+repeated path cannot replace the retained file used for an earlier label
+observation, even if the path changes backing during the scan. Linux verified
+that a repeated missing path is refused without disclosing it, while a single
+missing path still permits partial evidence. The backing check still catches
+aliases. Ordinary inventory and import are unchanged.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

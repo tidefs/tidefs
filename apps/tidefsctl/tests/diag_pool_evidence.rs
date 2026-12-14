@@ -235,6 +235,24 @@ fn offline_pool_evidence_survives_unreadable_inputs() {
 }
 
 #[test]
+fn offline_pool_evidence_refuses_repeated_paths_even_if_unreadable() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member");
+    let missing = temp.path().join("private-repeated-device");
+    write_member(&member, 0, PoolState::Exported, Some(41));
+
+    let control = diag(&[&member, &missing]);
+    assert_eq!(control["availability"], "limited", "{control}");
+    assert_eq!(control["entries"][0]["latest_txg"], 41);
+    for paths in [[&member, &missing, &missing], [&missing, &member, &missing]] {
+        let report = diagnostic_pools(&paths.map(|path| path.as_path()));
+        assert_eq!(report["availability"], "unavailable", "{report}");
+        assert_eq!(report["entries"], serde_json::json!([]));
+        assert!(!report.to_string().contains("private-repeated-device"));
+    }
+}
+
+#[test]
 fn offline_pool_evidence_requires_root_agreement_at_the_latest_txg() {
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join("root-agreement-first");
