@@ -214,7 +214,7 @@ pub enum PoolCommand {
         mountpoint: Option<PathBuf>,
 
         /// Keep the imported owner live without mounting filesystems
-        #[arg(long, conflicts_with = "mountpoint")]
+        #[arg(long)]
         no_mount: bool,
 
         /// Serve in this process instead of starting a background owner
@@ -1162,9 +1162,13 @@ fn handle_pool_import(
     json: bool,
 ) {
     let _guard = super::authz::require_local_only("pool import");
+    let conflicting_mount_options = no_mount && mountpoint.is_some();
+    let mount_options_error = "--no-mount and --mountpoint cannot be used together";
 
     if matches!(owner, ImportOwner::Kernel) {
-        let result = if read_only && range_writes {
+        let result = if conflicting_mount_options {
+            Err(std::io::Error::other(mount_options_error))
+        } else if read_only && range_writes {
             Err(std::io::Error::other(super::kernel_pool::CONFLICTING_ACCESS_FLAGS))
         } else if no_mount && (read_only || range_writes) && !foreground && !exit_on_unmount && !rebuild_only
             && mountpoint.is_none() && lock_dir.is_none() && encryption_envelope.is_none() {
@@ -1198,6 +1202,9 @@ fn handle_pool_import(
 
     let refuse = |error: &str| -> ! { exit_pool_import_error(&pool_name, json, None, error) };
 
+    if conflicting_mount_options {
+        refuse(mount_options_error);
+    }
     if range_writes {
         refuse("--range-writes requires --owner kernel");
     }

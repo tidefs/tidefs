@@ -50,6 +50,21 @@ Proof. now destruct owner, mounted. Qed.
 
 Inductive ImportMode := WithMount | WithoutMount.
 
+(* An explicit mountpoint cannot describe a headless import. Refusal has no
+   import mode to pass to discovery or owner routing. *)
+Definition requested_import_mode (no_mount explicit_mountpoint : bool) : option ImportMode :=
+  match no_mount, explicit_mountpoint with
+  | true, true => None
+  | true, false => Some WithoutMount
+  | false, _ => Some WithMount
+  end.
+
+Theorem conflicting_import_mount_options_have_no_route :
+  requested_import_mode true true = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions conflicting_import_mount_options_have_no_route.
+
 (* Owner readiness is mandatory in both modes. Headless import must neither
    require a FUSE mount nor report one. *)
 Definition owner_ready (mode : ImportMode) (owner mounted : bool) :=
