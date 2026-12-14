@@ -2274,6 +2274,27 @@ grant return. These are measurements from three voter processes on one
 Linux VM, not a failover time bound. Partial replies and lost edit reply
 recovery passed in separate runs.
 
+#### Identify the first failed name lookup
+
+After unmount and the grant-return attempt, `filesystem-mount` reports
+the first failed `LOOKUP`. It includes the error kind and the first
+failed voter route when available, but not the filename. A verified
+missing name still returns `ENOENT` without producing a report.
+
+In the matched Linux trials, the fixture held a kernel `LOOKUP` before
+dispatch, stopped two voters, and resumed the request. The kernel
+received `EIO` with and without the report. With the report enabled,
+the holder logged the lookup failure only after unmount. After quorum
+returned, the same lookup returned `ENOENT`, the original file still
+contained the exact bytes, and the holder returned its grant. Neither
+trial changed a member or recorded a filesystem edit. These trials do
+not explain the earlier intermittent pathname-open failure.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Without the lookup report | `bf949830aa9b62ca0fcbd4217445493ca39912abe2475d1b0f13133d95bbe03c` |
+| With the lookup report | `d312199dde45502fe0340bac86e1d40f9329da55f93cd12475bf4f0a79091e40` |
+
 ### List a retained directory during a leader election
 
 Run `--mounted --directory-election`. Open the root directory before
