@@ -15984,9 +15984,13 @@ unchanged, and a zero-length refusal left all times unchanged. File contents,
 size, block count, and exact timestamps survived clean reopen after `fsync`.
 This check does not cover interrupted sync or power loss.
 
-**Taken — snajpagent a013, ctime on explicit same-mode mounted `chmod`.**
-Compare path and descriptor forms with ext4. Preserve empty setattr,
-explicit timestamp overrides, mode/ACL permissions, and file content.
+**Same-mode mounted `chmod` advances ctime.**
+The [Linux FUSE regression](../validation/fuse-zero-range-growth/)
+matched ext4 on Linux `6.8.0-147-generic`: `chmod` and `fchmod` on files
+and directories advanced ctime without changing mode, atime, or mtime.
+Exact timestamps and file bytes survived clean reopen. Engine tests also
+verified unchanged ACL bytes, explicit ctime precedence, and empty setattr.
+This does not test interrupted publication or physical power loss.
 
 **Mounted truncate updates mtime and ctime when it changes EOF.**
 Linux FUSE previously advanced ctime but not mtime in seven growth and shrink

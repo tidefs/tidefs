@@ -59,6 +59,10 @@ Use `--resize-times` for truncate growth and shrink, including nonempty
 alongside EOF, bytes, and allocation through clean reopen. The `--shrink`
 fault check also confirms that an injected read error preserves mtime and ctime.
 
+Use `--chmod-times` to verify that setting the existing mode through a path or
+descriptor advances only ctime on files and directories. The test checks exact
+mode, timestamps, and file bytes after clean reopen.
+
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the
 destination keeps its original size, bytes, and reservations. A successful
