@@ -31,6 +31,13 @@ pub struct JsonStorageNodeConfig {
     pub fs_root: Option<PathBuf>,
     pub root_auth_key_hex: Option<String>,
 
+    /// Path to the host-local, owner-only transport credential.
+    #[serde(default, deserialize_with = "present")]
+    pub transport_node_credential: Option<PathBuf>,
+    /// Paths to exact trusted public identities. Must be nonempty when set.
+    #[serde(default, deserialize_with = "present")]
+    pub transport_trusted_peer_identities: Option<Vec<PathBuf>>,
+
     pub member_class: Option<String>,
     pub failure_domain: Option<u64>,
 
@@ -63,6 +70,15 @@ pub struct JsonStorageNodeConfig {
     pub membership_checkpoint_dir: Option<PathBuf>,
 }
 
+// Missing is allowed; an explicit null is not a request for unprovisioned mode.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 const fn default_drain_timeout_secs() -> u64 {
     30
 }
@@ -91,6 +107,68 @@ use crate::authority_spine::RuntimeAuthority;
 use tidefs_membership_epoch::MemberClass;
 use tidefs_membership_live::BackendDisclosure;
 use tidefs_transport::carrier_selection::CarrierPolicy;
+
+/// Load the private credential used for transport attestation.
+pub fn load_node_credential(
+    path: &std::path::Path,
+) -> Result<tidefs_auth::NodePrivateCredential, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("read node credential {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "node credential {} is not a regular file",
+            path.display()
+        ));
+    }
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "node credential {} grants group or other permissions",
+            path.display()
+        ));
+    }
+    let mut bytes = std::fs::read(path)
+        .map_err(|error| format!("read node credential {}: {error}", path.display()))?;
+    let credential = tidefs_auth::NodePrivateCredential::decode_fixed(&bytes)
+        .map_err(|error| format!("validate node credential {}: {error}", path.display()));
+    bytes.fill(0);
+    credential
+}
+
+/// Load a provisioned peer's public identity.
+pub fn load_public_identity(path: &std::path::Path) -> Result<tidefs_auth::NodePublicIdentity, String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("read trusted peer identity {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "trusted peer identity {} is not a regular file",
+            path.display()
+        ));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("read trusted peer identity {}: {error}", path.display()))?;
+    tidefs_auth::NodePublicIdentity::decode_fixed(&bytes)
+        .map_err(|error| format!("validate trusted peer identity {}: {error}", path.display()))
+}
+
+/// Attach provisioned transport trust, or leave it absent when neither input
+/// was supplied. Both launch modes use the same file and identity validation.
+pub fn configure_transport_identity(
+    authority: RuntimeAuthority,
+    credential: Option<&Path>,
+    peers: Option<&[PathBuf]>,
+) -> Result<RuntimeAuthority, String> {
+    match (credential, peers) {
+        (None, None) => Ok(authority),
+        (Some(credential), Some(peers)) if !peers.is_empty() => {
+            let local = load_node_credential(credential)?;
+            let peers = peers.iter().map(|path| load_public_identity(path)).collect::<Result<_, _>>()?;
+            authority.with_transport_identity(local, peers)
+        }
+        _ => Err("transport trust requires a node credential and at least one trusted peer identity".into()),
+    }
+}
 
 fn parse_member_class_str(s: &str) -> Result<MemberClass, String> {
     match s {
@@ -169,6 +247,11 @@ impl TryFrom<JsonStorageNodeConfig> for StorageNodeConfig {
             member_class,
             j.failure_domain,
             j.replication_factor,
+        )?;
+        let authority = configure_transport_identity(
+            authority,
+            j.transport_node_credential.as_deref(),
+            j.transport_trusted_peer_identities.as_deref(),
         )?;
 
         let mut pool_device_paths = Vec::new();

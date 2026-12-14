@@ -80,3 +80,27 @@ Qed.
 
 Print Assumptions remote_frame_requires_exact_confidential_peer.
 Print Assumptions remote_receive_requires_both_peers_and_uses_local_key.
+
+(* Omitted configuration preserves the unprovisioned listener. An explicit
+   but incomplete or invalid trust request must not start that listener. *)
+Inductive listener_trust := Unprovisioned | Provisioned.
+
+Definition configured_listener (credential : bool) (peers : option bool) (validated : bool) :=
+  match credential, peers with
+  | false, None => Some Unprovisioned
+  | true, Some true => if validated then Some Provisioned else None
+  | _, _ => None
+  end.
+
+Theorem explicit_trust_never_falls_back credential peers validated :
+  configured_listener credential peers validated = Some Unprovisioned ->
+  credential = false /\ peers = None.
+Proof. destruct credential, peers as [[]|], validated; cbn; intuition discriminate. Qed.
+
+Theorem provisioned_listener_requires_complete_validated_trust credential peers validated :
+  configured_listener credential peers validated = Some Provisioned ->
+  credential = true /\ peers = Some true /\ validated = true.
+Proof. destruct credential, peers as [[]|], validated; cbn; intuition discriminate. Qed.
+
+Print Assumptions explicit_trust_never_falls_back.
+Print Assumptions provisioned_listener_requires_complete_validated_trust.

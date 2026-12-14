@@ -22,6 +22,7 @@ use tidefs_membership_epoch::MemberClass;
 use tidefs_membership_live::BackendDisclosure;
 use tidefs_storage_node::authority_spine::RuntimeAuthority;
 use tidefs_storage_node::client;
+use tidefs_storage_node::config::{configure_transport_identity, load_node_credential, load_public_identity};
 use tidefs_storage_node::server::{MembershipPeerConfig, StorageNode, StorageNodeConfig};
 use tidefs_transport::carrier_selection::CarrierPolicy;
 
@@ -73,48 +74,6 @@ fn require_explicit_store_paths(store_paths: Vec<PathBuf>) -> Result<Vec<PathBuf
     } else {
         Ok(store_paths)
     }
-}
-
-fn load_node_credential(
-    path: &std::path::Path,
-) -> Result<tidefs_auth::NodePrivateCredential, String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("read node credential {}: {error}", path.display()))?;
-    if !metadata.is_file() {
-        return Err(format!(
-            "node credential {} is not a regular file",
-            path.display()
-        ));
-    }
-    if metadata.permissions().mode() & 0o077 != 0 {
-        return Err(format!(
-            "node credential {} grants group or other permissions",
-            path.display()
-        ));
-    }
-    let mut bytes = std::fs::read(path)
-        .map_err(|error| format!("read node credential {}: {error}", path.display()))?;
-    let credential = tidefs_auth::NodePrivateCredential::decode_fixed(&bytes)
-        .map_err(|error| format!("validate node credential {}: {error}", path.display()));
-    bytes.fill(0);
-    credential
-}
-
-fn load_public_identity(path: &std::path::Path) -> Result<tidefs_auth::NodePublicIdentity, String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("read trusted peer identity {}: {error}", path.display()))?;
-    if !metadata.is_file() {
-        return Err(format!(
-            "trusted peer identity {} is not a regular file",
-            path.display()
-        ));
-    }
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("read trusted peer identity {}: {error}", path.display()))?;
-    tidefs_auth::NodePublicIdentity::decode_fixed(&bytes)
-        .map_err(|error| format!("validate trusted peer identity {}: {error}", path.display()))
 }
 
 // ── CLI definition ──
@@ -384,7 +343,7 @@ fn run_server(args: ServerArgs) -> ! {
             BackendDisclosure::Tcp(bind_addr)
         };
 
-        let mut authority = RuntimeAuthority::build(
+        let authority = RuntimeAuthority::build(
             disclosure,
             node_id,
             member_class,
@@ -395,27 +354,13 @@ fn run_server(args: ServerArgs) -> ! {
             eprintln!("failed to build runtime authority spine: {e}");
             std::process::exit(1);
         });
-        if let Some(path) = transport_node_credential.as_deref() {
-            let local_credential = load_node_credential(path)
+        let peer_paths = (!transport_trusted_peer_identities.is_empty())
+            .then_some(transport_trusted_peer_identities.as_slice());
+        let authority = configure_transport_identity(authority, transport_node_credential.as_deref(), peer_paths)
             .unwrap_or_else(|error| {
-                eprintln!("failed to load storage-node transport credential: {error}");
+                eprintln!("failed to configure storage-node transport identity: {error}");
                 std::process::exit(1);
             });
-            let trusted_peers = transport_trusted_peer_identities
-                .iter()
-                .map(|path| load_public_identity(path))
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap_or_else(|error| {
-                    eprintln!("failed to load storage-node transport trust: {error}");
-                    std::process::exit(1);
-                });
-            authority = authority
-                .with_transport_identity(local_credential, trusted_peers)
-                .unwrap_or_else(|error| {
-                    eprintln!("failed to configure storage-node transport identity: {error}");
-                    std::process::exit(1);
-                });
-        }
 
         eprintln!(
             "[storage-node] authority spine: backend={} node_id={} live={} rf={}",
