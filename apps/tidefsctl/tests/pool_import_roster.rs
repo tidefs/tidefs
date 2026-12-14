@@ -1149,6 +1149,74 @@ fn offline_destroy_refuses_invalid_device_layouts() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_refuses_a_root_extent_outside_the_layout() {
+    use tidefs_local_object_store::device_layout::decode_device_layout_v1;
+
+    let work = tempfile::tempdir().unwrap();
+    let (members, roster) = fixture(work.path(), false);
+    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let file = File::options().read(true).write(true).open(&members[1]).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let mut label = decode_label(&original).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let decoded = decode_device_layout_v1(&layout).unwrap();
+    label.system_area_pointer = decoded.system_area_offset + decoded.system_area_len;
+    let label = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), None).unwrap();
+    let mut damaged = original.clone();
+    encode_label_with_all_extensions(&label, Some(&layout), Some(&roster), None, &mut damaged).unwrap();
+    let copy_offsets = [0, CAPACITY - POOL_LABEL_SIZE as u64];
+    let write_both = |bytes: &[u8]| {
+        for offset in copy_offsets {
+            file.write_all_at(bytes, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+    };
+    let status = |members: &[PathBuf], json| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "status", NAME]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.arg("--devices").args(members).output().unwrap()
+    };
+
+    write_both(&damaged);
+    let before = members.each_ref().map(|path| digest(path));
+    for paths in [&members[..], &members[1..]] {
+        for json in [true, false] {
+            let output = status(paths, json);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let error = if json {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert!(report.get("health").is_none(), "{report}");
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                String::from_utf8(output.stderr).unwrap()
+            };
+            assert!(error.contains("committed-root extent lies outside DeviceLayoutV1 system area"), "{error}");
+            assert!(error.contains(&format!("{} at offset 0", members[1].display())), "{error}");
+            assert!(!claim.exists(), "{}", claim.display());
+        }
+    }
+    assert_eq!(members.each_ref().map(|path| digest(path)), before);
+    write_both(&original);
+    for (paths, expected) in [(&members[..], "ONLINE"), (&members[1..], "DEGRADED")] {
+        let output = status(paths, true);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["health"], expected, "{report}");
+        assert_eq!(report["store_integrity_checked"], false, "{report}");
+    }
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_a_shortened_member() {
     let work = tempfile::tempdir().unwrap();
     let (members, _) = fixture(work.path(), false);
