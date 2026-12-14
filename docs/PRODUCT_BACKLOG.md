@@ -4162,9 +4162,11 @@ than returning an owner receipt. The owner, import claim, and both images
 stay unchanged. An intact copy still identifies the same owner. The check
 reads no root payload and does not apply to labels without a layout record.
 
-**Taken — snajpagent bb61, verify Pool state on reopened labels before live dispatch.**
-Apply the existing Pool-state check to the reopened labels before dispatch.
-Reject retired or disagreeing states without changing the owner or its claim.
+**Explicit-device requests check Pool state on reopened labels.**
+On Linux, `pool import --json` now reports `DESTROYED` when that state
+appears on the reopened member instead of returning an owner receipt. The
+owner, import claim, and both images stay unchanged. Active and exported
+labels still identify the same owner. Reopened members must agree on state.
 
 **Explicit dataset commands check reopened member identity before live dispatch.**
 On Linux, replacing a selected path with a same-size blank file after discovery
