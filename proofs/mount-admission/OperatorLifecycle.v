@@ -359,16 +359,26 @@ Proof. destruct owner, incompat, ro, compat; cbn; intuition discriminate. Qed.
 Definition may_reuse_device_classes owner first rest :=
   owner && forallb (Nat.eqb first) rest.
 
+Theorem disagreeing_selected_device_class_denies_launch first rest other :
+  In other rest -> first <> other ->
+  forallb (Nat.eqb first) rest = false.
+Proof.
+  intros Hin Hneq.
+  destruct (forallb (Nat.eqb first) rest) eqn:Hall; [|reflexivity].
+  apply forallb_forall with (x := other) in Hall; [|exact Hin].
+  apply Nat.eqb_eq in Hall. contradiction.
+Qed.
+
 Theorem disagreeing_selected_device_class_denies_reuse owner first rest other :
   In other rest -> first <> other ->
   may_reuse_device_classes owner first rest = false.
 Proof.
   intros Hin Hneq. unfold may_reuse_device_classes.
-  destruct owner; cbn; [|reflexivity].
-  destruct (forallb (Nat.eqb first) rest) eqn:Hall; [|reflexivity].
-  apply forallb_forall with (x := other) in Hall; [|exact Hin].
-  apply Nat.eqb_eq in Hall. contradiction.
+  rewrite (disagreeing_selected_device_class_denies_launch _ _ _ Hin Hneq).
+  apply andb_false_r.
 Qed.
+
+Print Assumptions disagreeing_selected_device_class_denies_launch.
 
 (* Fallback selection may find both Active and Exported copies. Both states
    are importable by themselves, but reuse requires one agreed state. *)
