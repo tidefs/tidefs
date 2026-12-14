@@ -2,6 +2,7 @@ import mmap, re, subprocess as sp, sys, time
 from pathlib import Path
 
 pack_case = sys.argv[2]
+barrier_case = pack_case in ('ext4-barrier-backing', 'ext4-barrier-loop-backing')
 
 def start(mode):
     name = Path(f'{mode}.console')
@@ -61,6 +62,8 @@ try:
             assert vm.wait(10) == -9
             print(f'Killed guest at verified {selector}', flush=True)
             break
+        if barrier_case and 'PACK-BARRIER-DISABLED-ACCEPTED' in log:
+            raise RuntimeError('stock CLI selected a pack with no flush on the accepting mount')
         if m := re.search(r'(?m)^PACK-LIVE-CUT diskseq=(\d+)$', log):
             assert not pack_case.endswith('-cut') and not selector and 'PACK-LIVE-EXIT' not in log
             if pack_case in ('retirement', 'large-root', 'raw-key-budget', 'pack-range-budget'):
@@ -84,6 +87,10 @@ try:
                 assert re.search(r'PACK-ISCSI-BACKING-REFUSED diskseq=\d+', log)
             if pack_case == 'volatile-backing':
                 assert re.search(r'PACK-VOLATILE-(?:BACKING-REFUSED diskseq=\d+|SELECTED-ON-RAM)', log)
+            if barrier_case:
+                assert f'PACK-BARRIER-CONFIGURE-REFUSED diskseq={m[1]}' in log
+                assert f'PACK-BARRIER-MOVE-REFUSED diskseq={m[1]}' in log
+                assert re.search(r'PACK-BACKING-REQUESTS [1-9]\d* flags-with-F [1-9]\d*', log)
             if pack_case == 'nbd-backing':
                 assert re.search(r'PACK-NBD-BACKING-REFUSED diskseq=\d+', log)
             if pack_case in ('ext4-self-journal', 'ext4-loop-journal'):
@@ -162,6 +169,8 @@ try:
         assert log.count('PACK-SIBLING-COLD-OK') == 1
     if pack_case == 'volatile-backing':
         assert log.count('PACK-COLD-VOLATILE-BACKING-REFUSED') == 1
+    elif barrier_case:
+        assert log.count('PACK-COLD-BARRIER-REFUSED') == 1
     elif pack_case == 'cold-custody':
         assert log.count('PACK-COLD-CUSTODY-REFUSED') == 1
     elif pack_case == 'cold-nbd-backing':
