@@ -9,7 +9,8 @@ use std::{
 };
 use tidefs_local_filesystem::{
     native_checkpoint_probe::shared_write::encode_body, vfs_engine_impl::VfsLocalFileSystem,
-    LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
+    LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy, RecoveryPolicy,
+    RootAuthenticationKey,
 };
 use tidefs_local_object_store::{
     pool::foreground_write_service_probe::{
@@ -86,8 +87,25 @@ fn timed_group_mount() {
     let devices = std::slice::from_ref(&member);
     let options = StoreOptions::default();
     let auth = RootAuthenticationKey::demo_key();
-    let mut fs =
-        LocalFileSystem::open_with_block_devices(&root, devices, options.clone(), auth).unwrap();
+    let open = |recovery_policy| {
+        LocalFileSystem::open_named_pool_with_allocator_policy_and_root_authentication_key(
+            &root,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            LocalFileSystemOpenConfig {
+                options: options.clone(),
+                allocator_policy: LocalStorageAllocatorPolicy::pool_backed(),
+                root_authentication_key: auth,
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy,
+                block_devices: Some(devices),
+            },
+        )
+        .unwrap()
+    };
+    let mut fs = open(RecoveryPolicy::default());
     fs.prepare_native_checkpoint_probe();
     let tail = vec![0xec; WRITE_BYTES];
     let inodes = FILES.map(|name| {
@@ -158,16 +176,7 @@ fn timed_group_mount() {
             .unwrap()
     });
     let check = |expected: Option<usize>, policy| {
-        let imported = LocalFileSystem::open_with_block_devices_and_recovery_policy(
-            &root,
-            devices,
-            "tidefs",
-            PoolRedundancyPolicy::default(),
-            options.clone(),
-            auth,
-            policy,
-        )
-        .unwrap();
+        let imported = open(policy);
         for (i, name) in FILES.into_iter().enumerate() {
             let mut plain = vec![0xdb; WRITE_BYTES];
             if let Some(group) = expected {
