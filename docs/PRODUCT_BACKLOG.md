@@ -4242,6 +4242,10 @@ in a JSON refusal in either input order. Neither image changes, and no
 mountpoint or import claim is created. Matching members still import and
 reuse their owner; the child's checks on opened members are unchanged.
 
+**Taken — snajpagent bb61, check remaining foreground import label agreement before setup.**
+Refuse conflicting device classes, feature words, and lifecycle records before
+creating runtime state. Keep label selection and opened-member checks unchanged.
+
 **Fresh background Pool import reports divergent transaction groups before launch.**
 On Linux, two mirror labels with different committed transaction groups used
 to produce a generic startup error. The caller now sees both epochs directly
