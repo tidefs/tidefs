@@ -6789,10 +6789,12 @@ Pool, device, filesystem, volume, and snapshot get check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the failure and any
 owner refusal on stderr. Text, offline routes, and mutations are unchanged.
 
-**Taken — snajpagent deeb, preserve live volume clone confirmations on stdout failure.**
-Check the text write and flush after live `snapshot clone create`, `promote`,
-and `delete`. Keep the confirmation and any reclaim report on stderr.
-Offline clone commands are out of scope.
+**Live volume clone changes preserve their confirmations when stdout fails.**
+If writing or flushing a create, promote, or delete confirmation fails, the
+CLI exits 1 and reports the confirmation and any reclaim details on stderr.
+Linux read-only reimport verified that the promoted clone retained its ID
+and capacity and the deleted clone was absent. Normal output, refusals, and
+offline clone commands are unchanged.
 
 **Live bookmark edits preserve their confirmations when stdout fails.**
 If writing or flushing a create or delete confirmation fails, the CLI exits
