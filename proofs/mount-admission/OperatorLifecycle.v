@@ -341,6 +341,20 @@ Qed.
 Print Assumptions invalid_selected_layout_denies_launch.
 Print Assumptions invalid_selected_layout_denies_reuse.
 
+(* Offline status reports label-derived health only after admission on the
+   retained members. Neither this admission nor the layout check reads roots. *)
+Definition may_report_offline_health admitted present decoded capacity_matches policy_matches root_in_system : bool :=
+  admitted && selected_layout_usable present decoded capacity_matches policy_matches root_in_system.
+
+Theorem offline_health_refuses_root_outside_selected_layout admitted decoded capacity_matches policy_matches :
+  may_report_offline_health admitted true decoded capacity_matches policy_matches false = false.
+Proof.
+  unfold may_report_offline_health.
+  rewrite invalid_selected_layout_denies_launch by auto. apply andb_false_r.
+Qed.
+
+Print Assumptions offline_health_refuses_root_outside_selected_layout.
+
 (* A nonempty selection agrees on a transaction group exactly when its
    smallest and largest groups agree. Ownership cannot resolve disagreement. *)
 Definition selected_commit_groups_agree (oldest newest : nat) : bool :=

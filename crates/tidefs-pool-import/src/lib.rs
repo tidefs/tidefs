@@ -1158,10 +1158,10 @@ fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), Impo
         .map_err(|error| import_lock_error(&lock_path, "release import lock", error))
 }
 
-/// Inspect the exported labels and selected member ranges under local import
-/// exclusion without opening the Store. An incomplete roster can still report
-/// degraded health; it does not gain runtime authority. Every supplied path
-/// must be part of the selected roster.
+/// Inspect the exported labels, declared root extents and selected member
+/// ranges under local import exclusion without opening the Store. An
+/// incomplete roster can still report degraded health; it does not gain
+/// runtime authority. Every supplied path must be part of the selected roster.
 pub fn with_exported_pool_inspection<T>(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -1173,6 +1173,19 @@ pub fn with_exported_pool_inspection<T>(
         // The labels and assembled roster agree, but a surviving label may
         // still describe bytes past the end of the held backing.
         verify_opened_member_capacities(&config.device_tree, &mut members)?;
+        // Check the label bytes admitted above, not a fresh read of either copy.
+        for member in &members {
+            let path = &member.device_path;
+            let offset = member.label_offset;
+            let raw = member.admitted_label.as_deref().ok_or_else(|| ImportError::Assembly {
+                msg: format!("no admitted label retained for {} at offset {offset}", path.display()),
+            })?;
+            let label = tidefs_types_pool_label_core::decode_label(raw)
+                .map_err(|error| ImportError::Assembly {
+                    msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
+                })?;
+            verify_admin_label_root_extent(raw, &label, path, offset)?;
+        }
         Ok(inspect(&config))
     })
 }
@@ -1551,15 +1564,7 @@ pub fn pool_export(
                 });
             }
             verify_admin_label_features(&member.label, path, offset)?;
-            if let Some(layout) = verify_admin_label_layout(
-                &member.bytes, member.label.device_capacity_bytes, path, offset,
-            )? {
-                layout.validate_committed_root_extent(
-                    member.label.system_area_pointer, member.label.system_area_size,
-                ).map_err(|error| ImportError::Assembly {
-                    msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
-                })?;
-            }
+            verify_admin_label_root_extent(&member.bytes, &member.label, path, offset)?;
             let size = member.handle.redundant_label_copy_offsets()?.member_size;
             verify_admin_member_capacity(&member.handle, size, member.label.device_capacity_bytes)?;
         }
@@ -1721,6 +1726,21 @@ fn verify_admin_label_layout(
     let layout = tidefs_types_pool_label_core::decode_device_layout_v1_bytes(raw)
         .map_err(|error| layout_error(error.to_string()))?;
     layout.map(|bytes| validate_label_layout(&bytes, capacity).map_err(layout_error)).transpose()
+}
+
+fn verify_admin_label_root_extent(
+    raw: &[u8],
+    label: &tidefs_types_pool_label_core::PoolLabelV1,
+    path: &Path,
+    offset: u64,
+) -> Result<(), ImportError> {
+    if let Some(layout) = verify_admin_label_layout(raw, label.device_capacity_bytes, path, offset)? {
+        layout.validate_committed_root_extent(label.system_area_pointer, label.system_area_size)
+            .map_err(|error| ImportError::Assembly {
+                msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
+            })?;
+    }
+    Ok(())
 }
 
 fn verify_admin_member_capacity(
