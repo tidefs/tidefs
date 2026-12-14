@@ -19627,6 +19627,10 @@ Cold Linux open used the receipted root and left volume reclaim pending
 at the grant floor even with a newer root indexed by the Store. A selected
 release let reclaim finish. No change to Pool startup or ingest admission.
 
+**Taken — snajpagent: retain a closed singleton through typed startup.**
+Verify the selected composition on the admitted member without granting
+write access or spending either cleanup queue.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
