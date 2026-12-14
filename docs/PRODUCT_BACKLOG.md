@@ -55656,6 +55656,11 @@ all voters restarted; the replacement did not mount.
 This profile tested three voter processes and a Linux guest, not
 independently powered voters or recovery of an unrecoverable holder.
 
+**Taken — session 6952, return an unused filesystem grant after a failed handoff signal check.**
+When the final local signal check fails after receiving an offer, do not
+attach the filesystem. Attempt the exact authenticated return and report
+whether it was confirmed.
+
 **Live recall and handback.** `cluster filesystem-mount --handoff-timeout`
 uses the existing queued-writer protocol; without that option, a Busy
 request does not ask the current holder to return. An ARM64 guest kept
