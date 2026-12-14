@@ -1893,16 +1893,12 @@ fn dispatch_request(
                         // A carrier can still be running after Linux detaches
                         // or covers its path. Status and explicit mountpoint
                         // reuse need the captured mount to be visible there.
-                        let status = request.command == LivePoolAdminCommand::PoolStatus;
-                        let explicit_mountpoint = matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
+                        let verify_visibility = request.command == LivePoolAdminCommand::PoolStatus
+                            || matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
                         current.mountpoint = mounts.mounts.iter()
-                            .filter(|mount| mount.primary && !mount.session.guard.is_finished())
                             .find(|mount| {
-                                if status {
-                                    mount.unmount.is_visible_for_report()
-                                } else {
-                                    !explicit_mountpoint || mount.unmount.is_visible()
-                                }
+                                mount.primary && !mount.session.guard.is_finished()
+                                    && (!verify_visibility || mount.unmount.is_visible_for_report())
                             })
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
                         current

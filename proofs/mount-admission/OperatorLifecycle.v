@@ -1191,24 +1191,6 @@ Qed.
 
 Print Assumptions managed_root_status_path_requires_running_and_matching_mount.
 
-(* Explicit mountpoint import also needs the running root at the observed
-   path. A path spelling alone does not identify a covered or detached mount. *)
-Definition explicit_root_import_reuse resolved running expected observed :=
-  live_import_mountpoint_matches true resolved
-    (managed_root_status_path running expected observed).
-
-Theorem explicit_root_import_reuse_requires_visible_mount resolved running expected observed :
-  explicit_root_import_reuse resolved running expected observed = true ->
-  resolved = Some expected /\ running = true /\ observed = Some expected.
-Proof.
-  unfold explicit_root_import_reuse. intro Accepted.
-  apply live_import_reuse_requires_resolved_mountpoint in Accepted as [path [Resolved Mount]].
-  apply managed_root_status_path_requires_running_and_matching_mount in Mount.
-  destruct Mount as [Running [Observed ->]]. auto.
-Qed.
-
-Print Assumptions explicit_root_import_reuse_requires_visible_mount.
-
 (* Each link in the recorded mount ancestry must be free of covers that
    would intercept lookup before it reached the selected mount. *)
 Definition mount_inventory_path running expected observed (covers : list bool) :=
@@ -1230,6 +1212,24 @@ Proof.
 Qed.
 
 Print Assumptions mount_inventory_path_requires_uncovered_ancestry.
+
+(* Explicit mountpoint reuse needs the same visible root as status. A
+   resolved path may exist on a cover rather than on the mounted Pool. *)
+Definition explicit_root_import_reuse resolved running expected observed covers :=
+  live_import_mountpoint_matches true resolved
+    (mount_inventory_path running expected observed covers).
+
+Theorem explicit_root_import_reuse_requires_visible_mount resolved running expected observed covers :
+  explicit_root_import_reuse resolved running expected observed covers = true ->
+  resolved = Some expected /\ running = true /\ observed = Some expected /\ ~ In true covers.
+Proof.
+  unfold explicit_root_import_reuse. intro Accepted.
+  apply live_import_reuse_requires_resolved_mountpoint in Accepted as [path [Resolved Mount]].
+  apply mount_inventory_path_requires_uncovered_ancestry in Mount.
+  destruct Mount as [Running [Observed [-> Clear]]]. auto.
+Qed.
+
+Print Assumptions explicit_root_import_reuse_requires_visible_mount.
 
 (* Progress on a socket does not create a new deadline. A complete reply
    received or qualified at the deadline cannot establish readiness. *)
