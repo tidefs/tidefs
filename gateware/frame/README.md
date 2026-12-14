@@ -1105,9 +1105,12 @@ the grant and reprobe after installation.
 
 Run `linux/check.sh --grow --wide-ddr` to exercise this procedure with
 independent Pools. Linux keeps virtio-fs mounted and syncs a file while
-the block function is offline. After reprobe, it checks the larger disk,
-reads zeroes in the added range, and syncs a write at the new end. A cold
-boot verifies the block data and the file written during the resize.
+the block function is offline. The volume grows from 128 KiB to 2 TiB
+plus 8 KiB without allocating the sparse extension. Linux checks the exact
+sector count, reads the final two blocks as zeroes, and syncs a write above
+sector 2³². A cold boot checks that write, the untouched low-sector alias,
+the remaining hole, end-of-device, and the filesystem data. This result is
+from the wide-DDR LiteX model with Linux 6.8.0-155-generic, not a physical card.
 
 A cleanly exported volume can shrink offline if the removed range is
 unmapped. Boot a cold card with a new grant to expose the smaller capacity;

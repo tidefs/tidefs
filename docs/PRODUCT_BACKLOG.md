@@ -58385,10 +58385,10 @@ the offline profile. Check cold admission and handback of both Linux
 devices through the installed launcher and owner, without loading Python
 modules or running owner binaries from a checkout.
 
-**Taken — FPGA gateware maintainer: verify volume growth past 32-bit sectors.**
-Extend the existing guest resize test to grow a sparse volume past 2 TiB.
-Check that a synced write above that boundary survives a cold reopen
-without overwriting its low-sector alias or disrupting virtio-fs.
+Linux grew a sparse volume past 2 TiB and synced a write above sector
+2³². A cold boot read both the new write and its untouched low-sector
+alias, the remaining tail hole, and the file synced during block retirement.
+This used the wide-DDR LiteX model and independent Pools, not a board.
 
 **Taken — FPGA gateware maintainer: attach virtio-fs to a quorum filesystem.**
 Use the existing canonical filesystem writer, not a local import or a
