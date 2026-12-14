@@ -3825,14 +3825,8 @@ fn push_snapshot_send(
         }
     };
 
-    match parse_snapshot_push_reply(&response) {
-        Some(SnapshotPushReply::Ack(message)) => {
-            println!(
-                "pushed stream to {addr}: {message} ({}, format={})",
-                crate::output::bytes(encoded.len() as u64),
-                args.format.label()
-            );
-        }
+    let message = match parse_snapshot_push_reply(&response) {
+        Some(SnapshotPushReply::Ack(message)) => message,
         Some(SnapshotPushReply::Error(message)) => {
             eprintln!("tidefsctl snapshot send: remote error: {message}");
             process::exit(1);
@@ -3841,16 +3835,29 @@ fn push_snapshot_send(
             eprintln!("tidefsctl snapshot send: bad response from {addr}");
             process::exit(1);
         }
-    }
+    };
 
-    // Also write to local file if --output was given.
-    if let Some(output) = output {
-        if let Err(err) = tidefs_local_filesystem::write_new_snapshot_output(output, encoded) {
-            eprintln!(
-                "tidefsctl snapshot send: could not also write stream to {}: {err}",
-                output.display()
-            );
-        }
+    // Receipt delivery must not interrupt the requested local copy.
+    let copy_error = output.and_then(|path| {
+        tidefs_local_filesystem::write_new_snapshot_output(path, encoded)
+            .err().map(|error| (path, error))
+    });
+    let size = crate::output::bytes(encoded.len() as u64);
+    let format = args.format.label();
+    let receipt = format!("pushed stream to {addr}: {message} ({size}, format={format})");
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{receipt}").and_then(|()| stdout.flush())
+    };
+    if let Some((path, error)) = copy_error {
+        let _ = writeln!(io::stderr().lock(),
+            "tidefsctl snapshot send: could not also write stream to {}: {error}", path.display());
+    }
+    if let Err(error) = delivery {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "tidefsctl snapshot send: failed to write remote receipt to stdout: {error}");
+        let _ = writeln!(stderr, "{receipt}");
+        process::exit(1);
     }
 }
 

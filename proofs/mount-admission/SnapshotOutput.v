@@ -102,6 +102,25 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions live_snapshot_file_confirmation_failure_keeps_publication_and_receipt.
 
+(* Once the receiver acknowledges a push, a requested local copy is
+   attempted regardless of receipt delivery. It is not a second push. *)
+Definition remote_snapshot_send_confirmation {Receipt : Type}
+    (ack : option Receipt) copy_requested written flushed :=
+  match ack with
+  | None => (false, (false, None))
+  | Some receipt =>
+      (copy_requested, if written && flushed then (true, None) else (false, Some receipt))
+  end.
+
+Theorem remote_snapshot_output_failure_keeps_ack_and_copy_attempt
+    {Receipt : Type} (receipt : Receipt) copy_requested written flushed :
+  written = false \/ flushed = false ->
+  remote_snapshot_send_confirmation (Some receipt) copy_requested written flushed =
+    (copy_requested, (false, Some receipt)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions remote_snapshot_output_failure_keeps_ack_and_copy_attempt.
+
 (* Deliver the local prune report after obtaining the confirmed count. *)
 Definition local_prune_stdout (committed : nat) formatted written flushed :=
   (committed, stdout_report_succeeded formatted written flushed).
