@@ -932,7 +932,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         tier-directory /tier/neighbor "$neighbor_project" "$other_pool" "$other_dataset" || fail 'enroll neighbor directory'
         hard_group=144
         [ "$peer_disk" != group-full ] || hard_group=80
-        tier-quota /dev/vdb 21 72 && tier-quota /dev/vdb 22 72 &&
+        hard_project=72
+        [ -z "${cluster_disk_credit:-}" ] || hard_project=136
+        tier-quota /dev/vdb 21 "$hard_project" && tier-quota /dev/vdb 22 72 &&
             tier-quota --group /dev/vdb 24601 "$hard_group" || fail 'install hard quotas'
         case "$peer_disk" in
             project-full|group-full|isolated)
@@ -1602,8 +1604,18 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                 i=$((i+1))
                 sleep 0.1
             done
-            grep -Fxq "cluster block attach-reader: cache host admission $3" "$2" ||
-                { cat "$2"; fail 'wrong same-dataset RAM admission'; }
+            if [ -n "${cluster_disk_credit:-}" ]; then
+                grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' "$2" ||
+                    { cat "$2"; fail 'zero RAM budget not enforced'; }
+                case "$3" in
+                    reserved) msg='cluster frame disk: admitted';;
+                    bypassed) msg='cluster frame disk: cluster admission bypassed';;
+                esac
+                grep -Fxq "$msg" "$2" || { cat "$2"; fail 'wrong cluster disk admission'; }
+            else
+                grep -Fxq "cluster block attach-reader: cache host admission $3" "$2" ||
+                    { cat "$2"; fail 'wrong same-dataset RAM admission'; }
+            fi
             [ "$(cat "/sys/class/block/$4/ro")" = 1 ] || fail 'reader is not read-only'
         }
         stop_reader() {
@@ -1613,7 +1625,28 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             check_reader_return "$2"
             [ ! -S "$3" ] && [ ! -e "/sys/class/block/$4" ] || fail 'peer reader endpoint remains'
         }
+        disk_charge() {
+            [ -n "${cluster_disk_credit:-}" ] || return 0
+            set -- "$1" $(tier-quota /dev/vdb 21) $(tier-quota --group /dev/vdb 24601)
+            # Both quota tools report hard KiB, then used bytes. A second
+            # 64 KiB extent would fit both quotas and the 32-page policy.
+            [ "$2" = 136 ] && [ "$3" = "$((8192 + $1))" ] &&
+                [ "$4" = 144 ] && [ "$5" = "$((16384 + $1))" ] || fail 'wrong cluster disk allocation'
+            [ "$(cat /run/tidefs/cache-pack-pages/limit)" = 32 ] || fail 'no spare local pages'
+        }
+        probe_reader() {
+            if [ -n "${cluster_disk_credit:-}" ]; then
+                before=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+            fi
+            consumer direct-one "/dev/$1" "$count" || { cat "$2"; fail "exact $action"; }
+            if [ -n "${cluster_disk_credit:-}" ]; then
+                after=$(busybox awk '{print $3}' /sys/class/block/vdb/stat)
+                echo "CUT-DISK-PROBE $action $((after-before))"
+            fi
+            echo "CUT-DATASET-RAM-EXACT $action"
+        }
         wait_reader "$pid" /holder.log reserved ublkb0
+        disk_charge 65536
         echo 'CUT-DATASET-RAM-OWNER'
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
@@ -1622,11 +1655,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                         READ-SUCCESSOR-*) device=$successor_device; log=/successor.log;;
                         *) device=ublkb0; log=/holder.log;;
                     esac
-                    consumer direct-one "/dev/$device" "$count" || { cat "$log"; fail "exact $action"; }
-                    echo "CUT-DATASET-RAM-EXACT $action";;
+                    probe_reader "$device" "$log";;
                 READ-CONTENDER-COLD|READ-CONTENDER-REPEAT|READ-CONTENDER-AFTER-RETURN|READ-CONTENDER-AFTER-SUCCESSOR)
-                    consumer direct-one /dev/ublkb1 "$count" || { cat /contender.log; fail "exact $action"; }
-                    echo "CUT-DATASET-RAM-EXACT $action";;
+                    probe_reader ublkb1 /contender.log;;
                 TIME-OWNER-FIRST|TIME-OWNER-REPEAT|TIME-CONTENDER-FIRST|TIME-CONTENDER-REPEAT)
                     case "$action" in
                         TIME-OWNER-*) device=ublkb0; holder=$pid; log=/holder.log; sock=$socket;;
@@ -1683,9 +1714,11 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                     reader "$reader_4_holder" 4 /state/reader4 "$second_source" >/contender.log 2>&1 &
                     contender=$!
                     wait_reader "$contender" /contender.log bypassed ublkb1
+                    disk_charge 65536
                     echo 'CUT-DATASET-RAM-BYPASSED';;
                 RETURN-OWNER)
                     stop_reader "$pid" /holder.log "$socket" ublkb0
+                    disk_charge 0
                     echo 'CUT-DATASET-RAM-OWNER-RETURNED';;
                 KILL-CACHE-OWNER)
                     grant_view
@@ -1705,6 +1738,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                         sleep 0.1
                     done
                     [ -b /dev/ublkb1 ] || fail 'contender disk disappeared during cache-owner loss'
+                    disk_charge 0
                     echo 'CUT-DATASET-RAM-OWNER-KILLED';;
                 START-SUCCESSOR)
                     mkdir -m 700 /state/reader6
@@ -1726,7 +1760,13 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                         successor_device=${entry##*/}
                     done
                     [ -n "$successor_device" ] || { cat /successor.log; fail 'missing successor disk'; }
-                    wait_reader "$successor" /successor.log reserved "$successor_device"
+                    if [ "${cluster_disk_credit:-}" = loss ]; then
+                        wait_reader "$successor" /successor.log bypassed "$successor_device"
+                        disk_charge 0
+                    else
+                        wait_reader "$successor" /successor.log reserved "$successor_device"
+                        disk_charge 65536
+                    fi
                     [ -b "/dev/$successor_device" ] && [ "$(cat "/sys/class/block/$successor_device/size")" = 131072 ] ||
                         { cat /successor.log; fail 'wrong successor Linux disk size'; }
                     echo "CUT-DATASET-RAM-SUCCESSOR-DISK $successor_device"
@@ -1740,6 +1780,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                     grant_view CUT-RAM-REPLAY-GRANTS;;
                 RETURN-BOTH|RETURN-SUCCESSOR)
                     stop_reader "$successor" /successor.log "$successor_socket" "$successor_device"
+                    disk_charge 0
                     if [ "$action" = RETURN-BOTH ]; then
                         stop_reader "$contender" /contender.log "$second_socket" ublkb1
                     else

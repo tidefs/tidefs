@@ -102,11 +102,14 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
     return hosts
 
 
-def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False):
+def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False, *, disk_slots=None, ram_slots=None):
     report_path = out.with_suffix('.seed.json')
     report_path.write_text(json.dumps(report))
     args = [cli, 'cluster', 'volume-create-deployment', out, '--volume', 'test',
             '--seed-report', report_path, '--ca', certs / 'ca.der']
+    for option, slots in (('--peer-disk-slots', disk_slots), ('--peer-cache-slots', ram_slots)):
+        if slots is not None:
+            args += [option, str(slots)]
     if operator:
         args += ['--operator', certs / 'o1.der']
     for i, (peer, service) in enumerate(zip(consensus, services, strict=True), 1):
@@ -341,7 +344,8 @@ def stage(opts, report, tmp):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
     deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
-        WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator)
+        WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
+        disk_slots=1 if opts.peer_disk else None, ram_slots=0 if opts.cluster_disk_credit else None)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -373,7 +377,8 @@ def stage(opts, report, tmp):
                         if opts.peer_disk != 'control':
                             reader['experimental_frame_disk'] = {
                                 'directory': '/tier/private', 'project': 21, 'group': 24601,
-                                'project_max_kib': 72, 'group_max_kib': 80 if opts.peer_disk == 'group-full' else 144,
+                                'project_max_kib': 136 if opts.cluster_disk_credit else 72,
+                                'group_max_kib': 80 if opts.peer_disk == 'group-full' else 144,
                             }
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
@@ -484,7 +489,7 @@ def stage(opts, report, tmp):
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
             if opts.peer_disk and slot == 6:
-                role_env.write(f'peer_disk={opts.peer_disk}\n')
+                role_env.write(f'peer_disk={opts.peer_disk}\ncluster_disk_credit={opts.cluster_disk_credit or ""}\n')
                 role_env.write(f'other_pool={"a1" * 16}\nother_dataset={"b2" * 16}\n')
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
@@ -2226,6 +2231,12 @@ def same_dataset_peer_ram(lab, source):
                 f'{action}: unexpected RXE traffic {forward}/{reverse}')
         require(any(lab.traffic[s, 6] > traffic[s, 6] for s in (1, 2, 3)),
                 f'{action}: no voter response')
+        if lab.opts.cluster_disk_credit:
+            prefix = f'CUT-DISK-PROBE {action} '
+            [sectors] = [int(x.removeprefix(prefix)) for x in lab.lines[6][at:] if x.startswith(prefix)]
+            disk_hit = hit and (action != 'READ-SUCCESSOR-WARM' or lab.opts.cluster_disk_credit == 'return')
+            require(sectors == (16 if disk_hit else 0), f'{action}: wrong tier sectors {sectors}')
+            print(f'{action}: cache-device sectors={sectors}', flush=True)
         print(f'{action}: {forward}/{reverse} RXE datagrams', flush=True)
 
     def stop_source(src):
@@ -2341,7 +2352,7 @@ def same_dataset_peer_ram(lab, source):
     command('START-SUCCESSOR')
     await_reader('CUT-DATASET-RAM-REUSED')
     probe('READ-SUCCESSOR-COLD', SUCCESSOR_SOURCE, False)
-    probe('READ-SUCCESSOR-WARM', SUCCESSOR_SOURCE, True)
+    probe('READ-SUCCESSOR-WARM', SUCCESSOR_SOURCE, lab.opts.cluster_disk_credit != 'loss')
     if lab.opts.peer_ram_all_voters:
         command('RETURN-SUCCESSOR')
     else:
@@ -2359,8 +2370,11 @@ def same_dataset_peer_ram(lab, source):
         lab.wait('writer refused by the lost reader alone', lambda: 7 not in lab.vm, 120, holders=(7,))
         require(lab.has(7, 'CUT-LOST-READER-BLOCKS-WRITER') and grants(7) == [lost],
                 f'expected only original read grant {lost} after surviving grants returned')
-        print(f'PASS: local RAM reused after SIGKILL; lost reader grant {lost["serial"]} still blocked the writer',
-              flush=True)
+        if lab.opts.cluster_disk_credit:
+            print(f'PASS: lost disk credit on grant {lost["serial"]} survived full voter replay; successor used RXE', flush=True)
+        else:
+            print(f'PASS: local RAM reused after SIGKILL; lost reader grant {lost["serial"]} still blocked the writer',
+                  flush=True)
         return
     lab.spawn(7, 'write')
     lab.wait('writer after detached witness readers', lambda: 7 not in lab.vm, 120, holders=(7,))
@@ -2368,8 +2382,11 @@ def same_dataset_peer_ram(lab, source):
             lab.has(7, f'CUT-EXACT read {lab.opts.blocks} ') and
             lab.has(7, 'CUT-HOLDER-DONE write'),
             'writer did not publish and return after overlapping readers')
-    print('PASS: same-dataset readers overlapped, reused one host cache, and released writer progress',
-          flush=True)
+    if lab.opts.cluster_disk_credit:
+        print('PASS: exact return freed disk credit across full voter replay; new reader hit disk', flush=True)
+    else:
+        print('PASS: same-dataset readers overlapped, reused one host cache, and released writer progress',
+              flush=True)
 
 
 def geometry_media(path):
@@ -4035,6 +4052,8 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--cluster-disk-credit', choices=['return', 'loss'],
+                        help='test one disk allowance with multiple readers across full voter replay')
     parser.add_argument('--peer-ram-all-voters', action='store_true',
                         help='restart all original voters before admitting the same-dataset successor')
     opts = parser.parse_args()
@@ -4163,7 +4182,7 @@ def main():
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
                 '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
-    if opts.peer_disk:
+    if opts.peer_disk and not opts.cluster_disk_credit:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and not opts.read_window_order and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),
@@ -4311,6 +4330,16 @@ def main():
                    6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.service_reissue or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
+    if opts.cluster_disk_credit:
+        require(opts.rxe_root and opts.blocks == 3 and not opts.peer_disk and not opts.same_dataset_peer_ram
+                and opts.reader_host_ram == 'none' and opts.reader_cache_frames is None
+                and not any(value is True for value in vars(opts).values()),
+                '--cluster-disk-credit requires an isolated RXE run with --blocks 3')
+        opts.peer_disk = 'disk-only'
+        opts.same_dataset_peer_ram = True
+        opts.peer_ram_all_voters = True
+        opts.peer_ram_process_loss = opts.cluster_disk_credit == 'loss'
+        opts.guests = 7
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
