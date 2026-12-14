@@ -20478,6 +20478,80 @@ fn offline_pool_set_preserves_a_named_only_filesystem_catalog() {
 }
 
 #[test]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
+fn offline_property_stdout_failure_does_not_panic_or_hide_refusals() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-stdout");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let filesystem = format!("{}/files", pool.name);
+    let volume = format!("{}/disk", pool.name);
+    let snapshot = format!("{volume}@saved");
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    success(offline(&["filesystem", "create", &filesystem]).output().unwrap());
+    success(offline(&["volume", "create", &volume, "--size", "1MiB"]).output().unwrap());
+    success(offline(&["snapshot", "create", &snapshot]).output().unwrap());
+
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let full = |command: &mut Command, reason: Option<&str>| {
+        let sink = File::options().write(true).open("/dev/full").unwrap();
+        let output = command.stdout(Stdio::from(sink)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write property report to stdout"), "{stderr}");
+        assert!(stderr.contains("No space left on device"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        if let Some(reason) = reason {
+            assert!(stderr.contains(reason), "{stderr}");
+        }
+        assert!(!claim.exists(), "{}", claim.display());
+        assert_eq!(digest(), before);
+    };
+    for (args, value) in [
+        (["pool", "get", pool.name.as_str(), "members.present"], serde_json::json!(1)),
+        (["filesystem", "get", filesystem.as_str(), "access.readonly"], serde_json::json!(false)),
+        (["volume", "get", volume.as_str(), "space.capacity"], serde_json::json!(1 << 20)),
+        (["snapshot", "get", snapshot.as_str(), "snapshot.source_type"], serde_json::json!("volume")),
+    ] {
+        assert_eq!(json(&mut offline(&args))["value"], value, "{args:?}");
+        full(offline(&args).arg("--json"), None);
+    }
+    let rows = ["pool", "list-props", pool.name.as_str()];
+    let text = success(offline(&rows).output().unwrap());
+    assert!(String::from_utf8_lossy(&text).contains("members.present"));
+    full(&mut offline(&rows), None);
+
+    for (args, key, reason) in [
+        (["pool", "get", pool.name.as_str(), "members.present"], false, "root authentication key is required"),
+        (["snapshot", "get", snapshot.as_str(), "unknown.probe"], true, "unknown property"),
+    ] {
+        let refuse = || {
+            let mut command = offline(&args);
+            command.arg("--json");
+            if !key {
+                command.env_remove(KEY);
+            }
+            command
+        };
+        let output = refuse().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        let message = report["error"].as_str().unwrap();
+        assert!(message.contains(reason), "{report}");
+        full(&mut refuse(), Some(message));
+    }
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_pool_get_preserves_json_for_property_read_refusals() {
     let work = tempfile::tempdir().unwrap();
