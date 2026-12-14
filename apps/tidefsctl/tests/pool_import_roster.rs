@@ -2262,7 +2262,7 @@ fn offline_destroy_preserves_conflicting_redundant_labels() {
 }
 
 #[test]
-#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+#[ignore = "requires an isolated Linux guest with cc, /dev/full, and a writable /run/tidefs"]
 fn offline_export_reports_an_unconfirmed_label_rollback() {
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("member.img");
@@ -2287,7 +2287,7 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
     let claim = Path::new("/run/tidefs/import").join(&uuid);
     let backup = CAPACITY - POOL_LABEL_SIZE as u64;
     let library = import_claim_unlink_fault(work.path());
-    let export = |force, json, limited, fail_release| {
+    let export = |force, json, limited, fail_release, full_stdout| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.args(["pool", "export", name]);
         if force {
@@ -2303,10 +2303,13 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
         if fail_release {
             command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
         }
+        if full_stdout {
+            command.stdout(std::process::Stdio::from(File::options().write(true).open("/dev/full").unwrap()));
+        }
         command.output().unwrap()
     };
     let before = digest(&path);
-    let interrupted = export(true, true, true, false);
+    let interrupted = export(true, true, true, false, false);
     assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
     assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
     let report: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
@@ -2334,7 +2337,7 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
     );
     assert!(!claim.exists(), "{}", claim.display());
 
-    let dual = export(true, true, true, true);
+    let dual = export(true, true, true, true, false);
     assert_eq!(dual.status.code(), Some(1), "{dual:?}");
     assert!(dual.stderr.is_empty(), "{dual:?}");
     assert!(fs::symlink_metadata(&claim).unwrap().is_file());
@@ -2345,7 +2348,18 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
         .unwrap_or(false), "expected release error alongside unconfirmed rollback: {dual:?}");
     assert_eq!(dual_report, report);
 
-    let text = export(true, false, true, true);
+    let full = export(true, true, true, true, true);
+    assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+    fs::remove_file(&claim).unwrap();
+    let error = String::from_utf8_lossy(&full.stderr);
+    assert_eq!(full.status.code(), Some(1), "offline export stdout failure: {error}");
+    for reason in ["tidefsctl pool export: failed to write stdout", "Pool label rollback unconfirmed",
+        &write_error, "release import lock", &uuid, name] {
+        assert!(error.contains(reason), "missing {reason}: {error}");
+    }
+    assert!(!error.contains("panicked"), "{error}");
+
+    let text = export(true, false, true, true, false);
     assert_eq!(text.status.code(), Some(1), "{text:?}");
     assert!(text.stdout.is_empty(), "{text:?}");
     assert!(fs::symlink_metadata(&claim).unwrap().is_file());
@@ -2356,9 +2370,9 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
             && error.contains("release import lock"),
         "{error}"
     );
-    let no_write = export(false, true, true, false);
+    let no_write = export(false, true, true, false, false);
     assert!(no_write.status.success(), "{no_write:?}");
-    let retry = export(true, true, false, false);
+    let retry = export(true, true, false, false, false);
     assert!(retry.status.success(), "{retry:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
     assert_eq!(receipt["state"], "Exported", "{receipt}");
@@ -2370,7 +2384,7 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
 }
 
 #[test]
-#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+#[ignore = "requires an isolated Linux guest with cc, /dev/full, and a writable /run/tidefs"]
 fn offline_export_reports_verified_labels_when_claim_release_fails() {
     use std::os::unix::fs::MetadataExt;
     use tidefs_types_pool_label_core::PoolState;
@@ -2381,7 +2395,7 @@ fn offline_export_reports_verified_labels_when_claim_release_fails() {
     let claim = Path::new("/run/tidefs/import").join(&uuid);
     let library = import_claim_unlink_fault(work.path());
 
-    let export = |json, fault| {
+    let export = |json, fault, full_stdout| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
         command.args(["pool", "export", &pool.name, "--force"]);
         if json {
@@ -2390,12 +2404,15 @@ fn offline_export_reports_verified_labels_when_claim_release_fails() {
         if fault {
             command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
         }
+        if full_stdout {
+            command.stdout(std::process::Stdio::from(File::options().write(true).open("/dev/full").unwrap()));
+        }
         command.arg("--devices").args(&members).output().unwrap()
     };
 
     let before = members.each_ref().map(|member| digest(member));
     for json in [true, false] {
-        let interrupted = export(json, true);
+        let interrupted = export(json, true, false);
         assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
         let retained = fs::symlink_metadata(&claim).unwrap();
         assert!(retained.is_file());
@@ -2430,7 +2447,22 @@ fn offline_export_reports_verified_labels_when_claim_release_fails() {
             assert!(error.contains("import claim was not released"), "{error}");
         }
     }
-    let healthy = export(true, false);
+    for fault in [true, false] {
+        let full = export(true, fault, true);
+        assert_eq!(claim.exists(), fault, "{full:?}");
+        if fault {
+            fs::remove_file(&claim).unwrap();
+        }
+        assert_eq!(members.each_ref().map(|member| digest(member)), before);
+        let error = String::from_utf8_lossy(&full.stderr);
+        assert_eq!(full.status.code(), Some(1), "offline export stdout failure: {error}");
+        assert!(error.contains("tidefsctl pool export: failed to write stdout"), "{error}");
+        assert!(error.contains(&uuid) && error.contains(&pool.name), "{error}");
+        assert!(error.contains("labels verified as Exported"), "{error}");
+        assert_eq!(error.contains("import claim was not released"), fault, "{error}");
+        assert!(!error.contains("panicked"), "{error}");
+    }
+    let healthy = export(true, false, false);
     assert!(healthy.status.success(), "{healthy:?}");
     let report: serde_json::Value = serde_json::from_slice(&healthy.stdout).unwrap();
     assert_eq!(report["state"], "Exported", "{report}");
