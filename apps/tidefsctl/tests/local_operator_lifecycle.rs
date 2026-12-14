@@ -4880,6 +4880,55 @@ fn offline_strategy_edits_the_selected_named_filesystem_without_bootstrapping_ro
 }
 
 #[test]
+fn live_filesystem_upgrade_preserves_reports_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-upgrade-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let name = pool.name.clone();
+    let upgrade = || {
+        let mut command = ctl();
+        command.args(["filesystem", "upgrade", &name]);
+        command
+    };
+    let list_flags = || {
+        let mut command = ctl();
+        command.args(["filesystem", "set-strategy", &name, "--list"]);
+        command
+    };
+    let full_stdout = || {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = upgrade().stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live upgrade receipt to stdout:"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        stderr
+    };
+    let before = success(list_flags().output().unwrap());
+    let updated = full_stdout();
+    assert!(updated.contains("feature flags persisted for filesystem 'root'"), "{updated}");
+    assert!(updated.contains("upgrade complete:") && updated.contains("0 failed"), "{updated}");
+    let live = success(list_flags().output().unwrap());
+    assert_ne!(before, live);
+    let noop = full_stdout();
+    assert!(noop.contains("supported features are already enabled"), "{noop}");
+    assert!(!noop.contains("feature flags persisted"), "{noop}");
+    let ordinary = upgrade().output().unwrap();
+    assert!(ordinary.stderr.is_empty(), "{ordinary:?}");
+    let ordinary = String::from_utf8(success(ordinary)).unwrap();
+    assert!(noop.ends_with(&ordinary), "{noop}");
+    assert_eq!(success(list_flags().output().unwrap()), live);
+    pool.export();
+    let cold = list_flags().arg("--devices").arg(&pool.member).output().unwrap();
+    assert_eq!(success(cold), live);
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(success(list_flags().output().unwrap()), live);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_upgrade_targets_a_named_only_pool() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-named-upgrade");
