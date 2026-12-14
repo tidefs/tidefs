@@ -598,3 +598,69 @@ operation in the result. OpenZFS `available` and the arena's effective
 headroom are proxies: matching them does not equalize immediate placement,
 metadata reserve, occupancy fraction or allocation work. This pressure
 control does not establish full product or close-contract parity.
+
+### Low headroom changed the comparison
+
+All 24 arms succeeded, including exact live, retained and filler bytes
+on reimport. At both quiescent boundaries the default and early-reply
+arena had two free grains. With one client, one retired grain was
+retained and 27 were reclaimable. With two clients, two were retained and
+26 were reclaimable. Effective headroom was 3.625 and 3.5 MiB,
+respectively. Both arms reused physical addresses with newer births.
+Each performed one publication and two guest flushes per timed overwrite.
+
+The filled OpenZFS datasets had 3.56–3.66 MiB available across the
+start and end censuses. This required about 27.3 MiB of committed filler;
+about 35.6 MiB of pool-level space still reported free. Both arena arms
+were faster than these filled OpenZFS arms. The early reply did not
+reduce durable work. For one client the two arena arms had nearly the
+same median throughput. For two clients the early-reply arm ran faster
+in all three rotations.
+
+The last two columns report each run's result. The first table uses
+median throughput and median per-run p95. Flushes exclude warmups, fill,
+export and the confirmation drain after timing.
+
+| Clients | Arm | MiB/s | p95 (ms) | Runs MiB/s | Runs p95 (ms) | Guest flushes |
+| ---: | --- | ---: | ---: | --- | --- | --- |
+| 1 | arena | 20.36 | 8.32 | 17.60, 20.36, 32.57 | 11.07, 8.32, 4.27 | 384, 384, 384 |
+| 1 | arena-live | 20.28 | 8.04 | 20.28, 19.58, 32.02 | 8.04, 9.02, 4.26 | 384, 384, 384 |
+| 1 | OpenZFS standard, filled | 12.41 | 12.79 | 12.41, 9.00, 13.78 | 12.79, 18.36, 11.42 | 574, 574, 574 |
+| 1 | OpenZFS always, filled | 10.05 | 16.12 | 10.05, 8.63, 14.56 | 16.12, 18.51, 10.79 | 574, 574, 574 |
+| 2 | arena | 39.42 | 7.00 | 39.42, 38.40, 41.16 | 7.04, 7.00, 6.70 | 768, 768, 768 |
+| 2 | arena-live | 47.45 | 5.82 | 47.45, 47.17, 49.93 | 5.82, 5.98, 5.57 | 768, 768, 768 |
+| 2 | OpenZFS standard, filled | 20.18 | 18.07 | 22.48, 20.18, 19.73 | 17.09, 18.52, 18.07 | 748, 835, 831 |
+| 2 | OpenZFS always, filled | 20.08 | 17.23 | 18.60, 20.08, 21.88 | 20.90, 17.23, 16.90 | 782, 836, 797 |
+
+### Isolate the fill on OpenZFS
+
+Run `compare.py --compare-zfs-fill` separately. Alternate two OpenZFS
+`sync=standard` arms, one with the same filler and one without it. Keep
+all other settings and the drained timing boundary. Require at least
+eight times the 3.5 MiB target in the roomy arm, and the same two-grain
+tolerance in the filled arm. The verification checks all 12 results.
+
+| Clients | Arm | MiB/s | p95 (ms) | Runs MiB/s | Runs p95 (ms) | Guest flushes |
+| ---: | --- | ---: | ---: | --- | --- | --- |
+| 1 | OpenZFS standard, filled | 11.43 | 14.12 | 11.80, 11.43, 8.19 | 14.12, 14.08, 45.41 | 574, 574, 574 |
+| 1 | OpenZFS standard, roomy | 34.32 | 4.81 | 36.52, 34.32, 28.65 | 4.49, 4.81, 6.93 | 192, 192, 192 |
+| 2 | OpenZFS standard, filled | 17.63 | 19.95 | 17.63, 18.88, 17.23 | 19.73, 19.95, 22.50 | 784, 762, 793 |
+| 2 | OpenZFS standard, roomy | 58.26 | 5.37 | 59.34, 54.09, 58.26 | 4.94, 5.85, 5.37 | 192, 192, 192 |
+
+At two clients the fill changed median throughput from 58.26 to
+17.63 MiB/s, and flush count rose from 192 to 762–793. At one client
+throughput fell from 34.32 to 11.43 MiB/s. The added flushes occurred
+inside the overwrite window after the setup drain. The control isolates
+the filler intervention, not the OpenZFS code path responsible for its
+cost. Matching a scalar headroom proxy with extra OpenZFS data does not
+match retained content, tree occupancy, physical allocation, or the
+pressure at which each filesystem must do additional work. Keep both
+results. Use this fixture as a pressure control and require equal
+logical fill and a capacity series before claiming comparative parity.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Pressure runner and predeclared conditions | `d1bfa97e2ce6dbb6f3958cc6ef4f32e80f8be83a` |
+| OpenZFS fill control runner | `319fa625405a6a70f1a9ab0e24aa45c81c7b54e7` |
+| 24 pressure arms on Linux `7.0.0-44-generic` | `154817445503517baa38baa13daf2ae23db317164a2c4ab51bc7f962e5560197` |
+| 12 filled and roomy OpenZFS arms, same Linux and OpenZFS binaries | `4aeb234457c54ad30c18d870f6b95ed7c3a4c3f5945ba22b624f0488527c052b` |
