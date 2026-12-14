@@ -2621,6 +2621,9 @@ impl PoolRuntime {
         let (source_path, captured_root) =
             self.validate_volume_snapshot(path, snapshot_reference, &snapshot_root)?;
         let current = self.open_volume(&source_path)?;
+        if volume_read_only_from_catalog(&self.root.catalog, &source_path)? {
+            return Err(PoolRuntimeError::InvalidSnapshot("source volume is read-only"));
+        }
         self.ensure_volume_not_exported(current.dataset_id, "restoring a volume snapshot")?;
         if current.root.geometry == captured_root.geometry
             && current.root.map_root == captured_root.map_root
