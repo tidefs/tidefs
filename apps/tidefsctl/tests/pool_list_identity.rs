@@ -42,21 +42,46 @@ fn run_list(root: &Path, json: bool) -> Output {
             LivePoolAdminResponse::ok_machine_json("{"),
         ),
     ] {
-        let directory = root.join(uuid);
-        fs::create_dir(&directory).unwrap();
-        let socket = directory.join("owner.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        fs::write(
-            directory.join("owner.json"),
-            json!({
-                "pool_name": name, "pool_uuid": uuid, "owner_kind": "fuse", "socket_path": socket,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        servers.push(thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(8);
+        servers.push(serve_status(
+            root,
+            name,
+            uuid,
+            LivePoolAdminOutput::MachineJson,
+            response,
+        ));
+    }
+    let output = run_command(root, &["pool", "list"], json);
+    for server in servers {
+        server
+            .join()
+            .unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+    }
+    output
+}
+
+fn serve_status(
+    root: &Path,
+    name: &'static str,
+    uuid: &'static str,
+    mode: LivePoolAdminOutput,
+    response: LivePoolAdminResponse,
+) -> thread::JoinHandle<()> {
+    let directory = root.join(uuid);
+    fs::create_dir(&directory).unwrap();
+    let socket = directory.join("owner.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::write(
+        directory.join("owner.json"),
+        json!({
+            "pool_name": name, "pool_uuid": uuid, "owner_kind": "fuse", "socket_path": socket,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
             let (mut stream, _) = loop {
                 match listener.accept() {
                     Ok(connection) => break connection,
@@ -75,16 +100,21 @@ fn run_list(root: &Path, json: bool) -> Output {
                 .set_read_timeout(Some(Duration::from_secs(4)))
                 .unwrap();
             let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
+            if BufReader::new(&stream).read_line(&mut line).unwrap() == 0 {
+                continue; // Manifest discovery can probe reachability without a request.
+            }
             let request: LivePoolAdminRequest = serde_json::from_str(&line).unwrap();
             assert_eq!(request.command, LivePoolAdminCommand::PoolStatus);
-            assert_eq!(request.output, LivePoolAdminOutput::MachineJson);
+            assert_eq!(request.output, mode);
             assert_eq!(request.pool, name);
             assert_eq!(request.pool_uuid.as_deref(), Some(uuid));
             writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
-        }));
-    }
+            return;
+        }
+    })
+}
 
+fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
     let mut command = Command::new("timeout");
     command
         .args([
@@ -100,17 +130,12 @@ fn run_list(root: &Path, json: bool) -> Output {
         .arg("sh")
         .arg(root)
         .arg(env!("CARGO_BIN_EXE_tidefsctl"))
-        .args(["pool", "list"]);
+        .args(args);
     if json {
         command.arg("--json");
     }
     let output = command.output().unwrap();
     assert_ne!(output.status.code(), Some(124), "{output:?}");
-    for server in servers {
-        server
-            .join()
-            .unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
-    }
     output
 }
 
@@ -162,5 +187,64 @@ fn pool_list_requires_a_matching_status_reply() {
             errors.contains("decode live-owner machine JSON"),
             "{errors}"
         );
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_status_refuses_a_mismatched_live_reply() {
+    for json in [true, false] {
+        let mode = if json {
+            LivePoolAdminOutput::MachineJson
+        } else {
+            LivePoolAdminOutput::Human
+        };
+        let text = "pool: exact\n  state: Active\n  physical bytes: total=1 GiB";
+        for (name, uuid, matching) in [
+            ("other", EXACT, false),
+            ("exact", WRONG_UUID, false),
+            ("exact", EXACT, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let response = LivePoolAdminResponse::ok_machine_json(
+                json!({"pool_name": name, "pool_uuid": uuid, "state": "Active", "text": text})
+                    .to_string(),
+            );
+            let server = serve_status(root.path(), "exact", EXACT, mode, response);
+            let output = run_command(root.path(), &["pool", "status", "exact"], json);
+            server
+                .join()
+                .unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(
+                output.status.code(),
+                Some(if matching { 0 } else { 2 }),
+                "{output:?}"
+            );
+            if json {
+                let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(value["pool_uuid"], EXACT);
+                assert!(output.stderr.is_empty(), "{output:?}");
+                if matching {
+                    assert_eq!(value["state"], "Active");
+                } else {
+                    assert_eq!(value["ok"], false);
+                    assert!(value.get("state").is_none());
+                    assert!(value["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("did not confirm the requested Pool name and UUID"));
+                }
+            } else if matching {
+                let output = String::from_utf8(output.stdout).unwrap();
+                assert!(output.ends_with(&format!("{text}\n")), "{output}");
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains("did not confirm the requested Pool name and UUID"),
+                    "{output:?}"
+                );
+            }
+        }
     }
 }
