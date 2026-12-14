@@ -220,6 +220,31 @@ Proof. reflexivity. Qed.
 Print Assumptions same_owner_chown_advances_only_ctime.
 Print Assumptions explicit_chown_ctime_wins.
 
+(* The adapter supplies a missing ctime only for a local mounted request
+   with at least one selected timestamp and all selected values equal. *)
+Definition equal_mounted_time (local equal atime_selected mtime_selected : bool)
+    (explicit : option Z) now t :=
+  mode_or_owner_time (local && equal && (atime_selected || mtime_selected)) explicit now t.
+
+Lemma equal_mounted_setter_advances_ctime a m now t :
+  a || m = true ->
+  let after := equal_mounted_time true true a m None now t in
+  access after = access t /\ modify after = modify t /\ change t < change after.
+Proof. intro Selected. unfold equal_mounted_time. simpl. rewrite Selected.
+  apply same_mode_chmod_advances_only_ctime. Qed.
+
+Lemma both_omitted_mounted_setter_keeps_times local equal now t :
+  equal_mounted_time local equal false false None now t = t.
+Proof. destruct local, equal; reflexivity. Qed.
+
+Lemma explicit_mounted_ctime_wins local equal a m c now t :
+  change (equal_mounted_time local equal a m (Some c) now t) = c.
+Proof. reflexivity. Qed.
+
+Print Assumptions equal_mounted_setter_advances_ctime.
+Print Assumptions both_omitted_mounted_setter_keeps_times.
+Print Assumptions explicit_mounted_ctime_wins.
+
 Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->
   delta Z.eqb t (write_time now t) = changes WriteTimes.
 Proof.

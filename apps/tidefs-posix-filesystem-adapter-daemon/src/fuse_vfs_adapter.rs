@@ -5313,6 +5313,21 @@ impl FuseVfsAdapter {
         // The size operation above already ran. Sending it again after a
         // growth would turn it into a same-EOF truncate and free reservations.
         effective_attr.valid &= !FATTR_SIZE;
+        // Local Linux reads update atime separately. A SETATTR assigning an
+        // existing atime or mtime still changes ctime, even when the kernel
+        // leaves that timestamp for the filesystem to supply.
+        let timestamp_fields = attr.valid & (FATTR_ATIME | FATTR_MTIME);
+        if cfg!(target_os = "linux")
+            && !self.guest_transport
+            && timestamp_fields != 0
+            && attr.valid & !(FATTR_ATIME | FATTR_MTIME | FATTR_FH) == 0
+            && (timestamp_fields & FATTR_ATIME == 0 || attr.atime_ns == current_attr.posix.atime_ns)
+            && (timestamp_fields & FATTR_MTIME == 0 || attr.mtime_ns == current_attr.posix.mtime_ns)
+        {
+            effective_attr.valid |= FATTR_CTIME;
+            effective_attr.ctime_ns = system_time_to_ns(SystemTime::now())
+                .max(current_attr.posix.ctime_ns.saturating_add(1));
+        }
         let updated = if effective_attr.valid == 0 {
             e.getattr(inode_id, engine_fh.as_ref(), ctx)?
         } else {
