@@ -161,6 +161,23 @@ def test(row):
         assert not claim.exists(), claim
         before = digest(merged)
 
+        # With no owner, report overlap before the launcher prepares a mount.
+        cold_mount = row / 'background-overlap'
+        for paths, flags in (((first, second), ()), ((second, first), ('--read-only',))):
+            proc = sp.run([cli, 'pool', 'import', pool, '--json', '--mountpoint', cold_mount,
+                           *flags, '--devices', *paths],
+                          env=env, text=True, capture_output=True, timeout=30)
+            assert proc.returncode == 1 and not proc.stderr, proc
+            report = json.loads(proc.stdout)
+            assert report['ok'] is False and report['command'] == 'pool import', report
+            assert 'pid' not in report and 'already_owned' not in report, report
+            message = report['error']
+            assert 'overlapping Pool member media ranges' in message, report
+            assert all(p in message for p in paths), report
+            assert not cold_mount.exists() and not claim.exists(), (cold_mount, claim)
+            assert digest(merged) == before
+        print('BACKGROUND-OVERLAP-REFUSED-BEFORE-MOUNT', flush=True)
+
         # Keep the owner on the original, disjoint members while supplying
         # the overlapping copies to the background import.
         old = loop(separate, 0)
@@ -468,6 +485,15 @@ def test(row):
             export()
             assert not claim.exists(), claim
         print('ADJACENT-EXACT', flush=True)
+        receipt = json.loads(ctl('pool', 'import', pool, '--json', '--read-only',
+                                 '--mountpoint', mnt, '--devices', second, first).stdout)
+        try:
+            assert receipt['already_owned'] is False and receipt['read_only'] is True, receipt
+            assert path.read_bytes() == payload
+        finally:
+            ctl('pool', 'export', pool)
+        assert not claim.exists() and not os.path.ismount(mnt)
+        print('BACKGROUND-ADJACENT-EXACT', flush=True)
         before_inspection = digest(merged)
         for paths, health in (((second, first), 'ONLINE'), ((first,), 'DEGRADED')):
             status = json.loads(ctl('pool', 'status', pool, '--json', '--devices', *paths).stdout)
