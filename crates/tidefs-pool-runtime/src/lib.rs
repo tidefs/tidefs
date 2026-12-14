@@ -2445,15 +2445,7 @@ impl PoolRuntime {
                 "requested capacity already matches committed capacity",
             ));
         }
-        if self
-            .root
-            .replicated_volume
-            .is_some_and(|binding| binding.dataset == volume.dataset_id)
-        {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "replicated volume requires the voter quorum",
-            ));
-        }
+        self.require_local_volume_root_change(volume.dataset_id)?;
         if capacity_bytes < volume.root.geometry.capacity_bytes {
             check_volume_shrink_tail(&self.pool, &volume.root, capacity_bytes)?;
         } else {
@@ -2461,6 +2453,19 @@ impl PoolRuntime {
             verify_volume_map_root(&self.pool, &volume.root)?;
         }
         Ok((geometry, volume))
+    }
+
+    fn require_local_volume_root_change(&self, dataset_id: DatasetId) -> Result<()> {
+        if self
+            .root
+            .replicated_volume
+            .is_some_and(|binding| binding.dataset == dataset_id)
+        {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "replicated volume requires the voter quorum",
+            ));
+        }
+        Ok(())
     }
 
     /// Commit new exact geometry for one named volume.
@@ -2752,6 +2757,7 @@ impl PoolRuntime {
                 "restore target already matches the captured volume state",
             ));
         }
+        self.require_local_volume_root_change(current.dataset_id)?;
         Ok((snapshot_id, snapshot_root, source_path, captured_root, current))
     }
 

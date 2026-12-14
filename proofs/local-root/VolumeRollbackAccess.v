@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool Arith.PeanoNat.
 
 (* The owner resolves effective access from the selected source's committed
    catalog. Offline preflight and the writer consult their respective views. *)
@@ -27,3 +27,21 @@ Proof. reflexivity. Qed.
 
 Theorem empty_map_root_needs_no_read : admits_map_root None = true.
 Proof. reflexivity. Qed.
+
+(* Ordinary rollback changes the source root, not the snapshot itself.
+   A voter binding for that source requires the quorum in either view. *)
+Definition local_rollback_authority (bound : option nat) (source : nat) :=
+  match bound with Some dataset => negb (dataset =? source) | None => true end.
+
+Theorem bound_source_refuses_local_rollback source :
+  local_rollback_authority (Some source) source = false.
+Proof. unfold local_rollback_authority. now rewrite Nat.eqb_refl. Qed.
+
+Theorem sibling_binding_preserves_local_rollback sibling source :
+  sibling <> source -> local_rollback_authority (Some sibling) source = true.
+Proof.
+  intro distinct. unfold local_rollback_authority.
+  now rewrite (proj2 (Nat.eqb_neq _ _) distinct).
+Qed.
+
+Print Assumptions bound_source_refuses_local_rollback.
