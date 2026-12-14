@@ -4091,9 +4091,11 @@ previously received a live owner receipt. Both device orders now return a
 JSON refusal without changing the supplied images or the owner's claim. The
 actual mirror members still reuse the same owner and read their synced data.
 
-**Taken — snajpagent bb61, check selected foreground import transaction groups before setup.**
-Reject a mismatch in the selected label set before creating runtime state.
-Keep selection and reopened-member agreement checks unchanged.
+**Foreground Pool import checks selected transaction groups before runtime setup.**
+On Linux, two mirror members with inconsistent selected transaction groups
+previously left a runtime directory behind. Foreground import now refuses
+before setup in either device order, without changing either member image.
+The intact mirror still imports, and reopened members still have to agree.
 
 **Background Pool import requires agreement on selected label features.**
 A supported feature bit present on only one supplied mirror member previously
