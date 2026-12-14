@@ -5038,9 +5038,12 @@ After repair, deletion survived reopen without changing the source snapshot or
 the source volume's data. The writer still checks identity and lineage and
 prepares reclaim against the recovered state. Promotion is unchanged.
 
-**Taken — session e384, report quorum authority when deleting an ordinary volume clone.**
-Reject a voter-bound clone before reclaim planning. Keep promotion and
-deletion of unbound siblings unchanged.
+**Ordinary clone deletion reports the quorum requirement before reclaim.**
+On Linux, offline `snapshot clone delete` already refused a voter-bound
+clone without writing, but reported Pool corruption. It now reports the
+quorum requirement. Deleting the unbound sibling and promoting the bound
+clone both succeeded; reopen verified the original snapshot, bound root,
+and journal.
 
 **An uncertain offline volume clone mutation hands back its import claim.**
 Linux QA injected a selector failure during clone creation. The command
