@@ -348,6 +348,55 @@ fn conflicting_topology_does_not_hide_another_pools_evidence() {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn incomplete_exported_store_roster_is_reported_before_inspection() {
+    let temp = tempfile::tempdir().unwrap();
+    let members = [temp.path().join("mirror-a"), temp.path().join("mirror-b")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let create = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args([
+            "pool", "create", "--no-mount", "diag-mirror", "--file-devices",
+            "--redundancy", "replicated=2", "--json", "--devices",
+        ])
+        .args(&members)
+        .output()
+        .unwrap();
+    assert!(create.status.success(), "{create:?}");
+    let lock_dir = Path::new("/run/tidefs/import");
+    let owner = tidefs_pool_import::pool_import_owned(&members, lock_dir, true, None).unwrap();
+    let digest = |path: &std::path::PathBuf| {
+        blake3::Hasher::new()
+            .update_reader(File::open(path).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = members.each_ref().map(digest);
+
+    for member in &members {
+        let report = diag(&[member]);
+        let entry = &report["entries"][0];
+        assert_eq!(report["availability"], "limited", "{report}");
+        assert_eq!(entry["fact_set"], "exported-label-only-roster-incomplete", "{report}");
+        assert_eq!(entry["state"], "EXPORTED");
+        assert_eq!(entry["device_count"], 2);
+        assert_eq!(entry["live_owner_required"], serde_json::json!(false));
+        assert!(entry["selected_composition_generation"].is_null());
+        assert!(!report.to_string().contains(member.file_name().unwrap().to_str().unwrap()));
+    }
+
+    let both = members.each_ref().map(|member| member.as_path());
+    let held = diag(&both);
+    assert_eq!(held["entries"][0]["fact_set"], "exported-label-only-import-claim-held", "{held}");
+    owner.export().unwrap();
+    let idle = diag(&both);
+    assert_eq!(idle["entries"][0]["fact_set"], "exported-label-only-no-selected-composition", "{idle}");
+    assert_eq!(members.each_ref().map(digest), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn ordinary_exported_diag_reports_only_a_checked_composition() {
     use std::os::unix::fs::MetadataExt;
     use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
