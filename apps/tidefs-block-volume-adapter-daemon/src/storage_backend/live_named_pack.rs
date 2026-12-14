@@ -191,6 +191,11 @@ impl PoolVolumeBackend {
                     if include!("named_pack_block_dependency.inc") {
                         return Err("pack directory depends on the serving ublk attachment".into());
                     }
+                    // The sysfs walk cannot follow the dependencies of a
+                    // userspace ublk server, including our sibling queues.
+                    if include!("named_pack_ublk_dependency.inc") {
+                        return Err("pack directory depends on an unverified ublk attachment".into());
+                    }
                     runtime.configure_named_pack_candidate(candidate).map_err(describe)?;
                 }
                 NamedPackAction::Move(chunk) => {
