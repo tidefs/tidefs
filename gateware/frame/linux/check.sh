@@ -9,9 +9,14 @@ case ${1:-} in
     --snapshots) boot=snapshots.py; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 }
+wide=
+if [ "${1:-}" = --wide-ddr ]; then
+    wide=--wide-ddr
+    shift
+fi
 profile=
 if [ "${1:-}" = --profile ]; then
     [ "$#" = 4 ] || usage
@@ -62,7 +67,7 @@ else
     cli="$work/tidefsctl"
 fi
 python3 -B "$here/boot.py" --disconnect "$peer" "$cli"
-python3 -B "$rtl/build.py" ddr_sim "$work/card.v"
+python3 -B "$rtl/build.py" ddr_sim "$work/card.v" ${wide:+"$wide"}
 cc -std=c11 -ffreestanding -Wall -Wextra -Werror -O2 -c \
     "$here/../firmware/card.c" -o "$work/management.o"
 verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj" \

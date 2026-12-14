@@ -44,8 +44,10 @@ TOPS = dict(management=Management, pcie_call=PcieCall, pcie_serve=PcieServe, pci
             ring_cursor=RingCursor, stage_reader=StageReader)
 
 
-def build(top, path):
-    module = TOPS[top]()
+def build(top, path, wide_ddr=False):
+    if wide_ddr and top != 'ddr_sim':
+        raise ValueError('--wide-ddr requires ddr_sim')
+    module = DdrSim(data_width=64) if wide_ddr else TOPS[top]()
     ports = set()
     for name, signal in vars(module).items():
         if isinstance(signal, Signal) and not name.startswith('_'):
@@ -79,5 +81,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('top', choices=TOPS)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--wide-ddr', action='store_true', help='use a 512-bit controller in ddr_sim')
     args = parser.parse_args()
-    build(args.top, args.output)
+    if args.wide_ddr and args.top != 'ddr_sim':
+        parser.error('--wide-ddr requires ddr_sim')
+    build(args.top, args.output, args.wide_ddr)

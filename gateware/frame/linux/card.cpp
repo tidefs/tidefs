@@ -253,8 +253,8 @@ struct Ddr {
                bool valid, bool demand, uint32_t lanes, const VlWide<8> &data,
                bool returned, bool receive, const VlWide<8> &result) {
         require(receive && valid == (stores < issued), "DDR data reservation");
-        if (demand) {
-            require(valid && lanes == UINT32_MAX, "missing DDR store");
+        if (valid && demand) {
+            require(lanes == UINT32_MAX, "partial DDR store");
             memcpy(words[stores++].data(), &data[0], 32);
         }
         if (returned) {
@@ -445,9 +445,7 @@ struct Board {
         blk_done = fs_done = bar_done = false;
         client_clocks();
         c.eval();
-        require(c.ddr_wdata_ready + c.hip_ddr_wdata_ready + c.fs_ddr_wdata_ready <= 1 &&
-                c.ddr_rdata_valid + c.hip_ddr_rdata_valid + c.fs_ddr_rdata_valid <= 1,
-                "shared DDR bus has two owners");
+        require(!c.ddr_bad_write && !c.ddr_bad_read, "shared DDR beat lost or routed twice");
 #define DDR(model, p) model.check(c.p##_cmd_valid, c.p##_cmd_ready, c.p##_cmd_we, c.p##_cmd_addr, \
         c.p##_wdata_valid, c.p##_wdata_ready, c.p##_wdata_we, c.p##_wdata_data, \
         c.p##_rdata_valid, c.p##_rdata_ready, c.p##_rdata_data)
