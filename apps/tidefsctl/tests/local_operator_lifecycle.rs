@@ -19779,7 +19779,7 @@ fn strict_exported_inspection_refuses_an_unused_opened_member() {
 fn integrity_check_refuses_any_parsed_limit_before_discovery() {
     let work = tempfile::tempdir().unwrap();
     let missing = work.path().join("not-a-device");
-    let check = |flag, value, json| {
+    let check = |flag, value, json, full_stdout| {
         let mut cmd = ctl();
         cmd.args([
             "pool",
@@ -19791,6 +19791,10 @@ fn integrity_check_refuses_any_parsed_limit_before_discovery() {
         if json {
             cmd.arg("--json");
         }
+        if full_stdout {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            cmd.stdout(Stdio::from(full));
+        }
         cmd.arg("--devices").arg(&missing).output().unwrap()
     };
     let reason = "pool integrity-check does not support --max-records or --max-bytes; omit both to check the selected filesystem";
@@ -19800,7 +19804,7 @@ fn integrity_check_refuses_any_parsed_limit_before_discovery() {
         ("--max-bytes", "16EiB"),
         ("--max-bytes", "0.1B"),
     ] {
-        let out = check(flag, value, true);
+        let out = check(flag, value, true, false);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         let report: Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|error| panic!("expected a JSON limit refusal ({error}): {out:?}"));
@@ -19809,8 +19813,14 @@ fn integrity_check_refuses_any_parsed_limit_before_discovery() {
             report,
             serde_json::json!({"pool":"unopened-limit-test", "pass":false, "error":reason})
         );
+        let out = check(flag, value, true, true);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(stderr.contains("failed to write JSON limit refusal to stdout:"), "{stderr}");
+        assert!(stderr.contains("No space left on device"), "{stderr}");
     }
-    let out = check("--max-bytes", "16EiB", false);
+    let out = check("--max-bytes", "16EiB", false, false);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(out.stdout.is_empty(), "{out:?}");
     assert_eq!(
