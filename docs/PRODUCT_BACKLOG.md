@@ -1171,6 +1171,11 @@ evidence that it used combined file preparation.
     do not pursue another shrinking of the same two-stage graph as the
     parity fix. Standalone durability, recovery from either member and
     timed xfstests remain open for a faster publisher.
+  - **Taken — session 926a: attribute ordinary local mirror cold attach delay.**
+    Compare copies of the intact post-cut member pair over matched virtio-blk
+    backed by ext4 and tmpfs. Separate read and owner work before serving using
+    the existing readiness and exact byte checks. This is not corrupt-member
+    shutdown, cluster handoff, or an alternate throughput qualification.
   - **File-backed virtio-pmem did not close the serial mirror gap.** The
     [transport diagnostic](../validation/sustained-mirror-zvol/README.md#file-backed-virtio-pmem-diagnostic)
     completed one matched sustained pair but aborted at the second TideFS
