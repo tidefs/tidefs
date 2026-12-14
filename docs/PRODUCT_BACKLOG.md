@@ -5,6 +5,13 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — check transient device-mapper snapshot pack backing (snajpagent).**
+Use an ordinary standalone ublk owner and an independent `dm-snapshot`
+origin and COW device to verify why leaf checks alone do not prove pack
+custody. Test Linux refusal on live admission and cold attach; keep a
+persistent snapshot and ordinary linear stacks as recovery controls.
+Do not change ordinary member admission, barriers, or on-disk format.
+
 **Local ublk packs require Btrfs write barriers.** The Pool checks the
 held mount at configuration, before moves, and on cold attach. Disabling
 barriers also refuses a bind alias; restoring them lets the original
