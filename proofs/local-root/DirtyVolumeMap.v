@@ -1183,6 +1183,14 @@ Theorem mirror_padded_pair_partition start stop left_start left_end right_start 
     (right_start - left_end) + (last - right_start) + (stop - last).
 Proof. cbn. lia. Qed.
 
+(* Mounted admission can use the same pair only without outer padding. *)
+Definition mirror_pair_padding_allowed standalone before after :=
+  standalone || ((before =? 0) && (after =? 0)).
+
+Theorem mounted_mirror_pair_requires_unpadded_edges before after :
+  mirror_pair_padding_allowed false before after = true <-> before = 0 /\ after = 0.
+Proof. cbn. now rewrite andb_true_iff, !Nat.eqb_eq. Qed.
+
 (* An offered pack can join. A private pack cannot block serial
    publication, but it does not free the slot for a new pair. *)
 Definition flush_pair_join (offered : bool) := offered.

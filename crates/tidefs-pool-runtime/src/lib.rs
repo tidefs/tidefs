@@ -5123,30 +5123,30 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     return Ok(None);
                 }
                 let [left, right] = path.leaves;
-                if defer_pair_receipt || first_len == self.len {
-                    let left_spans = left.as_ref().map_or(&[][..], |(_, spans)| {
-                        overlapping_volume_spans(spans, self.within, self.within + first_len)
-                    });
-                    let right_spans = right.as_ref().map_or(&[][..], |(_, spans)| {
-                        overlapping_volume_spans(spans, 0, self.len - first_len)
-                    });
-                    let range = self.within..self.within + self.len;
-                    let read = match (left_spans, right_spans) {
-                        ([span], []) => prepare_mirror_span(pool, span, 0, range, defer_pair_receipt),
-                        ([], [span]) => prepare_mirror_span(pool, span, VOLUME_CHUNK_SIZE, range, defer_pair_receipt),
-                        ([a, b], []) if defer_pair_receipt && first_len == self.len => {
-                            prepare_mirror_span_pair(pool, [a, b], 0, range)
-                        }
-                        ([a], [b]) if defer_pair_receipt => {
-                            prepare_mirror_span_pair(pool, [a, b], VOLUME_CHUNK_SIZE, range)
-                        }
-                        _ => None,
-                    };
-                    if let Some(read) = read {
-                        return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
-                            _volume: self.volume, deferred_range_receipt: false, edit: None, read,
-                        })));
+                let left_spans = left.as_ref().map_or(&[][..], |(_, spans)| {
+                    overlapping_volume_spans(spans, self.within, self.within + first_len)
+                });
+                let right_spans = right.as_ref().map_or(&[][..], |(_, spans)| {
+                    overlapping_volume_spans(spans, 0, self.len - first_len)
+                });
+                let range = self.within..self.within + self.len;
+                let read = match (left_spans, right_spans) {
+                    ([span], []) if defer_pair_receipt || first_len == self.len => {
+                        prepare_mirror_span(pool, span, 0, range, defer_pair_receipt)
                     }
+                    ([], [span]) if defer_pair_receipt => prepare_mirror_span(pool, span, VOLUME_CHUNK_SIZE, range, true),
+                    ([a, b], []) if first_len == self.len => {
+                        prepare_mirror_span_pair(pool, [a, b], 0, range, defer_pair_receipt)
+                    }
+                    ([a], [b]) => {
+                        prepare_mirror_span_pair(pool, [a, b], VOLUME_CHUNK_SIZE, range, defer_pair_receipt)
+                    }
+                    _ => None,
+                };
+                if let Some(read) = read {
+                    return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                        _volume: self.volume, deferred_range_receipt: false, edit: None, read,
+                    })));
                 }
                 let mut bytes = vec![0; self.len];
                 let (prefix, suffix) = bytes.split_at_mut(first_len);
@@ -5376,6 +5376,7 @@ fn prepare_mirror_span_pair(
     [left, right]: [&volume_ranges::Span; 2],
     right_leaf: usize,
     range: std::ops::Range<usize>,
+    allow_padding: bool,
 ) -> Option<VolumeReadPlan> {
     use volume_ranges::BLOCK;
     let left_start = usize::from(left.start) * BLOCK;
@@ -5392,6 +5393,9 @@ fn prepare_mirror_span_pair(
         before: start - range.start,
         after: range.end - stop,
     });
+    if padding.is_some() && !allow_padding {
+        return None;
+    }
     let bindings = [volume_span_read_binding(left)?, volume_span_read_binding(right)?];
     let plan = pool.prepare_mirror_payload_pair(bindings).ok().flatten()?;
     let first = usize::from(left.offset) * BLOCK + start - left_start;
