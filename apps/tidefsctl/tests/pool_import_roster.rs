@@ -955,6 +955,122 @@ fn offline_dataset_inventory_preserves_catalog_and_claim_release_failures() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_integrity_retains_completed_verdict_after_failed_claim_release() {
+    let work = tempfile::tempdir().unwrap();
+    let name = "integrity-completed-release";
+    let member = work.path().join("member.img");
+    File::create_new(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let ctl = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32));
+        command
+    };
+    let created = ctl()
+        .args([
+            "pool",
+            "create",
+            name,
+            "--no-mount",
+            "--file-devices",
+            "--json",
+            "--devices",
+        ])
+        .arg(&member)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let created = ctl()
+        .args([
+            "filesystem",
+            "create",
+            &format!("{name}/data"),
+            "--json",
+            "--devices",
+        ])
+        .arg(&member)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let library = import_claim_unlink_fault(work.path());
+    let before = digest(&member);
+    let check = |json: bool, fail_release: bool| {
+        let mut command = ctl();
+        command.args(["pool", "integrity-check", name, "--dataset", "data"]);
+        command.args(json.then_some("--json"));
+        if fail_release {
+            command
+                .env("LD_PRELOAD", &library)
+                .env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        let output = command.arg("--devices").arg(&member).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(fail_release)),
+            "{output:?}"
+        );
+        if fail_release {
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap(); // Only this test's exact disposable claim.
+        } else {
+            assert!(!claim.exists(), "{}", claim.display());
+        }
+        assert_eq!(digest(&member), before);
+        output
+    };
+
+    let clean = check(true, false);
+    let clean: serde_json::Value = serde_json::from_slice(&clean.stdout).unwrap();
+    assert_eq!(clean["pass"], true, "{clean}");
+    assert_eq!(clean["dataset_path"], "data", "{clean}");
+    assert_eq!(clean["pool_uuid"].as_str().unwrap().replace('-', ""), uuid);
+    assert!(clean["verifier"]["selected_root"].is_object(), "{clean}");
+    assert!(clean.get("claim_release_error").is_none());
+
+    let failed = check(true, true);
+    for line in String::from_utf8_lossy(&failed.stderr).lines() {
+        assert_eq!(line, "recovery: policy=read-only skips commit_group journal recovery");
+    }
+    let failed: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(failed["pass"], false, "{failed}");
+    assert_eq!(
+        failed["integrity_pass"], true,
+        "completed integrity findings lost: {failed}"
+    );
+    assert!(failed["claim_release_error"]
+        .as_str()
+        .unwrap()
+        .contains("release import lock"));
+    for field in ["pool_uuid", "dataset_path", "verifier"] {
+        assert_eq!(failed[field], clean[field], "{field}: {failed}");
+    }
+
+    let failed = check(false, true);
+    let text = std::str::from_utf8(&failed.stdout).unwrap();
+    assert!(
+        text.contains("scope:         filesystem dataset 'data'"),
+        "{text}"
+    );
+    assert!(text.contains("pass:          no"), "{text}");
+    assert!(text.contains("integrity:     pass (completed)"), "{text}");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("release import lock"),
+        "{failed:?}"
+    );
+    let retried = check(true, false);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&retried.stdout).unwrap()["pass"],
+        true
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
 fn offline_dataset_get_reports_read_and_claim_release_failures() {
     let work = tempfile::tempdir().unwrap();
     let library = import_claim_unlink_fault(work.path());
