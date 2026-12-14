@@ -3794,9 +3794,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, distinguish a published full receive from a failed parent sync.**
-If the directory rename succeeds but its final sync fails, report that the
-receipt was withheld after publication and that durability is unconfirmed.
+**Full snapshot receive reports when publication precedes a failed parent sync.**
+Linux loopback injected a parent-directory sync error after rename. Both
+remote clients withheld success and reported that the destination was visible
+but its durability was unconfirmed. The destination reopened with the exact
+data. This checks error reporting, not persistence through power loss.
+See the [loopback test](../validation/remote-snapshot-receipt/README.md).
 
 **Snapshot receive opens a resume checkpoint only from a staging directory.**
 Linux loopback verified that a symlink or regular file at the staging path
