@@ -973,20 +973,27 @@ packet length cannot move a queue into another queue's space.
 
 Before finalizing a LiteX SoC, call `card.connect_ddr(soc.sdram.crossbar)`
 once on the [VirtioCard](rtl/virtio.py) instance. The card requests three
-native bidirectional ports in `sys`. The method rejects other address or
-data widths. Don't also drive the native signals from another controller.
-Provide fair service and return one data event per accepted command, in
-order, on a later clock. Make writes visible to the following read pass.
-The card keeps a write word available until demand and reserves space for
-all read returns. A function reset must not reset the crossbar, controller
-or PHY. Coordinate `cold_reset` with the whole memory path.
+256-bit bidirectional ports in `sys`. The standard LiteDRAM crossbar can
+adapt them to a wider controller. A port must represent all 24 address
+bits in 32-byte words; the card zero-extends the address on larger ports.
+Reserve the 1 MiB aperture inside the first 512 MiB even if the controller
+can address more. Don't drive those ports from another controller.
+
+Each command is terminal, so a width converter must not wait for a
+following half-beat. Return one data event per accepted command, in order,
+on a later clock. Make writes visible to the following read pass. A guest
+function reset must not reset the converters, crossbar, controller or PHY.
+Coordinate `cold_reset` with the whole memory path after DMA fencing.
 
 The [simulation build](rtl/ddr_sim.py) uses the upstream LiteDRAM crossbar,
-controller and `SDRAMPHYModel` with two x16 MT41K128M16 devices in one
-rank. The DDR3-800 model uses a 100 MHz system clock and four phases.
-It has eight banks, 512 MiB of memory and a 256-bit native datapath.
-Use `ddr_sim` only for simulation. Supply your own initialized DDR3 core
-and PHY on a board. This test doesn't cover calibration or timing closure.
+controller and `SDRAMPHYModel` at 100 MHz `sys`, DDR3-800 and four phases.
+The default model uses two x16 parts and a 256-bit controller port. Run
+`linux/check.sh --recovery --wide-ddr` to use four x16 parts and a
+512-bit controller port instead. The scoreboard checks the converted user
+ports separately from the one shared controller, so a converter can have
+buffered data ready without creating a second physical bus owner. Use
+`ddr_sim` only for simulation; it doesn't qualify PHY calibration or
+board timing.
 
 ### Stage filesystem packets in DDR
 

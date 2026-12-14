@@ -141,7 +141,10 @@ module ddr_partition(input [8:0] region, input [12:0] priority_index, ordinary_i
     wire [24:0] p = {1'b0,hip,priority_index};
     wire [24:0] f = {1'b0,fs,ordinary_index};
     wire [24:0] b = {1'b0,blk,block_index};
+    // Two 256-bit words share a converted 512-bit beat. Even at
+    // the boundary of each queue reservation that beat has one owner.
+    wire [23:0] bp = p >> 1, bf = f >> 1, bb = b >> 1;
     assign invariant = priority_index>=4224 || ordinary_index>=4224 ||
         (p==base+priority_index && f==base+8192+ordinary_index && b==base+28672+block_index &&
-         base<=p && p<f && f<b && b<base+32768);
+         base<=p && p<f && f<b && b<base+32768 && !p[24] && !f[24] && !b[24] && bp<bf && bf<bb);
 endmodule

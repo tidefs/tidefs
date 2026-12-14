@@ -273,8 +273,13 @@ class VirtioCard(LiteXModule):
         if not self._ddr_clients:
             raise ValueError('TideFS DDR ports already connected')
         for client in self._ddr_clients:
-            port = crossbar.get_port()
-            if (port.address_width, port.data_width) != (client.address_width, client.data_width):
-                raise ValueError('TideFS requires 24-bit word addresses and 256-bit native data')
-            self.comb += client.connect(port)
+            # The standard crossbar converts width and counts addresses in
+            # the requested 32-byte words, not in the controller's beats.
+            port = crossbar.get_port(mode='both', data_width=client.data_width, clock_domain='sys')
+            if (port.address_width < client.address_width or port.data_width != client.data_width
+                    or port.clock_domain != 'sys'):
+                raise ValueError('TideFS requires at least 24-bit word addresses and 256-bit sys data')
+            # A store can stop after one command. Don't wait for the other
+            # half of a wider beat before handing back DDR data or demand.
+            self.comb += [client.cmd.last.eq(1), *client.connect(port)]
         self._ddr_clients = ()

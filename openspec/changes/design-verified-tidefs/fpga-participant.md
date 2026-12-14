@@ -951,6 +951,30 @@ status and used element. Compare final guest memory with the Rust binding,
 including wrap and refused layouts. This implements existing queue semantics;
 it does not change the exports or establish competitive throughput.
 
+### Bind the card to a wider LiteDRAM controller
+
+At `cf6a914ed` `connect_ddr` accepts only an exact 256-bit controller port.
+Request three 256-bit ports from the standard LiteDRAM crossbar instead.
+A board can supply a 512-bit native controller through its ordinary width
+converter. Retain the card's 24-bit word address: zero-extend into larger
+ports and reject a narrower address space. The platform still reserves the
+selected 1 MiB aperture inside the first 512 MiB. Require the system clock
+on both sides of the binding.
+
+Each current card command must complete by itself. Mark it terminal before
+the upstream width converter can wait to collect an adjacent half. A short
+transfer, stopped producer, or function reset must not strand a write or
+read return. Do not rely on a following command to deliver old data or
+clear a lease. Neither guest function resets the converter, crossbar, or
+PHY. Use the existing coordinated cold reset only after DMA fencing.
+
+Use a 64-bit DDR3 model and its generated 512-bit controller as the Linux
+carrier. Reuse the same queues and board firmware. Test the final word of
+a short transfer, contention across independent owners, and restart across
+an acknowledged durable write. Check that the three aligned queue regions
+stay disjoint in 512-bit beats and that zero extension does not move the
+original aperture. This is not a board clock/pin or timing acceptance test.
+
 ### A verified page from DDR
 
 At `cffc044a1` the file model returned tagged reads one at a time. A native
