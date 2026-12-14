@@ -5104,9 +5104,11 @@ Linux traces confirm that list and no-edit requests with a missing or malformed
 key leave the import claim and member untouched. A valid key still authenticates
 the selected root under custody. A live listing works without a local key.
 
-**Taken — snajpagent bb61, preserve offline strategy inspection and claim release errors.**
-When read-only strategy inspection and claim release both fail, report both
-errors without printing feature flags. Offline strategy edits are unchanged.
+**Offline strategy inspection reports both read and claim release errors.**
+On Linux, `filesystem set-strategy --list` and requests without edits reported
+both the authentication failure and the claim release failure. A release failure
+also withheld an otherwise valid listing. The member stayed unchanged, and a
+clean retry returned the expected flags. Strategy edits are unchanged.
 
 **Filesystem retention follows the Pool-selected feature pointer.**
 Previously the retention plan omitted the selected feature trees when the
