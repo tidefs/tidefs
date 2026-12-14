@@ -29593,6 +29593,10 @@ cut member pread calls by 39% for held directory listings. It refused sibling
 damage and quorum loss without changing authority. Timing variation exceeded
 5%; keep the runtime change on the experiment branch.
 
+**Taken — retain a verified clustered FUSE range under node RAM admission.**
+Try one clean range keyed to the exact mounted root. Require the current
+filesystem barrier before every hit and preserve full corruption checks.
+
 **Measured — fresh confirmations dominate warm clustered FUSE namespace time.**
 [Two Linux traces](../validation/clustered-filesystem/README.md#attribute-warm-namespace-confirmations)
 found three confirmations for pathname `stat`, four for pathname `open`,
