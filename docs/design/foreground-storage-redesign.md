@@ -2735,16 +2735,31 @@ slots, but neither was in the recovered allocation map; the live and
 retained bytes were unchanged. Removing the stale-record exclusion in
 an isolated control made the takeover test fail.
 
-Only the test binary handles the private stamp. Both the ordinary
-import paths and the ordinary host WRITE worker refused it. These
-checks do not qualify mounted recovery, power-loss behavior, or live
-owner handling of an uncertain terminal reply. Verify the mounted
-carrier before comparing full write, fold, sync, and reopen cycles
-against the immediate-tree control and matched OpenZFS. Require exact retained and
-live bytes, no added barrier, and lower metadata I/O over complete
-cycles. Count checkpoint turns in latency and lost or refused work.
-If the design saves bytes without improving the measured bottleneck,
-keep it off the runtime path.
+The ordinary import paths and the ordinary host WRITE worker refused
+this stamp. The separate `compact-arena-qa` binaries mount it read-only
+through the native Linux FUSE adapter. Both test mounts used one
+shared READ service. With one Pool's selected-delta read held inside
+a worker, a second read on that mount completed at a cap of two and
+returned `EAGAIN` at a cap of one. Another Pool's read completed at
+both caps. Removing the host's per-Pool check made the cap-one test
+fail. There is no per-mount data executor.
+
+The mounted test recovered exact bytes from a selected delta and
+verified that neither image changed during clean reads. Corrupting a
+live grain caused `EIO` on read. Cold import refused damaged live data,
+retained data, or selected delta metadata. Losing the READ service
+after admission fenced the live mount; the next claim recovered exact
+bytes. The test launcher supplied `tidefsd <poolname>`; it did not
+qualify process supervision or installed binaries.
+
+Verify mounted writes, including an uncertain WRITE terminal reply,
+before comparing full write, fold, sync, and reopen cycles against the
+immediate-tree control and matched OpenZFS. No power-loss test has
+qualified this format. Require exact retained and live bytes, no added
+barrier, and lower metadata I/O over complete cycles. Count checkpoint
+turns in latency and account for lost or refused work. If the design
+saves bytes without improving the measured bottleneck, keep it off
+the runtime path.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2774,6 +2789,9 @@ keep it off the runtime path.
 | Linux custody tests and focused regressions | `2895fa62cc472d337b96ac68445d4e259c05747b87e533f273aa88b9de401dcd` |
 | Stale-record exclusion control and restored run | `9ce3fe1f8320c23307d287ee7605347f15aa51d9018ed71c9ca5be4a3705c57f` |
 | Rocq checkpoint and import custody checks | `6b7b81e9e9e6411935565ab1c384e9fc7be3d37426a327e71ddd049a612bd5f5` |
+| Compact read-only mount and Linux harness | `356d41cc914b403dfcf90f6a579462c022897426` |
+| Mounted Linux run, per-Pool charge control, and regressions | `b9d972c7a1ddab96f5aa937e56eb886146c13d10f3d6251a034d1cb65db09563` |
+| Rocq checkpoint and mounted READ checks | `53a84fa91c301f9a3d5554ff0d8744a3dff1b23e389b1ca8e22d1559ac84e315` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
