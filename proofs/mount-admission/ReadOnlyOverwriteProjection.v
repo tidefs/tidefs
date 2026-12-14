@@ -85,3 +85,50 @@ Print Assumptions latest_covering_byte.
 Print Assumptions unchanged_outside_allocated_bytes.
 Print Assumptions mount_never_changes_medium.
 Print Assumptions invalid_prefix_never_exposes_committed_bytes.
+
+Section CoveredOverwriteObservation.
+Context {Position Byte Member : Type}.
+Variable equal_byte : Byte -> Byte -> bool.
+Hypothesis equality_reflects : forall a b, equal_byte a b = true <-> a = b.
+
+(* The verified, finite final patch keeps only the last byte for each
+   position. Enumeration completeness is a premise on the decoder; neither
+   a root generation nor a written-but-unselected root proves coverage. *)
+Definition covered (selected : Position -> Byte) (final : list (Position * Byte)) :=
+  forallb (fun row => equal_byte (selected (fst row)) (snd row)) final.
+
+Definition mount_covered (member : Member) (selected : Position -> Byte)
+    (final : list (Position * Byte)) (admissible : bool) : Member * option (Position -> Byte) :=
+  (member, if andb admissible (covered selected final) then Some selected else None).
+
+Theorem admitted_covered_mount_serves_every_final_byte member selected final admitted view :
+  snd (mount_covered member selected final admitted) = Some view ->
+  forall pos byte, In (pos, byte) final -> view pos = byte.
+Proof.
+  unfold mount_covered. simpl.
+  destruct admitted; simpl; try discriminate.
+  destruct (covered selected final) eqn:valid; try discriminate.
+  intros accepted pos byte member_of. injection accepted as <-.
+  unfold covered in valid. apply forallb_forall with (x := (pos, byte)) in valid; auto.
+  now apply equality_reflects in valid.
+Qed.
+
+Theorem different_final_byte_refuses_mount member selected final admitted pos byte :
+  In (pos, byte) final -> selected pos <> byte ->
+  snd (mount_covered member selected final admitted) = None.
+Proof.
+  intros present different. unfold mount_covered. simpl.
+  destruct admitted; simpl; auto.
+  destruct (covered selected final) eqn:valid; auto.
+  unfold covered in valid. apply forallb_forall with (x := (pos, byte)) in valid; auto.
+  now apply equality_reflects in valid.
+Qed.
+
+Theorem covered_admission_never_changes_medium member selected final admitted :
+  fst (mount_covered member selected final admitted) = member.
+Proof. reflexivity. Qed.
+End CoveredOverwriteObservation.
+
+Print Assumptions admitted_covered_mount_serves_every_final_byte.
+Print Assumptions different_final_byte_refuses_mount.
+Print Assumptions covered_admission_never_changes_medium.
