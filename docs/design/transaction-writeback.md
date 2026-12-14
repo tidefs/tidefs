@@ -245,6 +245,12 @@ worker. A shared service must carry exact owner and attempt identity
 across the process boundary and preserve custody on timeout or lost
 transport until the previous operation is terminal.
 
+In the [cross-process probe](../../validation/mounted-successor-ingress/README.md#keep-the-pool-fenced-when-the-worker-disconnects),
+the worker shut down its reply stream while it still held the exact member
+descriptor. The owner fenced writes and kept custody until it reaped the
+worker. A shared service cannot treat EOF as the end of I/O. It needs a
+separate way to establish terminal status before admitting a new writer.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

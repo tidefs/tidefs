@@ -451,3 +451,35 @@ The local test joins a scoped worker. It does not hand the descriptor to
 another process, prove that a live worker can be revoked, or return the
 native FUSE receiver to dispatch while media work is pending. The
 production path still runs inline.
+
+## Keep the Pool fenced when the worker disconnects
+
+The shared checkpoint probe hands a read-only descriptor for the admitted
+file-backed member to a separate Linux process. It passes the descriptor
+on a private Unix socket, without sending a path. The worker checks the
+device and inode. The Pool keeps the checkpoint and verifies the returned
+attempt before rereading the tail and witness. A separate read-only open
+sees the exact predecessor while the worker waits to call `fdatasync`.
+
+| Worker outcome | Pool outcome |
+| --- | --- |
+| `fdatasync` succeeds and the worker exits | Select and reopen the exact successor. |
+| Worker returns an injected `EIO` | Fence writes and reopen the exact predecessor. |
+| Sync succeeds but the returned attempt is wrong | Reject the return, fence writes and reopen the exact predecessor. |
+| Worker closes its reply direction before sync | Observe EOF while `/proc` still shows the exact descriptor in the child. Keep the owner fenced until the test kills and reaps the child. Reopen the exact predecessor. |
+
+After each case, a fresh writable owner verified the selected receipt,
+synced a new object, and recovered its exact bytes on read-only reopen.
+All four cases passed in three runs, along with 14 focused store tests.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/receipt-witness-cut`) | `e256d2d1ea5de2aab8a3bdf37a14980fe6cfcf1d` |
+| Linux store executable | `318046b9ffa50559f7ce7744eb46750abebc196724a9dd9cf3a3a1bfcc87f29c` |
+| Three four-case runs and store regression tests | `a78f574cc4352498d4c1a9bc937860ca966e6bd228c1cffbb34027c0c981141a` |
+
+The fixture spawns a trusted child per case and waits in the owner. It
+covers regular member files. The disconnect occurs before `fdatasync`;
+reaping this child does not prove that a shared service can revoke I/O
+already submitted to a device. Native FUSE dispatch, sharing across Pool
+owners, and the block device path remain to be tested.
