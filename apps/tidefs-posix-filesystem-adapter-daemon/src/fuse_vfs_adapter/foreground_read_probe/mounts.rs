@@ -45,10 +45,28 @@ fn sandbox() -> PathBuf {
 #[ignore = "exec entry point for the private shared byte service"]
 fn shared_read_provider() {
     let root = sandbox();
-    serve_reads(&root.join("reader"), 4, || {
-        std::fs::File::create_new(root.join("held"))?;
-        await_marker(&root.join("release"))
-    })
+    if std::env::var_os("TIDEFS_TEST_SHARED_READ_LOSS").is_some() {
+        serve_reads(
+            &root.join("reader"),
+            4,
+            || await_marker(&root.join("release")),
+            || {
+                std::fs::File::create_new(root.join("held"))?;
+                await_marker(&root.join("predecessor"))
+            },
+        )
+        .unwrap();
+        return;
+    }
+    serve_reads(
+        &root.join("reader"),
+        4,
+        || {
+            std::fs::File::create_new(root.join("held"))?;
+            await_marker(&root.join("release"))
+        },
+        || Ok(()),
+    )
     .unwrap();
 }
 
@@ -88,7 +106,10 @@ fn shared_read_mount() {
         _ => panic!("unknown read mount role"),
     };
     let damage = std::env::var_os("TIDEFS_TEST_SHARED_READ_DAMAGE").is_some() && !left;
-    let mode = if left {
+    let lose = left && std::env::var_os("TIDEFS_TEST_SHARED_READ_LOSS").is_some();
+    let mode = if lose {
+        ReadProbe::HoldAfterReplyLoss
+    } else if left {
         ReadProbe::Hold
     } else if damage {
         ReadProbe::Damage
@@ -221,12 +242,15 @@ fn shared_read_mount() {
         completed.send((result, bytes)).unwrap();
         target
     });
+    let mut observation = None;
     if left {
         await_marker(&root.join("held")).unwrap();
         let mut bytes = [0; 4096];
         peer.read_exact_at(&mut bytes, 0).unwrap();
         assert_eq!(bytes, [0x59; 4096]);
-        assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        if !lose {
+            assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
         std::fs::File::create_new(root.join("left-progress")).unwrap();
         if let Some(file) = &writer {
             await_marker(&root.join("run-sync")).unwrap();
@@ -240,8 +264,15 @@ fn shared_read_mount() {
             check_reopened(0x23);
             assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
             std::fs::File::create_new(root.join("predecessor")).unwrap();
+            if lose {
+                observation = Some(outcome.recv_timeout(WAIT).unwrap());
+                assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+                std::fs::File::create_new(root.join("read-lost")).unwrap();
+            }
             reply.recv_timeout(WAIT).unwrap().unwrap();
-            assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            if !lose {
+                assert!(matches!(outcome.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            }
             check_reopened(0x97);
             std::fs::File::create_new(root.join("sync-selected")).unwrap();
             await_marker(&root.join("right-done")).unwrap();
@@ -250,8 +281,8 @@ fn shared_read_mount() {
             await_marker(&root.join("right-done")).unwrap();
         }
     }
-    let (result, bytes) = outcome.recv_timeout(WAIT).unwrap();
-    if damage {
+    let (result, bytes) = observation.unwrap_or_else(|| outcome.recv_timeout(WAIT).unwrap());
+    if damage || lose {
         assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EIO));
         assert_eq!(bytes, vec![0xd3; 128 << 10]);
     } else {
@@ -259,7 +290,19 @@ fn shared_read_mount() {
         assert_eq!(bytes, vec![byte; 128 << 10]);
     }
     drop((peer, writer, worker.join().unwrap()));
-    session.join().unwrap();
+    if lose {
+        let (done, ended) = mpsc::sync_channel(1);
+        let teardown = std::thread::spawn(move || done.send(session.join()).unwrap());
+        assert!(matches!(
+            ended.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        std::fs::File::create_new(root.join("read-draining")).unwrap();
+        ended.recv_timeout(WAIT).unwrap().unwrap();
+        teardown.join().unwrap();
+    } else {
+        session.join().unwrap();
+    }
     if left && overlap {
         check_reopened(0x97);
     }
@@ -271,7 +314,7 @@ fn shared_read_mount() {
         std::fs::File::create_new(root.join("right-done")).unwrap();
     }
     eprintln!(
-        "Pool PID {} {role} remote read exact; damage={damage}",
+        "Pool PID {} {role} remote read exact; damage={damage} loss={lose}",
         std::process::id()
     );
 }

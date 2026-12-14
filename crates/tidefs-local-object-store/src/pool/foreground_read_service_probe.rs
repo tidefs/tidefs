@@ -28,6 +28,7 @@ pub enum ReadProbe {
     Fetch = 0,
     Hold = 1,
     Damage = 2,
+    HoldAfterReplyLoss = 3,
 }
 
 pub struct ReadInFlight {
@@ -188,6 +189,7 @@ pub fn serve_reads(
     path: &Path,
     clients: usize,
     hold: impl Fn() -> io::Result<()> + Sync,
+    before_reply_loss: impl Fn() -> io::Result<()> + Sync,
 ) -> io::Result<()> {
     serve_bounded(path, clients, |peer, slot| {
         let (request, mut fds) = receive::<REQUEST>(peer.as_fd(), 2, RecvFlags::empty())?;
@@ -201,7 +203,10 @@ pub fn serve_reads(
             return Err(invalid("read service rejected member identity or access"));
         }
         let count = usize::from(request[33]);
-        if count == 0 || count > MAX_SPANS || count % 2 != 0 || request[0] > ReadProbe::Damage as u8
+        if count == 0
+            || count > MAX_SPANS
+            || count % 2 != 0
+            || request[0] > ReadProbe::HoldAfterReplyLoss as u8
         {
             return Err(invalid("invalid read service request"));
         }
@@ -218,6 +223,13 @@ pub fn serve_reads(
             }
             total += len;
             spans.push((start, len as usize));
+        }
+        if request[0] == ReadProbe::HoldAfterReplyLoss as u8 {
+            before_reply_loss()?;
+            rustix::net::shutdown(&peer, rustix::net::Shutdown::Write)?;
+            // Return from the hold before the descriptor and custody token
+            // leave this worker. Do not send a completion after EOF.
+            return hold();
         }
         if request[0] == ReadProbe::Hold as u8 {
             hold()?;
