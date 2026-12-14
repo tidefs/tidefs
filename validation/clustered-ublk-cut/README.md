@@ -479,6 +479,12 @@ accessible only to its owner. Writers and readers use `POOL_ID/DATASET_ID`
 and the same original `root` (named `genesis` in holder JSON) and
 `volume_bytes`.
 
+Run `--deployment-stdout-full --blocks 2 --member-mib 192` to send the
+initial deployment path to `/dev/full`. The generator must report the
+published path on stderr and refuse an exact retry without changing the
+bundle. The test uses that same bundle to enroll the three voters and run
+exact ublk writes, readback and grant return.
+
 `cluster volume-seed` only inspects the exported seed. `cluster volume-voter
 --create` durably publishes a journal for its slot, then binds that exact
 journal to its local copy. Slot 1 initializes Raft; the other two join that

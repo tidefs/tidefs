@@ -650,11 +650,22 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
-**Taken — session nine, report published block deployments when stdout fails.**
-The installed Linux `volume-create-deployment` publishes a valid public
-bundle before panicking on full stdout. An exact retry refuses the existing
-name. Report the published deployment path and safe next step without
-replacing the bundle or changing its validation.
+**Fixed — report a published block deployment when stdout fails.**
+The old Linux CLI panicked after publishing a valid public bundle; an
+exact retry refused the existing name. `volume-create-deployment` now
+reports the published `deployment.toml` path on stderr and exits 1 if it
+cannot deliver the path on stdout. Publication and the no-replace rule
+are unchanged. The [Linux check](../validation/clustered-ublk-cut/README.md#prepare-the-initial-voter-media)
+verified unchanged bytes and inodes on retry, enrolled all three voters
+with the same bundle, and read both committed blocks after restarting all
+three voter kernels. Writer and reader returned their grants. Ordinary
+provisioning and the Rocq checks passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Old CLI panic, retry, and successful static preflight | `7b7d5931801f31534f4388cc7ae088da09fb6ddf7e82c3f72d190e4328f6fd27` |
+| Installed candidate CLI | `1c8fb3ac7fa4fd41c0073946e31b4fd4dc8ffb3ee2441a179285de10f422cfee` |
+| Installed Linux fault and ordinary controls | `11a3d443f7d2528c2449298e1cfcabd8515e0731107d8a70f5108a6cc89e6d2b` |
 
 **Fixed — saving the block successor route reports a failed receipt write.**
 In the [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter),

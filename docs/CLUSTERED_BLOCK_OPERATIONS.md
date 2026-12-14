@@ -17,6 +17,13 @@ source, it returns the report without writing. If the primary is blank and
 the backup is blank or matches, it writes only the missing labels. If the
 command refuses, do not enroll or clear that target. Use blank media instead.
 
+If `volume-create-deployment` reports that it published the bundle but
+could not print its path, keep the bundle at the path in the error. Before
+opening devices, run `cluster volume-voter --check` on each voter to check the
+bundle against that voter's local keys. Do not delete the directory to retry:
+the generator refuses to replace it. A parent directory sync failure is
+different; the directory may exist without confirmed durable publication.
+
 Keep the original seed and its verification report, the complete public
 deployment bundle, and each voter's recorded journal ID. Keep the actual
 journals and private keys separate from the member disks they protect.

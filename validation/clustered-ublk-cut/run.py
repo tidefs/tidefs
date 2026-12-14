@@ -106,7 +106,8 @@ def block_credentials(cli, out, readers, operator=False, learners=0, replacement
     return hosts
 
 
-def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(), operator=False):
+def volume_deployment(cli, out, report, certs, consensus, services, writers, readers=(),
+                      operator=False, stdout_full=False):
     report_path = out.with_suffix('.seed.json')
     report_path.write_text(json.dumps(report))
     args = [cli, 'cluster', 'volume-create-deployment', out, '--volume', 'test',
@@ -119,8 +120,28 @@ def volume_deployment(cli, out, report, certs, consensus, services, writers, rea
     for role, prefix, ids in (('writer', 'w', writers), ('reader', 'r', readers)):
         for i, ident in enumerate(ids, 1):
             args += [f'--{role}', ident, certs / f'{prefix}{i}.der']
-    quiet(*args)
-    return out / 'deployment.toml'
+    manifest = out / 'deployment.toml'
+    if not stdout_full:
+        quiet(*args)
+        return manifest
+
+    with open('/dev/full', 'wb') as full:
+        result = sp.run(args, stdout=full, stderr=sp.PIPE, text=True)
+    require(result.returncode == 1 and f'deployment published at {manifest};' in result.stderr and
+            'could not deliver deployment path to stdout' in result.stderr and
+            'cluster volume-voter --check' in result.stderr and 'panicked' not in result.stderr,
+            f'published deployment did not report its receipt failure: {result.returncode} {result.stderr!r}')
+    require(manifest.is_file(), 'the reported deployment path does not exist')
+    before = {p.name: (p.stat().st_ino, p.read_bytes()) for p in out.iterdir()}
+    directory_inode = out.stat().st_ino
+    repeat = sp.run(args, capture_output=True, text=True)
+    require(repeat.returncode == 1 and f'os error {errno.EEXIST}' in repeat.stderr and not repeat.stdout,
+            f'generator did not refuse the existing bundle: {repeat.returncode} {repeat.stderr!r}')
+    after = {p.name: (p.stat().st_ino, p.read_bytes()) for p in out.iterdir()}
+    require(before == after and out.stat().st_ino == directory_inode,
+            'retry changed the published deployment')
+    print('HOST: full stdout reported the published deployment; retry left the exact bundle unchanged', flush=True)
+    return manifest
 
 
 def certificate_end(path):
@@ -338,7 +359,8 @@ def stage(opts, report, tmp):
         shutil.copyfile(host_credentials / name / 'private.key', destination)
     deployment = volume_deployment(opts.cli, tmp / 'deployment', report, certs,
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
-        WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator)
+        WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
+        stdout_full=opts.deployment_stdout_full)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -4364,6 +4386,8 @@ def main():
                         help='restart an original voter with a same-key service reissue, then serve exact ublk data')
     parser.add_argument('--service-expiry', action='store_true',
                         help='recover with the original majority after the third holder-service certificate expires')
+    parser.add_argument('--deployment-stdout-full', action='store_true',
+                        help='lose the provisioning path receipt and start the cluster from the reported bundle')
     parser.add_argument('--credential-preflight', action='store_true',
                         help='check certificate dates and expiry refusal without starting any voter')
     parser.add_argument('--learner-stdout-full', action='store_true',
@@ -4788,6 +4812,10 @@ def main():
         require(offline_check == 'block_replace' and not opts.rebuild_promoted_member,
                 '--replacement-reader requires --block-replace with RXE and no member rebuild')
         opts.reader_cache_frames = 2
+    if opts.deployment_stdout_full:
+        require(opts.blocks == 2 and not opts.rxe_root and
+                not any(value is True for name, value in vars(opts).items() if name != 'deployment_stdout_full'),
+                '--deployment-stdout-full requires an isolated two-block case')
     if opts.geometry_local:
         require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
