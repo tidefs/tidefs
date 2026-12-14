@@ -4391,6 +4391,10 @@ member IDs, verified generation and root digest on stderr and exited with status
 1. Reopening the member confirmed those values. Invalid sizes and attempts to
 recreate an existing member retained their original diagnostics and exit codes.
 
+**Taken — snajpagent bb61, preserve canonical Pool integrity findings on JSON delivery failure.**
+When stdout fails, report the verified root and whether its descriptor copies
+agree. Keep the existing refusal path and read-only inspection semantics.
+
 **Early offline dataset refusals preserve JSON output.** A missing or blank
 member, or a member that belongs to a different Pool, now returns the existing
 failure object under `--json`. The Linux check covered `dataset list`,
