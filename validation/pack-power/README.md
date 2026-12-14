@@ -680,6 +680,42 @@ attachment instance. There is no foreground write or format change.
 | Recursive loop write console | `078ebcdb25dfc97048c5bce14fb95fadf1aef641be2825c8db98dee9c71ecea6` |
 | Recursive loop cold console | `6ddfb007b959e004525dd1fe2aea17c30fef32a37b94197e3e91dbce3a29daa5` |
 
+## Refuse an XFS log on the serving attachment
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL CASE`
+with `xfs-self-log`, `xfs-loop-log`, or `xfs-independent-log`. The runner
+requires `mkfs.xfs` and the matching XFS kernel module. The recursive
+cases keep the XFS data device independent but mount the external log
+on the serving ublk device. They test a direct directory and an ext4
+loop image hosted by XFS, respectively. Stock `tidefs/tidefs@33d194a4a`
+returned an unknown result after configure timed out in both cases.
+
+`tidefs/tidefs@e964e6108` inspects geometry on the held filesystem. An
+internal XFS log uses the data device already in the walk; an external
+log requires a separate mounted device observation. Realtime XFS is
+refused because this probe does not establish its complete roster.
+The checked rule in `VolumeHandleRetirement.v` requires an observed
+external log and sends that edge through the existing bounded walk.
+The rule assumes truthful kernel observations and a stable block graph.
+
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@50e81ba4e` refused both
+recursive cases and their bind aliases before selecting backing. The
+original attachment then moved a pack on independent storage and synced
+another write through the original descriptor. The independent XFS-hosted
+loop still accepted placement. Plain ext4, a recursive ext4 loop journal,
+and an independent ext4 journal passed too. Separate cold boots after
+all six VM kills matched the full live and saved images and refused the
+stale attachment instance: 128 MiB per image in the recursive XFS cases,
+64 MiB in the controls. This does not change write ordering or format.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock direct write console | `cc9b263d07ecaf3e205ef8c230ddefc3e40c6f6044a975d9e2abd7b4cace6034` |
+| Stock loop write console | `2a1037f6037b1e6ea016777b5143891f06609052e0bc9cc6e475f8dbee52c391` |
+| Integration release CLI | `4348421480146735ce33da2f20cabd3ca439abec5c555593497da1d941ffd981` |
+| Direct XFS cold console | `5239a957220d578ef70edd4a344212d9d0158284ac6b92a6a8355af297864af7` |
+| XFS-hosted loop cold console | `c76fbf1e4375045699c58fea2b5ab6d13c553c2ca1256845dbe625b84455ea86` |
+
 ## Refuse an unidentified loop source
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`

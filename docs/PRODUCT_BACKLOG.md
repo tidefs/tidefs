@@ -2217,10 +2217,12 @@ refused ext4 on a loop whose backing file lived on the serving disk.
 Independent loop backing accepted pack placement on the original
 descriptor, and a cold boot matched both complete images.
 
-**Taken — session 926a, verify the external XFS log in live pack admission.**
-Check direct XFS and XFS hosting an ext4 loop image on Linux ublk. A
-recursive log must refuse before pack writes, not at a timed-out verity
-probe. Preserve a verified independent loop and its cold bytes.
+**Live ublk pack admission follows the external XFS log.**
+The [real ublk test](../validation/pack-power/README.md#refuse-an-xfs-log-on-the-serving-attachment)
+refused recursive backing on direct XFS and through an ext4 loop image.
+An independent XFS-hosted loop still accepted placement. After writing
+through the original descriptor, separate cold boots checked the full
+live and snapshot images.
 
 **Live ublk pack admission follows the ext4 journal behind a loop.**
 The [real ublk test](../validation/pack-power/README.md#refuse-a-loop-image-with-a-recursive-ext4-journal)
