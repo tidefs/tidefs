@@ -1336,6 +1336,16 @@ Proof. unfold live_pool_destroy_refusal. intros H. now inversion H. Qed.
 
 Print Assumptions live_pool_destroy_preserves_mount_observation_without_effects.
 
+Definition live_pool_destroy_guidance refused exact_pool exact_flags no_teardown :=
+  refused && exact_pool && exact_flags && no_teardown.
+
+Theorem live_pool_destroy_guidance_requires_exact_refusal refused exact_pool exact_flags no_teardown :
+  live_pool_destroy_guidance refused exact_pool exact_flags no_teardown = true ->
+  refused = true /\ exact_pool = true /\ exact_flags = true /\ no_teardown = true.
+Proof. unfold live_pool_destroy_guidance. rewrite !andb_true_iff. tauto. Qed.
+
+Print Assumptions live_pool_destroy_guidance_requires_exact_refusal.
+
 Definition live_dataset_set_receipt expected reply legacy_name object reported_object
     property reported_property value reported_value clear reported_clear success :=
   live_dataset_creation_receipt expected reply legacy_name object reported_object success &&

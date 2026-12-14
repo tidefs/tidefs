@@ -1302,6 +1302,12 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
+    let pool_destroy = (route.command, route.operation) == ("pool", "destroy");
+    if pool_destroy && (exit_code == 0 || !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })) {
+        return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+            "live Pool destroy must report a refusal, not a result",
+        )));
+    }
     let volume_scrub_json = route.json && (route.command, route.operation) == ("volume", "scrub");
     if volume_scrub_json && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
         let report = parse_live_volume_scrub_report(&response.body, route, exit_code == 0)?;
@@ -1699,7 +1705,11 @@ fn print_live_owner_response(
                 .map(parse_live_owner_machine_json)
                 .transpose()?;
             let detail = if identified_status && route.json {
-                detail.map(|detail| live_status_error_detail(detail, route)).transpose()?
+                detail.map(|detail| live_typed_error_detail(detail, route,
+                    "live status error did not contain a valid diagnostic for the requested command",
+                )).transpose()?
+            } else if pool_destroy && route.json {
+                detail.map(|detail| live_pool_destroy_error_detail(detail, route)).transpose()?
             } else {
                 detail
             };
@@ -1809,14 +1819,48 @@ fn print_live_owner_response(
     }
 }
 
-fn live_status_error_detail(
+fn live_pool_destroy_error_detail(
     detail: serde_json::Value,
     route: &LivePoolRoute<'_>,
 ) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    if detail["code"].as_str() != Some("live-owner-pool-destroy-refused") {
+        return live_typed_error_detail(detail, route,
+            "live Pool destroy did not contain a valid refusal diagnostic",
+        );
+    }
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    if !reply_confirms_pool(&detail, route) || detail["operation"].as_str() != Some("destroy") {
+        return Err(malformed("live Pool destroy refusal did not confirm the requested Pool and operation"));
+    }
+    let enabled = |arg| matches!(route.args.0.get(arg), Some(LivePoolAdminArg::Bool(true)));
+    if detail["force_requested"].as_bool() != Some(enabled("force"))
+        || detail["zero_superblock_requested"].as_bool() != Some(enabled("zero_superblock"))
+    {
+        return Err(malformed("live Pool destroy refusal did not confirm the requested flags"));
+    }
+    let state = match detail.get("mounted_dataset_refusal") {
+        Some(serde_json::Value::Bool(true)) => "DestroyRefusedLiveOwnerMounted",
+        Some(serde_json::Value::Bool(false) | serde_json::Value::Null) => "DestroyRefusedLiveOwner",
+        _ => return Err(malformed("live Pool destroy refusal did not report its mount observation")),
+    };
+    if detail["ok"].as_bool() != Some(false) || detail["state"].as_str() != Some(state)
+        || detail["shutdown_requested"].as_bool() != Some(false)
+        || detail["label_superblock_action"].as_str() != Some("none")
+    {
+        return Err(malformed("live Pool destroy refusal did not confirm that no teardown was started"));
+    }
+    Ok(detail)
+}
+
+fn live_typed_error_detail(
+    detail: serde_json::Value,
+    route: &LivePoolRoute<'_>,
+    invalid_diagnostic: &str,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
     let malformed = || live_admin_error_to_request_error(LivePoolAdminError::malformed(
-        "live status error did not contain a valid diagnostic for the requested command",
+        invalid_diagnostic,
     ));
-    // Status failures may describe only the error, not the Pool or its members.
+    // Keep protocol diagnostics separate from command-specific reports.
     let kind: LivePoolAdminErrorKind = serde_json::from_value(detail).map_err(|_| malformed())?;
     match &kind {
         LivePoolAdminErrorKind::UnsupportedCommand { command, operation }
@@ -4688,6 +4732,10 @@ mod tests {
                 "destroy refused",
                 serde_json::json!({
                     "code": "live-owner-pool-destroy-refused",
+                    "ok": false, "operation": "destroy", "pool_name": "tank",
+                    "pool_uuid": "42424242424242424242424242424242",
+                    "state": "DestroyRefusedLiveOwner", "mounted_dataset_refusal": false,
+                    "shutdown_requested": false, "label_superblock_action": "none",
                     "force_requested": true,
                     "zero_superblock_requested": true
                 })
