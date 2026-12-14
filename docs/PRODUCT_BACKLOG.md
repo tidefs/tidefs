@@ -3852,10 +3852,13 @@ claim. Linux checked both member orders, preserved the member bytes and any
 existing import record, and kept paths out of the report. Segment-format
 evidence and ordinary import are unchanged.
 
-**Taken — snajpagent ba0690, preserve diagnostic evidence beside unreadable inputs.**
-Count explicit `diag --devices` inputs that could not be opened or read
-without losing evidence from readable Pools. Redact paths; leave ordinary
-inventory, import, and ambiguous input refusals unchanged.
+**Offline diagnostics preserve evidence beside unreadable inputs.** Adding a
+missing device or a device with a label read error no longer erases other
+checked Pool evidence. `diag --devices` reports `limited` with the count of
+unreadable inputs, or `unavailable` if no Pool remains. The report omits their
+paths and does not infer their Pool identity. Linux checked both argument
+orders and unchanged media; duplicate backing still refuses the scan, and
+ordinary inventory and import still reject read errors.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

@@ -11,6 +11,9 @@ The fixture creates two private regular-file members and labels one through
 `tidefsctl pool create --no-mount`. It injects an I/O error at the primary
 label prefix, its extension, and the backup label prefix. Both text and JSON
 scans must fail without printing a partial inventory or changing either image.
+Pass `--diagnostics` with a diagnostics-enabled CLI to also check that
+`diag --devices` keeps the healthy Pool entry beside a label read error and
+reports the omitted input without its path.
 A directory, a named pipe without writers, and an alias to that pipe are
 rejected without publishing an inventory. An alias to the labeled regular
 file still reports its identity and capacity. Passing the same member twice,

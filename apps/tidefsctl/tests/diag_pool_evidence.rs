@@ -203,6 +203,38 @@ fn offline_pool_evidence_reports_inputs_without_valid_labels() {
 }
 
 #[test]
+fn offline_pool_evidence_survives_unreadable_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member");
+    let missing = temp.path().join("private-missing-member");
+    let directory = temp.path().join("private-directory");
+    fs::create_dir(&directory).unwrap();
+    write_member(&member, 0, PoolState::Exported, Some(41));
+
+    let complete = diag(&[&member]);
+    assert_eq!(complete["availability"], "available", "{complete}");
+    assert_eq!(complete["entries"][0]["latest_txg"], 41);
+    for paths in [[&member, &missing, &directory], [&directory, &missing, &member]] {
+        let report = diagnostic_pools(&paths.map(|path| path.as_path()));
+        assert_eq!(report["entries"], complete["entries"], "{report}");
+        assert_eq!(report["availability"], "limited", "{report}");
+        assert_eq!(report["note"], "2 supplied devices could not be opened or read");
+        assert!(!report.to_string().contains("private-"));
+    }
+    let unavailable = diagnostic_pools(&[&missing]);
+    assert_eq!(unavailable["availability"], "unavailable", "{unavailable}");
+    assert_eq!(unavailable["entries"], serde_json::json!([]));
+    assert_eq!(unavailable["note"], "1 supplied device could not be opened or read");
+
+    let alias = temp.path().join("alias");
+    fs::hard_link(&member, &alias).unwrap();
+    let duplicate = diagnostic_pools(&[&member, &missing, &alias]);
+    assert_eq!(duplicate["availability"], "unavailable", "{duplicate}");
+    assert_eq!(duplicate["entries"], serde_json::json!([]));
+    assert!(!duplicate.to_string().contains("private-"));
+}
+
+#[test]
 fn offline_pool_evidence_requires_root_agreement_at_the_latest_txg() {
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join("root-agreement-first");

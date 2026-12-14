@@ -17,6 +17,8 @@ BASE_LABEL_SIZE = 440
 def main():
     parser = argparse.ArgumentParser(description='Check ordinary Pool label-read failures.')
     parser.add_argument('tidefsctl', type=Path)
+    parser.add_argument('--diagnostics', action='store_true',
+                        help='also check diag --devices (requires a diagnostics-enabled CLI)')
     args = parser.parse_args()
     cli = args.tidefsctl.resolve(strict=True)
 
@@ -129,6 +131,22 @@ def main():
                                   f'at label offset {label_offset}')
                 assert expected_error in refusal(result, bool(output), 'injected label read EIO\n'), result
         assert (digest(blank), digest(member)) == before
+
+        if args.diagnostics:
+            control = run('diag', '--json', '--devices', member)
+            assert control.returncode == 0 and not control.stderr, control
+            expected = json.loads(control.stdout)['pools']['entries']
+            assert len(expected) == 1 and expected[0]['name'] == pool, control
+            for paths in ((blank, member), (member, blank)):
+                result = run('diag', '--json', '--devices', *paths,
+                             LD_PRELOAD=str(hook), TIDEFS_TEST_MEMBER=str(blank),
+                             TIDEFS_TEST_LABEL_OFFSET='0')
+                assert result.returncode == 0 and result.stderr == 'injected label read EIO\n', result
+                pools = json.loads(result.stdout)['pools']
+                assert pools['availability'] == 'limited' and pools['entries'] == expected, pools
+                assert '1 supplied device could not be opened or read' in pools['note'], pools
+                assert str(root) not in json.dumps(pools), pools
+            assert (digest(blank), digest(member)) == before
 
         backup_offset = MEMBER_SIZE - LABEL_AREA
 
