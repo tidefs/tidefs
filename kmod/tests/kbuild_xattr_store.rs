@@ -376,6 +376,12 @@ fn native_hash_never_drops_a_partial_chunk_or_final_block() {
         let data = &input[..n];
         let plain = *blake3::hash(data).as_bytes();
         assert_eq!(native::hash(data).0, plain);
+        let mut reused = [[u32::MAX; 8]; 64];
+        assert_eq!(native::hash_with_scratch(data, &mut reused).0, plain);
+        assert_eq!(
+            native::hash_with_scratch(&input, &mut reused).0,
+            native::hash(&input).0
+        );
         let domain = "tidefs native frame verification test";
         for step in [1, 63, 64, 1024, 4032, 4096, 65536] {
             let mut h = native::Hasher::new();

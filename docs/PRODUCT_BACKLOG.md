@@ -13593,12 +13593,32 @@ acceptance. The measured cold path now has one full scalar digest per
 miss; do not remove it. Exact bench and fault logs SHA-256:
 `41bdf7ac38b4eee0f84b4197d8d6ddb2e8d79340842047ed19d98a45a00659ad`.
 
-**Taken — session three, bound the raw checkpoint hash stack.**
-The Ubuntu comparator hit its stack guard in multi-chunk BLAKE3 while
-opening a clean checkpointed member; pinned Linux uses the same deep call
-chain. Bound the scratch for that checkpoint digest without changing bytes,
-root or selector rules, serial replay or other hash callers. Verify exact
-cold open with the guard enabled and refusal of a damaged checkpoint.
+**Native raw checkpoint digest stack.**
+The Ubuntu `7.0.0-44-generic` comparator hit its worker stack guard in
+multi-chunk BLAKE3 while opening a clean checkpointed 128 MiB member.
+Allocate the 64-entry hash frontier off-stack for selected inventories;
+use the same leaf and parent reduction, and fail if scratch cannot be
+reserved. No format, selector, replay or write-order change. The shared
+hash matched upstream portable BLAKE3 at 19 lengths through the 5 MiB
+admission limit, including reused scratch. `NativeCheckpointHashScratch.v`
+checks the storage and failure boundary, not the kernel stack or compression.
+
+With Ubuntu's stack guard enabled, three fresh boots opened and read the
+same 42 MiB file exactly. Both that kernel and pinned Linux 7.3.8 refused
+a modified selected 68,816-byte inventory at the digest check, left the
+member unchanged and opened the intact copy. The pinned VFS build also
+passed the mounted sync-growth handoff and recovery cuts, sparse reads and
+live selected-envelope damage tests. Ubuntu needed test-build-only API
+adaptations for `ENOTEMPTY` and the create callback signature.
+
+On the same Ubuntu kernel, a disposable same-sized raw OpenZFS 2.4.1
+vdev used BLAKE3, 128 KiB records and no compression. In three alternating
+fresh KVM boots per arm, 4 KiB QD1 sequential reads reached median
+222.7/3102.4 MiB/s (TideFS cold/warm) and 586.9/936.7 MiB/s (OpenZFS).
+The timed phase excludes mount and hash readback; both arms verified the
+same file bytes and preserved the whole member. Cold parity is not met;
+the warm page-cache result does not qualify sustained or mixed I/O.
+Evidence SHA-256: `5915b8fa563ee3d16ccab202c4a332d185980be388977699e7c2a31255975575`.
 
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
