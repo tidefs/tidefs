@@ -3192,7 +3192,7 @@ impl SharedPoolDatasetOwner {
             dataset.into(),
         );
         owner.filesystem.authenticated_content_allocation_cache
-            .set_live_budget(read_cache_budget.clone(), dataset.into());
+            .set_budget(read_cache_budget.clone(), dataset.into());
         let catalog = owner.store.committed_dataset_catalog().snapshot()
             .expect("new Pool catalog");
         let published_dataset_space = Arc::new(RwLock::new(PublishedDatasetSpace {
@@ -5357,7 +5357,7 @@ impl PoolDatasetOwner {
         let id = *dataset.as_bytes();
         engine.inode_cache.borrow_mut().set_governor(read_cache_budget.clone(), id.into());
         engine.authenticated_content_allocation_cache
-            .set_live_budget(read_cache_budget.clone(), id.into());
+            .set_budget(read_cache_budget.clone(), id.into());
         self.parked_filesystems.insert(id, Box::new(engine));
         let previous = self.mounted_dataset_id();
         self.select_attached_filesystem(id);
@@ -20881,30 +20881,25 @@ impl PoolDatasetOwner {
 
     fn ensure_content_capacity_for_current_entries(
         &mut self,
-        current_entries: BTreeMap<ObjectKey, u64>,
+        mut current_entries: BTreeMap<ObjectKey, u64>,
     ) -> Result<()> {
         let retained_roots = snapshot_retained_roots(&self.filesystem.state);
-        let mut reserved_entries = match self
-            .filesystem
-            .authenticated_content_allocation_cache
+        if let Some(rows) = self.filesystem.authenticated_content_allocation_cache
             .retained_entries(&retained_roots)
-            .cloned()
         {
-            Some(entries) => entries,
-            None => {
-                let entries = protected_committed_content_entries_pool(
-                    self.store.pool_mut(),
-                    self.filesystem.root_authentication_key,
-                    &self.filesystem.state,
-                )?;
-                self.filesystem
-                    .authenticated_content_allocation_cache
-                    .record_retained_entries(retained_roots, entries.clone());
-                entries
-            }
-        };
-        merge_allocation_entries(&mut reserved_entries, current_entries);
-        let allocated = allocation_bytes(&reserved_entries)?;
+            merge_allocation_entries(&mut current_entries, rows.iter().copied());
+        } else {
+            let entries = protected_committed_content_entries_pool(
+                self.store.pool_mut(),
+                self.filesystem.root_authentication_key,
+                &self.filesystem.state,
+            )?;
+            // Refusing retention does not change this operation's inputs.
+            self.filesystem.authenticated_content_allocation_cache
+                .record_retained_entries(retained_roots, &entries);
+            merge_allocation_entries(&mut current_entries, entries);
+        }
+        let allocated = allocation_bytes(&current_entries)?;
         if allocated > self.filesystem.allocator_policy.content_capacity_bytes {
             return Err(FileSystemError::NoSpace {
                 resource: LocalStorageResource::ContentBytes,

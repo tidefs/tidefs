@@ -56,6 +56,28 @@ struct AuthenticatedInodeAllocation {
 
 type LiveAllocationIndex = hashbrown::HashMap<InodeId, AuthenticatedInodeAllocation, RandomState>;
 
+#[derive(Debug)]
+struct RetainedAllocation {
+    roots: Box<[CommittedRootSummary]>,
+    rows: Box<[(ObjectKey, u64)]>,
+    // Drop the retained allocations before returning their credit.
+    _charge: Option<RetainedAllocationCharge>,
+}
+
+#[derive(Debug)]
+struct RetainedAllocationCharge {
+    governor: Governor,
+    dataset: BudgetPartitionKey,
+    bytes: u64,
+}
+
+impl Drop for RetainedAllocationCharge {
+    fn drop(&mut self) {
+        self.governor
+            .release_for_partition(self.dataset, BudgetCategory::InodeState, self.bytes);
+    }
+}
+
 /// Mount-local allocation maps already authenticated through current Pool
 /// receipt authority.
 ///
@@ -70,16 +92,15 @@ type LiveAllocationIndex = hashbrown::HashMap<InodeId, AuthenticatedInodeAllocat
 #[derive(Debug, Default)]
 pub(crate) struct AuthenticatedContentAllocationCache {
     live_inodes: LiveAllocationIndex,
-    live_budget: Option<(Governor, BudgetPartitionKey)>,
+    budget: Option<(Governor, BudgetPartitionKey)>,
     live_row_bytes: u64,
-    retained_roots: Option<Vec<CommittedRootSummary>>,
-    retained_entries: BTreeMap<ObjectKey, u64>,
+    retained: Option<RetainedAllocation>,
 }
 
 impl AuthenticatedContentAllocationCache {
-    pub(crate) fn set_live_budget(&mut self, governor: Governor, partition: BudgetPartitionKey) {
-        self.clear_live_entries();
-        self.live_budget = Some((governor, partition));
+    pub(crate) fn set_budget(&mut self, governor: Governor, partition: BudgetPartitionKey) {
+        self.invalidate();
+        self.budget = Some((governor, partition));
     }
 
     pub(crate) fn live_entries(&self, record: &InodeRecord) -> Option<&[(ObjectKey, u64)]> {
@@ -115,7 +136,7 @@ impl AuthenticatedContentAllocationCache {
         let old_storage = old_bytes.checked_add(self.live_inodes.allocation_size())?;
         let new_storage = row_bytes.checked_add(refill.as_ref().unwrap_or(&self.live_inodes).allocation_size())?;
         let growth = u64::try_from(new_storage.saturating_sub(old_storage)).ok()?;
-        if let Some((governor, partition)) = &self.live_budget {
+        if let Some((governor, partition)) = &self.budget {
             if growth != 0 {
                 governor.admit_for_partition(*partition, BudgetCategory::InodeState, growth).ok()?;
             }
@@ -141,7 +162,7 @@ impl AuthenticatedContentAllocationCache {
 
     fn release_live_bytes(&self, bytes: u64) {
         if bytes != 0 {
-            if let Some((governor, partition)) = &self.live_budget {
+            if let Some((governor, partition)) = &self.budget {
                 governor.release_for_partition(*partition, BudgetCategory::InodeState, bytes);
             }
         }
@@ -190,17 +211,43 @@ impl AuthenticatedContentAllocationCache {
     pub(crate) fn retained_entries(
         &self,
         retained_roots: &[CommittedRootSummary],
-    ) -> Option<&BTreeMap<ObjectKey, u64>> {
-        (self.retained_roots.as_deref() == Some(retained_roots)).then_some(&self.retained_entries)
+    ) -> Option<&[(ObjectKey, u64)]> {
+        let entry = self.retained.as_ref()?;
+        (entry.roots.as_ref() == retained_roots).then_some(entry.rows.as_ref())
     }
 
     pub(crate) fn record_retained_entries(
         &mut self,
-        retained_roots: Vec<CommittedRootSummary>,
-        entries: BTreeMap<ObjectKey, u64>,
+        roots: Vec<CommittedRootSummary>,
+        entries: &BTreeMap<ObjectKey, u64>,
     ) {
-        self.retained_roots = Some(retained_roots);
-        self.retained_entries = entries;
+        self.retained = None;
+        self.retained = self.prepare_retained_entries(roots, entries);
+    }
+
+    fn prepare_retained_entries(
+        &self,
+        roots: Vec<CommittedRootSummary>,
+        entries: &BTreeMap<ObjectKey, u64>,
+    ) -> Option<RetainedAllocation> {
+        let root_bytes = roots.len().checked_mul(size_of::<CommittedRootSummary>())?;
+        let row_bytes = entries.len().checked_mul(size_of::<(ObjectKey, u64)>())?;
+        let bytes = u64::try_from(root_bytes.checked_add(row_bytes)?).ok()?;
+        let charge = match &self.budget {
+            Some((governor, dataset)) if bytes != 0 => {
+                governor.admit_for_partition(*dataset, BudgetCategory::InodeState, bytes).ok()?;
+                Some(RetainedAllocationCharge { governor: governor.clone(), dataset: *dataset, bytes })
+            }
+            _ => None,
+        };
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(entries.len()).ok()?;
+        rows.extend(entries.iter().map(|(&key, &bytes)| (key, bytes)));
+        Some(RetainedAllocation {
+            roots: roots.into_boxed_slice(),
+            rows: rows.into_boxed_slice(),
+            _charge: charge,
+        })
     }
 
     pub(crate) fn forget_released_root<'a>(
@@ -208,18 +255,16 @@ impl AuthenticatedContentAllocationCache {
         root: &CommittedRootSummary,
         mut retained: impl Iterator<Item = &'a CommittedRootSummary>,
     ) {
-        if self.retained_roots.as_ref().is_some_and(|roots| roots.contains(root))
+        if self.retained.as_ref().is_some_and(|entry| entry.roots.contains(root))
             && !retained.any(|other| other == root)
         {
-            self.retained_roots = None;
-            self.retained_entries = BTreeMap::new();
+            self.retained = None;
         }
     }
 
     pub(crate) fn invalidate(&mut self) {
         self.clear_live_entries();
-        self.retained_roots = None;
-        self.retained_entries = BTreeMap::new();
+        self.retained = None;
     }
 }
 
@@ -1468,8 +1513,8 @@ mod tests {
         let mut cache = AuthenticatedContentAllocationCache::default();
 
         assert!(cache.retained_entries(&[]).is_none());
-        cache.record_retained_entries(Vec::new(), BTreeMap::new());
-        assert_eq!(cache.retained_entries(&[]), Some(&BTreeMap::new()));
+        cache.record_retained_entries(Vec::new(), &BTreeMap::new());
+        assert_eq!(cache.retained_entries(&[]), Some([].as_slice()));
 
         cache.record_live_entries(&record, &entries);
         assert_eq!(cache.live_entries(&record), Some(&[(key, u64::from(content_chunk_size()))][..]));
@@ -1515,7 +1560,7 @@ mod tests {
         let sibling = [0x52; 16].into();
         let category = BudgetCategory::InodeState;
         let mut cache = AuthenticatedContentAllocationCache::default();
-        cache.set_live_budget(governor.clone(), dataset);
+        cache.set_budget(governor.clone(), dataset);
         governor.admit_for_partition(sibling, category, 17).unwrap();
         let first = test_record(42, 7, 123);
         let key = content_object_key_for_version(first.inode_id, first.data_version);
