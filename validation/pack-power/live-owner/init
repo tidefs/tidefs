@@ -171,8 +171,37 @@ packs() (
     cat /tmp/pack-reply >&2
     exit "$rc"
 )
+page_range_probe() {
+    offset=$((move_chunk * 1048576))
+    key=$(ls /backing/packs/.selected)
+    [ "$(stat -c %s "/backing/packs/.selected/$key")" = 65536 ]
+    pack_reads() {
+        grep -h -F "/backing/packs/.selected/$key>" /tmp/pack-trace.* |
+            awk -F ' = ' '/^pread64\(/ && $NF ~ /^[0-9]+$/ {count++; bytes += $NF} END {print count+0, bytes+0}'
+    }
+    dd if=/tmp/second bs=4096 skip=7 count=1 of=/tmp/page 2>/dev/null
+    set -- $(pack_reads)
+    small_before=$1 small_bytes=$2
+    dd if=/dev/ublkb0 iflag=direct bs=4096 skip="$((offset / 4096 + 7))" count=1 of=/tmp/read 2>/dev/null
+    cmp /tmp/page /tmp/read
+    set -- $(pack_reads)
+    small=$(($1 - small_before)) small_bytes=$(($2 - small_bytes))
+    wide_before=$1 wide_bytes=$2
+    dd if=/dev/ublkb0 iflag=direct bs=65536 skip="$((offset / 65536))" count=1 of=/tmp/read 2>/dev/null
+    cmp /tmp/second /tmp/read
+    set -- $(pack_reads)
+    wide=$(($1 - wide_before)) wide_bytes=$(($2 - wide_bytes))
+    case "$pack_case" in
+        range-pages) expected=1:4096:16:65536;;
+        range-gather) expected=1:4096:1:65536;;
+    esac
+    echo "PACK-RANGE-READS $pack_case small=$small/$small_bytes wide=$wide/$wide_bytes"
+    [ "$small:$small_bytes:$wide:$wide_bytes" = "$expected" ]
+}
 attach() {
     case "$mode:$pack_case" in
+        write:range-pages|write:range-gather)
+            /bin/strace -D -ff -q -yy -s 0 -o /tmp/pack-trace -e trace=pread64 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
         write:coalesce-quota*)
             case "$pack_case" in
                 *-before|*-after) export LD_PRELOAD=/checkpoint-cut.so;;
@@ -230,7 +259,7 @@ write)
         while :; do sleep 60; done
     fi
     case "$pack_case" in
-    placement|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|range-pages|range-gather|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -697,12 +726,15 @@ write)
         pack_flush_trace_start
         echo "PACK-BARRIER-MOVE-REFUSED diskseq=$seq1"
     fi
-    packs move "$move_chunk" --instance "$inst" | tee /tmp/moved
+    set --
+    case "$pack_case" in range-pages|range-gather) set -- --page-ranges;; esac
+    packs move "$move_chunk" --instance "$inst" "$@" | tee /tmp/moved
     grep -q '"moved":[[:space:]]*true' /tmp/moved
     if [ -n "$barrier_mount" ]; then pack_flush_trace_check flush; fi
     packs move "$move_chunk" --instance "$inst" | tee /tmp/noop
     grep -q '"moved":[[:space:]]*false' /tmp/noop
     [ "$(ls "$pack_dir/.selected" | wc -l)" = 1 ]
+    case "$pack_case" in range-pages|range-gather) page_range_probe;; esac
     fd-check read "$((move_chunk*1048576))" /tmp/second
     if [ "$move_chunk" = 2 ] || [ "$pack_case" = nbd-backing ] || [ "$pack_case" = iscsi-backing ]; then
         fd-check read "$guard_offset" /tmp/first

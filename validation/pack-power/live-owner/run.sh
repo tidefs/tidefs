@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|cold-custody|cold-nbd-backing|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|shared-overlap|shared-overlap-before|shared-overlap-after|distinct-over-limit|coalesce-single-fit|coalesce-pressure|coalesce-pressure-before|coalesce-pressure-after|coalesce-quota|coalesce-quota-before|coalesce-quota-after|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|range-pages|range-gather|cold-custody|cold-nbd-backing|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|shared-overlap|shared-overlap-before|shared-overlap-after|distinct-over-limit|coalesce-single-fit|coalesce-pressure|coalesce-pressure-before|coalesce-pressure-after|coalesce-quota|coalesce-quota-before|coalesce-quota-after|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|cold-custody|cold-nbd-backing|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|shared-overlap|shared-overlap-before|shared-overlap-after|distinct-over-limit|coalesce-single-fit|coalesce-pressure|coalesce-pressure-before|coalesce-pressure-after|coalesce-quota|coalesce-quota-before|coalesce-quota-after|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
+    placement|range-pages|range-gather|cold-custody|cold-nbd-backing|volatile-backing|dm-snapshot-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|shared-overlap|shared-overlap-before|shared-overlap-after|distinct-over-limit|coalesce-single-fit|coalesce-pressure|coalesce-pressure-before|coalesce-pressure-after|coalesce-quota|coalesce-quota-before|coalesce-quota-after|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -43,6 +43,11 @@ if [[ $pack_case == coalesce-quota* ]]; then
     done
 fi
 ldd "$binary" > ldlibs
+if [[ $pack_case == range-* ]]; then
+    tracer=$(realpath -e -- "$(command -v strace)")
+    install "$tracer" root/bin/strace
+    ldd "$tracer" >> ldlibs
+fi
 if [[ $pack_case == ext4-*-journal ]]; then
     install "$(command -v mke2fs)" root/bin/tfs-mke2fs
     ldd root/bin/tfs-mke2fs >> ldlibs
