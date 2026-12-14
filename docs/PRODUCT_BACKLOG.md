@@ -3586,9 +3586,11 @@ cleanly before exporting labels or releasing the claim. Cover the failure
 and clean unwind in the real Linux owner. This does not change clustered
 lease handling or normal export admission.
 
-**Taken — snajpagent 1c37, distinguish a nested `root` leaf from the live Pool root.**
-Use the full catalog path to reserve `root` on live filesystem and volume
-creation. Check mounted creation, exact root refusal, and cold reopen on Linux.
+**Live dataset creation reserves only the exact Pool root.**
+A filesystem or volume named `root` under a named filesystem no longer
+collides with the Pool root. Linux QA verified mounted filesystem creation,
+volume creation, and exact root refusal. The nested dataset identities and
+both filesystem payloads survived export and read-only reimport.
 
 **Live dataset destroy preserves its outcome when JSON output fails.**
 If stdout fails, the CLI exits with an error and reports the confirmed
