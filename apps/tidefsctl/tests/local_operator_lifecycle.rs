@@ -5308,6 +5308,7 @@ fn pool_import_starts_the_root_owner_and_reopens_data() {
         assert_eq!(imported["mountpoint"], pool.mount.to_string_lossy().as_ref());
         assert_eq!(imported["state"], "Active");
         assert_eq!(imported["already_owned"], false);
+        assert_eq!(imported["read_only"], false, "{imported}");
         assert_eq!(imported["owner_kind"], "fuse");
         imported["pid"].as_u64().unwrap()
     };
@@ -5325,6 +5326,7 @@ fn pool_import_starts_the_root_owner_and_reopens_data() {
     let repeated = json(ctl().args(["pool", "import", &pool.name]));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], pid);
+    assert_eq!(repeated["read_only"], false, "{repeated}");
     let repeat_at = |path: &Path| {
         let mut cmd = ctl();
         cmd.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
@@ -5375,7 +5377,31 @@ fn pool_import_starts_the_root_owner_and_reopens_data() {
     pool.export();
     assert!(!payload.exists());
     assert_ne!(check_import(), pid);
-    assert_eq!(fs::read(payload).unwrap(), b"persisted across owner changes");
+    assert_eq!(fs::read(&payload).unwrap(), b"persisted across owner changes");
+    let refused = repeat_at(&pool.mount).args(["--read-only", "--json"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(report["error"].as_str().unwrap().contains("writable owner"), "{report}");
+    assert!(report.get("read_only").is_none(), "{report}");
+    pool.export();
+
+    let imported = json(repeat_at(&pool.mount).arg("--read-only"));
+    assert_eq!(imported["already_owned"], false, "{imported}");
+    assert_eq!(imported["read_only"], true, "{imported}");
+    let repeated = json(ctl().args(["pool", "import", &pool.name]));
+    assert_eq!(repeated["already_owned"], true, "{repeated}");
+    assert_eq!(repeated["pid"], imported["pid"], "{repeated}");
+    assert_eq!(repeated["read_only"], true, "{repeated}");
+    let text = success(repeat_at(&pool.mount).output().unwrap());
+    assert!(String::from_utf8_lossy(&text).contains("import mode: read-only"));
+    assert_eq!(fs::read(&payload).unwrap(), b"persisted across owner changes");
+    let new_file = pool.mount.join("must-not-be-created");
+    assert_eq!(fs::write(&new_file, b"refused").unwrap_err().raw_os_error(), Some(libc::EROFS));
+    assert!(!new_file.exists());
+    pool.export();
+
+    let text = success(repeat_at(&pool.mount).arg("--read-only").output().unwrap());
+    assert!(String::from_utf8_lossy(&text).contains("import mode: read-only"));
     pool.export();
 }
 
