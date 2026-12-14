@@ -3715,6 +3715,10 @@ printing paths, and retains the checked Pool evidence in either input order.
 A scan with no valid labels remains unavailable. Input-wide scan errors and
 ordinary import admission are unchanged.
 
+**Taken — snajpagent ba0690, report incomplete exported Store rosters in diagnostics.**
+Distinguish a missing member from an unreadable composition and do not take
+an inspection claim when the supplied exported Store roster is incomplete.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
