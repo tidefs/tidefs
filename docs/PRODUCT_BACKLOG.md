@@ -21012,9 +21012,11 @@ same application write fragmented by FUSE. A separate waiting budget
 lets a narrow and a wide writer finish without retries in one Pool,
 but does not overlap their placements. The mixed workload still trails
 OpenZFS. Whole-request host admission prevents a refused pair from
-writing either body, but does not close the throughput gap. Keep the
-runtime off `master`; measure host handoff and body placement separately
-from publication before changing the worker allocation.
+writing either body. The phase trace found little body overlap in the
+split path and more time in publication than in host placement. Keep
+the runtime off `master` and preserve admission with one free worker.
+Test reductions in durable work at the existing guarantees before
+changing the worker allocation.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)

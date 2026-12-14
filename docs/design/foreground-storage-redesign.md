@@ -2592,10 +2592,27 @@ reimport. At 256 grains and two clients, the whole job reached
 10.06 ms. OpenZFS standard reached 81.23 MiB/s and 5.94 ms. The two
 TideFS arms both issued two guest flushes per timed write. The
 experiment improves saturation behavior without a throughput gain.
-Keep it off `master`. Measure dispatch and body time before changing
-worker allocation; these timings do not identify a serial body cost.
-A lost whole-job terminal result with the owner still alive, host
-fairness, and power loss remain unqualified for this carrier.
+Keep it off `master`. A lost whole-job terminal result with the owner
+still alive, host fairness, and power loss remain unqualified.
+
+The host trace covered 24 runs and 4,608 wide publications. The split
+body writes overlapped in 49 of 2,304 wide publications. At 256 grains
+and two clients, the median wide body span was 0.294 ms for split posts
+and 0.058 ms for a whole job. The whole job's median from first send to
+terminal collection was 0.880 ms. The publisher took 3.092 ms for wide
+requests. Across both request sizes, the median of the three run means
+for both barriers together was 2.098 ms per publication. Trace overhead
+limits these figures to phase attribution. All runs checked exact live
+and retained bytes after reimport.
+
+Do not make an accepted wide request depend on a second free worker in
+this fixture. The whole job's write calls consumed little of the
+measured interval. Retain the one-worker saturation advantage and
+compare how much publication work can be shared across complete writes
+that are already ready. Any sharing must preserve both barriers and
+must not delay a complete write to gather a partner. If that path does
+not save meaningful work at comparable guarantees, evaluate a different
+durable representation instead of tuning the placement threads.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2613,6 +2630,8 @@ fairness, and power loss remain unqualified for this carrier.
 | Whole-request experiment | `d20ed6d45d96c1b2ff1c81d7ba41c752ce359c24` |
 | Nine mounted whole-request cases | `0cccf552797da1ff8c70f7598f7f8ac64897969b3171493c7b0b0fdd66b11220` |
 | 36 whole-request comparison runs | `06708c2b4faacd64cb2418ae6a4ac2700ce9a76be87fec28e39140c7e33cd32d` |
+| Correlated host phase diagnostic | `038c56f23cbab2bab80d21f166dea88c6b4e4a7e` |
+| 24 run summaries with trace digests | `8329997911354567b3eb35af1fe940a92b0f32dd5495ac963beb31b3ae5726a8` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
