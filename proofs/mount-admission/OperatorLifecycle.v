@@ -780,6 +780,15 @@ Qed.
 
 Print Assumptions late_inventory_reply_preserves_rows_and_records_error.
 
+(* EOF can leave parseable JSON but cannot complete a newline-framed reply. *)
+Definition live_owner_reply_accepted terminated valid := terminated && valid.
+
+Theorem live_owner_reply_requires_terminator terminated valid :
+  live_owner_reply_accepted terminated valid = true -> terminated = true.
+Proof. unfold live_owner_reply_accepted. rewrite andb_true_iff. tauto. Qed.
+
+Print Assumptions live_owner_reply_requires_terminator.
+
 (* Reporting live status uses the same reply identity gate, plus the
    requested projection. A malformed human projection supplies no facts. *)
 Definition live_pool_status_facts success expected reply projection :=

@@ -1187,6 +1187,11 @@ fn exchange_live_owner_request(
             LivePoolAdminError::malformed("empty live-owner response"),
         ));
     }
+    if !line.ends_with('\n') {
+        return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+            "incomplete live-owner response: missing newline terminator",
+        )));
+    }
     let response =
         decode_live_pool_admin_response(&line).map_err(live_admin_error_to_request_error)?;
     validate_live_owner_response_envelope(&response)?;
