@@ -3556,6 +3556,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, structure live Pool repair admission refusals.**
+Keep the existing mount and attachment checks. Report the exact Pool, the
+refusal reason, and that no repair or publication started in `pool repair
+--json`.
+
 **Direct Linux Pool topology edits require clean block detach.**
 `device remove`, `device replace`, and `pool repair` now refuse when a block
 attachment is active or has failed to close. On Linux, an attached ublk disk
