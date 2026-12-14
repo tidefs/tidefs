@@ -117,6 +117,24 @@ Proof.
       inversion E; subst. auto.
 Qed.
 
+(* Returning a card writer needs both consumer fences. A drained file
+   protocol cannot certify isolation of old PCIe DMA and MAC traffic. *)
+Definition finish_card s destroyed lanes_drained platform_retired cap hist trace :=
+  finish_mount s (destroyed && lanes_drained && platform_retired) cap hist trace.
+
+Theorem card_return_requires_drained_lanes_platform_and_receipt
+    s destroyed lanes_drained platform_retired cap hist trace p i :
+  finish_card s destroyed lanes_drained platform_retired cap hist trace = RecallWorker.Reported p i ->
+  s = Idle /\ destroyed = true /\ lanes_drained = true /\ platform_retired = true /\
+  RecallWorker.round p < i /\ List.In (ReleaseReceipt.Returned (RecallWorker.key p) i) hist.
+Proof.
+  unfold finish_card. intros H. apply unmount_retries_need_exact_receipt in H.
+  destruct H as (-> & H & R & K).
+  apply andb_true_iff in H as (H & ->).
+  apply andb_true_iff in H as (-> & ->).
+  repeat split; assumption.
+Qed.
+
 (* A synced checkpoint represents a permit minted after local drain. Recovery
    loads the exact authenticated grant from the private holder directory. It
    can only replay that return, never recreate the mount or admission gate. *)
