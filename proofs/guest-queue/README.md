@@ -339,15 +339,18 @@ checks the upstream crossbar and controller in simulation, not by SAT.
 ### Filesystem staging
 
 `card.sh` runs [File.ys](File.ys) on the generated LiteX controls.
-[File.sv](File.sv) checks two properties:
+[File.sv](File.sv) checks three properties:
 
 - `file_step` checks reset and one inductive step. The service must check
   the request before transmission and the reply before publication. A
-  forget acknowledgment needs no reply bank. A refusal cannot release
-  guest data. Cancellation stops both transfers.
+  forget acknowledgment needs no reply bank. A storage fence stops new
+  transmission and selects a local error for a checked ordinary request.
+  Cancellation still stops both transfers.
 - `file_header_check` compares the length, lane, identifier and error
   predicates for all binary inputs. The checker uses the full wire fields,
   including length bits above the queue counters.
+- `file_error_check` verifies the 16-byte `EIO` header for every remaining
+  byte count, including headers split across writable descriptors.
 
 These checks assume truthful transfer events and hash verdicts. The
 [BAR replay](../../gateware/frame/rtl/card_tb.sv) exercises the connections,

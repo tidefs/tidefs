@@ -299,7 +299,7 @@ module card_test;
   task negotiate(input bit f);
     begin
       wr(f,20,1,1); wr(f,20,1,3); rd(f,16,f?32'h2ffff:32'h1ffff);
-      rd(f,4,f?0:32'h206); wr(f,0,15,1); rd(f,4,19);
+      rd(f,4,f?0:32'h6206); wr(f,0,15,1); rd(f,4,19);
       wr(f,0,15,2); rd(f,4,0);
       wr(f,12,15,f?0:enable_flush?32'h206:6); wr(f,8,15,1); wr(f,12,15,19);
       wr(f,20,1,11); rd(f,20,11);
@@ -819,22 +819,27 @@ module card_test;
     integer j;
     for(j=0;j<8;j=j+1) reply_word[j*8+:8]=ram[OUT+at+j+(at+j<5 ? 0 : 11)];
   endfunction
-  task finish_file(input integer n);
+  task finish_file_reply(input integer n, input integer error_code);
     integer j, start;
     begin
       start=cycles;
       while(releases[2]!=unique_id) begin
-        if(cycles-start>4000 || fs_irq || file_fenced) $fatal(1,"file completion %0d at %0d",unique_id,cycles);
+        if(cycles-start>(error_code ? 8000 : 4000) || fs_irq ||
+           (error_code ? file_tx_valid : file_fenced))
+          $fatal(1,"file completion %0d at %0d",unique_id,cycles);
         tick;
       end
       repeat(24) tick; rd(1,'h200,ram[FS+256]==1 ? 0 : 1);
-      if(reply_word(0)!==n || reply_word(8)!==unique_id)
-        $fatal(1,"FUSE header got %h id %h want %d/%d",reply_word(0),reply_word(8),n,unique_id);
+      if(reply_word(0)!=={error_code,n} || reply_word(8)!==unique_id)
+        $fatal(1,"FUSE header got %h id %h want %d/%d/%d",reply_word(0),reply_word(8),n,error_code,unique_id);
       for(j=5;j<16;j=j+1) if(ram[OUT+j]!=='hcd) $fatal(1,"changed grant gap");
       for(j=n+11;j<600;j=j+1) if(ram[OUT+j]!=='hcd) $fatal(1,"overwrote reply tail");
       if({ram[FS+521+8*(unique_id-1)],ram[FS+520+8*(unique_id-1)]}!==n)
         $fatal(1,"file used length");
     end
+  endtask
+  task finish_file(input integer n);
+    finish_file_reply(n,0);
   endtask
   task file_call(input integer op, input integer n, input integer capacity);
     integer j, start;
@@ -1147,7 +1152,7 @@ module card_test;
       if(saved==0) put(IN,4,32'h40068);
       if(saved==5) put(IN+4,4,36); // FUSE_INTERRUPT on the ordinary queue
       if(saved==8) put(FS+56,4,10); // short final grant
-      file_damage=saved==2; file_hold=saved==4; expect_refusal=1;
+      file_damage=saved==2; file_hold=saved==4; expect_refusal=saved!=7 && saved!=9;
       wr(1,20,1,15); wr(1,'h104,3,1);
       if(file_hold) begin
         while(fs_ddr.reads!=4) tick;
@@ -1173,16 +1178,21 @@ module card_test;
             return_file(answer,84);
           end
         end
-        while(!fs_irq) begin
-          if(file_tx_valid || (saved==8 && offer[2] && dma_address>=BASE+IN))
-            $fatal(1,"serviced a rejected file request");
-          tick;
+        if(saved==7 || saved==9) begin
+          finish_file_reply(16,-5);
+          rd(1,20,32'h1000f);
+          if(!file_fenced) $fatal(1,"failed exchange did not fence the attachment");
+        end else begin
+          while(!fs_irq) begin
+            if(file_tx_valid || (saved==8 && offer[2] && dma_address>=BASE+IN))
+              $fatal(1,"serviced a rejected file request");
+            tick;
+          end
+          rd(1,'h200,2); rd(1,20,32'h1004f);
         end
-        rd(1,'h200,2); rd(1,20,32'h1004f);
         fs_flr=1; tick; fs_flr=0; repeat(6) tick;
       end
-      if(releases[2]!=0 || ram[OUT]!=='hcd) $fatal(1,"published a rejected reply");
-      if(saved==9 && !file_fenced) $fatal(1,"lost both file replies without a fence");
+      if(expect_refusal && (releases[2]!=0 || ram[OUT]!=='hcd)) $fatal(1,"published a rejected reply");
       rd(1,20,0); expect_refusal=0;
     end
     // A delayed terminal reply to the retired session has the same

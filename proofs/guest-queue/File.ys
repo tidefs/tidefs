@@ -8,3 +8,7 @@ design -load source
 prep -flatten -top file_header_check
 check -assert
 sat -verify -prove exact 1
+design -load source
+prep -flatten -top file_error_check
+check -assert
+sat -verify -prove exact 1

@@ -140,9 +140,9 @@ class VirtioFunction(LiteXModule):
                 read[0x300 + 4*i] = self.mount_tag[32*i:32*(i+1)]
             read[0x324] = 1  # One ordinary request queue.
 
-        self.storage_fault, self.quarantine = Signal(), Signal()
+        self.quarantine = Signal()
         configured, drained = ~self.quarantine, ~self.quarantine
-        failed, completion = self.storage_fault | self.quarantine, C(0, 1)
+        failed, completion = self.quarantine, C(0, 1)
         for number, r in enumerate(regs):
             protected = [] if block else regs[1 - number].ranges()
             q = SplitQueue(protected)
@@ -229,7 +229,8 @@ class VirtioCard(LiteXModule):
         self.net_owner = net = Attachment()
         self.file_owner = file = Attachment()
         self.file_link = files = FileLink(self.cold_reset | file.install, *services)
-        self.comb += [fs.storage_fault.eq(files.fenced), blk.storage_fault.eq(0)]
+        # A file storage fence still allows queue completion with EIO.
+        # PCIe/DMA faults continue to stop the function and require reset.
         self.volume = volume = BlockService(
             blk.queues[0], blk.sectors, blk.read_only, self.flush_negotiated,
             blk.discard_negotiated, blk.zeroes_negotiated, net.install)

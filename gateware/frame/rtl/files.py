@@ -2,7 +2,7 @@
 """One checked FUSE request and its optional reply share a private DDR bank."""
 
 from litex.gen import LiteXModule
-from migen import If, Mux, Signal
+from migen import C, Cat, If, Mux, Signal
 
 from payload import PayloadStore
 from virtqueue import FileSpan
@@ -32,48 +32,71 @@ class FileHeader(LiteXModule):
         ]
 
 
+class FileError(LiteXModule):
+    """The unwritten suffix of a local 16-byte FUSE I/O error."""
+
+    def __init__(self):
+        self.request_id = Signal(64)
+        self.remaining = Signal(5)
+        self.data = Signal(128)
+        # struct fuse_out_header, with Linux -EIO and no body.
+        reply = Cat(C(16, 32), C(0xfffffffb, 32), self.request_id)
+        skip = Signal(5)
+        self.comb += [skip.eq(16 - self.remaining),
+                      self.data.eq(Mux(self.remaining <= 16, reply >> Cat(C(0, 3), skip), 0))]
+
+
 class FileControl(LiteXModule):
     """Only a verified request may reach the peer. Recheck before guest DMA."""
 
     def __init__(self):
-        self.cancel, self.priority_lane, self.present, self.free_bank = (Signal() for _ in range(4))
+        self.cancel, self.priority_lane, self.present, self.free_bank, self.offline = (Signal() for _ in range(5))
         self.end_input, self.padded, self.checked_ok, self.damaged = (Signal() for _ in range(4))
         self.first_valid, self.header_ok, self.sent = Signal(), Signal(), Signal()
         self.result, self.result_ok, self.admit_reply, self.delivered = (Signal() for _ in range(4))
         self.idle, self.start, self.fill, self.pad, self.inspect = (Signal() for _ in range(5))
         self.transmit, self.receive, self.publish, self.deliver = (Signal() for _ in range(4))
         self.release_bank, self.failed, self.returning = Signal(), Signal(), Signal()
+        self.error_reply, self.error_data, self.discard = Signal(), Signal(), Signal()
         self.phase = phase = Signal(4)
         (idle, request, pad_in, check_in, send, wait, response, pad_out, check_out,
-         report, data, refuse, forgot) = range(13)
+         report, data, refuse, forgot, error, error_data) = range(15)
         live = ~self.cancel
         valid = self.checked_ok & ~self.damaged
         checking = (phase == check_in) | (phase == check_out)
         accept = self.receive & self.result
+        unavailable = self.offline & (phase >= send) & (phase <= report)
+        local_result = Mux(self.priority_lane, forgot, error)
+        checked_request = Mux(self.offline, local_result, send)
+        admitted = Mux(self.error_reply, error_data, Mux(self.returning, data, idle))
         self.comb += [
             self.idle.eq(phase == idle), self.failed.eq(phase == refuse),
+            self.error_reply.eq(phase == error), self.error_data.eq(live & (phase == error_data)),
+            self.discard.eq((phase == error) | (phase == error_data) | ((phase == forgot) & self.offline)),
             self.returning.eq((phase >= response) & (phase <= data)),
             self.start.eq(live & ((self.idle & self.present & self.free_bank) |
                                   (accept & self.result_ok & ~self.priority_lane))),
-            self.fill.eq(live & ((phase == request) | (phase == response))),
-            self.pad.eq(live & ((phase == pad_in) | (phase == pad_out))),
-            self.inspect.eq(live & checking & valid & self.first_valid),
-            self.transmit.eq(live & (phase == send) & valid),
-            self.receive.eq(live & (phase == wait) & self.free_bank),
-            self.publish.eq(live & (((phase == report) & valid) | (phase == forgot) | self.failed)),
+            self.fill.eq(live & ((phase == request) | ((phase == response) & ~unavailable))),
+            self.pad.eq(live & ~unavailable & ((phase == pad_in) | (phase == pad_out))),
+            self.inspect.eq(live & ~unavailable & checking & valid & self.first_valid),
+            self.transmit.eq(live & ~unavailable & (phase == send) & valid),
+            self.receive.eq(live & ~unavailable & (phase == wait) & self.free_bank),
+            self.publish.eq(live & (((phase == report) & valid & ~unavailable) |
+                                   (phase == forgot) | self.failed | self.error_reply)),
             self.deliver.eq(live & (phase == data) & valid),
             self.release_bank.eq((self.transmit & self.sent) | (self.deliver & self.delivered)),
         ]
         self.sync += If(self.cancel, phase.eq(idle))\
+            .Elif(unavailable, phase.eq(local_result))\
             .Elif(self.idle & self.start, phase.eq(request))\
             .Elif(self.fill & self.end_input, phase.eq(Mux(self.returning, pad_out, pad_in)))\
             .Elif(self.pad & self.padded, phase.eq(Mux(self.returning, check_out, check_in)))\
             .Elif(checking & self.damaged, phase.eq(refuse))\
-            .Elif(self.inspect, phase.eq(Mux(self.header_ok, Mux(self.returning, report, send), refuse)))\
+            .Elif(self.inspect, phase.eq(Mux(self.header_ok, Mux(self.returning, report, checked_request), refuse)))\
             .Elif(self.transmit & self.sent, phase.eq(wait))\
             .Elif(accept, phase.eq(Mux(self.result_ok, Mux(self.priority_lane, forgot, response), refuse)))\
-            .Elif(self.publish & self.admit_reply & ~self.failed, phase.eq(Mux(self.returning, data, idle)))\
-            .Elif(self.deliver & self.delivered, phase.eq(idle))
+            .Elif(self.publish & self.admit_reply & ~self.failed, phase.eq(admitted))\
+            .Elif((self.deliver | self.error_data) & self.delivered, phase.eq(idle))
 
 
 class FileService(LiteXModule):
@@ -82,8 +105,9 @@ class FileService(LiteXModule):
     def __init__(self, q, priority):
         self.control = ctrl = FileControl()
         self.header = header = FileHeader()
+        self.io_error = error = FileError()
         self.store = store = PayloadStore(file_frame=True)
-        self.service_flush, self.service_idle = q.service_flush, Signal()
+        self.service_flush, self.service_idle, self.offline = q.service_flush, Signal(), Signal()
         self.input_bytes, self.capacity = q.input_bytes, q.capacity
         self.request_valid, self.request_ready, self.request_last = Signal(), Signal(), Signal()
         self.request_data, self.request_size = Signal(128), Signal(5)
@@ -98,11 +122,16 @@ class FileService(LiteXModule):
         size = Mux(ctrl.idle, q.input_bytes, self.reply_length)
         amount = Mux(left > 16, 16, left[:5])
         incoming = Mux(ctrl.returning, amount, q.request_size)
+        # A local EIO has no peer payload. Its unique is from the checked
+        # guest header, and q.output_size can split the 16 bytes over spans.
+        error_taken = ctrl.error_data & q.output_ready
         taken = store.sink_ready & store.sink_valid
         consumed = store.source_ready & store.source_valid
         self.sync += If(ctrl.start,
             left.eq(size), padding.eq(-size[:5])
-        ).Elif(ctrl.pad & taken, padding.eq(padding - store.sink_size))\
+        ).Elif(ctrl.error_reply & ctrl.publish & q.reply_ready, left.eq(16))\
+         .Elif(error_taken, left.eq(left - q.output_size))\
+         .Elif(ctrl.pad & taken, padding.eq(padding - store.sink_size))\
          .Elif(ctrl.fill & taken, left.eq(left - incoming))\
          .Elif(ctrl.inspect, left.eq(Mux(ctrl.returning, response, q.input_bytes)))\
          .Elif(consumed, left.eq(left - store.source_size))
@@ -110,9 +139,11 @@ class FileService(LiteXModule):
         self.sync += If(ctrl.inspect & ~ctrl.returning, header.request_id.eq(store.source_data[64:]))
         self.comb += [
             ctrl.priority_lane.eq(int(priority)), ctrl.cancel.eq(q.service_flush),
+            ctrl.offline.eq(self.offline), error.request_id.eq(header.request_id), error.remaining.eq(left[:5]),
             ctrl.present.eq(q.request_valid), ctrl.free_bank.eq(store.idle),
             q.service_idle.eq(self.service_idle & store.idle & ctrl.idle),
-            store.cold_reset.eq(q.cold_reset), store.cancel.eq(ctrl.cancel),
+            store.cold_reset.eq(q.cold_reset),
+            store.cancel.eq(ctrl.cancel | ctrl.discard),
             store.start.eq(ctrl.start), store.words.eq(size[5:] + (size[:5] != 0)),
             store.release_bank.eq(ctrl.release_bank),
             ctrl.checked_ok.eq(store.verified), ctrl.damaged.eq(store.damaged),
@@ -135,7 +166,10 @@ class FileService(LiteXModule):
             store.source_size.eq(Mux(ctrl.deliver, q.output_size, amount)),
             self.request_data.eq(store.source_data), self.request_size.eq(amount),
             self.request_valid.eq(ctrl.transmit & store.source_valid), self.request_last.eq(left <= 16),
-            ctrl.sent.eq(consumed & self.request_last), ctrl.delivered.eq(consumed & (left == q.output_size)),
-            q.reply_valid.eq(ctrl.publish), q.reply_length.eq(response), q.reply_status.eq(ctrl.failed),
-            q.output_valid.eq(ctrl.deliver & store.source_valid), q.output_data.eq(store.source_data),
+            ctrl.sent.eq(consumed & self.request_last),
+            ctrl.delivered.eq((consumed | error_taken) & (left == q.output_size)),
+            q.reply_valid.eq(ctrl.publish), q.reply_status.eq(ctrl.failed),
+            q.reply_length.eq(Mux(ctrl.error_reply, 16, Mux(ctrl.priority_lane, 0, response))),
+            q.output_valid.eq(ctrl.error_data | (ctrl.deliver & store.source_valid)),
+            q.output_data.eq(Mux(ctrl.error_data, error.data, store.source_data)),
         ]

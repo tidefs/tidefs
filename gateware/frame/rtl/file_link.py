@@ -71,7 +71,7 @@ class FileLane(LiteXModule):
         self.link = link = StorageLink(b'TIDEHIP1' if priority else b'TIDEFUS1')
         ctrl = link.control
         self.cold_reset = ctrl.cold_reset
-        self.fenced = Signal()
+        self.fenced, self.abort = Signal(), Signal()
         left, response = Signal(18), Signal(18)
         size = Mux(ex.upload, service.input_bytes, response)
         # The final upload beat can contain ungranted bytes. Don't send them
@@ -79,7 +79,7 @@ class FileLane(LiteXModule):
         padding = left == 0
         outgoing = Cat(*(Mux(left > i, service.request_data[8*i:8*i+8], 0) for i in range(16)))
         self.comb += [
-            ex.cold_reset.eq(self.cold_reset), ex.cancel.eq(service.service_flush),
+            ex.cold_reset.eq(self.cold_reset), ex.cancel.eq(service.service_flush | self.abort),
             ex.priority_lane.eq(int(priority)), ex.present.eq(service.request_valid),
             ex.ready.eq(ctrl.admit), ex.success.eq(ctrl.success), ex.result_valid.eq(ctrl.result_valid),
             ex.response.eq(link.response), ex.capacity.eq(service.capacity),
@@ -125,6 +125,8 @@ class FileLink(LiteXModule):
         self.comb += [
             hip.cold_reset.eq(cold_reset), normal.cold_reset.eq(cold_reset),
             self.fenced.eq(hip.fenced | normal.fenced), choice.cold_reset.eq(cold_reset),
+            hip.abort.eq(self.fenced), normal.abort.eq(self.fenced),
+            priority.offline.eq(self.fenced), ordinary.offline.eq(self.fenced),
             choice.hip.eq(first.tx_valid), choice.ordinary.eq(second.tx_valid),
             first.tx_ready.eq(choice.ready & select), second.tx_ready.eq(choice.ready & ~select),
             choice.last.eq(Mux(select, first.tx_last, second.tx_last)),

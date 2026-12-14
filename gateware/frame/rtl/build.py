@@ -13,7 +13,7 @@ from block import BlockControl, BlockPlan, VolumeControl
 from ddr_sim import DdrSim
 from dram import DramControl, DramFrame
 from file_link import FileExchange, FrameChoice
-from files import FileControl, FileHeader
+from files import FileControl, FileError, FileHeader
 from frame import FrameCheck, FrameHash
 from join import JoinSlot
 from link import Attachment, LinkControl, MacCapture
@@ -31,7 +31,7 @@ TOPS = dict(management=Management, pcie_call=PcieCall, pcie_serve=PcieServe, pci
             dma_arbiter=DmaArbiter, dma_control=DmaControl, dma_window=DmaWindow,
             mac_bridge=MacBridge, tx_seal=TxSeal, rx_seal=RxSeal, frame_drain=FrameDrain,
             frame_choice=FrameChoice, file_exchange=FileExchange,
-            file_control=FileControl, file_header=FileHeader,
+            file_control=FileControl, file_header=FileHeader, file_error=FileError,
             attachment=Attachment, link_control=LinkControl, mac_capture=MacCapture,
             payload_control=PayloadControl, payload_store=PayloadStore,
             file_payload_store=lambda: PayloadStore(file_frame=True), volume_control=VolumeControl,
@@ -59,7 +59,7 @@ def build(top, path, wide_ddr=False):
             signal = getattr(module.bus, name)
             signal.name_override = 'mgmt_' + name
             ports.add(signal)
-    if top not in ('dma_window', 'ddr_layout', 'frame_check', 'file_header', 'queue_beat',
+    if top not in ('dma_window', 'ddr_layout', 'frame_check', 'file_header', 'file_error', 'queue_beat',
                    'block_span', 'file_span', 'block_plan'):
         module.cd_sys = ClockDomain('sys', reset_less=True)
         module.cd_sys.clk.name_override = 'clk'
