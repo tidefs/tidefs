@@ -1061,16 +1061,19 @@ evidence that it used combined file preparation.
      old queue. The typed publisher can now retry the exact page and index
      after one member persisted part or all of the dependency append.
      Ordinary strict reads still refuse incomplete copies.
-     **Taken — session four, recurring mirror reclaim page:** verify
-     mounted cuts in both member orders, fund the retry from the first
-     retirement, and verify that stale retirement cannot consume the new
-     birth after its subsequent release.
-     The [signed mounted replay](../validation/power-cut/README.md#mounted-reclaim-prepare-blocks-clean-export-after-restart)
-     preserves acknowledged data but refuses clean export after idle reclaim
-     encounters a missing peer receipt. This is a release blocker. Session
-     four owns the replay, fix, and signed clean-export and fresh-import checks.
-     This does not cover selected-debt layout, mapped singleton pages,
-     or the early file-grant inventory turn.
+     **Fixed — one-member reclaim prepare no longer blocks export after
+     unrelated Pool roots advance.** The [signed candidate replay and fresh
+     cuts](../validation/power-cut/README.md#reclaim-prepare-recovery-in-both-member-orders)
+     passed with the fix that landed in `tidefs/tidefs@f68927909`. Strict
+     readers still refuse incomplete pairs. The exact landed package is
+     being checked separately.
+     **Taken — session four, recurring mirror reclaim page:** cut the
+     mounted carrier after an exact selected omission and again during
+     recreation, in both member orders. Keep funding from the first
+     retirement through retry and check that stale retirement cannot
+     consume the new birth after its subsequent release. The fresh
+     ordinary prepare cuts do not cover those conditions, selected-debt
+     layout, mapped singleton pages, or early file-grant inventory.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into

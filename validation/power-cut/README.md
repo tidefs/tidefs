@@ -705,6 +705,43 @@ same bytes without replaying writes. Both guests check the saved file
 after export. This test does not require a selected omission and does not
 exercise retention of an old retirement witness across a new lifetime.
 
+#### Reclaim prepare recovery in both member orders
+
+The fix in `tidefs/tidefs@f68927909` lets the typed reclaim publisher retry
+an exact unpublished prepare in the current append span after unrelated
+Pool roots advance. It rechecks current roots, roster, receipt births,
+reachability, holds and funding. It does not relax ordinary strict reads.
+`RecurringRetirement.v` checks the retry rule with exact observations; it
+does not model media persistence or prove those observations are complete.
+
+The QA-signed `tidefs/tidefs@1ccfec688b040e9f81f32c49d696be89a8795b76`
+package with Linux 7.3.8 replayed the stopped 194-of-195 image pair above.
+A fresh guest recovered the acknowledged prefix, retried the outstanding
+operation, verified live file, source volume and clone, then detached and
+exported. The saved file matched after export. A second cold guest verified
+the same bytes and exported without repeating the write. This tested the
+fix before the landing rebase, not the exact landed package.
+
+Two more tests on those installed bytes stopped fresh KVM guests after
+one member had synced and read back the ordinary reclaim page, index and
+both receipts. The stopped-image guard and offline inspection confirmed
+that the peer did not have the batch. The A-first cut stopped at 811
+acknowledged writes of 812 issued; B-first stopped at 1,339 of 1,340.
+Both runs repeated the exact recovery, clean export and second cold
+verification without replay. The cut used the injector now on `master`
+in `tidefs/tidefs@fab4ade97`; a previous invocation stopped at an ordinary
+root sync and was discarded. These are QEMU process cuts, not physical
+power loss. Neither fresh cut requires a selected omission, carried
+funding through a second cut, or rejection of an old retirement after
+the new receipt's later release.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed manifest | `601e3408c66e53199271b825e8c965c031aa4e3f53b49ca2346370508f55a1be` |
+| Original pair replay and second cold verification | `1cc1832093ca2b882252f90f6440b2b30a3efb41c4163c017231cabfbf1c09f1` |
+| Fresh cuts and both cold boots in each order | `e53a6bed10affa1e3a1c19ef208b9339f4811efea5105fe5e1e5146d3b9b8d19` |
+| Stopped-image inspection, both orders | `ad210300830577a351c3a2dcb5981e79b827d33f8791536e975cb9509789ece3` |
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`
