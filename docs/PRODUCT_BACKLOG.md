@@ -28527,6 +28527,11 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
+**Taken — Pool cache delivery: bind managed reader disk admission to existing Linux quotas.**
+Use the exact Pool and dataset of the authenticated grant, verify the
+installed project and shared group limits, and test kernel refusal
+without changing the serving grant. Keep the prototype off master.
+
 **Experimental — device-backed tier between managed RAM and peer fetch.**
 The [clustered ublk trial](../validation/clustered-ublk-cut/README.md#verify-the-disposable-device-tier-after-a-ram-miss)
 used a fresh witness for each read. A RAM hit did no disk work. A verified
