@@ -696,7 +696,7 @@ class Lab:
             if mode in ('create', 'seed-interrupt', 'rebuild-cut', 'learner-wrong', 'learner-create'):
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
-            serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
+            serial_input = mode in ('source', 'legacy-source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
