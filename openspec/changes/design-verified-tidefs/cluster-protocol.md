@@ -55,6 +55,15 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
 
+### Check the selected view before mounting
+
+After acquiring a writer grant, verify the current view before
+attaching to FUSE. If the last serving voter refuses the connection
+and two other routes close, use the same bounded wait as the mounted
+root check. The last sweep must confirm a fresh majority. If the
+check fails, do not attach; return the unused grant through the
+existing authenticated return path.
+
 ### Return a filesystem grant during an election
 
 At `tidefs/tidefs@c82224dfb`, unmounting a synced writer just after

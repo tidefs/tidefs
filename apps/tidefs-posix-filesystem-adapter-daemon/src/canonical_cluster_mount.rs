@@ -16,9 +16,7 @@ use std::{
 };
 use tidefs_canonical_frame::namespace_wire::{valid_name, MAX_NAME_BYTES};
 use tidefs_local_member::{DirectoryEntries, NamedFile};
-use tidefs_pool_log::write_rpc::{
-    FilesystemObservation as Observe, FilesystemQueue, FilesystemResult,
-};
+use tidefs_pool_log::write_rpc::{FilesystemQueue, FilesystemResult};
 use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
 const ROOT: u64 = ROOT_INODE_ID.get();
 const TTL: Duration = Duration::ZERO;
@@ -58,11 +56,6 @@ fn share_directory(
 }
 
 impl Adapter<'_, '_> {
-    fn confirmed(&mut self, req: Observe<'_>) -> Result<FilesystemResult, i32> {
-        self.runtime
-            .block_on(self.queue.observe(req, |result| result))
-            .map_err(|_| libc::EIO)
-    }
     fn lookup_file(&mut self, name: &OsStr) -> Result<Option<NamedFile>, i32> {
         if name.len() > MAX_NAME_BYTES {
             return Err(libc::ENAMETOOLONG);
@@ -158,9 +151,6 @@ impl Adapter<'_, '_> {
         }
         file.size = size as u32;
         Ok((file, true))
-    }
-    fn barrier(&mut self) -> Result<(), i32> {
-        self.confirmed(Observe::Barrier).map(|_| ())
     }
 }
 
@@ -562,7 +552,10 @@ pub fn run_quorum_mount(
             "need an empty mount directory and a FUSE device",
         ));
     }
-    let mut adapter = Adapter {
+    runtime
+        .block_on(queue.check_mounted_view())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EIO))?;
+    let adapter = Adapter {
         queue,
         report,
         runtime,
@@ -575,7 +568,6 @@ pub fn run_quorum_mount(
         last: 0,
         atomic_trunc: false,
     };
-    adapter.barrier().map_err(io::Error::from_raw_os_error)?;
     fuser::mount2(
         adapter,
         path,

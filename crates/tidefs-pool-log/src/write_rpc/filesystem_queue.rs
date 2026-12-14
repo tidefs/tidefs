@@ -351,7 +351,7 @@ impl FilesystemQueue<'_> {
         }
     }
 
-    /// Check the mounted view before reporting root attributes or a retained listing.
+    /// Check the view before mounting, reporting root attributes, or listing a retained capture.
     pub async fn check_mounted_view(&mut self) -> io::Result<()> {
         self.observe_through_election(Instant::now(), FilesystemObservation::Barrier, true)
             .await

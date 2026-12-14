@@ -280,6 +280,19 @@ Qed.
 Theorem sync_recheck_needs_pair fuel i p t rest :
   barrier_ok fuel (Miss i p t rest) = true -> i = true /\ p = true /\ t = true.
 Proof. destruct fuel; simpl; try discriminate. repeat rewrite andb_true_iff. tauto. Qed.
+Definition mount_after_cut s (refused : bool) trace :=
+  may_observe s && barrier_ok (if refused then 3 else 0) trace.
+
+Theorem mount_after_cut_needs_majority s refused trace :
+  mount_after_cut s refused trace = true ->
+  s = Idle /\ final_answer trace = true /\ sweeps trace <= 4 /\
+  (refused = false -> sweeps trace = 1).
+Proof.
+  unfold mount_after_cut. destruct s; simpl; try discriminate.
+  intro H. apply sync_recheck_bounded in H as [F L].
+  destruct refused, trace; simpl in *; intuition lia.
+Qed.
+
 Definition open_root_after_cut s admitted (refused : bool) trace rows :=
   open_root s admitted (barrier_ok (if refused then 3 else 0) trace) rows.
 
