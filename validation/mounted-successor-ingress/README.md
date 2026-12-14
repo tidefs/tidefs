@@ -1431,3 +1431,64 @@ debt under sustained overwrite load. This is not an OpenZFS comparison.
 | Mounted damage log | `1cf82faed594a07271aa90fa7cdc22f6c006e187f8109a1ddcb87dd731f5cfc6` |
 | Mounted regressions and filesystem release check | `33a88ff8c0b835c9e870ea84529f3bcc6d9fde548961c4e994888dce85106249` |
 | Rocq model, `AdjacentReclaimRead.v` | `dc99a91df2032120a811ccee80e96430a287227b` |
+
+## Pack reclaim rows into fewer pages
+
+The Pool owner grouped reclaim rows by the first four key bits instead of
+the first eight. It kept the 1,024-row split limit, the same page and index
+encoding, the ordinary strict reader, and the same publication authority.
+This changes how many frames hold the rows, not which rows the owner must
+verify. It does not impose a new limit on selected queue bytes.
+
+The Linux singleton fixture compared the two layouts on fresh disposable
+members. Both arms used ordinary writes and the same mounted barrier.
+For each arm, input and history length, four runs measured 64 overwrite
+pairs after either 8 or 192 warmup pairs. Separate runs counted page work
+or measured latency without instrumentation.
+
+| Warmup pairs | Input | Strict page checks per sync (p50) | New page payload per sync, KiB (p50) | Cycle p95 without instrumentation, ms | Median paired throughput change |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 8 | Compressible | 212 → 16 | 1.25 → 9.74 | 19.56 → 14.54 | +33.88% |
+| 8 | Dense | 209.5 → 16 | 1.19 → 9.37 | 27.35 → 43.80 | −18.13% |
+| 192 | Compressible | 765 → 48 | 4.04 → 45.53 | 52.37 → 31.78 | +68.04% |
+| 192 | Dense | 768 → 48 | 4.02 → 43.58 | 66.71 → 40.02 | +54.69% |
+
+Values show ordinary → packed. The page counters sum all strict sweeps
+inside the measured sync. The short-history path made one sweep; the
+long-history path made three. The latter crossed the 64 KiB limit for
+copying the tentative queue into a combined filesystem checkpoint. The
+ordinary and packed arms used the same limit. The instrumented long runs
+also took different root publication routes, so their barrier timings
+should not be compared as if every sync used the combined route.
+
+The page payload counter excludes index bytes, framing and receipts. In
+the long-history runs, counting the smaller index as well still raised
+new logical reclaim bytes per sync from about 21 KiB to 45–47 KiB.
+This does not measure total member traffic, wear, or steady-state space
+reuse. The strict reader still observed the predecessor rows, and aggregate
+selected page payload grew with history in both arms.
+
+Healthy runs checked exact file bytes and selected roots. With a damaged
+selected page header or receipt header, both layouts returned `EIO` from
+mounted `fsync`. After the owner stopped and the fixture restored the
+damaged byte, read-only and repair-writeback import recovered the previous
+root and file contents.
+
+Keep this layout off `master`. Test the [selected base and debt design](../../docs/design/foreground-storage-redesign.md#keep-reclaim-debt-in-the-selected-commit)
+with a fixed joint bound on base and debt verification bytes. Charge the
+legal placements for additions and retirement work before admitting more
+writes. Test an exact-fit admission and the one-short case with retained
+roots, then compare sustained durable cycles against ordinary TideFS and
+matched OpenZFS. This trial neither bounds foreground work by the change
+size nor qualifies a new default.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted range experiment | `90aaaf57353cf73b7b1ffdbe72d9285429627405` |
+| Linux executable | `e78328fed9ab852069c6815845f076de7a14423b1bf598e965c14c8eca6429a9` |
+| Short history with instrumentation | `edb83665af0f197cfb56ae1a1d8cfcd8b07ed35bdfa8b9cb5d8c2134687bad76` |
+| Long history with instrumentation | `745cd8b36d5fafaa824f921f4e1e52292ab271ece296ae06f401a4552da93ac9` |
+| Short history without instrumentation | `d8cfe370083d2986faabf545b73ed12531c870bb7b2a16332c3e6b27ccdf7e89` |
+| Long history without instrumentation | `2fc9c721645540da2878c48e9e3b32fac46ae15cf467a1d0784700f5d4277f9f` |
+| Mounted page and receipt damage | `c1ee3460416e3de356003303b4e4d6db8f6389d22b933c41bfb68481fc6cf073` |
+| Mounted regressions and filesystem release check | `23ec8ce07c20249db57302644660c8472e26349bb0c807e2e81bfbe9ab61c33d` |

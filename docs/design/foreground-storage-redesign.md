@@ -869,9 +869,11 @@ atomic namespace operations, snapshots, redundancy and recovery.
 
 Do not make an overwrite revalidate a growing reclaim queue merely to
 record new debt. The mounted format currently reads every selected page
-and re-encodes the queue to prepare a successor. Wider pages and a joined
-page-and-receipt read both saved requests without making the matched
-untraced workload faster. Neither bounds the work by what changed.
+and re-encodes the queue to prepare a successor. The [packed-range trial](../../validation/mounted-successor-ingress/README.md#pack-reclaim-rows-into-fewer-pages)
+reduced that read cost in long histories, but rewrote far more page bytes
+and regressed the short dense workload. The [joined read trial](../../validation/mounted-successor-ingress/README.md#read-a-reclaim-page-with-its-adjacent-receipt)
+saved one request per eligible page. Neither bounds the total verification
+work or separates new debt from old rows.
 
 Design the next format around **additions on the selected commit chain**,
 not a separate reclaim log or a cache that certifies unread media. A
