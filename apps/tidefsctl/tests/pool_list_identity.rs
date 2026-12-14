@@ -363,6 +363,65 @@ fn name_only_import_refuses_a_full_queue_without_selecting_a_sibling() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn name_only_preflight_reports_a_full_owner_queue() {
+    use rustix::io::Errno;
+    use rustix::net::{
+        bind, connect, listen, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join(EXACT);
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("owner.sock");
+    let address = SocketAddrUnix::new(&path).unwrap();
+    let socket = || {
+        socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .unwrap()
+    };
+    let listener = socket();
+    bind(&listener, &address).unwrap();
+    listen(&listener, 0).unwrap();
+    let queued = socket();
+    connect(&queued, &address).unwrap();
+    assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+    fs::write(
+        directory.join("owner.json"),
+        json!({"pool_name": "exact", "pool_uuid": EXACT, "owner_kind": "fuse", "socket_path": path})
+            .to_string(),
+    )
+    .unwrap();
+
+    let commands: &[&[&str]] = &[
+        &["device", "status", "exact"],
+        &["device", "remove", "exact", "/dev/not-a-member"],
+        &["pool", "integrity-check", "exact"],
+        #[cfg(feature = "cluster")]
+        &["cluster", "status", "exact"],
+    ];
+    for args in commands {
+        let output = run_command(root.path(), args, true);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], args[0], "{report}");
+        assert_eq!(report["operation"], args[1], "{report}");
+        assert!(report.get("pool_uuid").is_none(), "{report}");
+        assert!(report["error"]
+            .as_str()
+            .unwrap()
+            .contains("connection queue is full; retry the command"), "{report}");
+    }
+    assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn exact_owner_queue_refusal_blocks_offline_access_and_dispatch() {
     use rustix::io::Errno;
     use rustix::net::{
