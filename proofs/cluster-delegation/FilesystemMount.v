@@ -135,6 +135,21 @@ Proof.
   repeat split; assumption.
 Qed.
 
+(* Startup refusal does not report a card handback. An attempted grant
+   send counts as exposure, even if the manager did not acknowledge it. *)
+Definition return_unused_card s exposed cap hist trace :=
+  finish_mount s (negb exposed) cap hist trace.
+
+Theorem unused_card_return_requires_no_exposure s exposed cap hist trace p i :
+  return_unused_card s exposed cap hist trace = RecallWorker.Reported p i ->
+  s = Idle /\ exposed = false /\ RecallWorker.round p < i /\
+  List.In (ReleaseReceipt.Returned (RecallWorker.key p) i) hist.
+Proof.
+  unfold return_unused_card. intros H. apply unmount_retries_need_exact_receipt in H.
+  destruct H as (-> & E & R & K).
+  apply negb_true_iff in E. repeat split; assumption.
+Qed.
+
 (* A synced checkpoint represents a permit minted after local drain. Recovery
    loads the exact authenticated grant from the private holder directory. It
    can only replay that return, never recreate the mount or admission gate. *)

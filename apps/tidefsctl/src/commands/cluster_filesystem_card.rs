@@ -2,7 +2,7 @@
 use super::filesystem_guest::serve_with_recall;
 use super::filesystem_mount::{with_writer, ClusterFilesystem};
 use crate::commands::quorum_holder::return_grant;
-use rustix::net::{sockopt, AddressFamily, SocketType};
+use rustix::net::{send, sockopt, AddressFamily, SendFlags, SocketType};
 use serde::Deserialize;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -49,6 +49,16 @@ fn recalled(_: tidefs_delegation_rpc::GateError) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "card writer recalled")
 }
 
+fn unused_refusal(error: io::Error, returned: io::Result<u64>) -> io::Error {
+    match returned {
+        Ok(_) => error,
+        Err(handback) => io::Error::new(
+            error.kind(),
+            format!("{error}; unused grant return unconfirmed: {handback}"),
+        ),
+    }
+}
+
 pub(super) fn run(args: Args) -> io::Result<()> {
     let (wire, control) = (io::stdin(), io::stdout());
     if rustix::process::geteuid().as_raw() == 0 {
@@ -93,18 +103,38 @@ pub(super) fn run(args: Args) -> io::Result<()> {
         }
         let opened = offer.view.applied_index.get();
         if opened < s.minimum_generation {
-            return Err(invalid("regressed quorum grant"));
+            return Err(unused_refusal(
+                invalid("regressed quorum grant"),
+                rt.block_on(return_grant(client, holder, offer, slot)),
+            ));
         }
         let grant = Grant::new(s.card, s.owner, s.attachment, s.session, opened, key)?;
         let mut file = Filesystem::new(grant);
-        let mut queue = client.attach_filesystem_queue(holder, offer, slot)?;
+        let mut queue = match client.attach_filesystem_queue(holder, offer, slot) {
+            Ok(queue) => queue,
+            Err(error) => return Err(unused_refusal(
+                error,
+                rt.block_on(return_grant(client, holder, offer, slot)),
+            )),
+        };
         let mut report = QuorumMountReport::default();
         let mut counts = [0u64; 5];
-        serve_with_recall(client, holder, slot, offer, |stop| {
+        let mut exposed = false;
+        let served = serve_with_recall(client, holder, slot, offer, |stop| {
             serve_quorum_guest(&mut queue, rt, &mut report, (uid, gid), |dispatch| {
                 let mut ready = [0; 37];
                 ready[..8].copy_from_slice(&opened.to_le_bytes());
-                (&manager).write_all(&ready)?;
+                holder.publish_attachment(offer, || {
+                    // A partial or interrupted send is not evidence that the
+                    // launcher could not install this grant. Fail closed.
+                    exposed = true;
+                    if send(&manager, &ready, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?
+                        != ready.len()
+                    {
+                        return Err(io::Error::other("short card admission report"));
+                    }
+                    Ok(())
+                }).map_err(recalled)??;
                 link.serve_until(Some(stop.as_fd()), |bytes| {
                     if let Some(reply) = file.exchange(bytes, |packet, priority, capacity| {
                         let reply = dispatch(packet, priority, capacity)?;
@@ -124,7 +154,16 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                     Ok(())
                 })
             })
-        })?;
+        });
+        if let Err(error) = served {
+            if !exposed {
+                return Err(unused_refusal(
+                    error,
+                    rt.block_on(queue.finish_unmounted(return_grant)),
+                ));
+            }
+            return Err(error);
+        }
         if !file.finished() {
             return Err(io::Error::other("incomplete filesystem handback"));
         }
