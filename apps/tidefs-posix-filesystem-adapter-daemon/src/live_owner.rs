@@ -138,19 +138,7 @@ impl LiveOwnerHandle {
 
     /// Drain the carriers once the mounted owner is shutting down.
     pub fn drain_carriers(&self) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
-        let secondary_result = self.export_completion.state.secondary.as_ref().map_or(
-            Ok(()),
-            |mounts| {
-                let mut mounts = mounts
-                    .lock()
-                    .map_err(|_| "secondary filesystem mount lock poisoned".to_string())?;
-                let unmount_result = mounts.unmount_all(None);
-                combine_completion_results(mounts.close_result(), unmount_result)
-            },
-        );
-        #[cfg(not(target_os = "linux"))]
-        let secondary_result = Ok(());
+        let secondary_result = self.export_completion.drain_registered_filesystems();
 
         // The block carrier shares this owner's filesystem runtime. Return
         // custody before the primary closes it, even if a FUSE unmount failed.
@@ -288,6 +276,18 @@ struct PoolExportCompletionState {
 }
 
 impl PoolExportCompletion {
+    fn drain_registered_filesystems(&self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if let Some(mounts) = &self.state.secondary {
+            let mut mounts = mounts
+                .lock()
+                .map_err(|_| "secondary filesystem mount lock poisoned".to_string())?;
+            let unmount_result = mounts.unmount_all(None);
+            return combine_completion_results(mounts.close_result(), unmount_result);
+        }
+        Ok(())
+    }
+
     fn new() -> Self {
         Self {
             state: Arc::new(PoolExportCompletionState {
@@ -1161,15 +1161,8 @@ impl SecondaryFilesystemMounts {
 
                 Ok(Some(mount)) => self.attach(mount),
                 Err(error) => {
-                    let unmount_result = self.unmount_all(None);
-                    let cleanup = combine_completion_results(self.close_result(), unmount_result)
-                        .err()
-                        .map(|error| {
-                            format!("; additionally failed to close attached filesystems: {error}")
-                        })
-                        .unwrap_or_default();
                     return Err(format!(
-                        "mount {}/{path}: {error}{cleanup}",
+                        "mount {}/{path}: {error}",
                         manifest.pool_name
                     ));
                 }
@@ -1290,17 +1283,36 @@ pub(crate) fn start_local_fuse_owner(
     pool_owner: SharedPoolDatasetOwner,
     shutdown: Arc<AtomicBool>,
     startup: RootCarrierStartup<'_>,
-) -> Result<LiveOwnerHandle, String> {
+) -> Result<LiveOwnerHandle, crate::MountStartupError> {
+    let managed_mount = cfg!(target_os = "linux")
+        && matches!(
+            &startup,
+            RootCarrierStartup::Managed {
+                session: Some(_),
+                ..
+            }
+        );
     let (root_profile, mountpoint, exit_on_unmount, initial) = match startup {
         RootCarrierStartup::Legacy => (None, Some(config.mountpoint.as_path()), false, None),
-        RootCarrierStartup::Managed { session, path, exit_on_unmount, profile } => {
+        RootCarrierStartup::Managed {
+            session,
+            path,
+            exit_on_unmount,
+            profile,
+        } => {
             #[cfg(target_os = "linux")]
             let initial = if let Some(session) = session {
                 let unmount = match FuseExportUnmount::capture(path) {
                     Ok(unmount) => unmount,
                     Err(error) => {
-                        let _ = session.join();
-                        return Err(error);
+                        let drain = session
+                            .join()
+                            .map_err(|error| format!("FUSE carrier: {error}"));
+                        return Err(crate::MountStartupError::after_managed_mount(
+                            error,
+                            drain,
+                            &pool_owner,
+                        ));
                     }
                 };
                 Some(SecondaryFilesystemMount {
@@ -1326,13 +1338,33 @@ pub(crate) fn start_local_fuse_owner(
         }
     };
     let completion = PoolExportCompletion::for_fuse_mount(
-        mountpoint, &pool_owner, root_profile, exit_on_unmount, initial,
+        mountpoint,
+        &pool_owner,
+        root_profile,
+        exit_on_unmount,
+        initial,
     )?;
     start_fuse_owner_with_export(
-        config, engine, dataset_replacement, pool_owner, shutdown, completion,
+        config,
+        engine,
+        dataset_replacement,
+        pool_owner.clone(),
+        shutdown,
+        completion.clone(),
         #[cfg(feature = "block-volume")]
         true,
     )
+    .map_err(|reason| {
+        let drain = completion.drain_registered_filesystems();
+        if managed_mount {
+            crate::MountStartupError::after_managed_mount(reason, drain, &pool_owner)
+        } else {
+            match drain {
+                Ok(()) => reason.into(),
+                Err(error) => format!("{reason}; additionally {error}").into(),
+            }
+        }
+    })
 }
 
 fn start_fuse_owner_with_export(
@@ -1460,10 +1492,6 @@ fn start_owner(
     #[cfg(target_os = "linux")]
     label_owner_process(&manifest.pool_name);
     if let Err(error) = write_manifest(&manifest_path, &manifest) {
-        #[cfg(target_os = "linux")]
-        if let Some(mounts) = &export_completion.state.secondary {
-            let _ = mounts.lock().map(|mut mounts| mounts.unmount_all(None));
-        }
         cleanup_endpoint(&socket_path, &manifest_path);
         return Err(error);
     }

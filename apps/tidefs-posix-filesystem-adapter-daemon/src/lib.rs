@@ -2206,6 +2206,42 @@ fn prepare_mount(
     })
 }
 
+struct MountStartupError {
+    reason: String,
+    close_error: Option<String>,
+}
+
+impl From<String> for MountStartupError {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            close_error: None,
+        }
+    }
+}
+
+impl MountStartupError {
+    fn after_managed_mount(
+        reason: String,
+        drain: Result<(), String>,
+        owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
+    ) -> Self {
+        let close_error = drain.and_then(|()| close_mounted_filesystem(owner)).err();
+        Self {
+            reason,
+            close_error,
+        }
+    }
+}
+
+fn close_mounted_filesystem(
+    owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
+) -> Result<(), String> {
+    owner.borrow_mut().close_mounted().map_err(|error| {
+        format!("close mounted Pool/filesystem owner before label export: {error}")
+    })
+}
+
 fn start_mount(
     config: &MountConfig,
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
@@ -2213,7 +2249,7 @@ fn start_mount(
     mount: bool,
     managed_root: bool,
     exit_on_unmount: bool,
-) -> Result<StartedMount, String> {
+) -> Result<StartedMount, MountStartupError> {
     let snapshot_export = config.snapshot_name.is_some();
     let PreparedMount {
         adapter,
@@ -2288,24 +2324,12 @@ fn start_mount(
         let session = fuser::spawn_mount2(adapter, mountpoint, &options)
             .map_err(|e| format!("FUSE mount: {e}"))?;
 
-        if session.guard.is_finished() {
-            return Err(
-                "FUSE background session exited during mount; refusing a hung mountpoint".to_string(),
-            );
-        }
-        let initialized = session
-            .wait_until_initialized(std::time::Duration::from_secs(MOUNT_FUSE_INIT_TIMEOUT_SECS))
-            .map_err(|error| format!("wait for FUSE INIT: {error}"))?;
-        if !initialized {
-            return Err(format!(
-                "FUSE kernel initialization did not complete within {MOUNT_FUSE_INIT_TIMEOUT_SECS}s"
-            ));
-        }
-        if session.guard.is_finished() {
-            return Err(
-                "FUSE background session exited during kernel initialization; refusing a hung mountpoint"
-                    .to_string(),
-            );
+        if let Err(error) = wait_for_mount_init(&session) {
+            if managed_root {
+                let drain = session.join().map_err(|error| format!("FUSE carrier: {error}"));
+                return Err(MountStartupError::after_managed_mount(error, drain, &shared_pool_owner));
+            }
+            return Err(error.into());
         }
         let notifier = session.notifier();
         *notifier_cell.lock().unwrap() = Some(notifier.clone());
@@ -2320,8 +2344,11 @@ fn start_mount(
         // Refuse idmapped mounts: TideFS does not support idmapped mount
         // UID/GID translation in the current FUSE adapter boundary.
         if let Err(err) = check_idmapped_mount(&config.mountpoint) {
-            let _ = session.join();
-            return Err(err);
+            let drain = session.join().map_err(|error| format!("FUSE carrier: {error}"));
+            if managed_root {
+                return Err(MountStartupError::after_managed_mount(err, drain, &shared_pool_owner));
+            }
+            return Err(err.into());
         }
         Some(session)
     } else {
@@ -2345,7 +2372,7 @@ fn start_mount(
             if let Some(session) = session.take() {
                 let _ = session.join();
             }
-            return Err(error);
+            return Err(error.into());
         }
     };
     #[cfg(feature = "cluster")]
@@ -2375,7 +2402,7 @@ fn start_mount(
                     live_owner::start_fuse_owner(
                         owner_config, Arc::clone(&live_owner_engine), dataset_replacement.clone(),
                         shared_pool_owner.clone(), Arc::clone(&shutdown),
-                    )
+                    ).map_err(MountStartupError::from)
                 } else {
                     live_owner::start_local_fuse_owner(
                         owner_config, Arc::clone(&live_owner_engine), dataset_replacement.clone(),
@@ -2394,7 +2421,7 @@ fn start_mount(
                 };
                 let owner = match start_owner {
                     Ok(owner) => owner,
-                    Err(err) => {
+                    Err(error) => {
                         #[cfg(feature = "cluster")]
                         let vfs_rpc_stop_error = cluster_vfs_rpc_owner
                             .as_mut()
@@ -2404,11 +2431,12 @@ fn start_mount(
                         }
                         #[cfg(feature = "cluster")]
                         if let Some(stop_error) = vfs_rpc_stop_error {
-                            return Err(format!(
-                                "{err}; additionally failed to stop cluster VFS_RPC owner: {stop_error}"
-                            ));
+                            return Err(MountStartupError {
+                                reason: format!("{}; additionally failed to stop cluster VFS_RPC owner: {stop_error}", error.reason),
+                                close_error: error.close_error,
+                            });
                         }
-                        return Err(err);
+                        return Err(error);
                     }
                 };
                 Some(owner)
@@ -2429,6 +2457,26 @@ fn start_mount(
         #[cfg(feature = "cluster")]
         cluster_vfs_rpc_owner,
     })
+}
+
+fn wait_for_mount_init(session: &fuser::BackgroundSession) -> Result<(), String> {
+    if session.guard.is_finished() {
+        return Err(
+            "FUSE background session exited during mount; refusing a hung mountpoint".into(),
+        );
+    }
+    let initialized = session
+        .wait_until_initialized(std::time::Duration::from_secs(MOUNT_FUSE_INIT_TIMEOUT_SECS))
+        .map_err(|error| format!("wait for FUSE INIT: {error}"))?;
+    if !initialized {
+        return Err(format!(
+            "FUSE kernel initialization did not complete within {MOUNT_FUSE_INIT_TIMEOUT_SECS}s"
+        ));
+    }
+    if session.guard.is_finished() {
+        return Err("FUSE background session exited during kernel initialization; refusing a hung mountpoint".into());
+    }
+    Ok(())
 }
 
 /// Start the real FUSE carrier over one authenticated remote Pool owner.
@@ -2672,16 +2720,22 @@ fn run_existing_mount(
         mut cluster_vfs_rpc_owner,
     } = match start_mount(&config, import_owner.as_mut(), snapshot_pool, mount, managed_root, exit_on_unmount) {
         Ok(started) => started,
-        Err(primary_error) => {
-            let mut errors = vec![primary_error];
+        Err(MountStartupError { reason, close_error }) => {
+            let mut errors = vec![reason];
             if let Some(owner) = import_owner {
-                match owner.export() {
-                    Ok(()) => {
-                        eprintln!("tidefsctl: pool import unwound after mount startup failure")
+                if let Some(error) = close_error {
+                    errors.push(format!(
+                        "Pool label export withheld after failed mount startup: {error}"
+                    ));
+                } else {
+                    match owner.export() {
+                        Ok(()) => {
+                            eprintln!("tidefsctl: pool import unwound after mount startup failure")
+                        }
+                        Err(error) => errors.push(format!(
+                            "failed to unwind imported pool after mount startup failure: {error}"
+                        )),
                     }
-                    Err(error) => errors.push(format!(
-                        "failed to unwind imported pool after mount startup failure: {error}"
-                    )),
                 }
             }
             #[cfg(feature = "cluster")]
@@ -2816,12 +2870,7 @@ fn run_existing_mount(
     let session_result = session.map_or(Ok(()), |session| {
         session.join().map_err(|error| format!("FUSE carrier: {error}"))
     });
-    let mounted_close_result = shared_pool_owner
-        .borrow_mut()
-        .close_mounted()
-        .map_err(|error| {
-            format!("close mounted Pool/filesystem owner before label export: {error}")
-        });
+    let mounted_close_result = close_mounted_filesystem(&shared_pool_owner);
     let artifact_result = match config.runtime.queue_depth_artifact.as_deref() {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),

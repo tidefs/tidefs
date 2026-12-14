@@ -54,6 +54,27 @@ Theorem clean_label_requires_both_close_results carriers_drained filesystem_clos
   carriers_drained = true /\ filesystem_closed = true.
 Proof. apply andb_true_iff. Qed.
 
+(* An unpublished mounted owner still needs the same close evidence as a
+   published owner. Startup failure is reported on either path. A failed
+   drain leaves both the labels and the recovery record unchanged. *)
+Inductive FailedStartup := CleanUnwind | NeedsRecovery.
+
+Definition failed_mounted_startup carriers_drained filesystem_closed :=
+  if may_export_labels carriers_drained filesystem_closed
+  then CleanUnwind else NeedsRecovery.
+
+Theorem startup_export_requires_positive_close drain close :
+  failed_mounted_startup drain close = CleanUnwind <->
+  drain = true /\ close = true.
+Proof. destruct drain, close; cbn; intuition discriminate. Qed.
+
+Theorem failed_startup_drain_requires_recovery close :
+  failed_mounted_startup false close = NeedsRecovery.
+Proof. reflexivity. Qed.
+
+Print Assumptions startup_export_requires_positive_close.
+Print Assumptions failed_startup_drain_requires_recovery.
+
 (* The JSON receipt identifies the completed route. Only the live userspace
    owner reports shutdown completion; neither offline labels nor the kernel
    control reply establish that fact. *)
