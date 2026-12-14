@@ -230,6 +230,23 @@ Proof.
 Qed.
 End FileAccess.
 
+Module SnapshotAccess.
+(* Neither an absent path nor a live object at the selected path constitutes
+   snapshot custody. The mounted/volume view supplies the selected identity. *)
+Definition admit (snapshot : option nat) (wanted : nat) (read_only : bool) :=
+  match snapshot with
+  | Some actual => read_only && (wanted =? actual)
+  | None => false
+  end.
+Theorem snapshot_grant snapshot wanted read_only :
+  admit snapshot wanted read_only = true ->
+  snapshot = Some wanted /\ read_only = true.
+Proof.
+  destruct snapshot as [actual|]; cbn; [|discriminate].
+  rewrite andb_true_iff, Nat.eqb_eq. intros [-> ->]. auto.
+Qed.
+End SnapshotAccess.
+
 (* The Wishbone slave checks the sequence and the link checks the session.
    Here a commit may have taken effect even when the bus master has no
    confirmation. Neither a missing generation word nor a later failed

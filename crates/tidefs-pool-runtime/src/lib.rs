@@ -3268,6 +3268,30 @@ impl PoolRuntime {
         Ok(volume)
     }
 
+    /// Open the exact captured geometry and data map as a read-only block
+    /// export. The retained source root pins all of its reachable data even
+    /// if the live volume's head has moved.
+    pub fn open_volume_snapshot_export(&self, path: &str) -> Result<PoolVolume> {
+        if !self.pool.is_read_only() {
+            return Err(PoolRuntimeError::InvalidSnapshot(
+                "volume snapshot export requires a read-only Pool",
+            ));
+        }
+        let (snapshot_id, reference, snapshot) = self.open_volume_snapshot(path)?;
+        let (_, root) = self.validate_volume_snapshot(path, reference, &snapshot)?;
+        let source = snapshot.source_reference;
+        Ok(PoolVolume {
+            dataset_id: snapshot_id,
+            committed_reference: source,
+            root,
+            dirty_ranges: BTreeMap::new(),
+            range_append_bytes: 0,
+            export_pin: Some(self.active_volume_exports.pin(snapshot_id, path, true)?),
+            read_pin: VolumeReadPin::new(&self.volume_read_pins, source)?,
+            claim: PayloadClaim::new(&self.pending_payload),
+        })
+    }
+
     /// A named block device's mode is fixed until it detaches. Check under
     /// the same owner borrow before editing its property or lineage.
     pub fn ensure_volume_export_lineage_inactive(

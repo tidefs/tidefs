@@ -741,6 +741,32 @@ uncertain operations against the recovered storage before resuming the
 application. A lost history, nonexclusive ownership or an unverifiable
 root still stops admission.
 
+### Attach an immutable named snapshot
+
+Use the existing private named attachment selection with the exact
+`dataset@snapshot` path and the snapshot's catalog UUID. Never resolve a
+snapshot path as a live head. The name is a location; the UUID binds the
+manager's history and, for block, derives a distinct serial. If an operator
+removes and recreates the same snapshot name, an old selection refuses it.
+Do not replace an online block disk by rebinding it to a different object.
+
+Require an explicit read-only selection before opening the Pool. Keep the
+retained member claim through serve and export. The block owner pins the
+verified captured geometry and volume root, not the live volume's mode,
+capacity or data map. The file owner uses the authenticated read-only
+snapshot engine and normal FUSE dispatcher, with no background writer or
+writeback. Its callback names the snapshot UUID after the mount has opened.
+Use the Pool generation, not the captured dataset generation, for the
+attachment floor and card protocol. This changes neither queue feature
+negotiation nor the wire format.
+
+Seal content through the ordinary Linux devices. Create snapshots through
+the product administration commands, then change both heads. A fresh
+Linux guest must read the pre-change bytes and fail writes on both devices.
+Try the live UUID, a missing snapshot and writable access. None may issue
+a grant or change the member. Keep snapshot creation and destruction on
+their existing owner paths.
+
 ### Admit a read-only named volume
 
 The Pool decides whether the named export is writable. Require the manager's

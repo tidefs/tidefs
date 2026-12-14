@@ -20,7 +20,7 @@ pub fn run_named_guest(
         || config.pool_name.is_none()
         || !config.mountpoint.as_os_str().is_empty()
         || config.mount_authority.is_cluster_authorized()
-        || config.snapshot_name.is_some()
+        || (config.snapshot_name.is_some() && !config.read_only)
         || config.dataset_path.is_none()
         || config.block_devices.as_ref().is_none_or(Vec::is_empty)
         || config.writeback_cache
@@ -39,11 +39,26 @@ pub fn run_named_guest(
         import.release_for_recovery().map_err(|e| e.to_string())?;
         return Err("named guest Pool does not match the admitted import".into());
     }
+    // A snapshot uses the ordinary authenticated, read-only snapshot
+    // engine on the members retained by this exact import. Never open a
+    // writable view to resolve a snapshot name.
+    let snapshot_pool = if config.snapshot_name.is_some() {
+        match import.open_mounted_pool(
+            &config.backing_dir,
+            &tidefs_local_object_store::StoreOptions::default(),
+            tidefs_local_object_store::pool::AdmittedPoolOpen::ReadOnly,
+        ) {
+            Ok(pool) => Some(pool),
+            Err(error) => return finish(Err(error.to_string()), import.release_for_recovery()),
+        }
+    } else {
+        None
+    };
     let PreparedMount {
         adapter,
         shared_pool_owner,
         ..
-    } = match prepare_mount(&config, Some(&mut import), None, false, false) {
+    } = match prepare_mount(&config, Some(&mut import), snapshot_pool, false, false) {
         Ok(started) => started,
         Err(error) => return finish(Err(error), import.release_for_recovery()),
     };
@@ -54,12 +69,28 @@ pub fn run_named_guest(
         128 * 1024,
     );
     let mut barrier_failed = false;
-    let (dataset, opened) = {
+    let identity = {
         let owner = shared_pool_owner.borrow();
-        (
-            owner.mounted_dataset_id(),
-            owner.pool_runtime().generation(),
-        )
+        let runtime = owner.pool_runtime();
+        let dataset = if let Some(name) = &config.snapshot_name {
+            let path = format!("{}@{name}", config.dataset_path.as_deref().unwrap());
+            runtime
+                .dataset_catalog()
+                .snapshot_lookup(&path)
+                .map(|id| *id.as_bytes())
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(owner.mounted_dataset_id())
+        };
+        dataset.map(|id| (id, runtime.generation()))
+    };
+    let (dataset, opened) = match identity {
+        Ok(pin) => pin,
+        Err(error) => {
+            drop(guest);
+            drop(shared_pool_owner);
+            return finish(Err(error), import.release_for_recovery());
+        }
     };
     let served = serve(dataset, opened, &mut |frame, forget, capacity| {
         if barrier_failed {

@@ -112,7 +112,13 @@ impl StableIo for Disk {
 impl Target<'_> {
     fn check(&self, runtime: &PoolRuntime) -> io::Result<u64> {
         let generation = runtime.generation();
-        let id = runtime.dataset_catalog().lookup(self.name).map_err(error)?;
+        let catalog = runtime.dataset_catalog();
+        let id = if self.name.contains('@') {
+            catalog.snapshot_lookup(self.name)
+        } else {
+            catalog.lookup(self.name)
+        }
+        .map_err(error)?;
         if id.as_bytes() != &self.dataset {
             return Err(error("wrong dataset identity"));
         }
@@ -145,7 +151,12 @@ impl Target<'_> {
             .map_err(error)?;
         let runtime = PoolRuntime::open(pool).map_err(error)?;
         self.check(&runtime)?;
-        let volume = runtime.open_volume_export(self.name).map_err(error)?;
+        let volume = if self.name.contains('@') {
+            runtime.open_volume_snapshot_export(self.name)
+        } else {
+            runtime.open_volume_export(self.name)
+        }
+        .map_err(error)?;
         if volume.dataset_id().as_bytes() != &self.dataset
             || volume.geometry().block_size_bytes != BLOCK as u32
             || linux_block_sectors(volume.geometry().capacity_bytes).is_none()
@@ -164,6 +175,9 @@ impl Target<'_> {
         ready: impl FnOnce(Geometry, u64) -> io::Result<Grant>,
         mut observe: impl FnMut(u8, u64, usize),
     ) -> io::Result<u64> {
+        if self.name.contains('@') && !read_only {
+            return Err(error("snapshot attachment requires read-only access"));
+        }
         let mut owner = pool_import_owned_for_named_fixed_roster(
             self.devices,
             self.locks,
@@ -241,6 +255,10 @@ impl Target<'_> {
         ready: impl FnOnce(u64) -> io::Result<Grant>,
         mut observe: impl FnMut(u32, bool, bool),
     ) -> io::Result<u64> {
+        let snapshot = self.name.rsplit_once('@');
+        if snapshot.is_some() && !read_only {
+            return Err(error("snapshot attachment requires read-only access"));
+        }
         let mut owner = pool_import_owned_for_filesystem_mount(
             self.devices,
             self.locks,
@@ -290,9 +308,9 @@ impl Target<'_> {
             coherency_profile: Default::default(),
             block_devices: Some(self.devices.to_vec()),
             import_owner: Some(owner),
-            dataset_path: Some(self.name.to_owned()),
+            dataset_path: Some(snapshot.map_or(self.name, |(path, _)| path).to_owned()),
             encryption: None,
-            snapshot_name: None,
+            snapshot_name: snapshot.map(|(_, name)| name.to_owned()),
             mount_authority: MountAuthority::standalone(),
             runtime: MountRuntimeOptions {
                 root_authentication_key: Some(key),
