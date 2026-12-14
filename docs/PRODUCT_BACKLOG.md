@@ -13335,6 +13335,11 @@ measurements exceeded 5% variation. The landed build still reached only
 23–24% of OpenZFS throughput at 3.3–3.4× its p95 latency. The OpenZFS-class
 performance gate remains open.
 
+**Taken — detach mounted singleton split volume-map reads (snajpagent).**
+Use the existing two-path verifier for a clean Linux ublk read of up to
+64 KiB across adjacent leaves. Compare unrelated FUSE sync during the
+held second leaf; keep the mounted payload policy and dirty fallback.
+
 **Mounted singleton ublk reads can verify interior volume maps off-lock.**
 Clean reads of up to 64 KiB within one leaf can walk up to five levels
 below the root and recheck all observed births under the Pool owner.
