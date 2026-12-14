@@ -90,6 +90,62 @@ fn tree_snapshot(base: &Path) -> Vec<(String, &'static str)> {
     result
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+fn held_directory_recovers_its_path_without_warming_unrelated_directories() {
+    use rustix::fs::{CWD, RawDir, RenameFlags, renameat_with};
+    use std::mem::MaybeUninit;
+    use tidefs_local_filesystem::{LocalFileSystem, vfs_engine_impl::VfsLocalFileSystem};
+
+    let mut shared = None;
+    let mut mount = MountedVfs::new_with_engine("directory-path-miss", |store| {
+        let mut fs = LocalFileSystem::open(store).unwrap();
+        fs.create_dir("/target", 0o755).unwrap();
+        fs.create_file("/target/payload", 0o600).unwrap();
+        fs.replace_file("/target/payload", b"still the same inode").unwrap();
+        for n in 0..64 {
+            let dir = format!("/unrelated-{n:02}");
+            fs.create_dir(&dir, 0o755).unwrap();
+            fs.create_file(format!("{dir}/other"), 0o600).unwrap();
+        }
+        fs.fsync_all().unwrap();
+        let mut engine = VfsLocalFileSystem::new(fs);
+        engine.set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime).unwrap();
+        shared = Some(engine.shared_pool_owner());
+        engine
+    });
+    let target = mount.path("target");
+    let held = File::open(&target).unwrap();
+    // The failed engine rename clears derived paths. Keep the kernel's
+    // directory handle open so READDIR must recover the missing hint.
+    assert_eq!(renameat_with(CWD, mount.path("unrelated-00"), CWD, &target, RenameFlags::NOREPLACE),
+        Err(rustix::io::Errno::EXIST));
+    let owner = shared.take().unwrap();
+    let probes = || {
+        let stats = serde_json::to_value(owner.borrow().inode_arc_stats().activity).unwrap();
+        stats["hits"].as_u64().unwrap() + stats["misses"].as_u64().unwrap()
+    };
+    let before = probes();
+    let mut buf = [MaybeUninit::uninit(); 512];
+    let mut rows = RawDir::new(&held, &mut buf);
+    for name in [b".".as_slice(), b"..", b"payload"] {
+        assert_eq!(rows.next().unwrap().unwrap().file_name().to_bytes(), name);
+    }
+    assert!(rows.next().is_none());
+    let delta = probes() - before;
+    eprintln!("held directory recovery inode probes={delta}");
+    assert!(delta < 32, "missing path warmed unrelated directory inodes: {delta} probes");
+
+    drop(held);
+    drop(owner);
+    fs::rename(&target, mount.path("moved")).unwrap();
+    mount.remount();
+    assert_eq!(fs::read(mount.path("moved/payload")).unwrap(), b"still the same inode");
+    assert_eq!(list_dir(&mount.path("unrelated-00")), BTreeSet::from(["other".to_owned()]));
+    assert!(!target.exists());
+}
+
 // ===========================================================================
 // Test 1: Nested directory tree survives remount
 // ===========================================================================
