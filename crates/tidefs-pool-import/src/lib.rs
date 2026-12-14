@@ -2115,8 +2115,7 @@ pub fn verify_live_selected_members(
     let report = build_label_agreement_report_for_devices(&mut members, false)?;
     verify_opened_roster(config, &report)?;
     verify_opened_pool_name(config, &report)?;
-    verify_pool_state_agreement(report.members.iter().map(|member| member.pool_state))?;
-    ensure_committed_txgs_agree(&report)?;
+    verify_member_label_agreement(&report)?;
     for member in &report.members {
         if let Some(bytes) = &member.device_layout_v1 {
             let (offset, size) = member.committed_root_extent;
@@ -2739,6 +2738,13 @@ fn label_agreement_member(
 }
 
 fn verify_label_agreement(report: &LabelAgreementReport) -> Result<(), ImportError> {
+    verify_member_label_agreement(report)?;
+    ensure_device_layout_records_decode(report)
+}
+
+// Keep layout decoding separate so live admission can validate the extent
+// against the same decoded layout without decoding it twice.
+fn verify_member_label_agreement(report: &LabelAgreementReport) -> Result<(), ImportError> {
     if report.members.is_empty() {
         return Err(ImportError::Io {
             device_path: None,
@@ -2763,10 +2769,7 @@ fn verify_label_agreement(report: &LabelAgreementReport) -> Result<(), ImportErr
     verify_device_class_agreement(report.members.iter().map(|member| member.device_class))?;
     ensure_feature_flags_agree(report)?;
     ensure_topology_and_lifecycle_agree(report)?;
-    ensure_device_layout_records_match_feature_flags(report)?;
-    ensure_device_layout_records_decode(report)?;
-
-    Ok(())
+    ensure_device_layout_records_match_feature_flags(report)
 }
 
 /// Apply the importer's feature policy to the copies used for discovery.

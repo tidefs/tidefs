@@ -396,31 +396,38 @@ Proof. apply andb_false_r. Qed.
 
 Print Assumptions renamed_retained_member_denies_foreground_start.
 
-(* Explicit live routing checks names, states, commit-group agreement and
-   declared layouts on the reopened labels that establish member identity. *)
-Definition explicit_live_dispatch owner_reachable reopened_roster reopened_names reopened_states reopened_groups reopened_layouts :=
-  owner_reachable && reopened_roster && reopened_names && reopened_states && reopened_groups && reopened_layouts.
+(* Explicit live routing shares the member-label agreement check with
+   import, and also checks identity and committed-root extent containment. *)
+Definition explicit_live_dispatch owner_reachable reopened_roster reopened_names
+    reopened_states reopened_groups reopened_other_agreement reopened_layouts :=
+  owner_reachable && reopened_roster && reopened_names && reopened_states
+    && reopened_groups && reopened_other_agreement && reopened_layouts.
 
-Theorem renamed_reopened_member_denies_explicit_live_dispatch states groups layouts :
-  explicit_live_dispatch true true false states groups layouts = false.
+Theorem renamed_reopened_member_denies_explicit_live_dispatch states groups agreement layouts :
+  explicit_live_dispatch true true false states groups agreement layouts = false.
 Proof. reflexivity. Qed.
 
 Theorem invalid_reopened_layout_denies_explicit_live_dispatch :
-  explicit_live_dispatch true true true true true false = false.
+  explicit_live_dispatch true true true true true true false = false.
 Proof. reflexivity. Qed.
 
-Theorem inadmissible_reopened_states_deny_explicit_live_dispatch groups layouts :
-  explicit_live_dispatch true true true false groups layouts = false.
+Theorem inadmissible_reopened_states_deny_explicit_live_dispatch groups agreement layouts :
+  explicit_live_dispatch true true true false groups agreement layouts = false.
 Proof. reflexivity. Qed.
 
-Theorem disagreeing_reopened_commit_groups_deny_explicit_live_dispatch layouts :
-  explicit_live_dispatch true true true true false layouts = false.
+Theorem disagreeing_reopened_commit_groups_deny_explicit_live_dispatch agreement layouts :
+  explicit_live_dispatch true true true true false agreement layouts = false.
+Proof. reflexivity. Qed.
+
+Theorem disagreeing_reopened_label_metadata_denies_explicit_live_dispatch layouts :
+  explicit_live_dispatch true true true true true false layouts = false.
 Proof. reflexivity. Qed.
 
 Print Assumptions renamed_reopened_member_denies_explicit_live_dispatch.
 Print Assumptions invalid_reopened_layout_denies_explicit_live_dispatch.
 Print Assumptions inadmissible_reopened_states_deny_explicit_live_dispatch.
 Print Assumptions disagreeing_reopened_commit_groups_deny_explicit_live_dispatch.
+Print Assumptions disagreeing_reopened_label_metadata_denies_explicit_live_dispatch.
 
 (* Ordinary Linux imports that mount need a usable directory before taking
    custody and again before mounting. Headless imports need neither check. *)
