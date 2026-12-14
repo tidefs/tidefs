@@ -555,6 +555,7 @@ class Lab:
         self.frame_connects = 0
         self.source_witness_cut = None
         self.frame_fault = None
+        self.cut_source_pair_flows = set()
         self.hold_source_recall = False
         self.held_recall = None
         self.held_recall_demand = None
@@ -1000,6 +1001,14 @@ class Lab:
                                 self.held_recall_demand = segment[0]
                         if self.frame_fault and segment and self.cut_frame_control(slot, dest, segment):
                             continue
+                        if self.frame_fault == 'pair' and slot == SOURCE_SLOT and dest <= 3 and tcp:
+                            src, dst, _, payload = tcp
+                            if dst == 19202 and offers_alpn(payload, b'tidefs-reader-pair/2'):
+                                self.cut_source_pair_flows.add((dest, src))
+                            if (dest, src) in self.cut_source_pair_flows and dst == 19202:
+                                if trace:
+                                    self.trace_forward(slot, dest, segment, frame, 'source-pre-tls-pair-cut')
+                                continue
                         if ((self.opts.reader_cache_frames == 1 or self.opts.fragment_control_cut or self.opts.fragment_recall or
                              self.opts.fragment_leader_cut) and slot == 6 and
                                 segment and self.observe_fragment_cut(dest, segment)):
@@ -3075,7 +3084,7 @@ def run(opts, tmp, expiry_window):
             mode = 'read-held-recall'
         elif opts.source_connect_cut:
             mode = 'read-connect-cut'
-        elif opts.source_reply_cut or opts.sink_ready_cut:
+        elif opts.source_reply_cut or opts.sink_ready_cut or opts.source_pre_tls_pair_cut:
             mode = 'read-reply-cut'
         lab.spawn(6, mode, source if opts.rxe_root else 0)
         if opts.hold_source_recall:
@@ -3597,6 +3606,33 @@ def run(opts, tmp, expiry_window):
             require(lab.has(6, 'CUT-SINK-DONE'), 'no drain and committed return of the sink')
             lab.wait('successor write and return', lambda: 7 not in lab.vm, 120, holders=(7,))
             check_successor(lab, 7, 'handoff-fragment', opts.blocks)
+        elif opts.source_pre_tls_pair_cut:
+            lab.wait('exact warm guard before cutting source pair checks', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
+            before = lab.roce.copy()
+            require(before[source, 6] and before[6, source], 'no verified warm guard over RXE')
+            # The source can also dial its local holder service without going
+            # through the switch. Withhold its Raft path so that service cannot
+            # substitute a local row for a confirmed pair. The other voters
+            # still serve the reader and can commit its return.
+            lab.split_raft_source = source
+            lab.frame_fault = 'pair'
+            with lab.vm[6].stdin as commands:
+                commands.write(b'READ-COLD\n')
+            lab.wait('direct read refusal and reader return', lambda: 6 not in lab.vm, 45, holders=(6,))
+            require(lab.has(6, 'CUT-COLD-REFUSED') and lab.has(6, 'CUT-SINK-DONE') and
+                    lab.frame_sessions and not lab.frame_selectors and not lab.frame_routes and
+                    lab.cut_source_pair_flows and lab.source_raft_drops and lab.roce == before,
+                    'did not isolate the source pair lookup before TLS without forwarding RXE')
+            lab.wait('source reports an unconfirmed pair before TLS',
+                     lambda: lab.has(source, 'refused before TLS: read pair lookup unconfirmed:'), 20,
+                     holders=(source,))
+            require(not lab.has(source, 'grant returned at committed index'), 'source returned before stop')
+            lab.frame_fault = lab.split_raft_source = None
+            with lab.vm[source].stdin as commands:
+                commands.write(b'STOP-SOURCE\n')
+            lab.wait('source returns after the pair fault', lambda: source not in lab.vm, 60, holders=(source,))
+            require(lab.has(source, 'grant returned at committed index') and lab.has(source, 'CUT-SOURCE-DONE'),
+                    'source did not return after the fault was removed')
         elif opts.source_reply_cut or opts.sink_ready_cut:
             lab.wait('exact direct warm guard before cutting peer control', lambda: lab.has(6, 'CUT-FAULT-ARM'), 60)
             before = lab.roce.copy()
@@ -3824,6 +3860,9 @@ def run(opts, tmp, expiry_window):
         elif opts.source_reply_cut:
             print('PASS: established peer reply lost before RXE; direct read refused, both grants returned, successor wrote',
                   flush=True)
+        elif opts.source_pre_tls_pair_cut:
+            print('PASS: source diagnosed unconfirmed pair before TLS; cold ublk read refused without RXE; both grants returned',
+                  flush=True)
         elif opts.source_connect_cut:
             print('PASS: refused source connections left the same Linux reader usable for warm and restored cold I/O',
                   flush=True)
@@ -3859,6 +3898,8 @@ def main():
                         help='load matching RXE modules (default), or use RXE built into the supplied kernel')
     parser.add_argument('--source-pipe-full', action='store_true',
                         help='keep frame-source voter stderr full through the first read and grant return')
+    parser.add_argument('--source-pre-tls-pair-cut', action='store_true',
+                        help='withhold only the frame source’s quorum pair checks before TLS on an armed cold read')
     parser.add_argument('--rxe-cut', action='store_true', help='drop only RoCEv2 during the recovery guest’s cold read')
     parser.add_argument('--source-witness-leader-cut', action='store_true',
                         help='cut the elected voter on the first frame source witness after a full restart')
@@ -4296,7 +4337,7 @@ def main():
                 not any(type(v) is bool and v for v in vars(opts).values()) and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--source-route-expiry requires the isolated two-block RXE fixture')
-    for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full'):
+    for recovery in ('reader_return_reissue', 'source_return_reissue', 'source_pipe_full', 'source_pre_tls_pair_cut'):
         if getattr(opts, recovery):
             conflicting = {name for name, value in vars(opts).items()
                            if type(value) is bool and value and name != recovery}

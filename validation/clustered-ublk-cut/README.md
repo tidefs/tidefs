@@ -113,6 +113,18 @@ the read and an empty reservation set after both grants return. The
 first direct ublk read must return exact bytes over RXE without a retry.
 This covers Linux pipes, not stalled non-pipe sinks or physical RDMA.
 
+### Frame source pair check before TLS
+
+Run with `--rxe-root RXE_TREE --source-pre-tls-pair-cut --blocks 2 --member-mib 192`.
+After the reader verifies a warm block over RXE, the switch withholds the
+source's pair requests to the other voters and its Raft traffic. The other
+voters keep quorum. A single cold direct read must return Linux `EIO` without
+an authenticated frame selector, route, or additional RXE traffic. Expect
+`read pair lookup unconfirmed` in the source log, not `no confirmed read pair`
+(a checked absence). The reader returns its grant, and the source returns its
+grant after the switch restores traffic. This fault tests a failed lookup, not
+the cause of an unexplained TLS EOF on an uncut route.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the

@@ -7194,11 +7194,19 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
-**Taken — session nine, distinguish frame-source pair refusals before TLS.**
-Make the installed block source identify a checked absence separately from
-an unconfirmed quorum request. Check that the first cold ublk read still
-refuses without peer payload when the source cannot confirm the pair.
-Keep the checked pair, TLS and SEND gates unchanged.
+**Fixed — the block frame source reports pair refusals before TLS.**
+A checked absence and a failed lookup now produce different diagnostics. In
+the [installed Linux comparison](../validation/clustered-ublk-cut/README.md#frame-source-pair-check-before-tls),
+the old source closed the connection without a reason. The new source
+reported an unconfirmed pair. The cold ublk read refused without RXE, the
+reader returned its grant, and the source returned after traffic resumed.
+The ordinary restart check still read exact bytes over RXE. This makes the failure stage visible; it
+does not identify the cause of the uncut signed restart failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
+| Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
 **Fixed — a full stderr pipe no longer stops the clustered block frame source.**
 The block voter and its source use the existing nonblocking pipe writer.

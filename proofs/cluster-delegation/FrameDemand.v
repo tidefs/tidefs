@@ -62,6 +62,23 @@ Theorem demand_ingress_requires_current_pair stopped recalled :
   admit_source_demand stopped recalled false = false.
 Proof. unfold admit_source_demand. now rewrite andb_false_r. Qed.
 
+Inductive ingress_lookup := CheckedPair | CheckedAbsent | UnconfirmedLookup.
+Inductive ingress_step := AcceptTLS | ReportCheckedAbsent | ReportUnconfirmed.
+Definition source_ingress (lookup : ingress_lookup) : ingress_step :=
+  match lookup with
+  | CheckedPair => AcceptTLS
+  | CheckedAbsent => ReportCheckedAbsent
+  | UnconfirmedLookup => ReportUnconfirmed
+  end.
+
+Theorem only_checked_pair_can_enter_tls lookup :
+  source_ingress lookup = AcceptTLS <-> lookup = CheckedPair.
+Proof. destruct lookup; simpl; intuition discriminate. Qed.
+
+Theorem failed_lookup_is_not_checked_absence :
+  source_ingress UnconfirmedLookup <> source_ingress CheckedAbsent.
+Proof. discriminate. Qed.
+
 Theorem ready_recall_excludes_new_demand stopped fresh_pair :
   admit_source_demand stopped true fresh_pair = false.
 Proof. now destruct stopped, fresh_pair. Qed.
@@ -87,5 +104,7 @@ Proof. destruct staged; repeat split; reflexivity. Qed.
 
 Print Assumptions full_source_pipe_preserves_checked_steps.
 Print Assumptions demand_ingress_requires_current_pair.
+Print Assumptions only_checked_pair_can_enter_tls.
+Print Assumptions failed_lookup_is_not_checked_absence.
 Print Assumptions ready_recall_excludes_new_demand.
 Print Assumptions demand_with_pending_poll_needs_same_send_gate.
