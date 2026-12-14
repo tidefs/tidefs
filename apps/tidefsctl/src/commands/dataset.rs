@@ -1625,6 +1625,7 @@ impl CanonicalDatasetMember {
 fn create_canonical_dataset(
     args: &DatasetCreateArgs,
     object_type: DatasetTypeArg,
+    command: &str,
     target: &DatasetTarget,
     member: &str,
 ) -> Result<(), String> {
@@ -1645,20 +1646,28 @@ fn create_canonical_dataset(
     )
     .map_err(|e| e.to_string())?;
     let stamp = labeled.stamp;
-    if args.json {
-        print_json_or_exit(serde_json::json!({
+    let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+    let receipt = format!(
+        "Created canonical {object_type} {} on member {member}, generation {}",
+        args.target, stamp.generation,
+    );
+    let mut outcome = format!("{receipt}, root digest {digest}");
+    if let Some(capacity) = args.size {
+        use std::fmt::Write;
+        let _ = write!(outcome, ", capacity={capacity} bytes");
+    }
+    let report = if args.json {
+        encode_json_or_exit(&serde_json::json!({
             "ok": true, "operation": "create", "format": labeled.format.name(),
             "pool_id": target.pool.to_ascii_lowercase(), "member_id": member.to_ascii_lowercase(),
             "dataset_id": target.dataset.to_ascii_lowercase(), "type": object_type.label(),
             "volume_capacity_bytes": args.size, "generation": stamp.generation.get(),
-            "root_digest": blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
-        }));
+            "root_digest": digest.as_str()
+        }))
     } else {
-        println!(
-            "Created canonical {object_type} {} on member {member}, generation {}",
-            args.target, stamp.generation
-        );
-    }
+        receipt
+    };
+    write_dataset_stdout(command, &report, Some(&outcome));
     Ok(())
 }
 
@@ -1705,7 +1714,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
     }
 
     if let Some(member) = &args.canonical.canonical_member {
-        create_canonical_dataset(&args, object_type, &target, member)
+        create_canonical_dataset(&args, object_type, command, &target, member)
             .unwrap_or_else(|err| exit_dataset_error(command, err, args.json));
         return;
     }

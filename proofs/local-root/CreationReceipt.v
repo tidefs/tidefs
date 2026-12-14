@@ -40,6 +40,20 @@ Proof. destruct view as [[s f]|];unfold receipt,accept_with.
  - split;[discriminate|intros [f [H _]];discriminate]. Qed.
 End Held.
 
+(* Delivery begins after exact readback. A failed sink leaves the verified
+   identity, shape and root available for a non-success diagnostic. *)
+Definition deliver_creation {Id Stamp : Type} (id : Id) (req : spec)
+    (verified : Stamp) (written flushed : bool) :=
+  if written && flushed then (true, None) else (false, Some (id, req, verified)).
+
+Theorem failed_canonical_creation_receipt_preserves_readback {Id Stamp : Type}
+    (id : Id) req (verified : Stamp) written flushed :
+  written = false \/ flushed = false ->
+  deliver_creation id req verified written flushed = (false, Some (id, req, verified)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_canonical_creation_receipt_preserves_readback.
+
 From Stdlib Require Import Strings.String.
 Local Open Scope string_scope.
 Definition code := accept_with (fun a b=>a++" && "++b) (fun a b=>a++" == "++b) (fun a b=>a++" == "++b) "published" "view.stamp()" "observed" "Some(request)".
