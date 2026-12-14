@@ -16995,6 +16995,16 @@ fn live_named_filesystem_rollback_preserves_the_parent_and_later_snapshot() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn attached_named_filesystem_retires_rollback_payload_when_idle() {
+    check_attached_named_filesystem_idle_retirement(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn attached_mirrored_filesystem_retires_rollback_payload_when_idle() {
+    check_attached_named_filesystem_idle_retirement(true);
+}
+
+fn check_attached_named_filesystem_idle_retirement(mirrored: bool) {
     use tidefs_local_filesystem::{
         content_object_key_for_version, LocalFileSystem, LocalStorageAllocatorPolicy,
         RecoveryPolicy, RootAuthenticationKey,
@@ -17004,22 +17014,34 @@ fn attached_named_filesystem_retires_rollback_payload_when_idle() {
 
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "named-rollback-receipt");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let mut create = pool.create();
+    let mut members = vec![pool.member.clone()];
+    let secondary = work.path().join("mirror.img");
+    let redundancy = if mirrored {
+        File::create(&secondary)
+            .unwrap()
+            .set_len(256 << 20)
+            .unwrap();
+        create
+            .arg(&secondary)
+            .args(["--redundancy", "replicated=2"]);
+        members.push(secondary);
+        PoolRedundancyPolicy::replicated(2)
+    } else {
+        PoolRedundancyPolicy::default()
+    };
+    assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+    let extra: Vec<_> = members[1..].iter().map(PathBuf::as_path).collect();
     let dataset = format!("{}/child", pool.name);
     let target = format!("{dataset}@before");
     let child = pool.mount.join("child");
     let metadata = work.path().join("cold");
     fs::create_dir(&metadata).unwrap();
-    let member = pool.member.clone();
     let pool_name = pool.name.clone();
     let open_cold = || {
         let options = StoreOptions::default();
         let runtime = PoolRuntime::open_block_devices_read_only(
-            &metadata,
-            std::slice::from_ref(&member),
-            &pool_name,
-            PoolRedundancyPolicy::default(),
-            &options,
+            &metadata, &members, &pool_name, redundancy, &options,
         )
         .unwrap();
         LocalFileSystem::open_mounted_on_pool(
@@ -17036,7 +17058,7 @@ fn attached_named_filesystem_retires_rollback_payload_when_idle() {
         fs::write(path, bytes).unwrap();
         File::open(path).unwrap().sync_all().unwrap();
     };
-    pool.mount_again(&[]);
+    pool.mount_again_on(&[], &extra);
     json(ctl().args(["filesystem", "create", &dataset]));
     write(&pool.mount.join("witness"), b"parent data");
     write(&child.join("witness"), b"child data");
@@ -17063,9 +17085,10 @@ fn attached_named_filesystem_retires_rollback_payload_when_idle() {
         .unwrap()
         .unwrap()
         .1;
+    assert_eq!(original.targets.len(), members.len());
     drop(cold);
 
-    pool.mount_again(&[]);
+    pool.mount_again_on(&[], &extra);
     success(
         ctl()
             .args(["snapshot", "rollback", &target])
@@ -17076,7 +17099,7 @@ fn attached_named_filesystem_retires_rollback_payload_when_idle() {
     assert!(!child.join("discarded").exists());
     pool.export();
 
-    pool.mount_again(&[]);
+    pool.mount_again_on(&[], &extra);
     // Allow several Pool turns on the reattached writable child. This is
     // a test deadline, not a production reclaim latency guarantee.
     std::thread::sleep(Duration::from_secs(6));
@@ -17096,7 +17119,9 @@ fn attached_named_filesystem_retires_rollback_payload_when_idle() {
         receipt.is_none(),
         "original rollback payload was not retired: {original:?}, {receipt:?}"
     );
-    assert!(raw.raw_retirement_slots_empty(key));
+    if !mirrored {
+        assert!(raw.raw_retirement_slots_empty(key));
+    }
     assert!(cold.scrub_retained_snapshot("before").is_ok());
 }
 
