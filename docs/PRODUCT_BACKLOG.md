@@ -22905,7 +22905,9 @@ same-contract performance are unqualified.
 **Taken — Pavel Snajdr, compact WRITE queue restart test.** Check that an
 unread mounted offer holds the exact import record across owner death,
 and that discarding the old broker queue lets a replacement recover.
-Keep this fixture on the experimental compact branch until Linux QA.
+Keep this fixture on the experimental compact branch until Linux QA. Extend the same
+trial with startup registration on that branch. Keep the existing WRITE
+packet format and check both owner and broker turnover before qualifying it.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
