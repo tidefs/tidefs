@@ -52562,6 +52562,10 @@ missing root sector. In the lost-reply case, the original descriptor
 synced and the repaired pair returned the grant with the old leader
 still down. Earlier failures did not reach root repair.
 
+**Taken — session 6952, isolate the clustered FUSE voter boot stall.**
+Boot copies of the stalled guest's media alone and measure the path to
+the enrollment listener. Keep quorum and replay out of the probe.
+
 **Clustered FUSE reused-frame replay with pre-vote remains unverified.**
 Three [attempts](../validation/clustered-filesystem/README.md#reused-frame-replay-with-pre-vote)
 stopped before the holder started: one at initial quorum and two during
