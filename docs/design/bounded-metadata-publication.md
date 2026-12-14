@@ -591,6 +591,98 @@ and cold-verifies them.
 [userspace page writer]: ../../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs
 [admission]: ../../crates/tidefs-kmod-posix-vfs/ordinary_mount/envelope.rs
 
+## Check changed object keys against the selected ranges
+
+**Proposed first step for the shared commitment.** Replace one ordinary
+file and sync its parent on the default writable mount. Keep the existing
+Pool selection, receipt reads and failure boundaries. The filesystem owns
+row order and object-key uniqueness. The Pool owns physical placement and
+the decision about which root was selected. Neither a name hash nor a
+row's position proves that its object key is distinct from every other key.
+For example, two valid-looking rows in different leaves can name the same
+object even though the leaves have disjoint logical bounds.
+
+At `tidefs/tidefs@b85c99848`, `stage_filesystem_checkpoint` first calls
+`load_authenticated_runtime_manifest`. The loader strictly fetches the
+selected marker and every referenced page, checks length and order, checks
+the flat checksum and signed digest, then builds an ordered row vector and
+an exact key-to-position map. `validate_staged_runtime_successor` compares
+the staged pages with the signed bytes, decodes another full key index and
+visits every successor row. `send_receive` also compares ordered rows.
+Ordering the only tree by physical object key would change that transcript
+and make one inode's content, directory and allocation edits scatter.
+
+### Keep one index for physical key membership during an owner lifetime
+
+Keep stable logical positions in the ordered tree. For a first prototype,
+build an exact `ObjectKey -> logical position` map during the checked cold
+walk, not during every dirty sync. The map is derived state, not another
+on-media authority. Use the complete key, not a prefix or a filter. Make
+positions independent of preceding row counts and record a new position
+when an edit moves a surviving key. For each edit, derive both the removed
+and inserted rows from the publication owner. Reject collisions between
+inserted keys, and reject each added key found in an untouched position.
+Carry the old map through failure before selection. Apply the checked
+edits only when the matching selected successor is installed; if the
+result is uncertain, fence and reconstruct on reopen. A hash, a newer
+receipt for the same key, or a stale writer epoch is not an install token.
+
+Start with a bounded ordinary file/parent edit, including removal and a
+same-size overwrite. An edit that spans multiple leaves must pay for each
+changed row; simply naming the inode is not a bound on a dirty wide
+directory or a changed extent run. Keep footer changes and retired
+positions in the same delta. Account for the new entries and removal list
+before first write; do not clone the full index in preparation. Charge the
+map's peak bytes, including rebuild, for the entire owner lifetime. Cold
+import, native re-admission and interrupted prepared replay rebuild from
+the selected commitment. If this cost does not fit the supported host,
+compare a checked secondary key tree before enabling the bounded path.
+Do not choose a second on-media tree before measuring that need.
+
+### Keep the physical refusal separate
+
+For the first prototype, a selecting sync still observes every required
+selected manifest page through the exact current Pool receipt reader in
+canonical order. Check that the bytes belong to the same selected graph
+before admitting changes. Observing only changed paths would accept the
+[damaged late page](#refuse-a-damaged-selected-page-before-directory-sync).
+The inverse map can remove duplicate-index reconstruction and allow an
+ordered commitment to encode only changed paths; it cannot certify an
+unread page or turn this stage into `O(log n)` fresh media work. Keep
+page verification and edit work separately measured. An independent scrub
+or future read error is not equivalent to refusal before selection.
+
+Keep the current flat transcript as the differential oracle until native,
+FUSE, cold import, retained roots and send/receive can check the same new
+commitment. Do not select two independent roots or add a format fallback.
+Reserve exact selected references and old view custody until the existing
+retirement checks authorize reuse. Materializing a flat export, rebuilding
+on a small host and observing inherited pages may still dominate; on a
+large host one Pool selector still orders commits. This does not reduce
+ordinary close barriers, so a sync-only gain cannot close the archive gap.
+
+### Reject the design on the mounted path
+
+Compare one changed file and parent against full decoding at fixed delta
+size and increasing unrelated state: inline, three or more pages, then a
+32,768-file real Linux prefix. Use the existing owner and guest-cut carrier
+with default FUSE, identical file and directory syncs and fresh writable
+recovery. Exercise a key move, removal, an added key already in a different
+unchanged range, a failed publication, and an unrelated late page removed
+or corrupted under a valid receipt. On refusal neither root nor latest
+acknowledgement advances. Cut before and after the selecting boundary;
+cold import and retained views must agree with the full graph. The native
+reader must check the same ordered commitment before a cutover.
+
+Report page observations and bytes read separately from changed-row
+checks, bytes staged, owner memory, and end-to-end time through final sync
+and drain. Reject a design that still rebuilds a full inverse map or encodes
+the full row stream for each supported edit. Reject a runtime change if
+three alternating matched prefix pairs do not show a durable end-to-end
+improvement distinguishable from their spread, even if its bounded work
+counter improves. The full archive must still match OpenZFS through the
+same acknowledgement boundary and both read passes.
+
 ## Reuse a verified payload without reusing placement authority
 
 Native warm mutations under the mount I/O mutex may reuse an immutable

@@ -23481,6 +23481,10 @@ prototype must account for unchanged references, retirements, namespace
 visibility on read-only reopen, and damaged or missing selected pages.
 Do not acknowledge raw intent alone or change format before proving these
 boundaries. This does not claim raw allocation or volume publication.
+The next slice is the [owner-scoped exact object-key check](design/bounded-metadata-publication.md#check-changed-object-keys-against-the-selected-ranges):
+keep stable logical positions without rebuilding the complete key map in
+each selecting sync. Preserve fresh selected-page refusal. No native EOF
+writer, independent selector, or on-media key index is part of this slice.
 
 **Not shipped — transaction-local extent-map staging scratch.**
 The private encoder preserved the inline and paged bytes at the storage
