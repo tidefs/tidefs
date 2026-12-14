@@ -72,3 +72,31 @@ Paired log SHA-256:
 | --- | --- |
 | Parent | `9b80c4f5dc1bdcdbc0a1dfbd5aec0f50477cc7e99926412a946b475bcaf8d12f` |
 | Candidate | `8a795d45e65f9a8a26684bc20899ab57070dd66d7e78c43a4010de390ed6db9d` |
+
+## Named filesystem on a singleton
+
+Add `--named --copies 1` to exercise a mounted child filesystem and refill
+from its parent after a cold reopen. The runner checks both witnesses, scrubs
+the child snapshot, and counts an arm only after the final export succeeds.
+It retries only the explicit FUSE carrier-draining refusal during named
+exports. All other export failures invalidate the arm.
+
+On Linux 6.8.0-147-generic x86-64, the parent build (`97abdf1b2`) and the
+same source with named rollback queue selection (`50fd43701`) each synced
+**105,906,176 bytes (101 MiB)** of refill in all three arms. Both witnesses
+remained exact and the child snapshot scrub passed in every arm.
+
+| Child action | Parent available after reopen | Fixed build available after reopen |
+| --- | ---: | ---: |
+| Keep | 112,160,768 | 112,160,768 |
+| Unlink | 112,066,560 | 112,062,464 |
+| Roll back | 112,144,384 | 112,070,656 |
+
+The selected queue survives reopen, but this comparison did not show more
+usable space when refilling from the parent, even for unlink. It does not
+measure long-term reclaim or explain where the allocation remains charged.
+
+| Build | Log SHA-256 |
+| --- | --- |
+| Parent | `e3ded3cfdb0706ccc887f73df1e5e93ce9ebda8fcef779e93abe60ce77c7e38b` |
+| Candidate | `6f7190fcfeab3fbfcecf96cacfd712258a3c895c17034f9e9c3079ceec2afe75` |

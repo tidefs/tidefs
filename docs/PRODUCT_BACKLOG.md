@@ -40288,10 +40288,12 @@ snapshot stayed readable after a reclaim attempt. Linux FUSE also verified
 live routing to the child and read its retained snapshot after reopen.
 This verifies queue custody, not refill capacity or filesystem destruction.
 
-**Taken — session e384, measure named-filesystem rollback refill on a raw singleton.**
-Extend the existing Linux FUSE keep/unlink/rollback comparison to a mounted
-child dataset and refill the same Pool from its parent after a cold reopen.
-Check both witnesses and verify the child snapshot before measuring reuse.
+**Named-filesystem rollback did not increase parent refill in the matched singleton run.**
+Keeping, unlinking or rolling back the child's synced 16 MiB file all left
+room for 101 MiB of new synced files on the parent. The two builds, before
+and after the named rollback queue fix, matched in every arm. Both witnesses
+and the child snapshot verified. The [Linux fixture and results](../validation/filesystem-rollback-refill/README.md#named-filesystem-on-a-singleton)
+separate durable queue selection from observed physical reuse.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
