@@ -347,6 +347,22 @@ leaves the observer stranded, even after later cleanup observations. The `delega
 exercises both paths using process exit or a retained application copy; it
 does not model every Linux buffer or provide an external fencing mechanism.
 
+`NativeBlockCompletion.v` specifies the planned native blk-mq boundary.
+A result can publish only while the kernel gate is open and the attachment,
+sequence, operation and length match the one pending request. A result
+from a retired attachment cannot complete the successor's request, even
+if the sequence number is reused. Recall stops both submission and
+publication; exact reconciliation can settle pending work but cannot
+reopen the gate. Eligibility to request return still requires an observed
+join, zero openers and no other consumers. Installing a fresh attachment
+assumes the exact quorum return; a local stop does not supply it.
+
+This model treats slot publication (including the copy into the request)
+and closing admission as atomic at one gate. It assumes verified replies,
+non-wrapping identities and accurate Linux drain observations. It does not
+establish Linux cache exclusion, scheduler progress, host fencing, or an
+implemented native clustered disk.
+
 `PairLookup.v` models the read-only voter lookup in one applied snapshot. A
 successful source query binds its credential, serial, applied index and root;
 the corresponding query by the sink in that snapshot yields the identical
