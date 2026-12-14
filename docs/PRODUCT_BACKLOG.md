@@ -3556,10 +3556,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, structure live Pool repair admission refusals.**
-Keep the existing mount and attachment checks. Report the exact Pool, the
-refusal reason, and that no repair or publication started in `pool repair
---json`.
+**Live Pool repair reports why admission was refused.**
+`pool repair --json` identifies the Pool and reports a refusal code and
+message when mount or attachment checks block repair. It shows that no
+scrub, repair, or receipt publication started. Linux QA verified this for
+a headless Pool, a covered direct mount, a failed child close, and an
+attached ublk disk. Text output and repair admission are unchanged.
 
 **Direct Linux Pool topology edits require clean block detach.**
 `device remove`, `device replace`, and `pool repair` now refuse when a block
