@@ -156,8 +156,8 @@ pub use canonical_volume::CanonicalVolumeBackend;
 /// The backend translates block-number ranges into reads and writes against
 /// the concrete storage layer (file image, object store, or future backends).
 pub trait BlockVolumeStorageBackend {
-    /// Offer an idle turn. Keep any writeback error for the next barrier.
-    fn idle_writeback(&mut self) {}
+    /// Offer a turn between batches. Keep any error for the next barrier.
+    fn service_writeback(&mut self, _idle: bool) {}
 
     /// Use the original serving export for one pending administrative turn.
     #[cfg(target_os = "linux")]
@@ -1024,13 +1024,13 @@ impl PoolVolumeBackend {
 }
 
 impl BlockVolumeStorageBackend for PoolVolumeBackend {
-    fn idle_writeback(&mut self) {
+    fn service_writeback(&mut self, idle: bool) {
         let PoolVolumeOwner::Mounted(owner) = &self.owner else { return };
         if self.read_only || self.clustered_authority.is_some() || self.writeback_error.is_some() {
             return;
         }
         let volume = self.volume.as_mut().expect("live export");
-        self.writeback_error = owner.writeback_mounted_volume_if_due(volume).err().map(map_filesystem_error);
+        self.writeback_error = owner.writeback_mounted_volume_if_due(volume, idle).err().map(map_filesystem_error);
     }
 
     #[cfg(target_os = "linux")]
@@ -2078,12 +2078,12 @@ mod ublk_io_backend_tests {
         let mut backend = PoolVolumeBackend::open_mounted(owner.clone(), "vol", false).unwrap();
         let before = owner.borrow().pool_runtime().generation();
         backend.write_blocks(0, &[0x37; 4096], 4096).unwrap();
-        backend.idle_writeback(); // No mirror pressure: this must stay buffered.
+        backend.service_writeback(true); // No mirror pressure: this must stay buffered.
         assert_eq!(owner.borrow().pool_runtime().generation(), before);
 
         // Inject the result at the boundary between the idle turn and FLUSH.
         backend.writeback_error = Some(BackendError::NoSpace);
-        backend.idle_writeback();
+        backend.service_writeback(false);
         assert!(matches!(backend.flush(), Err(BackendError::NoSpace)));
         assert_eq!(owner.borrow().pool_runtime().generation(), before);
         assert_eq!(backend.read_blocks(0, 1, 4096).unwrap().payload.unwrap(), [0x37; 4096]);
@@ -2091,7 +2091,7 @@ mod ublk_io_backend_tests {
         assert!(owner.borrow().pool_runtime().generation() > before);
 
         backend.writeback_error = Some(BackendError::Io(std::io::Error::from_raw_os_error(libc::EIO)));
-        backend.idle_writeback();
+        backend.service_writeback(true);
         assert!(matches!(backend.final_flush(), Err(BackendError::Io(e)) if e.raw_os_error() == Some(libc::EIO)));
     }
 

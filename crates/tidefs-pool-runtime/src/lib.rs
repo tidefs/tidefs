@@ -256,6 +256,8 @@ pub struct PoolPhysicalCapacity {
 #[derive(Debug, Default)]
 struct ActiveVolumeExports {
     paths: Mutex<BTreeMap<DatasetId, String>>,
+    // Scheduling only. No bytes or authority cross this atomic.
+    writeback_generation: AtomicU64,
 }
 
 impl ActiveVolumeExports {
@@ -272,6 +274,7 @@ impl ActiveVolumeExports {
             owner: Arc::clone(self),
             dataset_id,
             read_only,
+            observed_writeback: self.writeback_generation.load(Ordering::Relaxed),
         })
     }
 
@@ -299,6 +302,7 @@ struct VolumeExportPin {
     owner: Arc<ActiveVolumeExports>,
     dataset_id: DatasetId,
     read_only: bool,
+    observed_writeback: u64,
 }
 
 impl Drop for VolumeExportPin {
@@ -3641,8 +3645,16 @@ impl PoolRuntime {
         self.pool.has_raw_mirror_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
     }
 
-    /// Ask a dirty local export to publish before a file grant loses its
-    /// inventory turn. This does not admit a checkpoint under a held claim.
+    /// Signal all live exports without walking the registry. A blocked file
+    /// checkpoint never waits for a volume while it holds the owner.
+    pub fn request_mounted_volume_writeback(&self) {
+        if self.mounted_volume_writeback_due() {
+            self.active_volume_exports.writeback_generation.store(self.generation(), Ordering::Relaxed);
+        }
+    }
+
+    /// Check live pressure even after a notification. This does not admit
+    /// a checkpoint under a held claim.
     pub fn mounted_volume_writeback_due(&self) -> bool {
         self.root.file_reservations.total != 0
             && self.root.replicated_volume.is_none()
@@ -7398,11 +7410,25 @@ impl PoolVolume {
         (1..=8).contains(&self.dirty_ranges.len()) && self.root.generation != u64::MAX
     }
 
+    /// A busy export checks the owner at most once per observed request.
+    /// An empty poll can retry after a transient refusal on the same root.
+    #[must_use]
+    pub fn take_mounted_writeback_turn(&mut self, idle: bool) -> bool {
+        if self.dirty_ranges.is_empty() {
+            return false;
+        }
+        let Some(pin) = &mut self.export_pin else { return false; };
+        let generation = pin.owner.writeback_generation.load(Ordering::Relaxed);
+        let notified = pin.observed_writeback != generation;
+        pin.observed_writeback = generation;
+        (idle || notified) && self.fits_mounted_writeback()
+    }
+
     /// A whole guarded flush may fit even when packing outside the owner
     /// would exceed one preparation permit. The claim is a work estimate,
     /// not permission to append. The live owner still admits the publication.
     #[must_use]
-    pub fn fits_mounted_idle_writeback(&self) -> bool {
+    fn fits_mounted_writeback(&self) -> bool {
         self.can_prepare_local_flush()
             || (self.has_bounded_flush_leaves()
                 && self.local_flush_map_fits(self.root.geometry.map_level())
@@ -15489,28 +15515,53 @@ mod tests {
     }
 
     #[test]
+    fn busy_writeback_observation_is_local_to_each_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "left", 5);
+        create_volume(&mut owner, "right", 6);
+        let mut left = owner.open_volume_export("left").unwrap();
+        let mut right = owner.open_volume_export("right").unwrap();
+        left.write_blocks(&owner, 0, &[1; 4096]).unwrap();
+        right.write_blocks(&owner, 0, &[2; 4096]).unwrap();
+        let held = owner.pending_payload.total();
+        owner.request_mounted_volume_writeback(); // No pressure on this singleton.
+        assert!(!left.take_mounted_writeback_turn(false));
+
+        // Simulate a stale notification. The turn itself grants no capacity.
+        owner.active_volume_exports.writeback_generation.store(owner.generation(), Ordering::Relaxed);
+        for volume in [&mut left, &mut right] {
+            assert!(volume.take_mounted_writeback_turn(false));
+            assert!(!volume.take_mounted_writeback_turn(false));
+            assert!(volume.take_mounted_writeback_turn(true));
+        }
+        assert!(!owner.mounted_volume_writeback_due());
+        assert_eq!(owner.pending_payload.total(), held);
+    }
+
+    #[test]
     fn guarded_idle_writeback_keeps_the_smaller_preparation_limit() {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
         create_volume(&mut owner, "vol", 5);
         let mut volume = owner.open_volume_export("vol").unwrap();
-        assert!(!volume.fits_mounted_idle_writeback());
+        assert!(!volume.take_mounted_writeback_turn(true));
         let pack = vec![1; PAYLOAD_BLOCKS * BLOCK];
         volume.write_blocks(&owner, 0, &pack).unwrap();
         assert!(volume.can_prepare_local_flush());
-        assert!(volume.fits_mounted_idle_writeback());
+        assert!(volume.take_mounted_writeback_turn(true));
         volume.write_blocks(&owner, PAYLOAD_BLOCKS as u64, &pack).unwrap();
         assert!(!volume.can_prepare_local_flush());
-        assert!(volume.fits_mounted_idle_writeback());
+        assert!(volume.take_mounted_writeback_turn(true));
 
         // Four packs alone fill the budget. The map and roots still cost
         // bytes. Passing on the idle turn must leave the entire claim live.
         volume.write_blocks(&owner, 2 * PAYLOAD_BLOCKS as u64, &pack.repeat(2)).unwrap();
-        assert!(!volume.fits_mounted_idle_writeback());
+        assert!(!volume.take_mounted_writeback_turn(true));
         assert_eq!(owner.pending_payload.total(), volume.claim.reserved_bytes());
         volume.flush(&mut owner).unwrap();
-        assert!(!volume.fits_mounted_idle_writeback());
+        assert!(!volume.take_mounted_writeback_turn(true));
         assert_eq!(owner.pending_payload.total(), 0);
         assert_eq!(volume.read_blocks(&owner, 0, 4 * PAYLOAD_BLOCKS as u64).unwrap(), pack.repeat(4));
     }

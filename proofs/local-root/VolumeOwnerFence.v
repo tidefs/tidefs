@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import List Arith.
 
 (* The fence belongs to the Pool owner, not to an individual volume or its
    dirty map. This model does not decide which root persisted on error. *)
@@ -223,7 +223,7 @@ Proof. destruct r; reflexivity. Qed.
 Print Assumptions failed_mount_barrier_keeps_error_and_refuses_sibling.
 Print Assumptions confirmed_mount_barrier_preserves_live_sibling_requests.
 
-(* One exclusive dirty export. An empty poll can publish, not acknowledge
+(* One exclusive dirty export. A queue turn can publish, not acknowledge
    a future FLUSH. The owner rechecks authority at publication. The actual
    ledger, poll scheduling and fit of the next inventory are not modeled. *)
 Module IdleWriteback.
@@ -251,6 +251,34 @@ Definition barrier s :=
   | Some e => inl e
   | None => inr (admit (gate s) (Flush (dirty s)))
   end.
+
+(* One observed generation per export. Observation is not authorization.
+   A busy queue gets one check per new observation, not per request. A
+   quiet queue can retry when a transient obstacle clears on the same root.
+   Neither scheduling nor visibility within any deadline is assumed. *)
+Definition turn (empty due : bool) (observed seen : nat) s result :=
+  if dirty s then
+    (observed, poll ((empty || negb (Nat.eqb observed seen)) && due) s result)
+  else (seen, s).
+
+Theorem busy_observation_once observed seen s result next :
+  dirty s = true -> observed <> seen ->
+  turn false true observed seen s result = (observed, poll true s result) /\
+  turn false true observed observed s next = (observed, s).
+Proof.
+  intros D N. apply Nat.eqb_neq in N. unfold turn.
+  now rewrite D, N, Nat.eqb_refl.
+Qed.
+
+Theorem stale_notice_cannot_publish empty observed seen s result :
+  snd (turn empty false observed seen s result) = s.
+Proof.
+  unfold turn. destruct (dirty s); [rewrite Bool.andb_false_r|]; reflexivity.
+Qed.
+
+Theorem empty_turn_can_retry observed s result :
+  dirty s = true -> turn true true observed observed s result = (observed, poll true s result).
+Proof. intro D. unfold turn. now rewrite D. Qed.
 
 Theorem only_confirmation_clears_dirty eligible s result :
   dirty s = true -> dirty (poll eligible s result) = false ->
@@ -283,3 +311,6 @@ End IdleWriteback.
 Print Assumptions IdleWriteback.only_confirmation_clears_dirty.
 Print Assumptions IdleWriteback.error_survives_polls.
 Print Assumptions IdleWriteback.failed_poll_keeps_claim_and_error.
+Print Assumptions IdleWriteback.busy_observation_once.
+Print Assumptions IdleWriteback.stale_notice_cannot_publish.
+Print Assumptions IdleWriteback.empty_turn_can_retry.

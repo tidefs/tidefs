@@ -424,15 +424,21 @@ fresh mirror, not a byte-identical copy of the other run's reservation.
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-first
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-last
 python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-wide
+python3 -I -u validation/local-volume-snapshot-identity/run.py "$CLI" --file-grant mirror-busy
 ```
 
 Each case checks the reopened 20 MiB reservation and reads the whole file
 as zeros. Issue a direct overwrite **before** filling the file. The first
-two cases write 4 KiB. `mirror-wide` writes 128 KiB of distinct data.
+two cases and `mirror-busy` write 4 KiB. `mirror-wide` writes 128 KiB of distinct data.
 `mirror-first` syncs immediately. The other cases sync after file close,
 even if a file write failed. The same block descriptor
 stays open across the file writes. Every 16 KiB of file data gets its own
 `fsync`. No case accepts a smaller grant or an early `ENOSPC`.
+
+`mirror-busy` repeats the delayed case with one reader on the same
+direct descriptor. It checks the new page on every read, waits 10 ms
+after each completion and joins before FLUSH. `BLOCK-READS` counts
+successful checks. Scheduling can still leave gaps between requests.
 
 `FILE-CONVERSION` reports bytes returned and synced separately. A fresh
 owner checks the synced prefix and the zeros beyond the returned bytes.
@@ -440,7 +446,7 @@ It also checks the snapshot properties, catalog IDs, full source and
 clone, and the unspent reservation when the two counts agree. If the
 delayed flush fails, the test reports whether the old or new image
 survived. Neither outcome changes the failed sync into a pass. Require
-exit zero and `FILE-GRANT-PASS` in all three runs.
+exit zero and `FILE-GRANT-PASS` in all four runs.
 
 **The volume-first case now finishes.** On `d17472a76` the dev build
 again stopped at 20,135,936 bytes with 835,584 still reserved. After
@@ -476,6 +482,20 @@ synced, detached and exported. The next owner imported `EXPORTED` and
 verified the whole file, zero outstanding bytes, the updated source and
 the saved clone. Both members had nonempty inventories after export.
 This does not show that a larger flush can run without delaying FUSE.
+
+**One busy export.** On optimized `58efbfab6`, all 42,863 direct reads
+returned the new page. The file synced 20,135,936 bytes before `ENOSPC`.
+The delayed block FLUSH and detach failed. Cold import found `ACTIVE`,
+the old volume page, the synced file prefix and 835,584 reserved zero
+bytes. Neither member's final selector named an inventory.
+
+After the owner signaled blocked writeback, all 10,794 reads returned
+the new page. The file synced all 20 MiB, FLUSH and detach succeeded,
+and the next owner imported `EXPORTED` with the updated source, saved
+clone and no remaining reservation. Both members had inventories. The
+passing run took 440 s versus 448 s for the failed control. The lower
+read count warrants a latency check before and after the dirty page
+becomes committed. This test does not time individual requests.
 
 Both orders failed on `tidefs/tidefs@d2c3755d9` (optimized block-enabled
 build, Linux `7.0.0-44-generic`, ext4 member files, CLI SHA-256

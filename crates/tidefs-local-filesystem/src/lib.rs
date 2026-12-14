@@ -2935,6 +2935,10 @@ impl SharedPoolOwnerGuard<'_> {
         // reclaimed while the member still has space to install an inventory.
         let mirrored_grant = self.owner.store.filesystem_reserved_bytes(self.owner.object_keyspace().dataset_id()) != 0
             && pool.has_complete_raw_protection_mirror();
+        if mirrored_grant && self.owner.store.raw_mirror_checkpoint_waits_for_payload_claims() {
+            self.owner.store.request_mounted_volume_writeback();
+            return;
+        }
         if !(pool.has_single_raw_checkpoint_inventory() || mirrored_grant)
             || !(self.owner.store.has_mounted_raw_checkpoint_work()
                 || (self.owner.reclaim_queue_depth() != 0 && pool.has_raw_checkpoint_work_for_files()))
@@ -4082,10 +4086,12 @@ impl SharedPoolDatasetOwner {
         owner.mounted_data_ranges_with_manifest(inode, retained)
     }
 
-    /// Let an otherwise idle export settle a bounded dirty image. Release
-    /// the hint's guard before normal flush admission and preparation.
-    pub fn writeback_mounted_volume_if_due(&self, volume: &mut tidefs_pool_runtime::PoolVolume) -> Result<()> {
-        if volume.fits_mounted_idle_writeback() && self.borrow().pool_runtime().mounted_volume_writeback_due() {
+    /// Check pressure before settling a bounded dirty image. Release the
+    /// hint's guard before normal flush admission and preparation.
+    pub fn writeback_mounted_volume_if_due(
+        &self, volume: &mut tidefs_pool_runtime::PoolVolume, idle: bool,
+    ) -> Result<()> {
+        if volume.take_mounted_writeback_turn(idle) && self.borrow().pool_runtime().mounted_volume_writeback_due() {
             self.flush_mounted_volume(volume)?;
         }
         Ok(())

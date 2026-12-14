@@ -1416,13 +1416,14 @@ evidence that it used combined file preparation.
      **Beyond one preparation pack:** `--file-grant mirror-wide` now
      spends the same grant alongside a 128 KiB direct write. The owner
      can use a bounded guarded flush without raising the 64 KiB limit
-     for preparation outside the owner. Larger claims, continuous block
-     traffic and multiple dirty exports still need a funded route.
-     **Taken — session six, busy mounted export:** keep direct ublk reads
-     running after an unsynced overwrite while FUSE spends the grant.
-     Give the mounted owner a writeback turn without requiring an empty
-     poll. Check live reads, delayed FLUSH, clean shutdown and cold import.
-     This excludes Runtime ledger pricing and corrupt-read teardown.
+     for preparation outside the owner.
+     **One busy export:** `--file-grant mirror-busy` spent the grant
+     with direct reads between the overwrite and delayed FLUSH. A blocked
+     file checkpoint now signals the dirty export. The next batch can
+     service writeback without an empty poll. Check read latency across
+     publication: the passing run completed fewer reads than the failed
+     control. Larger claims, continuous writes and multiple dirty exports
+     still need a funded route.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte

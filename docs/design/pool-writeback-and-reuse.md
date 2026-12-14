@@ -510,8 +510,8 @@ the grant. With the same binary and a delayed FLUSH, the file stopped
 export owns the dirty bytes. A file sync cannot publish them. Nor should
 the block worker turn every buffered write into a synchronous write.
 
-Give the backend one writeback opportunity on a poll with no fetched
-requests. Use the existing poll, not a new timer or thread. The queue
+Give the backend one writeback opportunity between request batches.
+Use the existing poll, not a new timer or thread. The queue
 does not choose when storage needs a checkpoint. Only a mounted local
 export with a bounded dirty image asks the Runtime. Require a selected
 file grant and the existing mirror history window. This is a hint to
@@ -524,7 +524,7 @@ stop automatic retries while it is outstanding. A later caller may
 retry only through normal admission. Uncertain selection still fences
 the owner. [VolumeOwnerFence.IdleWriteback](../../proofs/local-root/VolumeOwnerFence.v)
 checks that only confirmation clears the dirty state, the next clean
-barrier still syncs, and idle polls cannot erase a saved error.
+barrier still syncs, and later polls cannot erase a saved error.
 
 **Separate writeback from preparation.** On `c66eb0e98` both orders
 passed at 4 KiB. A 128 KiB overwrite left 868,352 file bytes unspent,
@@ -553,9 +553,30 @@ flush. Preparing a larger image holds the owner and can stall FUSE. New
 requests can wait for that flush. Reject this route if the [delayed
 case](../../validation/local-volume-snapshot-identity/README.md#run-both-sync-orders-through-recovery)
 still misses the scan, or a failed publication can yield a clean reply.
-This does not guarantee a turn on a busy queue or a stalled worker.
-At high fan-out, measure owner contention before replacing polling with
-notification to dirty exports. Neither schedule is admission credit.
+
+**Do not wait for a quiet disk.** On `58efbfab6` a direct read every
+10 ms after completion kept the new page visible but left 835,584 file
+bytes unspent. The block FLUSH failed. A read of the dirty page need
+not enter the Pool. Waiting for an empty poll misses this writer, and
+locking the owner for every read would defeat that fast path.
+
+At a mirrored file sync, if a held claim blocks the inventory and the
+Runtime says writeback is due, publish the selected Pool generation in
+the live export registry. Each dirty export checks once per poll before
+dispatching fetched requests. It remembers its own last observation.
+One export cannot clear another's request. A newer generation can cover
+several syncs. A stale signal can only request a fresh check: the normal
+owner still checks pressure and admits the flush. Keep the empty poll
+as a fallback when a pin or other transient obstacle clears without a
+file sync. Never consume a client's FLUSH as part of this notification.
+
+This adds one word per Pool and export, one atomic load per dirty poll
+and no list walk or worker. A shared cache line can still bounce across
+cores. At high fan-out measure contention and foreground wait time with
+several dirty exports. The next batch may wait behind one flush. Neither
+the signal nor the poll reserves space or guarantees service for a
+stalled worker. Reject the change if `mirror-busy` loses a live read,
+stops short, fails FLUSH or loses the synced image on cold import.
 
 **When order can save space.** Keep the any-order budget above while
 writers can arrive or choose who goes first. Consider a sealed set of

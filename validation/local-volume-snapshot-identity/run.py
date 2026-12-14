@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Check volume snapshot identity across recreation, rename, promotion or mirror damage."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import errno
 import hashlib
@@ -12,6 +13,7 @@ from pathlib import Path
 import secrets
 import subprocess as sp
 import tempfile
+from threading import Event
 import time
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -22,7 +24,7 @@ case.add_argument('--promote-mirror', action='store_true',
                   help='check a mirrored clone after promotion and source snapshot deletion')
 case.add_argument('--equal-payload-scrub', action='store_true',
                   help='isolate mirror faults in a file and an equal page shared by a volume and snapshot')
-case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide'),
+case.add_argument('--file-grant', choices=('balanced', 'uneven', 'mirror-first', 'mirror-last', 'mirror-wide', 'mirror-busy'),
                   help='spend a reopened file reservation alongside a named ublk volume and snapshot')
 case.add_argument('--rename-boundary', choices=('mounted', 'offline'),
                   help='refuse a 256-byte snapshot component and accept 255 bytes')
@@ -74,7 +76,7 @@ def history(root):
     mnt.mkdir()
     source, renamed = f'{pool}/source', f'{pool}/renamed'
     snapshot = f'{source}@saved'
-    mirror_grant = args.file_grant in ('mirror-first', 'mirror-last', 'mirror-wide')
+    mirror_grant = args.file_grant and args.file_grant.startswith('mirror-')
     if mirror_grant:
         sizes = (160, 160)
     elif args.file_grant:
@@ -272,6 +274,32 @@ def history(root):
                 assert not f.read(1), disk
                 return first
 
+        def convert_with_reads(fd):
+            # Keep the same direct descriptor open. A separate reader must
+            # see the overwrite both before and after any early writeback.
+            stop_reads = Event()
+
+            def read_live():
+                count = 0
+                with mmap.mmap(-1, len(modified)) as buf:
+                    while not stop_reads.is_set():
+                        assert os.preadv(fd, [buf], 0) == len(buf)
+                        assert buf[:] == modified, count
+                        count += 1
+                        stop_reads.wait(.010)
+                return count
+
+            with ThreadPoolExecutor(max_workers=1) as reader:
+                reads = reader.submit(read_live)
+                try:
+                    result = convert()
+                finally:
+                    stop_reads.set()
+                count = reads.result()
+                print('BLOCK-READS', count, flush=True)
+                assert count > 0
+                return result
+
         def spend(disk):
             if not mirror_grant:
                 check(original, disk)
@@ -288,7 +316,7 @@ def history(root):
                     assert os.pwrite(fd, buf, 0) == len(buf)
                 if args.file_grant == 'mirror-first':
                     os.fsync(fd)
-                result = convert()
+                result = convert_with_reads(fd) if args.file_grant == 'mirror-busy' else convert()
                 if args.file_grant != 'mirror-first':
                     try:
                         os.fsync(fd)
