@@ -5353,9 +5353,11 @@ before removing the snapshot. Export and reopen kept the exact snapshot root;
 repairing the manifest allowed deletion without changing the live file.
 The coupled singleton path and prune are unchanged.
 
-**Taken — session e384, refuse offline snapshot mutation setup errors before taking the claim.**
-Exercise offline snapshot creation with an unusable metadata directory. The
-failure must leave no import claim or member writes; a clean retry must work.
+**Offline snapshot mutations prepare metadata before taking the Pool claim.**
+On Linux, an unusable metadata directory previously left a stale import
+record. Snapshot creation now refuses without leaving a claim or writing
+to the member. A clean retry created the 8 MiB volume snapshot, and the
+ordinary snapshot lifecycle and mirror rollback checks still passed.
 
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
