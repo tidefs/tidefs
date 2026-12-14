@@ -241,7 +241,29 @@ static void file_allocation(int seed) {
     CHECK(close(zero) == 0);
 }
 
+static void file_sync_loss(int recover) {
+    static const char expected[] = "file sync reached the Pool";
+    int fd = open("/mnt/ambiguous-sync", recover ? O_RDONLY : O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    if (recover) {
+        char got[sizeof expected];
+        CHECK(read(fd, got, sizeof got) == sizeof got && !memcmp(got, expected, sizeof got));
+        CHECK(close(fd) == 0);
+        return;
+    }
+    CHECK(write(fd, expected, sizeof expected) == sizeof expected);
+    puts("Linux: waiting for the result of the file sync");
+    fflush(stdout);
+    CHECK(fsync(fd) == -1 && errno == EIO);
+    CHECK(close(fd) == 0 || errno == EIO);
+    CHECK(open("/mnt/new-after-fence", O_RDONLY) == -1 && errno == EIO);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "file-sync-loss") || !strcmp(argv[1], "file-sync-recover"))) {
+        file_sync_loss(!strcmp(argv[1], "file-sync-recover"));
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "bridge-loss") || !strcmp(argv[1], "bridge-recover"))) {
         enum { SECTOR = 512, AT = 16384 };
         unsigned char bytes[SECTOR] __attribute__((aligned(4096)));

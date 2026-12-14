@@ -177,7 +177,8 @@ static void management_faults(Board &b) {
             "boot reached a DDR aperture not reserved for this card");
     offline();
     map.region = region;
-    require(tidefs_boot(&b.bus, &map, &block, &file) == TIDEFS_ACK && b.enable_calls == 2,
+    require(tidefs_boot(&b.bus, &map, &block, &file) == TIDEFS_ACK && b.enable_calls == 1 &&
+            b.c.net_online && b.c.file_online,
             "pre-admission rejection changed board state");
     map.tag[0] = 0;
     require(boot() == TIDEFS_REFUSED, "invalid map accepted");
@@ -191,7 +192,8 @@ static void management_faults(Board &b) {
     require(boot() == TIDEFS_UNCERTAIN, "lost generation read ignored");
     offline();
     b.lose_reply = -1;
-    require(boot() == TIDEFS_ACK && b.enable_calls == 2, "valid boot refused");
+    require(boot() == TIDEFS_ACK && b.enable_calls == 1 && b.c.net_online && b.c.file_online,
+            "valid boot refused");
 
     require(tidefs_retire(&b.bus, false, 1) == TIDEFS_ACK &&
             !b.c.net_online && b.c.file_online, "not an isolated retirement");
@@ -205,7 +207,7 @@ static void management_faults(Board &b) {
     next.serial[0] = 0;
     b.lose_reply = 46; // Lose the ACK on the write that installs the grant.
     require(tidefs_rebind(&b.bus, false, &block, &next) == TIDEFS_UNCERTAIN &&
-            !b.c.net_online && b.c.file_online && b.enable_calls == 2,
+            !b.c.net_online && b.c.file_online && b.enable_calls == 1,
             "unconfirmed block install enabled a link");
     b.lose_reply = -1;
     uint32_t status;

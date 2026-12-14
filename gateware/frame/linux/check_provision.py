@@ -368,6 +368,21 @@ def recover_bridge(kernel, initrd, card, peer, live, members, raw):
     print('PASSED verified block successor read the write whose stable replies were lost')
 
 
+def recover_file_sync(kernel, initrd, card, peer, live, members, raw):
+    passed = b'PASSED Linux checked the file sync and independent block payload'
+    run_guest(kernel, initrd, card, peer, live, 'file-sync-loss', 1, passed,
+              board_map=raw, configured=True)
+    selection, _, history, _ = live[0]
+    with history.open('rb') as state:
+        require(resume(state.fileno(), binding(selection), None)[0] == 2,
+                'healthy block attachment did not return cleanly')
+    recovered = [live[0], approve(peer, *live[1][:3], members[1], 1)]
+    print('PASSED block returned cleanly and the unresolved file required exact approval', flush=True)
+    run_guest(kernel, initrd, card, peer, recovered, 'file-sync-recover', 2, passed,
+              board_map=raw, configured=True)
+    print('PASSED recovered file bytes after both successful sync replies were lost')
+
+
 def paired_root_probe(peer, raw, member, attachments, *, probe=False, fence=b'R', reason=None):
     def state():
         return [entry[2].read_bytes() for entry in attachments], member_state(member)
@@ -617,6 +632,9 @@ def run(kernel, initrd, card, peer, cli, mode=None):
                 run_guest(kernel, initrd, card, peer, live, method, session, marker,
                           board_map=raw, configured=True, packet_fds=packet_fds[:4])
             print('PASSED dedicated raw Ethernet ports carried both devices across cold handback')
+            return
+        if mode == '--file-sync-loss':
+            recover_file_sync(kernel, initrd, card, peer, live, members, raw)
             return
         if mode == '--bridge-loss':
             recover_bridge(kernel, initrd, card, peer, live, members, raw)

@@ -99,6 +99,20 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux recovered both devices after lost serial admission'
     exit 0 ;;
+*\ tidefs-file-sync-loss\ *|*\ tidefs-file-sync-recover\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    if $bb grep -qw tidefs-file-sync-loss /proc/cmdline; then
+        /bin/probe file-sync-loss
+        $bb dd if=/expected of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+    else
+        /bin/probe file-sync-recover
+    fi
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+    $bb cmp /expected /observed
+    finish_pair
+    echo 'PASSED Linux checked the file sync and independent block payload'
+    exit 0 ;;
 *\ tidefs-bridge-loss\ *|*\ tidefs-bridge-recover\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/expected bs=4096 count=1

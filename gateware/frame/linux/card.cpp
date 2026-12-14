@@ -33,7 +33,7 @@ struct Mac {
     deque<vector<uint8_t>> sent;
     unsigned withheld = 0, grants = 0;
     uint64_t sync_id = 0;
-    bool sync_returned = false;
+    bool sync_returned = false, lose_file_sync = false;
     vector<uint8_t> delayed_sync;
 
     void connect(int frames, int control) {
@@ -145,6 +145,26 @@ struct Mac {
                 saw_sparse_copy |= count == 3 * 128 * 1024;
             }
         }
+        if (lose_file_sync && request[20] == 'F' && !request[60] && !request[61]) {
+            if (request.size() == 672 && request[62] == 1 && request[132] == 20) {
+                require(!sync_id, "unexpected second FSYNC upload");
+                memcpy(&sync_id, request.data()+40, sizeof sync_id);
+            }
+            if (sync_id && request[62] == 0 && !memcmp(request.data()+40, &sync_id, sizeof sync_id)) {
+                require(withheld < 2 && reply.size() == 672 && reply[128] == 16 &&
+                        !reply[129] && !reply[130] && !reply[131] &&
+                        !reply[132] && !reply[133] && !reply[134] && !reply[135],
+                        "expected successful FSYNC reply");
+                if (!withheld) {
+                    lost = move(request); saved = move(reply);
+                } else {
+                    require(lost == request && saved == reply, "changed FSYNC fetch retry");
+                    lost.clear(); saved.clear();
+                }
+                ++withheld;
+                return;
+            }
+        }
         if (single_session) {
             require(replies.size() < 2, "too many pending MAC replies");
             replies.push_back(move(reply));
@@ -238,7 +258,7 @@ struct Mac {
         if (last) {
             // File reply fetch, not the upload acknowledgment. The guest
             // checks the actual fsync result before collecting block EIO.
-            if (sync_id && reply[20] == 'F' && reply[62] == 0 &&
+            if (!lose_file_sync && sync_id && reply[20] == 'F' && reply[62] == 0 &&
                 !memcmp(reply.data()+40, &sync_id, sizeof sync_id)) {
                 sync_returned = true;
                 sync_id = 0;
@@ -294,7 +314,7 @@ struct Ddr {
 
 struct Board {
     Card c;
-    bool resetting_file = false, saw_fence = false;
+    bool resetting_file = false, saw_fence = false, saw_file_timeout = false;
     unsigned file_at_fence = 0, block_at_fence = 0;
     Endpoint block{false}, fs{true};
     Mac net, file;
@@ -510,7 +530,16 @@ struct Board {
         DDR(volume, ddr); DDR(hip, hip_ddr); DDR(ordinary, fs_ddr);
 #undef DDR
         c.clk = 1; c.eval();
-        require(!(c.file_online && c.file_fenced && !resetting_file), "filesystem fenced");
+        if (c.file_online && c.file_fenced && !resetting_file) {
+            require(file.lose_file_sync && file.withheld == 2, "unexpected filesystem fence");
+            if (!saw_file_timeout) {
+                file_at_fence = file.packets;
+                block_at_fence = net.packets;
+                saw_file_timeout = true;
+                cerr << "Observed file fence after two dropped successful sync replies" << endl;
+            }
+            require(file.packets == file_at_fence, "file transmission after fence");
+        }
         if (c.net_online && c.net_fenced) {
             require(bridge_loss || (net.grants == 1 && net.withheld == 2), "unexpected volume fence");
             if (!saw_fence) {
@@ -615,6 +644,9 @@ struct Board {
             // Linux's driver unbind can leave ACKNOWLEDGE set. After
             // proxy disconnect, explicitly reset and drain each function
             // before certifying retirement and the owners' handback.
+            if (file.lose_file_sync)
+                require(saw_file_timeout && file.drained() && net.packets > block_at_fence,
+                        "missing isolated filesystem timeout or later block I/O");
             if (bridge_loss) {
                 require(saw_fence && file.packets > file_at_fence && net.sent.size() == 2 &&
                         net.sent[0] == net.sent[1] && net.sent[0][62] == 1 && net.sent[0][48] == 32,
@@ -707,12 +739,14 @@ int main(int argc, char **argv) try {
                           (argc == 9 && string(argv[7]) == "--replace");
     bool bridge_loss = argc == 8 && string(argv[7]) == "--bridge-loss";
     bool sparse_copy = argc == 8 && string(argv[7]) == "--sparse-copy";
-    bool provision = live_provision || cut_retirement_reply || bridge_loss || sparse_copy ||
+    bool file_sync_loss = argc == 8 && string(argv[7]) == "--file-sync-loss";
+    bool provision = file_sync_loss || live_provision || cut_retirement_reply || bridge_loss || sparse_copy ||
                      (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
     board.expect_sparse_copy = sparse_copy;
+    board.file.lose_file_sync = file_sync_loss;
     board.net.single_session = board.file.single_session = single_session;
     board.net.connect(stoi(argv[3]), provision ? -1 : stoi(argv[5]));
     board.file.connect(stoi(argv[4]), provision ? -1 : stoi(argv[6]));

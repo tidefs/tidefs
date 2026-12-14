@@ -94,6 +94,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
     require(not replace_pair or (paired and configured and replace is None and board_map is not None),
             'paired replacement requires configured serial management')
     bridge_loss = mode == 'bridge-loss'
+    file_sync_loss = mode == 'file-sync-loss'
+    partial_return = bridge_loss or file_sync_loss
+    require(not file_sync_loss or (configured and not paired), 'file failure needs independent owners')
     require(not bridge_loss or tap, 'bridge loss requires TAP')
     sessions = (session, session) if isinstance(session, int) else session
     with ExitStack() as stack:
@@ -151,6 +154,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             model_mode = '--cut-retirement-reply' if cut_retirement_reply else '--provision'
         if bridge_loss:
             model_mode = '--bridge-loss'
+        if file_sync_loss:
+            model_mode = '--file-sync-loss'
         if mode == 'sparse-seed':
             model_mode = '--sparse-copy'
         model_args = [card, *map(str, fds), model_mode]
@@ -307,7 +312,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             fence_input.sendall(device)
                         if replace_pair:
                             fence_input.shutdown(socket.SHUT_WR)
-                        require((broker.wait(timeout=120) != 0) == bridge_loss,
+                        require((broker.wait(timeout=120) != 0) == partial_return,
                                 'wrong configured management outcome')
                         fences.close()  # Keep the MAC descriptors live until the owners return.
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
@@ -327,14 +332,14 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             require(len(actual) == 6 and all(item['opened'] >= actual[1]['closed'] for item in actual[4:]),
                                     'paired rebind lost the durable generation floor')
                             actual = actual[3:]
-                        require(len(actual) == 3 - int(bridge_loss) and actual[0] == dict(event='admitted',
+                        require(len(actual) == 3 - int(partial_return) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')
                         if paired:
                             require(actual[1]['closed'] == actual[2]['closed'], 'paired export returned different roots')
-                        first = int(bridge_loss)
-                        for name, report, successor, (*_, token) in zip(
-                                ('block', 'file')[first:], actual[1:], sessions[first:], attachments[first:],
-                                strict=True):
+                        healthy = ((1,) if bridge_loss else (0,) if file_sync_loss else (0, 1))
+                        for index, report in zip(healthy, actual[1:], strict=True):
+                            name, successor = ('block', 'file')[index], sessions[index]
+                            token = attachments[index][3]
                             floor = ROOT.unpack(token)[0] if token is not None else 1
                             require(report['event'] == 'handback' and report['device'] == name and
                                     report['session'] == successor and report['closed'] >= report['opened'] >= floor,

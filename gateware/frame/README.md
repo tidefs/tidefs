@@ -332,6 +332,11 @@ Run `--file-allocation` to check two Linux `fallocate` modes on virtio-fs.
 boot checks the reservation in `st_blocks`, the unchanged EOF, and the
 zeroed bytes and their neighbors.
 
+Run `--file-sync-loss` to drop the successful reply to a file `fsync` and
+the reply to its identical fetch retry. Linux must receive `EIO` and still
+be able to sync the independent block device. The file owner cannot certify
+handback; open the file again only after approving the exact Pool root.
+
 Run `--provision-tap` to exercise the trusted SUME launcher with Ethernet
 forwarding. Use the same isolated TAP pairs described below. The fixture
 rejects an unbound or swapped owner port before sending a board command,
@@ -1278,9 +1283,12 @@ upload acknowledgment, with no fetch. Confirmation means the peer handled
 the request. It does not imply success or replace a FUSE sync operation.
 
 An invalid length, a failed transfer or a function reset after admission
-fences the file session. A function reset alone cannot clear `file_fenced`.
-[Replace the file session](#install-or-replace-a-storage-session) for both
-queues together. Block traffic may continue.
+fences the file session. When the storage link fences, the card completes
+checked ordinary requests with `EIO` and consumes forget requests locally;
+neither queue may start another network request. This is not a PCIe DMA
+fault. A function reset alone cannot clear `file_fenced`. Block traffic
+may continue. Use the approved-root recovery procedure if the owner cannot
+certify handback.
 
 The [file peer](peer/src/file.rs) checks the authenticated
 packets and caches the last answer on each lane. The [Linux boot](#boot-linux-against-the-litex-card)
