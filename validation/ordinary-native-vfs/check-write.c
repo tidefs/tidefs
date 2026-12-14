@@ -224,7 +224,9 @@ int main(int argc, char **argv)
     }
     const int live = !strcmp(argv[1], "live");
     const int livefault = !strcmp(argv[1], "livefault");
-    REQUIRE(!strcmp(argv[1], "write") || live || livefault);
+    const int alternate = !strcmp(argv[1], "writealternate");
+    const char *final = alternate ? "Xrdinary frZYh FSlesystem\n" : new;
+    REQUIRE(!strcmp(argv[1], "write") || alternate || live || livefault);
     content(buffered, old);
     fd = open(argv[2], O_RDWR | O_CLOEXEC);
     REQUIRE(fd >= 0);
@@ -243,9 +245,9 @@ int main(int argc, char **argv)
     REQUIRE(pwrite(fd, "FS", 2, 15) == 2);
     content(buffered, "ordinary frZYh FSlesystem\n");
     for (unsigned i = 3; i < 32; ++i)
-        REQUIRE(pwrite(fd, i & 1 ? "O" : "o", 1, 0) == 1);
+        REQUIRE(pwrite(fd, i == 31 && alternate ? "X" : (i & 1 ? "O" : "o"), 1, 0) == 1);
     REQUIRE(fdatasync(fd) == 0);
-    content(buffered, new);
+    content(buffered, final);
     if (live) {
         struct stat before, after, observer;
         REQUIRE(fstat(fd, &before) == 0);
@@ -263,7 +265,7 @@ int main(int argc, char **argv)
         REQUIRE(pwrite(fd, "!", 1, 24) == -1 && errno == EIO);
         REQUIRE(fdatasync(fd) == -1 && errno == EIO);
     } else {
-        content(buffered, new);
+        content(buffered, final);
     }
     REQUIRE(close(fd) == 0 && close(buffered) == 0);
     return 0;

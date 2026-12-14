@@ -409,7 +409,9 @@ write|cut|fault|partial)
         signal M3:ordinary-native-write-fenced
         while :; do $bb sleep 1; done
     fi
-    /bin/check-write write /native/subdir/ordinary
+    operation=write
+    if $bb grep -qw tidefs_alternate=1 /proc/cmdline; then operation=writealternate; fi
+    /bin/check-write "$operation" /native/subdir/ordinary
     signal M3:ordinary-native-write-ack
     if [ "$phase" = cut ]; then
         while :; do $bb sleep 1; done
@@ -473,7 +475,7 @@ pendingbad)
     $bb dmesg | $bb grep -F 'ordinary member: payload checksum mismatch at '
     $bb sha256sum -c /before
     echo M3:ordinary-named-pendingbad-verified;;
-fuseview|fuseviewbad)
+fuseview|fuseviewbad|fuseviewmismatch)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before
     tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
@@ -488,6 +490,9 @@ fuseview|fuseviewbad)
         if [ "$phase" = fuseviewbad ]; then
             $bb grep -iE 'checksum mismatch|production integrity payload digest mismatch' /attach.log
             echo M3:readonly-fuse-selected-damage-denied
+        elif [ "$phase" = fuseviewmismatch ]; then
+            $bb grep -F 'selected root disagrees with final covered overwrite bytes' /attach.log
+            echo M3:readonly-fuse-covered-disagreement-denied
         else
             $bb grep -F 'selected filesystem intents require recovery before a read-only mount' /attach.log
             printf '%s\n' 'M3:readonly-fuse-bytes=refused'

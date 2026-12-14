@@ -984,7 +984,7 @@ def prepared_pool_root(disk):
     arm.unlink()
 
 
-def selected_before_retirement(disk, read_only=False):
+def selected_before_retirement(disk, read_only=False, donor=None):
     arm = work / 'selected-before-retirement.raw'
     sp.run(['cp', '--sparse=always', disk, arm], check=True)
     slots = (282624, 286720, 290816)
@@ -1048,6 +1048,34 @@ def selected_before_retirement(disk, read_only=False):
             f'covered-active-head=32 selected-member={before} native=acknowledged fuse={states}\n')
         if states != ['acknowledged'] * 2:
             raise SystemExit(f'M3 covered read-only FUSE: expected acknowledged, observed {states}')
+        if donor is not None:
+            # Keep the covered head, selected Pool root and successor exactly
+            # as produced by the real fold. Replace only the last payload and
+            # entry with ordinary native records from the same seed image.
+            # Unlike a flipped byte, both carry valid framing and digests.
+            with donor.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                final = head - (224 + 101) - (224 + 1)
+                assert staged(media, final, 31, 0, b'X') == head
+                alternate = media[final:head]
+            with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                assert staged(media, final, 31, 0, b'O') == head
+                for relative in (0, 225):
+                    start = final + relative
+                    assert media[start + 16:start + 32] == alternate[relative + 16:relative + 32]
+                    assert media[start + 56:start + 88] == alternate[relative + 56:relative + 88]
+            with arm.open('r+b') as member:
+                member.seek(final)
+                member.write(alternate)
+                member.flush()
+                os.fsync(member.fileno())
+            assert read_state(arm)[:5] == (new, head, key, new_root, stop)
+            disagreeing = digest()
+            assert disagreeing != before
+            out = boot(arm, 'inline', 'fuseviewmismatch', 'selected-valid-tail-disagreement')
+            assert 'M3:readonly-fuse-covered-disagreement-denied' in out
+            assert digest() == disagreeing, 'refusal wrote the member'
+            with (evidence / 'fold-selected-read-only-view.txt').open('a') as log:
+                log.write(f'valid-different-tail={disagreeing} fuse=refused selectors-and-head=unchanged\n')
         arm.unlink()
         return
     broken = work / 'after-head-before-reuse.raw'
@@ -1327,8 +1355,11 @@ if read_only_covered_only:
     with disk.open('xb') as f:
         f.truncate(96 << 20)
     boot(disk, 'inline', 'seed')
+    donor = work / 'same-seed-alternate-before-fold.raw'
+    sp.run(['cp', '--sparse=always', disk, donor], check=True)
     boot(disk, 'inline', 'cut')
-    selected_before_retirement(disk, read_only=True)
+    boot(donor, 'inline', 'cut', 'alternate-last-overwrite-cut', extra='tidefs_alternate=1')
+    selected_before_retirement(disk, read_only=True, donor=donor)
     raise SystemExit(0)
 
 
