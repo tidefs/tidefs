@@ -55356,6 +55356,13 @@ focused canonical frame and voter tests passed.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
 - Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
 
+**Taken — session nine, recover a drained clustered filesystem writer return.**
+After the Linux mount stops, finish only the exact drained writer return if
+the holder is lost during handback. Reuse authenticated return authority;
+never reopen the holder, reconstruct drain from an absent mount, or release
+an unresolved filesystem edit. Test the cut and an independent successor on
+separate Linux kernels.
+
 **Fixed — report completed clustered filesystem provisioning when stdout fails.**
 The old CLI panicked after seed installation and after enrollment. If stdout
 fails, the CLI now exits 1 and reports the completed phase on stderr. It tells
