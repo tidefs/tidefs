@@ -200,11 +200,27 @@ abandoned address under the new owner's epoch, and verify both cold
 views and retained grains. Run both Pool orders. This is a process-cut
 fixture; it does not simulate loss of power.
 
+Use `compact-write.py --prepaid` for startup-only WRITE grants. This
+mode pairs the `write-prepaid` broker with `--write-prepaid` mounts.
+Registration sends the Pool ID and exact import record before selecting
+a writable epoch. Each mount retains a control connection and uses its
+fixed allowance before preparing a body. The WRITE ticket and staged
+body use the existing transport. The grant remains charged through
+publication on the mount. The broker still checks the exact import
+record, live owner, and workload limits before dispatch.
+
+This mode checks refusal before mounting without a broker; local
+saturation before a body is posted; takeover after old providers drain;
+and restart with an unread WRITE. The surviving mount must reject a
+WRITE after losing its old grant. Reopen it before testing a fresh
+registration. The trial assumes cooperating compact mounts. It does
+not bound arbitrary descriptor traffic or measure throughput.
+
 Use `compact-write.py --queued-offer-restart` to park the protected
 WRITE broker after it observes a readable mount connection and before
 it receives the packet. Kill that mount owner. A replacement must
 refuse to take the exact old import record while the queue survives.
-Unlink only this fixture's WRITE socket name and verify that both compact
+Unlink only this fixture's WRITE socket name and verify that all compact
 WRITE variants still refuse to start because the old broker holds the
 socket directory lock. Kill the old broker to discard its queue, then
 start a replacement. The old trace must remain empty and the abandoned

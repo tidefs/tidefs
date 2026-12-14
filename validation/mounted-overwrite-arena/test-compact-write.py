@@ -95,6 +95,10 @@ class PeerWidthReceiptTest(unittest.TestCase):
             fresh = (*who, 43, 1, 3, 1, 3, 2, 20, 21, 22, 23, 24, 1)
             survivor = (*peer, 42, 1, 2, 1, 3, 2, 40, 41, 42, 43, 44, 1)
             check([fresh, survivor], ids, held, 43, 42)
+            remounted = (*survivor[:2], 44, survivor[3], 3, *survivor[5:])
+            check([fresh, remounted], ids, held, 43, 44, peer_epoch=3)
+            with self.assertRaises(AssertionError):
+                check([fresh, survivor], ids, held, 43, 44, peer_epoch=3)
             stale = (*who, 41, 1, 2, *fresh[5:])
             for rows in ([stale, survivor], [survivor, fresh], [fresh, survivor, stale]):
                 with self.subTest(held=held, rows=rows), self.assertRaises((AssertionError, ValueError)):
