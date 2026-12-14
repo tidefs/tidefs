@@ -176,3 +176,12 @@ idle` with each `--compact-width` to compare one writer on the same
 compact binaries with and without overlap enabled. Keep the two
 results separate: the mixed comparison does not isolate the benefit
 of overlap from the compact format change.
+
+For mixed-writer phase timing, run `--compare-compact phase` with
+`--compact-trace <library>`. This mode rotates traced and untraced
+runs of the same mount binary. It joins owner and publisher records
+by selected generation. The owner-to-worker interval includes local
+request preparation and receipt collection; it does not isolate a
+worker syscall. The ready-pair count reports consecutive jobs that
+were both ready at the head's observed issue decision. It does not
+predict scheduling under a new publication contract.
