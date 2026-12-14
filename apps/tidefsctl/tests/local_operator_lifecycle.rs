@@ -15782,6 +15782,87 @@ fn offline_integrity_reports_distinct_uuids_for_same_name_pools() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
+fn offline_integrity_preserves_a_dead_owners_import_record() {
+    use std::os::unix::fs::MetadataExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "integrity-custody");
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap();
+    json(
+        ctl()
+            .args(["filesystem", "create", &pool.name, "--devices"])
+            .arg(&pool.member),
+    );
+    let digest = || blake3::hash(&fs::read(&pool.member).unwrap());
+    let before = digest();
+    let check = || {
+        let mut command = ctl();
+        command
+            .args(["pool", "integrity-check", &pool.name, "--devices"])
+            .arg(&pool.member);
+        command
+    };
+
+    let locks = Path::new("/run/tidefs/import");
+    let claim = locks.join(uuid.replace('-', ""));
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    // Same boot and namespaces; this positive PID is above Linux's pid_max.
+    let record = format!(
+        "{} 1 {} {} {}\n",
+        i32::MAX,
+        boot.trim(),
+        fs::metadata("/proc/self/ns/pid").unwrap().ino(),
+        fs::metadata("/proc/self/ns/time").unwrap().ino(),
+    );
+    let mut file = File::create_new(&claim).unwrap();
+    std::io::Write::write_all(&mut file, record.as_bytes()).unwrap();
+    let inode = file.metadata().unwrap().ino();
+    drop(file);
+
+    let machine = check().arg("--json").output().unwrap();
+    let text = check().output().unwrap();
+    let retained = fs::read_to_string(&claim).ok();
+    let retained_inode = fs::metadata(&claim).ok().map(|metadata| metadata.ino());
+    if retained_inode == Some(inode) {
+        fs::remove_file(&claim).unwrap();
+    }
+    assert_eq!(retained.as_deref(), Some(record.as_str()), "{machine:?}");
+    assert_eq!(retained_inode, Some(inode));
+    assert_eq!(digest(), before);
+    assert_eq!(machine.status.code(), Some(1), "{machine:?}");
+    assert!(machine.stderr.is_empty(), "{machine:?}");
+    let refused: Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(refused["pass"], false, "{refused}");
+    assert!(refused.get("verifier").is_none(), "{refused}");
+    let reason = "retains a dead import owner's record";
+    assert!(
+        refused["error"].as_str().unwrap().contains(reason),
+        "{refused}"
+    );
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    assert!(
+        String::from_utf8_lossy(&text.stderr).contains(reason),
+        "{text:?}"
+    );
+
+    let report = json(&mut check());
+    assert_eq!(report["pool_uuid"], uuid, "{report}");
+    assert_eq!(report["dataset_path"], "root", "{report}");
+    assert_eq!(report["pass"], true, "{report}");
+    assert!(!claim.exists());
+    assert_eq!(digest(), before);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
 fn offline_integrity_refuses_a_name_changed_after_discovery() {
     use rustix::fs::{flock, FlockOperation};
     use std::os::unix::fs::{symlink, FileExt};
