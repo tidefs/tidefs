@@ -95,6 +95,13 @@ impl Adapter<'_, '_> {
             FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
         }
     }
+    fn confirmed_inode(&mut self, node: u64) -> Result<NamedFile, i32> {
+        let inode = file_inode(node).ok_or(libc::ENOENT)?;
+        self.runtime
+            .block_on(self.queue.mounted_inode(inode))
+            .map_err(|_| libc::EIO)?
+            .ok_or(libc::ENOENT)
+    }
     fn file_attr(&self, file: NamedFile) -> FileAttr {
         super::canonical_mount::file_attr(
             file.inode.get(),
@@ -202,14 +209,7 @@ impl Filesystem for Adapter<'_, '_> {
                 PosixAttrs::canonical_root(self.owner, true),
             ))
         } else {
-            let Some(inode) = file_inode(node) else {
-                return reply.error(libc::ENOENT);
-            };
-            match self.runtime.block_on(self.queue.file_attributes(inode)) {
-                Ok(Some(file)) => Ok(self.file_attr(file)),
-                Ok(None) => Err(libc::ENOENT),
-                Err(_) => Err(libc::EIO),
-            }
+            self.confirmed_inode(node).map(|file| self.file_attr(file))
         };
         match attr {
             Ok(a) => reply.attr(&TTL, &a),
@@ -280,7 +280,7 @@ impl Filesystem for Adapter<'_, '_> {
         let result = if flags & libc::O_TRUNC != 0 {
             self.resize_file(node, 0).map(|(_, changed)| changed)
         } else {
-            self.read_file(node, 0, 0).map(|_| false)
+            self.confirmed_inode(node).map(|_| false)
         };
         let changed = match result {
             Ok(changed) => changed,

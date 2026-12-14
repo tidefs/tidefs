@@ -338,8 +338,8 @@ impl FilesystemQueue<'_> {
         self.observe_inode(inode, false, BEFORE_EDIT_WAIT).await
     }
 
-    /// Fetch file attributes without fetching file bytes or replaying an edit.
-    pub async fn file_attributes(&mut self, inode: Nz) -> io::Result<Option<NamedFile>> {
+    /// Verify the inode for mounted attributes or ordinary open, without an edit.
+    pub async fn mounted_inode(&mut self, inode: Nz) -> io::Result<Option<NamedFile>> {
         self.observe_inode(inode, true, STANDARD_WAIT).await
     }
 

@@ -409,7 +409,16 @@ If the formerly serving voter refuses a connection and both other routes
 close, `GETATTR` for a file can use the bounded election wait. Retry only
 the same zero-length inode observation. The final quorum must verify the
 inode and its attributes; neither a transport failure nor a pending edit
-can supply a size. Ordinary `OPEN` and resize admission keep their waits.
+can supply a size.
+
+### Open an existing file after leader loss
+
+For `OPEN` without `O_TRUNC`, use the same zero-length inode observation
+as file `GETATTR`. The kernel may have finished its path and permission
+checks before the leader stopped. A verified inode is still required
+before publishing a handle. A failed observation leaves no handle or
+edit; a verified miss returns `ENOENT`. The bounded wait does not let a
+minority succeed. `O_TRUNC` still follows the separate resize path.
 
 After a committed resize, stop the leader immediately before `fstat`.
 Require the original descriptor to report the new size on the first call

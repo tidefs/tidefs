@@ -411,6 +411,24 @@ Proof.
   destruct refused, trace; simpl in *; intuition lia.
 Qed.
 
+(* A handle can pin only the inode verified by the final quorum. *)
+Definition ordinary_open s live (room : bool) wanted refused trace reply :=
+  if room then option_map (fun _ => wanted) (mounted_inode_size s live wanted refused trace reply)
+  else None.
+
+Theorem ordinary_open_needs_fresh_inode s live room wanted refused trace reply inode :
+  ordinary_open s live room wanted refused trace reply = Some inode ->
+  s = Idle /\ live = true /\ room = true /\ final_answer trace = true /\
+  sweeps trace <= 4 /\ (refused = false -> sweeps trace = 1) /\
+  exists size, reply = Some (inode, size) /\ inode = wanted.
+Proof.
+  unfold ordinary_open. destruct room; try discriminate.
+  destruct (mounted_inode_size s live wanted refused trace reply) as [size|] eqn:E;
+    try discriminate.
+  apply mounted_inode_size_needs_fresh_inode in E as (I & L & A & F & R & V).
+  intros [= <-]. repeat split; try assumption. now exists size.
+Qed.
+
 (* Resize shares the overwrite observation, not the edit. Only the last
    sweep can supply an inode. Some false skips the edit at equal size. *)
 Definition resize_preflight s live fenced wanted trace reply target :=
