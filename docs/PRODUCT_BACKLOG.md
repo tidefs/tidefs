@@ -15962,11 +15962,11 @@ not change the write path or qualify the OpenZFS or power-loss gate.
 Paired log SHA-256:
 `24f1fce508e2d5721edbd5532165877fcf1136486528c819a1e1a3c5a201cde3`.
 
-**Taken — snajpagent (archive), bounded worker dirty-range retirement.**
-Remove the need to shift all later inodes when a successful file sync retires
-its adapter worker ranges. Keep existing byte, boundary and age semantics,
-writeback ownership, errors and recovery. Verify on the ordinary writable Linux
-FUSE archive workload. See [retiring worker ranges by inode](PAGE_CACHE_WRITEBACK_AUTHORITY.md#retiring-worker-ranges-by-inode).
+**Not shipped — retire worker dirty ranges in place.** All six default
+writable Linux FUSE runs recovered the same 32,768-file source-tree slice.
+The quietest pair saved 0.18 s in the file sync pass but took 10.44 s longer
+through the final acknowledgement. Keep the existing tracker. See
+[the paired result](PAGE_CACHE_WRITEBACK_AUTHORITY.md#retiring-worker-ranges-by-inode).
 
 **Not shipped — wider cold framing windows on dense runs.** In six matched
 writable reopens of one synced 32,768-file source-tree cut, the wider window

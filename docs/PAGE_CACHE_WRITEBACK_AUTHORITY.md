@@ -399,24 +399,35 @@ successive groups of 4,096 files as the remaining tail shrank. The trace used
 one file-backed member and includes instrumentation overhead. It is not a
 measure of member latency or an OpenZFS comparison.
 
-Keep the sorted storage and retire entries in place. Retired slots describe no
-dirty bytes; do not report them to any reader, capacity check, retry, or age
-selection. Compact in place when retired slots make up at least half the table.
-Then no tracked table needs more than twice as many addressable slots as live
-ranges, and successive retirements over a fixed set move a linear total number
-of slots. A later write or split in a group must still see and merge only that
-inode's live entries. Preserve sorted live output, the conservative boundary
-of merged ranges, and the existing unknown-age and ordering rules. This does
-not change when a close reports errors or cause any sync to retire a range
-before its successful barrier. No on-disk state changes or needs migration.
+The trial left retired entries in their inode lane and compacted the vector
+in place once at least half the slots were empty. Readers and age selection
+saw only live ranges. This changed only the adapter projection, not the
+barrier, storage format, or recovery. It bounded the work of retiring a fixed
+set without repeatedly moving the tail.
 
-Before shipping, compare exact optimized mounts with the same archive slice,
-sync ordering, crash after the last file and directory acknowledgements, and
-two exact readbacks. Check overlapping writes, splits and reinsertion, newer
-boundaries, failed sync, and reverse retirement order. Reject it if the full
-file-sync pass does not improve across paired runs, or if it adds material work
-on extraction or repeated writes. This change addresses sync bookkeeping; it
-cannot by itself close the archive extraction gap.
+Two optimized builds based on `tidefs/tidefs@13c293576` ran in
+control/trial/trial/control/control/trial order. Each extracted the same
+first 32,768 regular files of the Linux 7.0 archive on a fresh raw virtual
+block member, synced every file and directory, then killed the owner and the
+nested guest after the final acknowledgement. Normal writable reopen found
+all 34,582 paths, file and directory modes and sizes, eight symlink targets,
+and all 239,782,833 bytes on both passes of every run. The archive mtimes
+matched before the sync and on both readbacks. All six exported cleanly.
+
+| Pair order | Extraction, trial minus control | File sync, trial minus control | Through final sync, trial minus control |
+| --- | ---: | ---: | ---: |
+| Control, trial | +203.60 s | −1.93 s | +201.72 s |
+| Trial, control | +10.60 s | −0.18 s | +10.44 s |
+| Control, trial | −28.50 s | −8.40 s | −37.39 s |
+
+Median file-sync time was 23.51 s for control and 22.11 s for trial. Outer
+CPU steal reached 11.9% in the first trial; the second pair stayed below
+0.17% in both arms. These runs do not establish that the tracker caused the
+extraction changes. The small gain in the quietest pair and inconsistent
+total time do not justify replacing the tracker. No runtime change landed.
+
+Paired run log SHA-256:
+`fd5d2185f9909ade1a75f0378e740d717fbec5c4ed614ea0f0cbcffc2bc70525`.
 
 ### Relative to the intent log
 
