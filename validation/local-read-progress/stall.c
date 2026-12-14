@@ -197,6 +197,20 @@ static void count_guarded_map_root(int fd, const void *buf, ssize_t result, off6
     if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(197);
 }
 
+/* A test can distinguish an attached filesystem from the primary by a
+ * manifest row that references its uniquely seeded, retained chunk. */
+static int idle_manifest_matches(const char *bytes, size_t size) {
+    const char *path = getenv("TIDEFS_TEST_IDLE_MANIFEST_KEY");
+    if (!path) return 1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    unsigned char key[32];
+    if (fd < 0 || read(fd, key, sizeof key) != sizeof key || close(fd)) _exit(191);
+    for (size_t row = 36; row + 44 <= size; row += 44) {
+        if (bytes[row] == 5 && bytes[row + 1] == 0 && !memcmp(bytes + row + 4, key, sizeof key)) return 1;
+    }
+    return 0;
+}
+
 static void stall_exact_read(int fd, uint64_t first, uint64_t second) {
     const char *offset_file = getenv("TIDEFS_TEST_STALL_EXACT_READ_OFFSET");
     const char *arm_exact = getenv("TIDEFS_TEST_STALL_ARM");
@@ -240,6 +254,7 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             size_t start = result >= 104 && !memcmp(bytes + 96, "VLFSPLAN", 8) ? 96 : 0;
             if (result >= (ssize_t)(start + 8) && !memcmp(bytes + start, "VLFSPLAN", 8)
                 && gettid() == getpid() && member && arm && !access(arm, F_OK) && exact_member(fd, member)
+                && idle_manifest_matches(bytes + start, (size_t)result - start)
                 && stall_member(fd, 0)) _exit(196);
             return result;
         }

@@ -791,10 +791,14 @@ and a concurrency boundary, not comparative latency or process RSS.
 `idle-reclaim.py` unlinks a synced root file, then holds the idle worker's
 real `VLFSPLAN` read. `disjoint` syncs a child file during the hold. `stale`
 syncs the root instead, so the detached cursor must be discarded and
-replanned. Use `--expect-wait` on the baseline and `--require-overlap` on
-the candidate. Both rows require a later raw retirement record, clean
-export, an absent deleted file, and exact surviving bytes after read-only
-reopen.
+replanned. `attached` queues the deletion on the writable child instead
+and syncs a root file during the child's held manifest read. Use
+`--expect-wait` for `attached` on the primary-only baseline, and
+`--require-overlap` on the candidate. Each row requires a later raw record
+retiring the exact deleted payload, clean export, an absent deleted file,
+and exact surviving bytes after read-only reopen. `attached-replace` also
+unmounts the child and remounts it read-only before releasing the held read.
+The deleted payload must not retire until a writable child mounts again.
 
 Run each row as root in a fresh private mount namespace with a new
 `/run` tmpfs. For example:
