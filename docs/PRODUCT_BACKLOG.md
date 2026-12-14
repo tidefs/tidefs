@@ -7392,6 +7392,11 @@ does not identify the cause of the uncut signed restart failure.
 | Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
 | Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
+**Taken — session nine, frame-source server certificate purpose.**
+Check whether a client-only reader credential can pass block voter preflight
+and reserve a frame-source read grant even though it cannot serve TLS.
+Keep sink credentials client-only and preserve the sealed roster and grant gates.
+
 **Fixed — a missing optional frame-source directory no longer stops block voter reopen.**
 In the [installed test](../validation/clustered-ublk-cut/README.md#missing-frame-source-state-with-a-committed-grant),
 the old build left no majority. The new build reopened the original journal
