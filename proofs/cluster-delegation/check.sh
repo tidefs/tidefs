@@ -24,7 +24,7 @@ set -- "$@" retry_withdrawal_exact withdrawal_retry_never_offers
 set -- "$@" overwrite_requires_fresh_inode retained_read_exact lookup_after_cut_needs_verified_view rename_check_needs_fresh_pair retained_listing_needs_fresh_majority fresh_capture_needs_majority mounted_inode_size_needs_fresh_inode ordinary_open_needs_fresh_inode
 set -- "$@" verified_range_matches_lookup failed_frame_discards_range
 set -- "$@" verified_name_matches_probe damaged_frame_blocks_name name_reply_requires_verified_view component_limit_exact
-set -- "$@" split_verification_exact no_second_selected_read
+set -- "$@" split_verification_exact no_second_selected_read receipt_observation_still_needs_fresh_authority digest_receipt_uses_exact_selection
 set -- "$@" edit_digest_matches_separate_walks failed_suffix_discards_both
 set -- "$@" resize_requires_fresh_inode resize_skip_exact changed_length_needs_resize
 set -- "$@" filesystem_repeat_gap

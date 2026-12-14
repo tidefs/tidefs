@@ -251,3 +251,21 @@ Proof.
   intros S B [[[K U] Y] R].
   apply observation_stream_discards_incomplete_or_recalled in K. intuition lia.
 Qed.
+
+(* An exact physical selection reauthenticates the same graph with unchanged
+   canonical refs. The receipt is about its logical digest, not permission
+   to return bytes or evidence of current media readability. *)
+Definition digest_receipt_matches (root cursor saved_root saved_cursor : nat) :=
+  (root =? saved_root) && (cursor =? saved_cursor).
+Definition receipt_observation majority grant frames digest_ok reuse :=
+  majority && grant && frames && (digest_ok || reuse).
+
+Theorem receipt_observation_still_needs_fresh_authority majority grant frames digest_ok reuse :
+  receipt_observation majority grant frames digest_ok reuse = true ->
+  majority = true /\ grant = true /\ frames = true.
+Proof. unfold receipt_observation. repeat rewrite andb_true_iff. tauto. Qed.
+
+Theorem digest_receipt_uses_exact_selection root cursor saved_root saved_cursor :
+  digest_receipt_matches root cursor saved_root saved_cursor = true ->
+  root = saved_root /\ cursor = saved_cursor.
+Proof. unfold digest_receipt_matches. rewrite andb_true_iff, !Nat.eqb_eq. tauto. Qed.
