@@ -212,6 +212,22 @@ Theorem handoff_withdrawal_cannot_attach stopping phase historical :
  phase = Issued historical /\ attach_after_response stopping (HistoricalSerial historical) = None.
 Proof. intro H. split; [now apply withdrawal_after_issue_identifies_same_grant|now destruct stopping]. Qed.
 
+(* None is a failed local signal check. As with a stop signal, the
+   acquired serial can only go to return, never to the carrier. *)
+Definition final_handoff (signal : option bool) (grant : nat) :=
+  match signal with
+  | Some false => (Some grant, None)
+  | _ => (None, Some grant)
+  end.
+
+Theorem failed_signal_check_returns_only_unused_grant grant :
+  final_handoff None grant = (None, Some grant).
+Proof. reflexivity. Qed.
+
+Theorem final_handoff_attach_requires_clear_check signal grant :
+  fst (final_handoff signal grant) = Some grant <-> signal = Some false.
+Proof. destruct signal as [[|]|]; simpl; intuition congruence. Qed.
+
 (* One exact sequence at the leader. A failed route may have reached
    the commit point (true) or not (false). Start after the last competing
    event: activation before withdrawal gives Issued, not Abandoned. *)

@@ -353,13 +353,27 @@ pub(super) fn with_writer<T>(
             }?;
             // Catch a signal that arrived as the last queue reply was received.
             // A granted offer at this point has never been attached.
-            if signals.take_pending()? {
-                return_grant(&c, &h, offer.1, offer.0).await?;
-                return Err(io::Error::other(
-                    "writer handoff interrupted; unused grant returned; no filesystem mounted",
-                ));
+            match signals.take_pending() {
+                Ok(false) => Ok(offer),
+                Ok(true) => {
+                    return_grant(&c, &h, offer.1, offer.0).await?;
+                    Err(io::Error::other(
+                        "writer handoff interrupted; unused grant returned; no filesystem mounted",
+                    ))
+                }
+                Err(check) => {
+                    let serial = offer.1.serial;
+                    let outcome = match return_grant(&c, &h, offer.1, offer.0).await {
+                        Ok(index) => format!(
+                            "unused writer grant {serial} returned at committed index {index}"
+                        ),
+                        Err(error) => format!("unused writer grant return unconfirmed: {error}"),
+                    };
+                    Err(io::Error::new(check.kind(), format!(
+                        "writer handoff signal check failed: {check}; {outcome}; no filesystem mounted"
+                    )))
+                }
             }
-            Ok::<_, io::Error>(offer)
         });
         drop(signals);
         granted?
