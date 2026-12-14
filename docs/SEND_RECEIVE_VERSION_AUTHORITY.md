@@ -159,6 +159,13 @@ than cloning the capture. It does not allocate an encoded stream buffer,
 but the planned records still hold payloads in memory. Remote transport
 still uses the vector encoder.
 
+On Linux, send and extract sync the staged file, publish without replacing
+an existing name, then sync the destination directory held open for
+publication. The directory must be openable for sync. If the last sync fails,
+the command reports that the file was named but not confirmed durable. Inspect
+the output before retrying; the command does not remove a published file.
+The private stdout spool does not require this directory barrier.
+
 Each planned checkpoint extends the digest and byte count over only the
 records appended since the previous checkpoint. The prefix excludes the
 stream header and the marker being generated, but includes prior markers.

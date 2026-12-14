@@ -74,3 +74,20 @@ Proof. destruct closing, attached, visible; cbn; intuition discriminate. Qed.
 Theorem covered_source_cannot_publish_send closing attached complete released synced vacant :
   admit_live_capture closing attached false && may_publish complete released synced vacant = false.
 Proof. destruct closing, attached; reflexivity. Qed.
+
+(* Installing the name and confirming its durability are distinct outcomes. *)
+Inductive file_result := NotNamed | NamedUnconfirmed | Confirmed.
+
+Definition finish_file (file_synced named directory_synced : bool) :=
+  if file_synced && named then
+    if directory_synced then Confirmed else NamedUnconfirmed
+  else NotNamed.
+
+Theorem confirmed_file_requires_both_barriers file_synced named directory_synced :
+  finish_file file_synced named directory_synced = Confirmed ->
+  file_synced = true /\ named = true /\ directory_synced = true.
+Proof. destruct file_synced, named, directory_synced; cbn; intuition discriminate. Qed.
+
+Theorem failed_parent_sync_does_not_undo_name :
+  finish_file true true false = NamedUnconfirmed.
+Proof. reflexivity. Qed.

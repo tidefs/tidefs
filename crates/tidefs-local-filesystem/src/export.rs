@@ -85,7 +85,9 @@ enum SnapshotStage {
     File {
         file: tempfile::NamedTempFile,
         destination: PathBuf,
-        _directory: tempfile::TempDir,
+        directory: tempfile::TempDir,
+        #[cfg(target_os = "linux")]
+        pinned: Option<(std::fs::File, PathBuf)>,
     },
     Stdout(std::fs::File),
 }
@@ -96,7 +98,7 @@ impl StagedSnapshotOutput {
         if !path.is_absolute() {
             return Err(io::Error::other("live snapshot spool path must be absolute"));
         }
-        let mut output = Self::new(Some(path))?;
+        let mut output = Self::new_named(path, false)?;
         // Check the actual writer, not a path that may resolve differently.
         // Writes under the Pool borrow must not call back into FUSE.
         if output.is_fuse()? {
@@ -140,8 +142,37 @@ impl StagedSnapshotOutput {
             // authenticated bytes need not be visible in the host namespace.
             return Ok(Self(SnapshotStage::Stdout(tempfile::tempfile()?)));
         };
+        Self::new_named(path, true)
+    }
+
+    fn new_named(path: &Path, sync_parent: bool) -> io::Result<Self> {
         check_new_snapshot_output(path)?;
         let parent = snapshot_output_parent(path);
+        #[cfg(target_os = "linux")]
+        let pinned = if sync_parent {
+            use std::os::fd::AsRawFd as _;
+            use std::os::unix::ffi::OsStrExt as _;
+            use rustix::fs::{open, Mode, OFlags};
+
+            let name = path.as_os_str().as_bytes().rsplit(|b| *b == b'/').next().unwrap_or_default();
+            if name.is_empty() || name == b"." || name == b".." {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "output requires a file name"));
+            }
+            let name = std::ffi::OsStr::from_bytes(name);
+            let dir = std::fs::File::from(open(
+                parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(),
+            )?);
+            // Use one directory for staging, publication and the final sync,
+            // even if the caller's parent path is renamed or retargeted.
+            let destination = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name);
+            Some((dir, destination))
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let _ = sync_parent;
+        #[cfg(target_os = "linux")]
+        let parent = pinned.as_ref().and_then(|(_, path)| path.parent()).unwrap_or(parent);
         // Stage on the destination filesystem, with private directory access
         // but the same umask-filtered file mode as ordinary output creation.
         let mut builder = tempfile::Builder::new();
@@ -154,7 +185,11 @@ impl StagedSnapshotOutput {
         #[cfg(unix)]
         builder.permissions(std::fs::Permissions::from_mode(0o666));
         let file = builder.tempfile_in(directory.path())?;
-        Ok(Self(SnapshotStage::File { file, destination: path.to_owned(), _directory: directory }))
+        Ok(Self(SnapshotStage::File {
+            file, destination: path.to_owned(), directory,
+            #[cfg(target_os = "linux")]
+            pinned,
+        }))
     }
 
     pub(crate) fn file_mut(&mut self) -> &mut std::fs::File {
@@ -225,15 +260,36 @@ impl StagedSnapshotOutput {
     /// verified spool to stdout without buffering the whole file.
     pub fn finish(self, mut stdout: impl Write) -> io::Result<()> {
         match self.0 {
-            SnapshotStage::File { file, destination, _directory } => {
-                file.as_file().sync_all()?;
-                file.persist_noclobber(destination).map(|_| ()).map_err(|error| {
-                    if error.error.kind() == io::ErrorKind::AlreadyExists {
-                        occupied_snapshot_output()
-                    } else {
-                        error.error
-                    }
-                })
+            SnapshotStage::File {
+                file, destination, directory,
+                #[cfg(target_os = "linux")]
+                pinned,
+            } => {
+                let target = destination.as_path();
+                #[cfg(target_os = "linux")]
+                let target = pinned.as_ref().map_or(target, |(_, path)| path.as_path());
+                let published = (|| {
+                    file.as_file().sync_all()?;
+                    file.persist_noclobber(target).map_err(|error| {
+                        if error.error.kind() == io::ErrorKind::AlreadyExists {
+                            occupied_snapshot_output()
+                        } else {
+                            error.error
+                        }
+                    })
+                })();
+                // Cleanup still needs the pinned parent after a failed sync or
+                // publish. On success, the final sync also covers this removal.
+                drop(directory);
+                published?;
+                #[cfg(target_os = "linux")]
+                if let Some((parent, _)) = pinned {
+                    parent.sync_all().map_err(|error| io::Error::new(error.kind(), format!(
+                        "output was named but directory sync failed; inspect {} before retrying: {error}",
+                        destination.display(),
+                    )))?;
+                }
+                Ok(())
             }
             SnapshotStage::Stdout(mut file) => {
                 file.sync_all()?;
