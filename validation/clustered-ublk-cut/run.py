@@ -362,6 +362,8 @@ def stage(opts, report, tmp):
                         reader['cache_frames'] = opts.reader_cache_frames
                     if opts.read_window_queue == 'range':
                         reader['range_reads'] = True
+                    if opts.read_window_queue == 'stream':
+                        reader['range_stream'] = True
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
@@ -473,12 +475,14 @@ def stage(opts, report, tmp):
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
                 role_env.write(f"read_window_order='{order}'\n")
-                if opts.read_window_queue == 'range':
+                if opts.read_window_queue != 'single':
                     role_env.write('read_window_range=1\n')
                 if opts.read_window_late_miss:
                     role_env.write('read_window_late_miss=1\n')
                 if opts.read_window_timing:
                     role_env.write('read_window_timing=1\n')
+                if opts.range_stream_cut:
+                    role_env.write('range_stream_cut=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -548,6 +552,10 @@ class Lab:
         self.mac = {i: bytes((2, 0, 0, 0, 12, i)) for i in range(1, opts.guests + 1)}
         self.traffic, self.roce, self.boot_ids = Counter(), Counter(), set()
         self.cut_rxe = False
+        self.range_flows = set()
+        self.range_data = Counter()
+        self.range_quorum_cut = False
+        self.range_dropped = 0
         self.cut_reader_control = False
         self.read_probe_leader = None
         self.read_probe_origin = (6, b'tidefs-read/1')
@@ -883,6 +891,18 @@ class Lab:
                     for dest, wire in self.wire.items():
                         if dest == slot or not (frame[0] & 1 or frame[:6] == self.mac[dest]):
                             continue
+                        if self.range_quorum_cut and slot <= 3 and dest <= 3 and segment and 19201 in segment[:2]:
+                            self.range_dropped += 1
+                            continue
+                        if self.opts.read_window_order and slot == 6 and dest <= 3 and tcp and tcp[1] == 19202:
+                            port, _, _, payload = tcp
+                            flow = (dest, port)
+                            alpn = (b'tidefs-range-witness/1' if self.opts.read_window_queue == 'stream'
+                                    else b'tidefs-read/1')
+                            if offers_alpn(payload, alpn):
+                                self.range_flows.add(flow)
+                            elif flow in self.range_flows and payload.startswith(b'\x17\x03'):
+                                self.range_data[flow] += 1
                         if slot in self.isolated_voters or dest in self.isolated_voters:
                             self.dropped_isolated[slot, dest] += 1
                             continue
@@ -3139,6 +3159,7 @@ def run(opts, tmp, expiry_window):
                     for batch in range(1, 4):
                         start = len(lab.lines[6])
                         rx, control = lab.roce.copy(), lab.traffic.copy()
+                        conns = len(lab.range_flows)
                         lab.vm[6].stdin.write(f'TIME-WIDE-{batch}\n'.encode())
                         lab.vm[6].stdin.flush()
                         marker = f'CUT-WIDE-DONE {batch} '
@@ -3153,6 +3174,10 @@ def run(opts, tmp, expiry_window):
                                 sum(lab.traffic[s, 6] - control[s, 6] for s in votes) > 0,
                                 'wrong I/O counts, peer payload, or absent voter traffic')
                         print(f'WIDE-SAMPLES ublk {batch} {elapsed} ' + ' '.join(map(str, ns)), flush=True)
+                        new_streams = len(lab.range_flows) - conns
+                        if opts.read_window_queue == 'stream':
+                            require(1 <= new_streams < 256, 'no bounded stream reuse in timed batch')
+                        print(f'WIDE-CONNECTIONS {batch} {new_streams}', flush=True)
                 order = () if opts.read_window_timing else (
                     ('wide', 'split') if opts.read_window_order == 'wide-first' else ('split', 'wide'))
                 for kind in order:
@@ -3168,7 +3193,7 @@ def run(opts, tmp, expiry_window):
                     ios, sectors = map(int, done.split()[2:])
                     tx = sum(lab.traffic[6, s] - control[6, s] for s in votes)
                     replies = sum(lab.traffic[s, 6] - control[s, 6] for s in votes)
-                    cap = 32 if opts.read_window_queue == 'range' else 4
+                    cap = 4 if opts.read_window_queue == 'single' else 32
                     expected_ios = 4 if cap == 32 and kind == 'wide' else 32
                     require(int(limit) == cap and ios == expected_ios, (limit, ios, expected_ios))
                     require(sectors == 256 and ios > 0 and tx > 0 and replies > 0 and lab.roce == rx,
@@ -3435,6 +3460,33 @@ def run(opts, tmp, expiry_window):
                             'no observed source Raft cut during the cold read')
             finally:
                 lab.split_raft_source = None
+        if opts.range_stream_cut:
+            commands = lab.vm[6].stdin
+            previous, rx = lab.range_flows.copy(), lab.roce.copy()
+            commands.write(b'RANGE-STREAM-ARM\n')
+            commands.flush()
+            lab.wait('exact warm range over a newly authenticated stream',
+                     lambda: lab.has(6, 'CUT-STREAM-ARMED'), 30, holders=(6,))
+            [flow] = list(lab.range_flows - previous)
+            before = lab.range_data[flow]
+            lab.range_quorum_cut = True
+            commands.write(b'RANGE-STREAM-CUT\n')
+            commands.flush()
+            try:
+                lab.wait('warm range refused on the open stream',
+                         lambda: lab.has(6, 'CUT-STREAM-REFUSED'), 15, holders=(6,))
+                require(lab.range_data[flow] > before and lab.range_dropped > 0 and lab.roce == rx,
+                        'did not observe new ciphertext on the existing stream during quorum cut')
+                print(f'STREAM-CUT slot={flow[0]} port={flow[1]} packets={lab.range_data[flow] - before} '
+                      f'raft_drops={lab.range_dropped}', flush=True)
+            finally:
+                lab.range_quorum_cut = False
+            # Restore network first. The next fresh check may wait for a new leader.
+            commands.write(b'RANGE-STREAM-RESTORE\n')
+            commands.flush()
+            lab.wait('same reader recovered exact range', lambda: lab.has(6, 'CUT-STREAM-RECOVERED'),
+                     30, holders=(6,))
+            require(lab.roce == rx, 'warm range recovery used peer payload')
         if opts.warm_minority_read:
             for s in votes:
                 if s != source:
@@ -3447,7 +3499,7 @@ def run(opts, tmp, expiry_window):
             commands.flush()
             lab.wait('exact block refused with one voter',
                      lambda: lab.has(6, f'CUT-MINORITY-REFUSED {opts.blocks}'), 30)
-            if opts.read_window_queue == 'range':
+            if opts.read_window_queue != 'single':
                 require(lab.has(6, 'CUT-RANGE-MINORITY-EIO'), 'expected one complete range refusal')
             if bound_fuse:
                 require(lab.has(6, 'CUT-HOST-POLICY-RESTORED'),
@@ -3761,11 +3813,13 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--range-stream-cut', action='store_true',
+                        help='isolate consensus between two requests on the same reader stream')
     parser.add_argument('--read-window-timing', action='store_true',
                         help='time three 64-read warm batches for the kernel RBD reference')
     parser.add_argument('--read-window-late-miss', action='store_true',
                         help='withhold a later pair after one fragment reaches a cold range')
-    parser.add_argument('--read-window-queue', choices=['single', 'range'], default='single',
+    parser.add_argument('--read-window-queue', choices=['single', 'range', 'stream'], default='single',
                         help='opt into the 32 KiB request witness under the window probe')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
@@ -4030,14 +4084,16 @@ def main():
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
     require(opts.read_window_queue == 'single' or opts.read_window_order,
             '--read-window-queue range requires --read-window-order')
-    require(not opts.read_window_timing or (opts.read_window_queue == 'range' and not opts.read_window_late_miss
+    require(not opts.read_window_timing or (opts.read_window_queue != 'single' and not opts.read_window_late_miss
             and opts.member_mib == 2048), '--read-window-timing requires a 2 GiB range run without a late miss')
+    require(not opts.range_stream_cut or (opts.read_window_queue == 'stream' and not opts.read_window_late_miss),
+            '--range-stream-cut requires the stream queue without another fault')
     require(not opts.read_window_late_miss or opts.read_window_queue == 'range',
             '--read-window-late-miss requires --read-window-queue range')
     if opts.read_window_order:
         require(opts.warm_minority_read and opts.reader_host_ram == 'none' and opts.blocks == 2 and
                 opts.reader_cache_frames is None and not opts.peer_resident_bytes and
-                not any(value is True and name not in ('warm_minority_read', 'read_window_late_miss', 'read_window_timing')
+                not any(value is True and name not in ('warm_minority_read', 'read_window_late_miss', 'read_window_timing', 'range_stream_cut')
                         for name, value in vars(opts).items()),
                 '--read-window-order requires --warm-minority-read --blocks 2 without other scenarios')
     if opts.peer_resident_bytes:

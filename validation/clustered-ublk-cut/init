@@ -2016,6 +2016,21 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     fi
     if [ "$mode" = read-warm-minority ]; then
         IFS= read -r action </dev/ttyS0 || fail 'missing post-cut read command'
+        if [ "${range_stream_cut:-0}" = 1 ]; then
+            [ "$action" = RANGE-STREAM-ARM ] || fail 'missing stream arm'
+            consumer range-exact /dev/ublkb0 "$count" || fail 'stream arm exact read'
+            echo CUT-STREAM-ARMED
+            IFS= read -r action </dev/ttyS0 && [ "$action" = RANGE-STREAM-CUT ] || fail 'missing stream cut'
+            busybox dmesg -n 3 || fail 'set console log level'
+            consumer range-refuse /dev/ublkb0 "$count" || fail 'continued stream did not refuse'
+            busybox dmesg -n 4 || fail 'restore console log level'
+            echo CUT-STREAM-REFUSED
+            IFS= read -r action </dev/ttyS0 && [ "$action" = RANGE-STREAM-RESTORE ] || fail 'missing stream restore'
+            consumer range-exact /dev/ublkb0 "$count" || { cat /holder.log; fail 'exact recovered range'; }
+            kill -0 "$pid" && [ "$(cat "$sys/diskseq")" = "$diskseq" ] || fail 'stream changed device'
+            echo CUT-STREAM-RECOVERED
+            IFS= read -r action </dev/ttyS0 || fail 'missing minority command'
+        fi
         if [ "$action" = READ-AFTER-PROBE-CUT ]; then
             endpoint=$(stat -Lc '%d:%i' "$socket") || fail 'missing live endpoint'
             disk=$(stat -Lc '%d:%i:%t:%T' /dev/ublkb0) || fail 'missing live disk'
