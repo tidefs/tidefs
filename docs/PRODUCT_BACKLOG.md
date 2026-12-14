@@ -6996,7 +6996,11 @@ block and hole on the original descriptor without new peer payload. A
 complete transport-only miss can start one fresh witness pass under the
 original deadline. No witness is accepted without fresh quorum authority.
 
-**Open — unexplained first warm read after minority recovery.** In a separate
+**Taken — session nine, unexplained first warm read after minority recovery.**
+Scope: the first retained-descriptor warm block on the installed
+`--minority-read` carrier, without an injected witness or source link cut.
+Keep the first refusal and determine whether quorum, cache, or local I/O
+failed before changing the read path. In a separate
 `--minority-read` control on the same candidate, the first warmed block
 returned `EIO` after voters reported a fresh majority. The switch saw no
 new frame-source connection. Three traced controls passed and did not
