@@ -51598,12 +51598,18 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: provision both guest devices from board firmware.**
-Only the Linux simulator knows how to turn owner grants into a working
-card configuration. In `gateware/frame`, provide a freestanding driver
-for the trusted LiteX management bus. Use it for both initial grants and
-independent replacement in the Linux boot. Check that bad grants and bus
-errors can't bring a function online. Keep the manager out of guest I/O.
+**Taken — FPGA gateware maintainer: recover an interrupted card handback.**
+An owner exit without a drain leaves the manager's attachment record busy.
+Keep ordinary restart fail-closed. Add an explicit recovery path for the
+same named storage after fencing the old card session and verifying the
+selected committed root. Reject stale or wrong roots and preserve the
+session floor. Exercise a fresh Linux attachment after real owner loss.
+
+The [freestanding firmware driver](../gateware/frame/README.md#use-the-management-driver-in-board-firmware)
+programs both LiteX ports, and replaces either independently. Linux passed
+both devices, DDR, named owners and the ext2 remount through that driver in
+RTL simulation. Failed installs and lost replies do not enable a link.
+The driver also cross-compiles for RV32; no board boot is claimed.
 
 Linux [formatted and mounted ext2](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 on the card's virtio-blk device. It copied 128 KiB from virtio-fs, synced
