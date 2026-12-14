@@ -463,6 +463,7 @@ def stage(opts, report, tmp):
                                       f'cancel_after_expiry={int(opts.cancel_after_expiry)}\n'
                                       f'cancel_ticket_stdout_full={int(opts.cancel_ticket_stdout_full)}\n'
                                       f'planned_recall_stdout_full={int(opts.planned_recall_stdout_full)}\n'
+                                      f'retire_stdout_full={int(opts.retire_stdout_full)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
@@ -1563,6 +1564,14 @@ def holder_retirement(lab, votes, elected):
     lab.wait('other writer reads the old bytes, writes and returns', lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
     require(len(lab.boot_ids) == 8, 'missing independent kernel restart')
+    if lab.opts.retire_stdout_full:
+        prefix = f'retirement confirmed: holder {WRITERS[0]} incarnation 1 retired at index '
+        receipts = [line.split(' (voter ', 1)[0] for line in lab.lines[4] if line.startswith(prefix)]
+        require(len(receipts) == 2 and receipts[0] == receipts[1] and receipts[0][len(prefix):].isdigit(),
+                'no stable retirement receipt through the voter restart')
+        require(lab.has(4, 'CUT-RETIRE-STDOUT-EXIT 1') and any(
+            f'{receipts[0]} (voter ' in line and 'could not deliver retirement receipt to stdout:' in line
+            for line in lab.lines[4]), 'committed retirement did not report its exact receipt-delivery failure')
     print('PASS: retired exact holder remained denied across voter restart; other holder recovered exact blocks', flush=True)
 
 
@@ -4228,6 +4237,8 @@ def main():
                         help='request an exact writer recall with the CLI before a successor queues')
     parser.add_argument('--roster-drift', action='store_true',
                         help='refuse altered holder role and service incarnation on an enrolled voter')
+    parser.add_argument('--retire-stdout-full', action='store_true',
+                        help='send the first retirement receipt to /dev/full; requires --holder-retirement')
     parser.add_argument('--holder-retirement', action='store_true',
                         help='retire a drained holder, restart all voters and reject the retired identity')
     parser.add_argument('--holder-expiry', action='store_true',
@@ -4602,6 +4613,8 @@ def main():
                 '--seed-install-interrupt is a separate provisioning check')
     require(not opts.return_stdout_full or opts.return_recovery,
             '--return-stdout-full requires --return-recovery')
+    require(not opts.retire_stdout_full or opts.holder_retirement,
+            '--retire-stdout-full requires --holder-retirement')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
                                             'consensus_expiry', 'service_expiry', 'service_reissue', 'live_consensus_expiry', 'live_consensus_leader_expiry',
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
@@ -4629,6 +4642,8 @@ def main():
                    'live_block_promotion', 'consensus_reissue', 'promoted_service_reissue', 'promoted_consensus_reissue'} if selected == 'block_replace' else {selected}
         if selected == 'return_recovery':
             allowed.add('return_stdout_full')
+        if selected == 'holder_retirement':
+            allowed.add('retire_stdout_full')
 
         if selected in ('block_replace', 'member_rebuild'):
             allowed.add('rebuild_after_expiry')

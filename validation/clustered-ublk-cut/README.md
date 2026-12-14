@@ -855,9 +855,15 @@ tidefsctl cluster volume-retire-holder --deployment /etc/tidefs/deployment.toml 
 Exit `0` reports the first committed retirement index. Retrying with the
 same identity returns that index. Exit `3` means a grant or queue ticket
 still blocks retirement; it was not released. Exit `2` means unconfirmed;
-restore quorum and retry the same identity. Exit `1` reports invalid local
-inputs. This cannot replace the holder, free a grant, or fence a device.
-The qualification scenario is `--holder-retirement --blocks 2`.
+restore quorum and retry the same identity. Exit `1` reports a local error.
+If the error says stdout rejected a confirmed retirement receipt, restore stdout and use the same enrolled
+identity to retrieve the index. The exit does not undo retirement. This
+command cannot replace the holder, free a grant, or fence a device.
+
+Run `--holder-retirement --blocks 2 --member-mib 192` to check retirement
+across a voter restart. Add `--retire-stdout-full` to send the first receipt
+to `/dev/full`. The CLI must name the committed retirement on stderr, and
+the exact retry must return the same index after all voters restart.
 
 ## Recover a drained block grant return
 

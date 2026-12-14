@@ -7991,10 +7991,20 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, report failure to deliver the block holder retirement receipt.**
-After quorum retires the drained holder, the CLI panics if stdout rejects
-the receipt. Report the committed retirement and preserve exact replay
-through voter restart.
+**Fixed — block holder retirement reports a failed receipt write.**
+In the [installed Linux retirement check](../validation/clustered-ublk-cut/README.md#retire-a-drained-holder),
+the old CLI panicked when `/dev/full` rejected the receipt after quorum
+retired the holder. The candidate exited `1` and named the exact identity
+and retirement index. The same identity retrieved that index before and
+after all voters restarted and could not attach from a fresh state path.
+A different writer verified the old blocks, wrote and read another block,
+and returned its grant. Ordinary retirement and the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `3d0949f1ca3e3277a746e76f2351e73311153187a5bf2057bcba9e576ea55920` |
+| Old CLI console and switch trace | `920637f8dffb8ac8e123ce71ff6e0123e3c3001bf293846fecbba7deabee7808` |
+| Candidate Linux console and switch archive | `1b4a580caf86322a681ac2056267ef756130d9ae0bc1ed932cf6d95ba705cd00` |
 
 **Fixed — planned block recall reports a failed receipt write.**
 In the [installed Linux recall check](../validation/clustered-ublk-cut/README.md#request-recall-of-a-live-block-grant),

@@ -3006,6 +3006,13 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no majority before retirement'; }
             sleep 1
         done
+        if [ "$retire_stdout_full" = 1 ]; then
+            [ -c /dev/full ] || fail 'missing full output device'
+            rc=0
+            retire "$writer_holder" >/dev/full 2>/retire-output.log || rc=$?
+            cat /retire-output.log
+            echo "CUT-RETIRE-STDOUT-EXIT $rc"
+        fi
         retire "$writer_holder" >/retire.log 2>&1 || { cat /retire.log; fail 'retirement not confirmed'; }
         cat /retire.log
         sed 's/ (voter [123])$//' /retire.log >/receipt
