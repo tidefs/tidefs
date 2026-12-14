@@ -30895,6 +30895,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, mounted whole-file scan admission.** Protect the
+fully referenced set from a long one-pass buffered scan and admit files
+that return under pressure. Keep the existing Pool and dataset limits.
+
 **A long buffered scan evicts the mounted Pool's warm set.**
 The [mounted reproducer](../validation/owner-cache-scan/README.md) shows
 that a 127-file scan preserves the full warm set, but a 381-file scan
