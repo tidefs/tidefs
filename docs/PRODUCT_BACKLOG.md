@@ -4316,9 +4316,11 @@ Both now refuse without changing the generation, selected volume root, or
 raw checkpoint frontier. Restoring the node allows rollback and exact reopen.
 This bounded check does not replace full snapshot scrub.
 
-**Taken — session e384, refuse ordinary resize of a read-only volume.**
-Apply the committed volume access policy in the shared offline and live resize
-planner before changing geometry. Prove ordinary writable resize still works.
+**Ordinary volume resize honors read-only access.** Linux offline resize
+previously shrank a read-only volume from 8 MiB to 4 MiB. Offline grow and
+shrink now refuse without writing the member, and live resize leaves the
+volume at 8 MiB. Clearing `access.readonly` allows the same shrink to proceed.
+Clustered resize is unchanged.
 
 **A failed final offline snapshot export releases the ordinary claim.**
 In Linux QA, an injected export-label failure left both mirror members
