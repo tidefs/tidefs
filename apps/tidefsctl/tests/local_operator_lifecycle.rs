@@ -1884,6 +1884,14 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     }
     let child = format!("{}/child", pool.name);
     json(ctl().args(["fs", "create", &child, "--no-mount"]));
+    let listed = json(ctl().args(["pool", "list"]));
+    assert!(listed["pools"].as_array().unwrap().iter()
+        .any(|row| row["pool_name"] == pool.name && row["pool_uuid"] == uuid));
+    let status = json(ctl().args(["pool", "status"]));
+    assert!(status["pools"].as_array().unwrap().iter()
+        .any(|row| row["pool_uuid"] == uuid && row["status"]["pid"] == pid));
+    let datasets = json(ctl().args(["dataset", "list"]));
+    assert!(datasets["items"].as_array().unwrap().iter().any(|row| row["name"] == child));
     let text = String::from_utf8(success(ctl().args(["pool", "export", &pool.name]).output().unwrap())).unwrap();
     assert_eq!(text, format!(
         "pool exported: {}\n  owner:      fuse (pid {pid})\n  mountpoint: \n  action:     live owner shutdown and Pool export completed\n",

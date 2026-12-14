@@ -143,6 +143,72 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_list_preserves_live_rows_when_an_owner_queue_is_full() {
+    use rustix::io::Errno;
+    use rustix::net::{
+        bind, connect, listen, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+
+    // The full queue sorts first, so the healthy row must be found afterward.
+    const BUSY: &str = "00000000000000000000000000000001";
+    for json in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(BUSY);
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("owner.sock");
+        let address = SocketAddrUnix::new(&path).unwrap();
+        let socket = || {
+            socket_with(
+                AddressFamily::UNIX,
+                SocketType::STREAM,
+                SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                None,
+            )
+            .unwrap()
+        };
+        let listener = socket();
+        bind(&listener, &address).unwrap();
+        listen(&listener, 0).unwrap();
+        let queued = socket();
+        connect(&queued, &address).unwrap();
+        assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+        fs::write(
+            directory.join("owner.json"),
+            json!({"pool_name": "busy", "pool_uuid": BUSY, "owner_kind": "fuse", "socket_path": path})
+                .to_string(),
+        )
+        .unwrap();
+
+        let healthy = serve_reply(
+            root.path(), "exact", EXACT, LivePoolAdminCommand::PoolStatus,
+            LivePoolAdminOutput::MachineJson, status("exact", EXACT),
+        );
+        let output = run_command(root.path(), &["pool", "list"], json);
+        healthy.join().unwrap_or_else(|_| panic!("healthy fixture failed: {output:?}"));
+        assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(report["pools"], json!([{"pool_name": "exact", "pool_uuid": EXACT}]));
+            let errors = report["errors"].as_array().unwrap();
+            assert_eq!(errors.len(), 1, "{report}");
+            errors[0].as_str().unwrap().to_owned()
+        } else {
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{:<24} POOL UUID\n{:<24} {EXACT}\n", "NAME", "exact"),
+            );
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert!(error.contains(&format!("busy ({BUSY})")), "{error}");
+        assert!(error.contains("connection queue is full; retry inventory"), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_requires_a_matching_status_reply() {
     for json in [true, false] {
         let root = tempfile::tempdir().unwrap();
