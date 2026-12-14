@@ -345,6 +345,16 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions filesystem_carrier_text_output_failure_preserves_confirmation.
 
+(* An accepted create or resize receipt records the completed mutation and
+   any mountpoint or geometry. A delivery error retains that confirmation. *)
+Theorem live_dataset_create_or_resize_text_failure_preserves_confirmation
+    {Receipt : Type} (receipt : Receipt) written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery receipt 0 written flushed = (1, Some receipt).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_dataset_create_or_resize_text_failure_preserves_confirmation.
+
 (* Report failure preserves both a confirmed deletion's identity and the
    reason for a refusal; it does not change the owner's decision. *)
 Inductive DatasetDestroyOutcome (Identity Reason : Type) :=

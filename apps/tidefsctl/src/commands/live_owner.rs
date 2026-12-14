@@ -1669,7 +1669,8 @@ fn print_live_owner_response(
             )));
         }
     }
-    let dataset_write_json = route.json && is_dataset_create_or_resize_route(route);
+    let dataset_create_or_resize = is_dataset_create_or_resize_route(route);
+    let dataset_write_json = route.json && dataset_create_or_resize;
     let dataset_create_json = dataset_write_json && route.operation == "create";
     let volume_resize_json = dataset_write_json && route.operation == "resize";
     if dataset_create_json || volume_resize_json {
@@ -1925,7 +1926,8 @@ fn print_live_owner_response(
         }
         LivePoolAdminResponseBody::Text(text)
             if !route.json && (is_scrub_route(route) || is_pool_check_route(route)
-                || (exit_code == 0 && (filesystem_carrier || device_state || device_topology.is_some()))) =>
+                || (exit_code == 0 && (filesystem_carrier || device_state
+                    || device_topology.is_some() || dataset_create_or_resize))) =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();
