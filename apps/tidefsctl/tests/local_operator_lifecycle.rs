@@ -2094,6 +2094,52 @@ fn headless_owner_requires_a_complete_bounded_status_request() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn headless_owner_bounds_the_whole_status_request_read() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use tidefs_vfs_engine::{
+        LivePoolAdminCommand, LivePoolAdminRequest, LivePoolAdminResponse,
+        LivePoolAdminResponseBody,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "headless-request-deadline");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    let uuid = imported["pool_uuid"].as_str().unwrap();
+    let socket = Path::new("/run/tidefs/pools").join(uuid).join("owner.sock");
+    let mut stream = UnixStream::connect(socket).unwrap();
+    let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::PoolStatus, &pool.name);
+    request.pool_uuid = Some(uuid.to_owned());
+    let request = serde_json::to_string(&request).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.write_all(&request.as_bytes()[..1]).unwrap();
+    // Both waits are shorter than the per-read timeout, but together they
+    // exceed the budget for the complete frame.
+    thread::sleep(Duration::from_secs(3));
+    stream.write_all(&request.as_bytes()[1..]).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = String::new();
+    let result = reader.read_line(&mut reply);
+    drop(reader);
+    let status = json(ctl().args(["pool", "status", &pool.name]));
+    pool.export();
+
+    assert!(result.is_ok(), "owner kept waiting after partial progress: {result:?}");
+    let response: LivePoolAdminResponse = serde_json::from_str(&reply).unwrap();
+    assert_eq!(response.exit_code, 2);
+    let LivePoolAdminResponseBody::Error { message, .. } = response.body else {
+        panic!("expected a timed-out request error: {response:?}");
+    };
+    assert_eq!(message, "live-owner request deadline elapsed");
+    assert_eq!(status["pid"], imported["pid"]);
+    assert_eq!(status["pool_uuid"], uuid);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn live_import_keeps_explicit_member_paths_off_the_owner_request() {
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader, Write};
