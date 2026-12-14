@@ -1020,3 +1020,50 @@ Redirect "named-pack-coalescing-status" Eval vm_compute in
   "requests.last_coalescing.as_ref()"%string.
 Print Assumptions completed_coalescing_visible_without_reply.
 Print Assumptions failed_coalescing_keeps_previous.
+
+Section ColdNamedPackCustody.
+Context {Range : Type}.
+Variable pack_page : Range -> option nat.
+Variable exact_read : Range -> bool.
+
+(* The Runtime enumerates authenticated selected volume maps (including
+   snapshot sources) and holds the resolved directory during the walk.
+   A successful load represents a verified allocation, not just a name.
+   The model does not establish traversal completeness or disk behavior. *)
+Definition cold_pack_step range :=
+  match pack_page range with
+  | Some _ => exact_read range
+  | None => true
+  end.
+
+Definition cold_pack_open live snapshots path_matches :=
+  forallb cold_pack_step (live ++ snapshots) && path_matches.
+
+Theorem opened_named_pack_custody_is_exact live snapshots path_matches :
+  cold_pack_open live snapshots path_matches = true ->
+  path_matches = true /\
+  forall range page,
+    (In range live \/ In range snapshots) ->
+    pack_page range = Some page -> exact_read range = true.
+Proof.
+  unfold cold_pack_open. rewrite andb_true_iff, forallb_forall.
+  intros [checked bound]. split; [exact bound|].
+  intros range page retained packed. apply in_or_app in retained.
+  specialize (checked range retained). unfold cold_pack_step in checked.
+  now rewrite packed in checked.
+Qed.
+
+Theorem missing_snapshot_only_pack_refuses_open live snapshots range page :
+  In range snapshots -> pack_page range = Some page -> exact_read range = false ->
+  cold_pack_open live snapshots true = false.
+Proof.
+  intros retained packed missing. destruct (cold_pack_open live snapshots true) eqn:opened;
+    [|reflexivity].
+  apply opened_named_pack_custody_is_exact in opened as [_ checked].
+  specialize (checked range page (or_intror retained) packed). congruence.
+Qed.
+End ColdNamedPackCustody.
+
+Redirect "named-pack-open-verify-span" Eval vm_compute in "span.pack_page.is_some()"%string.
+Print Assumptions opened_named_pack_custody_is_exact.
+Print Assumptions missing_snapshot_only_pack_refuses_open.

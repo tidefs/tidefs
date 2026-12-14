@@ -803,6 +803,8 @@ impl PoolRuntime {
         runtime.root.catalog.validate_published_lineage()?;
         runtime.validate_snapshot_roots()?;
         runtime.validate_volume_clones()?;
+        #[cfg(target_os = "linux")]
+        runtime.verify_selected_named_pack_custody()?;
         if let Some(pending) = pending_selection {
             runtime.pool.finish_canonical_root_open(pending)?;
         }
@@ -8053,7 +8055,10 @@ fn visit_volume_root_object_keys(
     let Some(reference) = root.map_root else {
         return Ok(());
     };
-    visit_volume_map_object_keys(pool, reference, root.geometry.map_level(), visit)
+    visit_volume_map_object_keys(pool, reference, root.geometry.map_level(), visit, &mut |span| {
+        load_volume_span(pool, span)?;
+        Ok(())
+    })
 }
 
 fn distinct_volume_payloads(spans: Vec<volume_ranges::Span>) -> impl Iterator<Item = volume_ranges::Span> {
@@ -8068,6 +8073,7 @@ fn visit_volume_map_object_keys(
     reference: ImmutableObjectRef,
     expected_level: u8,
     visit: &mut impl FnMut(ObjectKey),
+    verify_span: &mut impl FnMut(volume_ranges::Span) -> Result<()>,
 ) -> Result<()> {
     visit(reference.object_key);
     let node = load_volume_map_node(pool, reference, expected_level)?;
@@ -8075,13 +8081,13 @@ fn visit_volume_map_object_keys(
         if expected_level == 0 {
             visit(child.object_key);
             for span in distinct_volume_payloads(volume_leaf_spans(pool, child)?) {
-                load_volume_span(pool, span)?;
+                verify_span(span)?;
                 if span.pack_page.is_none() {
                     visit(span.reference.object_key);
                 }
             }
         } else {
-            visit_volume_map_object_keys(pool, child, expected_level - 1, visit)?;
+            visit_volume_map_object_keys(pool, child, expected_level - 1, visit, verify_span)?;
         }
     }
     Ok(())

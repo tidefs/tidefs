@@ -68,6 +68,36 @@ fn fitting_pack_sources(ranked: &[(usize, ObjectKey)]) -> BTreeSet<ObjectKey> {
 }
 
 impl PoolRuntime {
+    /// A valid pathname alone does not establish custody after a reboot.
+    /// Before finishing recovery or serving an attachment, authenticate the
+    /// exact pack ranges named by the selected live and snapshot maps. Do
+    /// not scan the backing namespace, read raw payloads, or retain an
+    /// inventory proportional to the volume size.
+    pub(super) fn verify_selected_named_pack_custody(&self) -> Result<()> {
+        if self.root.pack_directory.is_none() {
+            return Ok(());
+        }
+        let pool = &self.pool;
+        visit_canonical_semantic_roots(pool, &self.root, |reference| {
+            if reference.kind == DatasetRootKind::Volume {
+                let root = decode_volume_root(&load_immutable_object(pool, reference)?)?;
+                if let Some(map) = root.map_root {
+                    visit_volume_map_object_keys(
+                        pool, map, root.geometry.map_level(), &mut |_| {}, &mut |span| {
+                            if include!("named_pack_open_verify_span.inc") {
+                                load_volume_span(pool, span)?;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
+        pool.verify_named_pack_directory()?;
+        Ok(())
+    }
+
     /// Directory selected by the canonical root, not an auxiliary cache path.
     pub fn named_pack_directory(&self) -> Option<&Path> {
         self.root.pack_directory.as_deref()
