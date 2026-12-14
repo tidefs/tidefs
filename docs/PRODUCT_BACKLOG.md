@@ -4851,11 +4851,14 @@ removed the local claim without changing the `ACTIVE` labels or reporting a
 clean export. Reopen preserved the source bytes and retained snapshot. Clone
 mutations keep their exact identity checks and share the snapshot recovery path.
 
-**Taken — snajpagent 841f, snapshot creation on exported filesystems.**
-Use the explicit exported member roster to capture an existing root or named
-filesystem, including a Pool with no root filesystem. Validate the name and
-writable policy before activation and recheck the selected filesystem on
-recovery. Preserve live, volume, canonical, and snapshot destroy behavior.
+**Create filesystem snapshots on exported Pools.** Linux QA captured and
+read back exact file bytes from a root filesystem and from a named filesystem
+in a Pool without a root dataset. Wrong keys, missing roots, duplicate names,
+and read-only sources refused without changing member bytes. Successful
+captures left the members exported. Live creation and the filesystem destroy
+and ordinary volume snapshot regressions also passed. The separate canonical
+overwrite-and-rollback fixture fails its damaged `pool status --json` stderr
+assertion on both the unmodified baseline and the candidate.
 
 **Exported Pools can delete a filesystem snapshot without mounting it.**
 Linux deleted a child snapshot while preserving the same-named root
