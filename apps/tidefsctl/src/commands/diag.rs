@@ -269,6 +269,7 @@ fn pool_summary_from_label_group(
                     summary.live_owner_required = result.pool_state == PoolState::Active;
                     "label-state-changed-during-scan"
                 }
+                Ok(result) if result.conflicting_roots => "exported-label-only-conflicting-roots",
                 Ok(result) => match result.committed_txg() {
                     Some(txg) => {
                         summary.fact_set = "exported-offline-device-scan".to_string();

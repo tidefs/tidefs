@@ -96,6 +96,8 @@ pub enum RootLocatorError {
         device_path: std::path::PathBuf,
         commit_group: u64,
     },
+    /// Checked records at the highest transaction name different root objects.
+    ConflictingRoots { commit_group: u64 },
     /// I/O error.
     Io {
         device_path: std::path::PathBuf,
@@ -129,6 +131,9 @@ impl std::fmt::Display for RootLocatorError {
             Self::Io { device_path, msg } => {
                 write!(f, "I/O error on {}: {msg}", device_path.display())
             }
+            Self::ConflictingRoots { commit_group } => {
+                write!(f, "conflicting root objects at commit group {commit_group}")
+            }
         }
     }
 }
@@ -140,41 +145,67 @@ impl std::fmt::Display for RootLocatorError {
 /// Locates the latest valid committed root across a set of devices.
 pub struct CommittedRootLocator;
 
+#[derive(Default)]
+pub(crate) struct LatestRoot {
+    best: Option<CommittedRoot>,
+    conflicting: bool,
+}
+
+impl LatestRoot {
+    pub(crate) fn observe(&mut self, root: CommittedRoot) {
+        match &self.best {
+            Some(best) if root.commit_group < best.commit_group => (),
+            Some(best) if root.commit_group == best.commit_group => {
+                self.conflicting |= root.root_object_id != best.root_object_id;
+            }
+            _ => {
+                self.best = Some(root);
+                self.conflicting = false;
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<Option<CommittedRoot>, RootLocatorError> {
+        match self.best {
+            Some(root) if self.conflicting => Err(RootLocatorError::ConflictingRoots {
+                commit_group: root.commit_group,
+            }),
+            best => Ok(best),
+        }
+    }
+}
+
 impl CommittedRootLocator {
     /// Scan the system area of each labelled device for committed-root
     /// entries.  Returns the root with the highest commit_group that passes
     /// BLAKE3 checksum verification.
     ///
-    /// If no valid committed root is found, returns `Ok(None)`.
-    /// Returns `Err` only on I/O failures (parse failures are logged
-    /// as warnings but do not prevent scanning other candidates).
+    /// Returns `Ok(None)` when no root is found. I/O failure or conflicting
+    /// root objects at the highest checked transaction return an error.
     pub fn find_latest(
         labelled_devices: &[(std::path::PathBuf, PoolLabelV1)],
     ) -> Result<Option<CommittedRoot>, RootLocatorError> {
-        let mut best: Option<CommittedRoot> = None;
+        Self::scan_system_areas(labelled_devices)?.finish()
+    }
+
+    pub(crate) fn scan_system_areas(
+        labelled_devices: &[(std::path::PathBuf, PoolLabelV1)],
+    ) -> Result<LatestRoot, RootLocatorError> {
+        let mut latest = LatestRoot::default();
 
         for (device_path, label) in labelled_devices {
             if label.system_area_pointer == 0 || label.system_area_size == 0 {
                 continue;
             }
 
-            let candidates = Self::read_from_system_area(device_path, label)?;
-            for mut root in candidates {
-                root.device_path = device_path.clone();
+            for root in Self::read_from_system_area(device_path, label)? {
                 if Self::verify_root(&root) {
-                    root.verified = true;
-                    match &best {
-                        None => best = Some(root),
-                        Some(current) if root.commit_group > current.commit_group => {
-                            best = Some(root)
-                        }
-                        _ => {}
-                    }
+                    latest.observe(root);
                 }
             }
         }
 
-        Ok(best)
+        Ok(latest)
     }
 
     /// Scan segment footers from this member's own segment table.

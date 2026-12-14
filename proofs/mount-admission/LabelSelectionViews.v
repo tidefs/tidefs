@@ -368,6 +368,30 @@ Qed.
 
 Print Assumptions admitted_system_root_entry_fits.
 
+(* Among checked records, a newer transaction replaces all older evidence.
+   Two object IDs at the same highest transaction make that choice ambiguous. *)
+Definition observe_root (current : nat * nat * bool) (txg object : nat) :=
+  let '(highest, chosen, ambiguous) := current in
+  match Nat.compare txg highest with
+  | Lt => current
+  | Eq => (highest, chosen, orb ambiguous (negb (Nat.eqb chosen object)))
+  | Gt => (txg, object, false)
+  end.
+
+Theorem equal_txg_different_objects_disagree txg first second :
+  first <> second -> observe_root (txg, first, false) txg second = (txg, first, true).
+Proof.
+  intros Different. unfold observe_root. rewrite Nat.compare_refl.
+  now apply Nat.eqb_neq in Different; rewrite Different.
+Qed.
+
+Theorem later_root_supersedes_conflict previous first txg object :
+  previous < txg -> observe_root (previous, first, true) txg object = (txg, object, false).
+Proof. intros Later. unfold observe_root. now apply Nat.compare_gt_iff in Later; rewrite Later. Qed.
+
+Print Assumptions equal_txg_different_objects_disagree.
+Print Assumptions later_root_supersedes_conflict.
+
 Section AssemblyBounds.
   (* The label layout supplies the bound. Count is checked before work
      proportional to the declared roster, including missing-index output. *)

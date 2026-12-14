@@ -114,6 +114,8 @@ pub struct PoolScanResult {
     pub segments: SegmentTable,
     /// The latest valid committed root, if found.
     pub committed_root: Option<CommittedRoot>,
+    /// Checked records at the highest scanned TXG named different objects.
+    pub conflicting_roots: bool,
     /// Completed device evacuations that belong to this scan's committed
     /// member evidence.
     pub completed_evacuations: Vec<CompletedEvacuation>,
@@ -135,6 +137,7 @@ impl PoolScanResult {
             devices: Vec::new(),
             segments: SegmentTable::new(),
             committed_root: None,
+            conflicting_roots: false,
             completed_evacuations: Vec::new(),
             warnings: Vec::new(),
         }
@@ -349,7 +352,7 @@ impl PoolScanner {
         }
 
         let labelled: Vec<_> = reader.scan_valid_labels();
-        let mut best = CommittedRootLocator::find_latest(&labelled).ok().flatten();
+        let mut latest = CommittedRootLocator::scan_system_areas(&labelled).unwrap_or_default();
         for (path, label) in &labelled {
             let table = match SegmentTableReader::read_from_device(path, label) {
                 Ok(table) => table,
@@ -362,9 +365,7 @@ impl PoolScanner {
             // its entries into the Pool-wide inventory.
             if let Ok(roots) = CommittedRootLocator::find_from_segments(path, &table) {
                 for root in roots {
-                    if best.as_ref().is_none_or(|current| root.commit_group > current.commit_group) {
-                        best = Some(root);
-                    }
+                    latest.observe(root);
                 }
             }
             for (_, segment) in table {
@@ -384,15 +385,20 @@ impl PoolScanner {
             }
         }
 
-        if let Some(root) = best {
-            for info in &mut result.devices {
-                if info.device_path == root.device_path {
-                    info.committed_roots_found = 1;
+        match latest.finish() {
+            Ok(Some(root)) => {
+                for info in &mut result.devices {
+                    if info.device_path == root.device_path {
+                        info.committed_roots_found = 1;
+                    }
                 }
+                result.committed_root = Some(root);
             }
-            result.committed_root = Some(root);
-        } else {
-            result.warn("no committed root found on any device");
+            Ok(None) => result.warn("no committed root found on any device"),
+            Err(error) => {
+                result.conflicting_roots = true;
+                result.warn(error.to_string());
+            }
         }
 
         Ok(result)
