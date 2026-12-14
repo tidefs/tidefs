@@ -6225,6 +6225,11 @@ exited 1 and reported the verified capacity, generation, and digest on stderr.
 The same-size retry left the member image unchanged. Ordinary and live resize
 are unchanged.
 
+**Taken — snajpagent ba0690, preserve local volume resize refusals when JSON stdout fails.**
+Retain the original refusal on stderr if its JSON report cannot be delivered.
+Verify an ordinary same-size refusal and a canonical digest refusal without
+member writes. Leave live owner responses and successful receipts unchanged.
+
 **Offline volume resize validates the target before activation.** The old
 `volume resize --devices` wrote four times to the mirror while refusing a
 missing volume, then restored the original bytes. Linux traced no member
