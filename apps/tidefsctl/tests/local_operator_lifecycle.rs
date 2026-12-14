@@ -15274,16 +15274,36 @@ fn live_snapshot_destroy_survives_failed_receipt_delivery() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest() {
-    check_live_mirror_snapshot_manifest(false);
+    check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::Destroy);
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mirror_snapshot_prune_authenticates_the_later_target_before_deletion() {
-    check_live_mirror_snapshot_manifest(true);
+    check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::LaterTarget);
 }
 
-fn check_live_mirror_snapshot_manifest(prune: bool) {
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_mirror_snapshot_prune_refuses_an_unreadable_kept_primary_manifest() {
+    check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::KeptLive);
+}
+
+#[test]
+fn offline_mirror_snapshot_prune_refuses_an_unreadable_kept_primary_manifest() {
+    check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::KeptOffline);
+}
+
+#[derive(Clone, Copy)]
+enum MirrorSnapshotManifestCase {
+    Destroy,
+    LaterTarget,
+    KeptLive,
+    KeptOffline,
+}
+
+fn check_mirror_snapshot_manifest(case: MirrorSnapshotManifestCase) {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::os::unix::fs::FileExt;
     use tidefs_local_filesystem::{
         transaction_manifest_object_key, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
@@ -15291,6 +15311,9 @@ fn check_live_mirror_snapshot_manifest(prune: bool) {
     use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
 
     let work = tempfile::tempdir().unwrap();
+    let prune = !matches!(case, MirrorSnapshotManifestCase::Destroy);
+    let offline = matches!(case, MirrorSnapshotManifestCase::KeptOffline);
+    let kept = matches!(case, MirrorSnapshotManifestCase::KeptLive | MirrorSnapshotManifestCase::KeptOffline);
     let mut pool = Pool::new(work.path(), "live-snapshot-manifest");
     let secondary = work.path().join("member-1");
     File::create(&secondary).unwrap().set_len(64 << 20).unwrap();
@@ -15331,11 +15354,12 @@ fn check_live_mirror_snapshot_manifest(prune: bool) {
         root.replace_file("/payload", b"second").unwrap();
         let second = root.create_snapshot("second").unwrap();
         root.replace_file("/payload", b"newest").unwrap();
-        root.create_snapshot("newest").unwrap();
+        let newest = root.create_snapshot("newest").unwrap();
         root.replace_file("/payload", b"current").unwrap();
         root.sync_all().unwrap();
         assert_ne!(first.source_transaction_id, second.source_transaction_id);
-        let key = transaction_manifest_object_key(second.source_transaction_id);
+        let transaction = if kept { newest.source_transaction_id } else { second.source_transaction_id };
+        let key = transaction_manifest_object_key(transaction);
         let runtime = root.pool_runtime();
         let manifest = runtime
             .pool()
@@ -15357,7 +15381,8 @@ fn check_live_mirror_snapshot_manifest(prune: bool) {
         .each_ref()
         .map(|member| File::options().write(true).open(member).unwrap());
     let write = |first| {
-        for (raw, at) in raws.iter().zip(offsets) {
+        // The kept snapshot still has a good copy, but reclaim reads the primary.
+        for (raw, at) in raws.iter().zip(offsets).take(if kept { 1 } else { 2 }) {
             raw.write_all_at(&[first], at).unwrap();
             raw.sync_all().unwrap();
         }
@@ -15367,34 +15392,62 @@ fn check_live_mirror_snapshot_manifest(prune: bool) {
         let mut command = ctl();
         if prune {
             command.args(["snapshot", "prune", &pool_name, "--keep-latest", "1"]);
+            if offline {
+                command.arg("--devices").args(&members);
+            }
         } else {
             command.args(["snapshot", "destroy", &target]);
         }
         command.output().unwrap()
     };
-    pool.mount_again_on(&[], &[&secondary]);
-    assert_eq!(fs::read(pool.mount.join("payload")).unwrap(), b"current");
+    if !offline {
+        pool.mount_again_on(&[], &[&secondary]);
+        assert_eq!(fs::read(pool.mount.join("payload")).unwrap(), b"current");
+    }
     write(manifest[0] ^ 1);
+    let watch = offline.then(|| {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        for member in &members {
+            inotify::add_watch(&fd, member, WatchFlags::MODIFY).unwrap();
+        }
+        fd
+    });
     let refused = delete();
+    let no_write = watch.is_none_or(|fd| {
+        let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+        matches!(inotify::Reader::new(&fd, &mut buffer).next(), Err(rustix::io::Errno::WOULDBLOCK))
+    });
     write(manifest[0]);
-    let live_bytes = fs::read(pool.mount.join("payload")).unwrap();
-    pool.export();
+    if !offline {
+        let live_bytes = fs::read(pool.mount.join("payload")).unwrap();
+        pool.export();
+        assert_eq!(live_bytes, b"current");
+    }
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert!(refused.stdout.is_empty(), "{refused:?}");
-    assert_eq!(live_bytes, b"current");
+    assert!(no_write, "offline refusal wrote to a member: {refused:?}");
     {
         let root = open(RecoveryPolicy::ReadOnly);
         for (id, retained) in &selected {
             assert_eq!(root.pool_runtime().dataset_root(*id), Some(retained), "{refused:?}");
         }
     }
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("strict read"), "{refused:?}");
-    pool.mount_again_on(&[], &[&secondary]);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    if kept {
+        assert!(error.contains("stopped at snapshot 'newest'") && error.contains("completed deletions: none"), "{error}");
+    } else {
+        assert!(error.contains("strict read"), "{error}");
+    }
+    if !offline {
+        pool.mount_again_on(&[], &[&secondary]);
+    }
     let report = String::from_utf8(success(delete())).unwrap();
     if prune {
         assert!(report.contains("pruned snapshots: first,second"), "{report}");
     }
-    pool.export();
+    if !offline {
+        pool.export();
+    }
     let mut root = open(RecoveryPolicy::ReadOnly);
     for (index, (id, retained)) in selected.iter().enumerate() {
         let deleted = index == 1 || (prune && index == 0);
