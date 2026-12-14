@@ -265,6 +265,9 @@ pub struct PoolSummary {
     pub committed_root_count: usize,
     /// Top-level committed root TXG (best-effort).
     pub latest_txg: Option<u64>,
+    /// Current Pool composition generation, not a filesystem transaction ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_composition_generation: Option<u64>,
 }
 
 /// Summary of a single dataset (filled by CLI caller).
@@ -650,6 +653,7 @@ mod tests {
                 device_count: 2,
                 committed_root_count: 1,
                 latest_txg: Some(42),
+                selected_composition_generation: None,
             }],
         );
         bundle.datasets = EvidenceSection::available(

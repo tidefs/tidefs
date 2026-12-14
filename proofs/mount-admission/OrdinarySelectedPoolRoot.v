@@ -52,3 +52,24 @@ Print Assumptions unanimous_older_selectors_do_not_authorize_recovery.
 Print Assumptions newer_unselected_root_cannot_hide_exact_selected_pair.
 Print Assumptions damaged_selected_pair_does_not_fall_back.
 Print Assumptions unpaired_older_root_cannot_replace_selected_pair.
+
+(* An offline support bundle observes the current selection, not the serving
+   recovery path. Bootstrap metadata is never a composition generation. *)
+Definition diagnostic_generation (retained_exported : bool)
+    (checked_current : option nat) : option nat :=
+  if retained_exported then
+    match checked_current with
+    | Some (S n) => Some (S n)
+    | _ => None
+    end
+  else None.
+
+Theorem diagnostic_generation_requires_checked_current retained observed reported :
+  diagnostic_generation retained observed = Some reported ->
+  retained = true /\ observed = Some reported /\ 0 < reported.
+Proof.
+  destruct retained, observed as [[|n]|]; simpl; try discriminate.
+  intros [= <-]. repeat split; auto with arith.
+Qed.
+
+Print Assumptions diagnostic_generation_requires_checked_current.

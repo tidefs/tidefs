@@ -876,6 +876,29 @@ impl PoolRuntime {
         self.root.generation
     }
 
+    /// Observe the selected Pool composition without starting recovery.
+    /// The caller must retain the admitted read-only roster for the read.
+    /// An empty Store has no selected composition, even if it has bootstrap roots.
+    pub fn inspect_selected_generation(pool: &Pool) -> Result<Option<u64>> {
+        if !pool.is_read_only() {
+            return Err(PoolRuntimeError::InvalidFilesystem(
+                "composition inspection requires a read-only Pool",
+            ));
+        }
+        let Some((bytes, _)) =
+            pool.get_with_current_receipt(DeviceIoClass::Data, canonical_pool_root_key())?
+        else {
+            return Ok(None);
+        };
+        let root = decode_pool_root(&bytes)?;
+        if root.generation == 0 {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "selected composition has generation zero",
+            ));
+        }
+        Ok(Some(root.generation))
+    }
+
     /// Identity of a new named dataset in the next Pool publication.
     /// Call under the exclusive Pool owner immediately before creating the
     /// dataset. An unpublished attempt never owns an externally visible ID.

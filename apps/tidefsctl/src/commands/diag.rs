@@ -6,7 +6,7 @@
 //! live-owner facts, and unavailable placeholders are labeled separately so a
 //! bundle is not mistaken for storage authority or validation evidence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process;
 
@@ -114,8 +114,8 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         );
     }
 
-    let label_entries = match tidefs_pool_scan::scan_labels(device_paths) {
-        Ok(entries) => entries,
+    let selected = match tidefs_pool_scan::scan_labels_with_offsets(device_paths) {
+        Ok(selected) => selected,
         Err(_) => {
             return EvidenceSection {
                 source: EvidenceSource::OfflineDeviceScan,
@@ -130,8 +130,13 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         }
     };
 
-    let mut by_pool: BTreeMap<[u8; 16], Vec<tidefs_pool_scan::DeviceScanEntry>> = BTreeMap::new();
-    for entry in label_entries {
+    let layout_members: BTreeSet<_> = selected
+        .device_layouts()
+        .iter()
+        .map(|layout| layout.path.clone())
+        .collect();
+    let mut by_pool: BTreeMap<[u8; 16], Vec<_>> = BTreeMap::new();
+    for entry in selected.entries {
         if entry.label_valid {
             if let Some(pool_guid) = entry.pool_guid {
                 by_pool.entry(pool_guid).or_default().push(entry);
@@ -154,7 +159,11 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
     let mut summaries = Vec::new();
     let mut limited = false;
     for (pool_guid, entries) in by_pool {
-        let (summary, availability) = pool_summary_from_label_group(pool_guid, &entries);
+        let has_store_layout = entries
+            .iter()
+            .any(|entry| layout_members.contains(&entry.device_path));
+        let (summary, availability) =
+            pool_summary_from_label_group(pool_guid, &entries, has_store_layout);
         limited |= availability != EvidenceAvailability::Available;
         summaries.push(summary);
     }
@@ -173,6 +182,7 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
 fn pool_summary_from_label_group(
     pool_guid: [u8; 16],
     entries: &[tidefs_pool_scan::DeviceScanEntry],
+    has_store_layout: bool,
 ) -> (PoolSummary, EvidenceAvailability) {
     use tidefs_pool_scan::{PoolAssembler, PoolScanConfig, PoolScanner};
 
@@ -204,6 +214,7 @@ fn pool_summary_from_label_group(
             .map_or(entries.len(), |count| count as usize),
         committed_root_count: 0,
         latest_txg: None,
+        selected_composition_generation: None,
     };
 
     let fact_set = match state {
@@ -213,6 +224,29 @@ fn pool_summary_from_label_group(
             // Keep the label facts, but don't treat a rejected roster as
             // committed-root evidence or expose raw paths in the bundle.
             "exported-label-only-roster-rejected"
+        }
+        Some(PoolState::Exported) if has_store_layout => {
+            let paths: Vec<_> = entries
+                .iter()
+                .map(|entry| entry.device_path.clone())
+                .collect();
+            match inspect_selected_composition(&paths, pool_guid, &summary.name) {
+                #[cfg(target_os = "linux")]
+                CompositionEvidence::Selected(generation) => {
+                    summary.fact_set = "exported-offline-selected-composition".into();
+                    summary.committed_root_count = 1;
+                    summary.selected_composition_generation = Some(generation);
+                    return (summary, EvidenceAvailability::Available);
+                }
+                #[cfg(target_os = "linux")]
+                CompositionEvidence::Unpublished => "exported-label-only-no-selected-composition",
+                #[cfg(target_os = "linux")]
+                CompositionEvidence::OwnerRequired => {
+                    summary.live_owner_required = true;
+                    "exported-label-only-import-claim-held"
+                }
+                CompositionEvidence::Unavailable => "exported-label-only-composition-unavailable",
+            }
         }
         Some(PoolState::Exported) => {
             let config = PoolScanConfig::new(
@@ -247,6 +281,57 @@ fn pool_summary_from_label_group(
     };
     summary.fact_set = fact_set.to_string();
     (summary, EvidenceAvailability::Limited)
+}
+
+enum CompositionEvidence {
+    #[cfg(target_os = "linux")]
+    Selected(u64),
+    #[cfg(target_os = "linux")]
+    Unpublished,
+    #[cfg(target_os = "linux")]
+    OwnerRequired,
+    Unavailable,
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_selected_composition(
+    paths: &[PathBuf],
+    pool_guid: [u8; 16],
+    expected_name: &str,
+) -> CompositionEvidence {
+    use std::path::Path;
+    use tidefs_pool_import::ImportError;
+
+    let Ok(scratch) = tempfile::tempdir() else {
+        return CompositionEvidence::Unavailable;
+    };
+    let observed = tidefs_pool_import::with_exported_pool(
+        paths,
+        Path::new("/run/tidefs/import"),
+        pool_guid,
+        scratch.path(),
+        &tidefs_local_object_store::StoreOptions::default(),
+        |pool| {
+            if pool.config().name != expected_name || pool.topology_status().missing_members != 0 {
+                return CompositionEvidence::Unavailable;
+            }
+            match tidefs_pool_runtime::PoolRuntime::inspect_selected_generation(&pool) {
+                Ok(Some(generation)) => CompositionEvidence::Selected(generation),
+                Ok(None) => CompositionEvidence::Unpublished,
+                Err(_) => CompositionEvidence::Unavailable,
+            }
+        },
+    );
+    match observed {
+        Ok(evidence) => evidence,
+        Err(ImportError::AlreadyImported { .. }) => CompositionEvidence::OwnerRequired,
+        Err(_) => CompositionEvidence::Unavailable,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn inspect_selected_composition(_: &[PathBuf], _: [u8; 16], _: &str) -> CompositionEvidence {
+    CompositionEvidence::Unavailable
 }
 
 /// Build a validation summary that does not imply measured evidence.
