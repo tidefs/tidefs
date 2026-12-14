@@ -1726,6 +1726,28 @@ This does not explain two separate failures: one `preflight` run left
 write 53 on all three voters with only 52 committed, and one `replicated`
 run failed at a later `fsync`.
 
+#### Sync failure phase during the replicated-write test
+
+One run with OpenRaft `0.10.2` failed during the warm-up, before the
+planned journal cut. The stopped holder reported `FSYNC` at the quorum
+barrier, with `UnexpectedEof` on the first failed route. After unmount,
+all three journals agreed on 29 overwrites, mirrored through index 31,
+and the original grant return at index 33 in term 1. Those are cleanup
+observations, not a quorum measurement at the time of failure.
+
+A second run recovered write 37 on the original descriptor and reached
+`ENOSPC` on write 105. All three stopped journals agreed on the 104 exact
+overwrites, two capacity refusals, and both grant returns. Their last
+mirrored edit was at index 107. Cold readback passed. Both runs kept the
+initial quorum through mount. The later sync failure did not recur, and
+the warm-up failure does not explain it. Retry settings were unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Warm-up failure | `e0b18e4ec2d8c74d8cf8cb2a0018e8a4d0e2b07d08f703d6e0a8aad8b55c0cbd` |
+| Holder's quorum barrier report | `31db2d5b6be27b46666b364bf145279c51255cdc05a9059edd9ae0645643eacf` |
+| Replicated recovery through capacity | `d27129c5a9923c10f9c50a62b362a123037d9e218af02c17cbfc7da8959e7a69` |
+
 ### Unmount during a leader election
 
 ```sh
