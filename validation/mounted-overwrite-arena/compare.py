@@ -399,8 +399,9 @@ def mixed_compact_phases(publisher_path, owner_path, window, start_generation):
 def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync", headroom=False, grains=GRANULES, capacity=False, publication=False, wide=False, mixed=False, compact_compare=False):
     size = DATA + grains * GRAIN + 256 * 1024
     arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole")
-    traced_overlap = kind in ("compact-overlap-phase", "compact-replay-phase") and trace is not None
-    compact = kind in ("compact", "compact-overlap", "compact-overlap-phase", "compact-replay-phase", "compact-replay")
+    compact = kind in ("compact", "compact-overlap", "compact-overlap-phase", "compact-replay-phase",
+                       "compact-replay", "compact-fold-once-phase", "compact-fold-twice-phase")
+    traced_overlap = compact and kind.endswith("-phase") and trace is not None
     tidefs = arena or compact
     live_grains = 3 if wide or compact_compare else 2
     write_size = (2 if wide else 1) * GRAIN
@@ -448,6 +449,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 options["TIDEFS_ARENA_QA_WHOLE_HOST_POST"] = "1"
             if kind in ("compact-replay", "compact-replay-phase"):
                 options["TIDEFS_COMPACT_QA_REPLAY_PUBLICATION"] = "1"
+            if kind == "compact-fold-twice-phase":
+                options["TIDEFS_COMPACT_QA_REVALIDATE_FOLD"] = "1"
             if trace_owner:
                 options.update(LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log))
                 if traced_overlap:
@@ -705,16 +708,16 @@ def main():
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
-    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase"))
+    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase", "fold-phase"))
     parser.add_argument("--compact-width", type=int, choices=(1, 2), default=1)
     parser.add_argument("--compact-grid", type=int, choices=(64, 256))
     parser.add_argument("--compact-trace", type=pathlib.Path)
     parser.add_argument("--compact-scratch", type=pathlib.Path)
     args = parser.parse_args()
     compact_compare = args.compare_compact is not None
-    if (args.compare_compact in ("trace", "phase", "closure-phase")) != (args.compact_trace is not None):
+    if (args.compare_compact in ("trace", "phase", "closure-phase", "fold-phase")) != (args.compact_trace is not None):
         parser.error("compact trace mode requires --compact-trace")
-    if compact_compare and (args.compact_width == 2 or args.compare_compact in ("mixed", "phase", "closure", "closure-phase")):
+    if compact_compare and (args.compact_width == 2 or args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase")):
         args.compare_wide = True
     wide = args.compare_wide or args.compare_mixed or args.compare_whole
     grids = (64, 256) if wide else CAPACITY_GRIDS
@@ -773,12 +776,13 @@ def main():
             "phase": ("compact-overlap", "compact-overlap-phase"),
             "closure": ("compact-replay", "compact-overlap"),
             "closure-phase": ("compact-replay-phase", "compact-overlap-phase"),
+            "fold-phase": ("compact-fold-twice-phase", "compact-fold-once-phase"),
         }
         workloads = {"sync": arms[args.compare_compact]}
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
-            for clients in (2,) if args.compare_compact in ("mixed", "phase", "closure", "closure-phase") else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
+            for clients in (2,) if args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase") else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
                     order = idx % len(arms)

@@ -248,3 +248,10 @@ same binary and the mixed direct-write workload. Use `closure-phase`
 with `--compact-trace` to trace both arms. Readback still reads the
 same pages from the member and verifies newly placed bodies before
 selection. Both barriers and cold replay remain unchanged.
+
+`compare.py --compare-compact fold-phase` with `--compact-trace`
+compares checked fold construction with and without a second check of
+its resulting allocation state. Both arms run the same binary, write
+the same checkpoint pages, and use exact member readback before
+selection. Compare the fold's build-and-dispatch interval, separately
+from the barriers and body verification.

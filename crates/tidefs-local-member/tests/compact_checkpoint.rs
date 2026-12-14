@@ -435,10 +435,16 @@ fn every_partial_bank_switch_preserves_old_or_refuses_selected_incomplete() {
         .format
         .encode_checkpoint(next, &after, image.view)
         .unwrap();
+    let (folded, encoded) = image
+        .format
+        .fold_edit(next, image.head.root, &image.state, image.view, edit)
+        .unwrap();
+    assert!(folded == after && encoded == frames);
     let next = Choice {
-        root: image.format.reference(next.root, &frames[0]),
+        root: image.format.reference(next.root, &encoded[0]),
         ..next
     };
+    let frames = encoded;
     image.body(20, b'Y');
     let zeros = [0; FRAME_BYTES];
     for mask in 0..16 {
@@ -532,4 +538,30 @@ fn checkpoint_epoch_can_reset_sequence_without_losing_exact_allocations() {
     image.expect(next, *b"ABX", &[11, 12, 13, 14, VIEW_SLOT]);
     assert_eq!(image.reopen().unwrap().1, image.state);
     // This exercises the wire epoch change, not external exclusion or takeover.
+}
+
+#[test]
+fn fold_edit_rejects_bad_predecessor_edit_and_destination() {
+    let image = Image::new();
+    let next = image.next(BANK_PAGES as u64);
+    let edit = image.edit(2, &[(20, b'Y')], None);
+    let fold = |next, state, edit| {
+        image
+            .format
+            .fold_edit(next, image.head.root, state, image.view, edit)
+    };
+    let mut invalid_state = image.state.clone();
+    // The edit overwrites this death with the same generation. Validating
+    // only the result would accept a predecessor with a future death.
+    invalid_state.allocations[2].death = next.generation;
+    assert!(fold(next, &invalid_state, edit).is_err());
+    let mut invalid_edit = edit;
+    invalid_edit.old_inode.version += 1;
+    assert!(fold(next, &image.state, invalid_edit).is_err());
+    let mut invalid_edit = edit;
+    invalid_edit.replace[0].as_mut().unwrap().new.grain = 0;
+    assert!(fold(next, &image.state, invalid_edit).is_err());
+    let mut invalid_next = next;
+    invalid_next.root.slot += 1;
+    assert!(fold(invalid_next, &image.state, edit).is_err());
 }
