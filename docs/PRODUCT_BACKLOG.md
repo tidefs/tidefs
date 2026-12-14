@@ -7152,11 +7152,12 @@ Each connected exchange has one deadline. Partial replies cannot extend it,
 and a timeout reports an error without status facts. Offline status and other
 direct operations are unchanged.
 
-**Taken — snajpagent deeb, preserve live dataset set confirmations when text stdout fails.**
-Check the write and flush after a successful live filesystem or volume
-property reply. Identify the property, target, and set or clear result on
-stderr without repeating the value. Leave JSON, refusals, Pool set, and
-offline routes unchanged.
+**Live dataset set reports the completed request when text stdout fails.**
+If writing or flushing a filesystem or volume property confirmation fails,
+the CLI exits 1 and identifies the property, dataset, and set or clear
+result on stderr without repeating the value. Linux verified that both sets
+and clears survived export and reimport. Normal text, JSON, refusals, Pool
+set, and offline routes are unchanged.
 
 **Live property updates report outcomes when JSON stdout fails.**
 If a live filesystem or volume property receipt cannot be written or flushed,
