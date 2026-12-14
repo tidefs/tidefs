@@ -30779,6 +30779,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, measure warm-set loss after a buffered scan.**
+Use the mounted Pool's read-cache counters and the same byte-checked
+read sequence on OpenZFS and CephFS/FUSE. Report each cache's limit
+and test the longer scan that can exhaust TideFS's cold-fill allowance.
+
 **The mounted Pool retains a full page with its buffered EOF tail.**
 One inode entry holds both charged ranges. The cache joins them only
 when they are adjacent. In the [mounted comparison](../validation/mounted-ram-admission/README.md#check-a-buffered-page-and-tail-together),
