@@ -282,6 +282,19 @@ A separate run with an undrained stderr pipe timed out waiting for the
 second holder to exit after activation. It did not confirm a return.
 The focused signal check tests do not explain that timeout.
 
+#### Replace the mount directory while a writer waits
+
+Run `--mounted --replace-waiter-mountpoint`. After the second writer's
+ticket commits, the fixture replaces its empty mount directory before
+the first writer returns. The old CLI mounted on the replacement. The
+new CLI compares the directory at the path with the original directory
+it held open. If they differ, it refuses attachment and returns the
+unused grant. The test checks the exact release in all three journals,
+then verifies a third writer reads the original bytes and returns.
+
+The check detects replacement during handoff. It does not make the
+subsequent path-based mount atomic with the check.
+
 <a id="withdraw-during-election"></a>
 **Withdraw during election.** Stop the leader just before sending
 `SIGTERM` to the queued writer. Run each case in a fresh work directory:

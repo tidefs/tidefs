@@ -197,6 +197,8 @@ def main():
     p.add_argument('--waiter-pipe', choices=('ready', 'full', 'timeout'),
                    help='queue with stderr piped; timeout keeps a full pipe until withdrawal')
     p.add_argument('--waiter-log-full', action='store_true', help='send the queued writer diagnostics to /dev/full')
+    p.add_argument('--replace-waiter-mountpoint', action='store_true',
+                   help='require unused grant return if a queued writer\'s directory is replaced')
     p.add_argument('--interrupt-waiter', action='store_true',
                    help='stop a queued FUSE holder and require exact withdrawal')
     p.add_argument('--mount-refused', action='store_true',
@@ -309,6 +311,9 @@ def main():
     if args.waiter_pipe and (args.waiter_log_full or (args.waiter_pipe == 'timeout' and args.interrupt_waiter)):
         p.error('choose one waiter output sink and one reason to withdraw')
     waiter = args.interrupt_waiter or args.waiter_log_full or args.waiter_pipe
+    if args.replace_waiter_mountpoint and (not args.mounted or waiter or args.issue_cut or args.lost_ticket):
+        p.error('--replace-waiter-mountpoint requires a separate --mounted run')
+    waiter = waiter or args.replace_waiter_mountpoint
     if args.issue_cut and waiter:
         p.error('--issue-cut needs a separate queued writer run')
     if args.waiter_election and not (args.issue_cut == 'signal' or
@@ -1493,6 +1498,14 @@ def main():
             elif not args.waiter_log_full and not args.waiter_pipe:
                 wait_for(lambda: 'queued writer ticket' in log.read_text(), 'missing queue diagnostic')
             require(not target.is_mount(), 'waiting holder attached before grant return')
+            if args.replace_waiter_mountpoint:
+                original = target.with_name('original-waiter-mountpoint')
+                identity = target.stat().st_ino
+                target.rename(original)
+                target.mkdir()
+                replacement = target.stat().st_ino
+                require(original.stat().st_ino == identity and replacement != identity,
+                        'test did not replace the queued mount directory')
             if args.issue_cut:
                 cutting.set()
                 require(hold.poll.wait(timeout=3), 'no queued poll to activate')
@@ -1540,6 +1553,29 @@ def main():
                     sp.run(['umount', target], timeout=10, check=True)
                 status = waiting.wait(timeout=15)
                 print(f'queued writer status {status}', flush=True)
+                if args.replace_waiter_mountpoint:
+                    require(not attached, 'queued writer mounted on the replacement directory')
+                    require(status == 1 and not original.is_mount() and target.stat().st_ino == replacement
+                            and not any(target.iterdir()) and not any(original.iterdir()),
+                            'replaced mountpoint was not left untouched')
+                    match = re.search(r'mount directory changed before attachment; writer grant 2 '
+                                      r'returned at committed index (\d+)', log.read_text())
+                    require(match is not None, f'missing exact unused release: {log.read_text()}')
+                    release = int(match[1])
+                    wait_for(lambda: all(boundary(i)['committed']['index'] >= release for i in SLOTS),
+                             'voters did not settle on the unused release')
+                    owner = bytes.fromhex('bb' * 16) + struct.pack('<QQ', 1, 2)
+                    history = tuple(journal_commands(journal(SLOTS[0]), committed_only=True))
+                    ticket = next(i for _, i, p in history if p.startswith(b'TDLG\x01\x09'))
+                    handoff = [(i, p) for _, i, p in history if i >= ticket]
+                    require([p[:6] for _, p in handoff] == [b'TDLG\x01' + bytes([kind])
+                                                           for kind in (9, 6, 4, 5, 6)]
+                            and handoff[2][1][48:] == struct.pack('<Q', ticket)
+                            and handoff[-1][0] == release and all(p[48:80] == owner for _, p in handoff[-2:]),
+                            'wrong activation, recall or release for the unused grant')
+                    for i in SLOTS:
+                        check_retry_commands(journal(i), history)
+                    print(f'replaced mount directory refused; unused grant 2 released at {release}', flush=True)
             if args.waiter_pipe:
                 require(os.get_blocking(err), 'waiter changed the inherited stderr flags')
                 os.set_blocking(reader, False)
@@ -1559,14 +1595,14 @@ def main():
                         'second holder did not report queue and exact withdrawal')
             third = start_mount(3, '--handoff-timeout', '4')
             mounted.append(third)
-            if not (withdraw or args.issue_cut):
+            if not (withdraw or args.issue_cut or args.replace_waiter_mountpoint):
                 require(attached and status == 0, 'queued writer failed to mount and hand back its grant')
             require((third[0] / 'source').read_bytes() == DATA, 'replacement saw wrong bytes')
             sp.run(['umount', third[0]], timeout=10, check=True)
             require(third[1].wait(timeout=15) == 0, f'third holder handback failed: {third[2].read_text()}')
             require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
                     'writer handoff changed the filesystem')
-            if args.issue_cut:
+            if args.issue_cut or args.replace_waiter_mountpoint:
                 result = 'unused grant returned'
             else:
                 result = 'ticket withdrew' if withdraw else 'queued writer mounted and returned its grant'

@@ -54828,9 +54828,10 @@ unchanged journals and reads on the existing holder. Passing preflight
 does not authorize a mount; the mount rechecks device identity before
 attachment.
 
-**Taken — session 6952, retain mount directory identity through handoff.**
-Refuse attachment if the directory was replaced while a writer waited,
-and verify that the unused grant returns.
+**Clustered FUSE mount directory replacement.** The CLI
+[refuses a replaced directory after handoff](../validation/clustered-filesystem/README.md#replace-the-mount-directory-while-a-writer-waits)
+and returns the unused grant. The Linux test confirmed the release on
+all three voters and a third writer read the unchanged file.
 
 **Managed reader host preflight.** `block attach-reader` checks the
 fixed ublk profile and safe-stop support before binding its socket or
