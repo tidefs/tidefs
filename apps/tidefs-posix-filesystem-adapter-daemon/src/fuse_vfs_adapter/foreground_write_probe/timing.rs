@@ -6,13 +6,13 @@ const WARMUP: usize = 8;
 const SAMPLES: usize = 64;
 
 #[derive(Clone, Copy)]
-enum Input {
+pub(in crate::fuse_vfs_adapter::foreground_write_probe) enum Input {
     Compressible,
     Dense,
 }
 
 impl Input {
-    fn current() -> Self {
+    pub(in crate::fuse_vfs_adapter::foreground_write_probe) fn current() -> Self {
         match std::env::var("TIDEFS_TEST_WRITE_TIMING_INPUT").as_deref() {
             Ok("compressible") => Self::Compressible,
             Ok("dense") => Self::Dense,
@@ -20,7 +20,7 @@ impl Input {
         }
     }
 
-    fn write_sample(self, bytes: &mut [u8], iteration: usize) {
+    pub(in crate::fuse_vfs_adapter::foreground_write_probe) fn write_sample(self, bytes: &mut [u8], iteration: usize) {
         match self {
             Self::Compressible => bytes.fill(1 + iteration as u8),
             Self::Dense => {
@@ -36,7 +36,7 @@ impl Input {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(in crate::fuse_vfs_adapter::foreground_write_probe) fn name(self) -> &'static str {
         match self {
             Self::Compressible => "compressible",
             Self::Dense => "dense",

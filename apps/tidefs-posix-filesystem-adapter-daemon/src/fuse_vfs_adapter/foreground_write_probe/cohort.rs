@@ -29,6 +29,7 @@ pub(in crate::fuse_vfs_adapter) struct Cohort {
     quarantined: bool,
     events: SyncSender<Event>,
     grouped: bool,
+    timed: bool,
     predecessor: Option<StagedWrite>,
     tail_cut: MaterializationCut,
 }
@@ -48,10 +49,7 @@ impl Cohort {
             return Err(Errno::EIO);
         }
         if (op.requires_writable_mount() && !matches!(op, FuseAdmissionOp::Write))
-            || matches!(
-                op,
-                FuseAdmissionOp::Fsyncdir | FuseAdmissionOp::Syncfs | FuseAdmissionOp::Ioctl
-            )
+            || matches!(op, FuseAdmissionOp::Fsyncdir | FuseAdmissionOp::Ioctl)
             || (!self.order.is_empty()
                 && matches!(op, FuseAdmissionOp::Open | FuseAdmissionOp::Flush))
         {
@@ -99,12 +97,19 @@ impl Cohort {
         let Some(session) = slot.session.take() else {
             return write.reply.reply_errno(Errno::EIO);
         };
-        match session.submit(&write.data, contract.codec(), WriteProbe::Hold) {
+        let mode = if self.timed {
+            WriteProbe::Run
+        } else {
+            WriteProbe::Hold
+        };
+        match session.submit(&write.data, contract.codec(), mode) {
             Ok(job) => {
                 self.order.push_back(index);
-                let _ = self
-                    .events
-                    .try_send(Event::Submitted(index, write.abort.clone()));
+                if !self.timed {
+                    let _ = self
+                        .events
+                        .try_send(Event::Submitted(index, write.abort.clone()));
+                }
                 slot.state = State::Preparing(job, contract, write);
             }
             Err(error) => {
@@ -133,7 +138,9 @@ impl Cohort {
                 slot.session = Some(session);
                 if let Some(body) = result {
                     slot.state = State::Ready(contract, write, body);
-                    let _ = self.events.try_send(Event::Prepared(index));
+                    if !self.timed {
+                        let _ = self.events.try_send(Event::Prepared(index));
+                    }
                 } else {
                     self.order.retain(|&id| id != index);
                     write.reply.reply_errno(Errno::EAGAIN);
@@ -210,6 +217,12 @@ impl Cohort {
     }
 
     fn next_for_admission(&self) -> Option<usize> {
+        // Both timed clients submit against the same starting root even
+        // when a short codec job returns before the second FUSE request.
+        if self.timed && self.order.len() < self.slots.len() {
+            return None;
+        }
+
         self.order.iter().copied().find(|&index| {
             !(self.grouped && matches!(self.slots[index].state, State::AwaitSync(_)))
         })
@@ -283,6 +296,28 @@ impl Cohort {
         }
     }
 
+    pub(in crate::fuse_vfs_adapter) fn sync_timed_group(
+        &mut self,
+        adapter: &FuseVfsAdapter,
+        ctx: &RequestCtx,
+    ) -> Result<(), Errno> {
+        if !self.timed
+            || self.order.len() != 2
+            || !self
+                .slots
+                .iter()
+                .all(|slot| matches!(slot.state, State::AwaitSync(_)))
+        {
+            return Err(Errno::EBUSY);
+        }
+        if let Err(errno) = adapter.dispatch_syncfs(ctx) {
+            self.fence();
+            return Err(errno);
+        }
+        self.drain();
+        Ok(())
+    }
+
     pub(in crate::fuse_vfs_adapter) fn closing(&mut self, fh: u64) {
         if self
             .slots
@@ -309,3 +344,6 @@ impl Cohort {
 
 #[path = "cohort_mounts.rs"]
 mod mounted;
+
+#[path = "cohort_timing.rs"]
+mod timing;

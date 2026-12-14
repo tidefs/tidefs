@@ -3394,6 +3394,8 @@ pub struct FuseVfsAdapter {
     foreground_write_probe: Option<foreground_write_probe::Probe>,
     #[cfg(all(test, target_os = "linux"))]
     foreground_write_cohort: Option<foreground_write_probe::cohort::Cohort>,
+    #[cfg(all(test, target_os = "linux"))]
+    grouped_timing_syncs: Option<Arc<std::sync::atomic::AtomicUsize>>,
     write_dispatch: Mutex<DaemonWriteDispatch<256>>,
     /// Short-lived getattr result cache: (FuseAttrOut, expiry). Invalidation
     /// on setattr or write to the same inode.
@@ -3527,6 +3529,8 @@ impl FuseVfsAdapter {
             foreground_write_probe: None,
             #[cfg(all(test, target_os = "linux"))]
             foreground_write_cohort: None,
+            #[cfg(all(test, target_os = "linux"))]
+            grouped_timing_syncs: None,
             write_dispatch: Mutex::new(DaemonWriteDispatch::new()),
             getattr_cache: Arc::new(Mutex::new(GetattrCache::default())),
             path_lookup_cache: Arc::new(Mutex::new(PathLookupCache::new(
@@ -10693,6 +10697,27 @@ impl Filesystem for FuseVfsAdapter {
         if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Fsync) {
             reply.reply_errno(errno);
             return;
+        }
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(syncs) = self.grouped_timing_syncs.as_ref().map(Arc::clone) {
+            if datasync {
+                return reply.reply_errno(Errno::EOPNOTSUPP);
+            }
+            if let Err(errno) = self.resolve_file_handle(ino, fh, 0) {
+                return reply.reply_errno(errno);
+            }
+            let ctx = Self::ctx_from_req(req);
+            let result = if let Some(mut cohort) = self.foreground_write_cohort.take() {
+                let result = cohort.sync_timed_group(self, &ctx);
+                self.foreground_write_cohort = Some(cohort);
+                result
+            } else {
+                self.dispatch_syncfs(&ctx)
+            };
+            if result.is_ok() {
+                syncs.fetch_add(1, Ordering::Release);
+            }
+            return reply_empty_ok_or_errno(reply, result);
         }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(mut cohort) = self.foreground_write_cohort.take() {

@@ -148,6 +148,7 @@ fn cohort_mount() {
         quarantined: false,
         events,
         grouped,
+        timed: false,
         predecessor: None,
         tail_cut: if tail == Tail::GroupCut {
             MaterializationCut::After
