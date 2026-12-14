@@ -3568,6 +3568,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve live filesystem mount and unmount outcomes on stdout failure.**
+Check stdout after a verified JSON receipt or owner refusal. Preserve the
+filesystem identity and confirmed result or refusal on stderr. Do not change
+mount admission, carrier lifetimes, or text output.
+
 **Offline Pool export preserves its outcome when JSON output fails.**
 If stdout fails, `pool export --json --devices ...` exits with an error and
 reports the label and import-claim outcome on stderr. Linux QA verified a
