@@ -5783,6 +5783,10 @@ or reports no mount when the caller supplied `--mountpoint`. Both text and
 JSON refuse those receipts. An alias of the requested directory still works,
 and the real FUSE mount can be reused by relative or absolute path.
 
+**Taken — snajpagent bb61, reject contradictory live Pool import replies.**
+Do not print a reuse receipt from a failed response. Keep typed owner
+refusals and successful exact receipts unchanged in text and JSON.
+
 **Explicit Linux Pool import reuse checks for a covered parent.**
 A bind mount over a parent directory previously let `pool import --mountpoint`
 confirm a root path that no longer reached TideFS. Linux QA verified refusal
