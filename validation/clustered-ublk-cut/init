@@ -1632,7 +1632,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             # 64 KiB extent would fit both quotas and the 32-page policy.
             [ "$2" = 136 ] && [ "$3" = "$((8192 + $1))" ] &&
                 [ "$4" = 144 ] && [ "$5" = "$((16384 + $1))" ] || fail 'wrong cluster disk allocation'
-            [ "$(cat /run/tidefs/cache-pack-pages/limit)" = 32 ] || fail 'no spare local pages'
+            [ "$(stat -c %s /run/tidefs/cache-pack-pages)" = 32 ] || fail 'no spare local pages'
         }
         probe_reader() {
             if [ -n "${cluster_disk_credit:-}" ]; then
