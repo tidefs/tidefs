@@ -6487,10 +6487,12 @@ unchanged. After ordinary Pool deletion cleared the marker, the retry
 removed the victim and preserved its sibling. This does not reclaim the
 destroyed filesystem's payload space.
 
-**Taken — session e384, recover a stranded mirror orphan receipt on writable filesystem reopen.**
-Exercise the normal mounted recovery path after primary-only marker loss.
-Read-only inspection must not clear the receipt. After writable recovery,
-the detached filesystem should pass the existing destroy preflight.
+**Writable reopen clears a stranded orphan receipt on a complete mirror.**
+On Linux FUSE, read-only reopen kept the receipt after primary-only marker
+loss. Writable reopen cleared it after reconciling the selected inode state.
+Both filesystem roots and the linked witness stayed exact; a later offline
+destroy removed only the requested filesystem. This repairs the marker, not
+the destroyed filesystem's payload space.
 
 **Taken — session e384, recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
