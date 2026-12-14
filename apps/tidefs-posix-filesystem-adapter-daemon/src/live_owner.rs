@@ -4062,6 +4062,11 @@ fn pool_status(
         Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
         Err(std::sync::TryLockError::Poisoned(_)) => return LivePoolAdminResponse::error(1, "active block export lock poisoned"),
     };
+    let direct_manifest = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.direct_manifest_cache_stats(),
+        #[cfg(feature = "block-volume")]
+        LiveOwnerAdmin::StandaloneBlock { .. } => None,
+    };
     let access = pool_status_access(topology.read_only, reopen_required);
     if request.output.wants_json() {
         let mut status =
@@ -4118,6 +4123,12 @@ fn pool_status(
                 status[name]["activity"] = json!(stats.activity);
                 status[name]["residency"] = json!(stats.residency);
             }
+        }
+        if let Some((dataset, stats)) = direct_manifest {
+            status["mounted_direct_manifest_cache"] = json!({
+                "pool": stats,
+                "datasets": [{"dataset_id": dataset.to_string(), "stats": stats}],
+            });
         }
         LivePoolAdminResponse::ok_machine_json(status.to_string())
     } else {
@@ -4191,6 +4202,11 @@ fn pool_status(
                     }
                 }
             }
+        }
+        if let Some((dataset, stats)) = direct_manifest {
+            use std::fmt::Write;
+            let _ = write!(text, "\n  pinned manifest cache (Pool, root dataset {dataset}): hits={} misses={} fills={} retained_entries={} retained_bytes={}",
+                stats.hits, stats.misses, stats.fills, stats.retained_entries, stats.retained_bytes);
         }
         // Keep the daemon's formatted text, but bind it to the same status
         // identity as the machine projection. A client must not parse titles.

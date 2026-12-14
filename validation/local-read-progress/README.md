@@ -130,6 +130,16 @@ this workload. It does not establish a throughput gain or Ceph parity.
 The held-overwrite regression, four focused filesystem tests, Clippy,
 and the Rocq check of `CachedWholeFileRead.v` also passed.
 
+### Check pinned manifest status and Pool isolation
+
+Run `pinned-manifest.py TIDEFSCTL SCRATCH --check-status` in the same
+private mount namespace. The script opens two Pools, reads two exact
+ranges on one fixed direct descriptor, and compares text with JSON.
+Check that the first Pool records one miss, one fill, and one hit.
+Closing the descriptor must release the entry and bytes without clearing
+activity. The second Pool's sample stays empty. Export and reimport the
+first Pool to check that its counters reset.
+
 ### Count member reads after manifest retention
 
 Run `pinned-manifest.py TIDEFSCTL SCRATCH` in the same private mount

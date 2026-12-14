@@ -1929,11 +1929,12 @@ impl MemberReadPlan {
         reader: tidefs_local_object_store::pool::DetachedMemberRead,
         keyspace: FilesystemObjectKeyspace,
         view: &super::OpenFileRead,
+        stats: &std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheStats>>,
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
         Self::prepare_detached_with(reader, keyspace, view.file, offset, len, |reader, key, clipped| {
-            view.with_direct_manifest(reader, key, |bytes| {
+            view.with_direct_manifest(reader, key, stats, |bytes| {
                 decode_detached_manifest_window(view.file, bytes, offset, clipped)
             })
         })

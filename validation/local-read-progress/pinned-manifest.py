@@ -10,6 +10,7 @@ from pathlib import Path
 import random
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mounted-ram-admission'))
 from run import Pool, configure, require_private_runtime
@@ -24,13 +25,29 @@ def worker_reads(owner):
                for line in (task / 'io').read_text().splitlines() if line.startswith('syscr:'))
 
 
-def main(cli, scratch, reference):
+def manifest_stats(pool, *, check_text=False):
+    report = pool.status()['mounted_direct_manifest_cache']
+    stats = report['pool']
+    dataset, = report['datasets']
+    assert dataset == dict(dataset_id='00000000-0000-0000-0000-000000000000', stats=stats), report
+    if check_text:
+        prefix = f"pinned manifest cache (Pool, root dataset {dataset['dataset_id']}): "
+        line, = [line.strip() for line in pool.status(text=True).splitlines()
+                 if line.strip().startswith(prefix)]
+        assert dict(pair.split('=') for pair in line[len(prefix):].split()) == {
+            key: str(value) for key, value in stats.items()
+        }, (line, stats)
+    return stats
+
+
+def main(cli, scratch, reference, check_status):
     require_private_runtime()
-    configure('one')
+    configure('two' if check_status else 'one')
     workers = Path('/run/tidefs/worker-slots')
     workers.mkdir(mode=0o755)
-    (workers / 'limit').write_text('3\n')
-    for i in range(3):
+    limit = 6 if check_status else 3
+    (workers / 'limit').write_text(f'{limit}\n')
+    for i in range(limit):
         (workers / f'slot-{i}').touch(exist_ok=False)
     span = 256 << 10
     data = random.Random(424).randbytes(64 * span)
@@ -47,6 +64,13 @@ def main(cli, scratch, reference):
         pool.export()
         pool.mount('read-only', '--read-only', '--options', 'noatime', '--active-worker-limit', '3')
         assert os.statvfs(pool.mnt).f_flag & os.ST_RDONLY
+        if check_status:
+            other = Pool(cli, Path(work) / 'other', b'z')
+            stack.callback(other.close)
+            other.seed()
+            other.mount('idle', '--read-only')
+            empty = dict(hits=0, misses=0, fills=0, retained_entries=0, retained_bytes=0)
+            assert manifest_stats(other) == manifest_stats(pool, check_text=True) == empty
         with ExitStack() as readers:
             buf = readers.enter_context(mmap.mmap(-1, span))
             direct = os.open(path, os.O_RDONLY | os.O_DIRECT)
@@ -58,19 +82,44 @@ def main(cli, scratch, reference):
                 assert buf[:] == data[offset:offset + span]
 
             read(0)
-            before = pool.activity()
-            start = worker_reads(pool.owner)
-            for i in range(1, 65):
-                read(i)
-            requests = worker_reads(pool.owner) - start
-            after = pool.activity()
-            assert all(after[k] - before[k] == want for k, want in (
-                ('fixed_reads_deferred', 64), ('fixed_reads_inline_busy', 0),
-                ('fixed_reads_inline_unavailable', 0), ('fills', 0), ('window_fills', 0),
-            )), (before, after)
-            if reference is not None:
-                assert requests < reference, (requests, reference)
-            print(json.dumps(dict(direct_requests=64, worker_read_syscalls=requests)), flush=True)
+            if check_status:
+                before = manifest_stats(pool)
+                assert before == dict(empty, misses=1, fills=1, retained_entries=1,
+                                      retained_bytes=before['retained_bytes']), before
+                assert 0 < before['retained_bytes'] <= 16 * 1024, before
+                read(1)
+                resident = manifest_stats(pool, check_text=True)
+                assert resident == dict(before, hits=1), resident
+                assert manifest_stats(other) == empty
+            else:
+                before = pool.activity()
+                start = worker_reads(pool.owner)
+                for i in range(1, 65):
+                    read(i)
+                requests = worker_reads(pool.owner) - start
+                after = pool.activity()
+                assert all(after[k] - before[k] == want for k, want in (
+                    ('fixed_reads_deferred', 64), ('fixed_reads_inline_busy', 0),
+                    ('fixed_reads_inline_unavailable', 0), ('fills', 0), ('window_fills', 0),
+                )), (before, after)
+                if reference is not None:
+                    assert requests < reference, (requests, reference)
+                print(json.dumps(dict(direct_requests=64, worker_read_syscalls=requests)), flush=True)
+        if check_status:
+            for _ in range(20):
+                released = manifest_stats(pool)
+                if released['retained_entries'] == 0:
+                    break
+                time.sleep(.025)
+            assert released == dict(resident, retained_entries=0, retained_bytes=0), released
+            assert manifest_stats(pool, check_text=True) == released
+            assert manifest_stats(other) == empty
+            pool.export()
+            pool.mount('reimport', '--read-only')
+            assert manifest_stats(pool, check_text=True) == empty
+            other.export()
+            print(json.dumps(dict(resident=resident, released=released,
+                                  reimport_reset=True, sibling_pool_unchanged=True)), flush=True)
         pool.export()
 
 
@@ -78,7 +127,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--reference', type=int)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--reference', type=int)
+    mode.add_argument('--check-status', action='store_true')
     args = parser.parse_args()
     assert __debug__
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.reference)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.reference, args.check_status)

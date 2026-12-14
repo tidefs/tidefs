@@ -841,6 +841,24 @@ exact replies. Check removal of stale metadata after an overwrite. Use
 the established no-fault mixed workload to measure the effect on the
 carrier. Do not trade unread payload corruption for a benchmark gain.
 
+### Report pinned manifest metadata by Pool
+
+In live filesystem status, report one Pool sample and the root dataset
+row. Only that dataset uses the pinned manifest worker. Keep hits,
+misses, and fills for the life of the imported owner. Count a hit when
+both indexed locations match, a miss when the worker takes the fetch
+path, and a fill after budget admission. These are manifest events,
+not counts of replies or successful payload verifications.
+
+Report entries and charged buffer capacity together. An outstanding
+worker can retain a withdrawn view; release its gauges when the
+entry drops, not when the binding disappears. Keep the root row when
+empty. These bytes are part of the inode-state budget, not extra RAM.
+The report and the governor can sample at different times. Update only
+the manifest path; leave buffered hits, admission, and raw authority
+unchanged. Check that close releases the gauges, a different Pool is
+unaffected, and reimport resets the counters.
+
 ### Report fixed direct-read dispatch by Pool
 
 For a valid Linux fixed-view direct request, count one disposition near

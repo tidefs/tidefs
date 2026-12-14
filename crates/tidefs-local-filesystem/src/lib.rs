@@ -2632,6 +2632,21 @@ impl DerefMut for PoolDatasetOwner {
 /// Pool owner. This spelling names the same object; it is not another owner.
 pub type LocalFileSystem = PoolDatasetOwner;
 
+/// Retained manifest metadata and reuse by the root direct-read worker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DirectManifestCacheStats {
+    /// A retained manifest matched both live indexed locations.
+    pub hits: u64,
+    /// No retained manifest matched; the worker took the fetch path.
+    pub misses: u64,
+    /// Successful insertions after verification and budget admission.
+    pub fills: u64,
+    /// Charged entries, including withdrawn views that a worker still owns.
+    pub retained_entries: u64,
+    /// Charged manifest buffer capacity; part of the inode-state budget.
+    pub retained_bytes: u64,
+}
+
 struct OpenFileRead {
     file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
@@ -2643,6 +2658,15 @@ struct CachedDirectManifest {
     stamp: tidefs_local_object_store::pool::DetachedMetadataStamp,
     bytes: Vec<u8>,
     _charge: OpenFileReadCharge,
+    stats: Arc<Mutex<DirectManifestCacheStats>>,
+}
+
+impl Drop for CachedDirectManifest {
+    fn drop(&mut self) {
+        let mut stats = self.stats.lock().unwrap();
+        stats.retained_entries -= 1;
+        stats.retained_bytes -= self._charge.credit.size;
+    }
 }
 
 impl OpenFileRead {
@@ -2650,14 +2674,23 @@ impl OpenFileRead {
 
     fn with_direct_manifest<T>(
         &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
+        stats: &Arc<Mutex<DirectManifestCacheStats>>,
         use_bytes: impl FnOnce(&[u8]) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         {
             let mut slot = self.manifest.lock().unwrap();
             if let Some(entry) = slot.as_ref().filter(|entry| reader.metadata_matches(key, &entry.stamp)) {
+                {
+                    let mut stats = stats.lock().unwrap();
+                    stats.hits = stats.hits.saturating_add(1);
+                }
                 return use_bytes(&entry.bytes);
             }
             *slot = None;
+        }
+        {
+            let mut stats = stats.lock().unwrap();
+            stats.misses = stats.misses.saturating_add(1);
         }
         let Some((bytes, stamp)) = reader.observe_metadata(key, Self::MAX_CACHED_MANIFEST_BYTES)? else {
             return Ok(None);
@@ -2671,8 +2704,18 @@ impl OpenFileRead {
                 credit.partition.expect("open read credit is dataset-scoped"),
                 credit.category, bytes.capacity() as u64,
             ) {
-                *self.manifest.lock().unwrap() = Some(CachedDirectManifest {
+                let mut slot = self.manifest.lock().unwrap();
+                // A concurrent replacement drops its accounting first.
+                *slot = None;
+                {
+                    let mut stats = stats.lock().unwrap();
+                    stats.fills = stats.fills.saturating_add(1);
+                    stats.retained_entries += 1;
+                    stats.retained_bytes += credit.size;
+                }
+                *slot = Some(CachedDirectManifest {
                     stamp, bytes, _charge: OpenFileReadCharge { governor: governor.clone(), credit },
+                    stats: Arc::clone(stats),
                 });
             }
         }
@@ -3023,6 +3066,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
+    direct_manifest_stats: Arc<Mutex<DirectManifestCacheStats>>,
     file_preparation: Arc<[PreparationCredits; 2]>,
     volume_preparation: Arc<PreparationCredits>,
     attached: bool,
@@ -3071,6 +3115,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
+            direct_manifest_stats: Arc::default(),
             file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
             volume_preparation: Arc::new(PreparationCredits::new(2)),
             attached: false,
@@ -3085,6 +3130,14 @@ impl SharedPoolDatasetOwner {
         tidefs_cache_core::BudgetPartitionKey,
     ) {
         (self.read_cache_budget.clone(), self.dataset.into())
+    }
+
+    /// Pool lifetime snapshot for the root dataset, the only eligible worker.
+    #[must_use]
+    pub fn direct_manifest_cache_stats(&self) -> Option<(DatasetId, DirectManifestCacheStats)> {
+        (!self.attached && self.dataset == ROOT_DATASET_ID).then(|| {
+            (DatasetId::from_bytes(self.dataset), *self.direct_manifest_stats.lock().unwrap())
+        })
     }
 
     fn lock_selected(&self) -> PoolOwnerTurn<'_> {
@@ -3276,7 +3329,9 @@ impl SharedPoolDatasetOwner {
         Some(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
-                let read = MemberReadPlan::prepare_for_open(reader, keyspace, &view, offset, len)
+                let read = MemberReadPlan::prepare_for_open(
+                    reader, keyspace, &view, &owner.direct_manifest_stats, offset, len,
+                )
                     .and_then(|plan| match plan {
                         Some(plan) => plan.read(None),
                         None => Ok(None),
@@ -4125,6 +4180,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
+            direct_manifest_stats: Arc::clone(&self.direct_manifest_stats),
             file_preparation: Arc::clone(&self.file_preparation),
             volume_preparation: Arc::clone(&self.volume_preparation),
             attached: true,
@@ -23362,20 +23418,30 @@ mod orphan_index_integration_tests {
         let used = || budget.partition_used(dataset, tidefs_cache_core::BudgetCategory::InodeState);
         let before = used();
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(child.dataset));
+        let manifest_stats = &primary.direct_manifest_stats;
         for _ in 0..2 {
             let plan = MemberReadPlan::prepare_for_open(
-                held.source.pin().unwrap(), keyspace, &held, span as u64, span,
+                held.source.pin().unwrap(), keyspace, &held, manifest_stats, span as u64, span,
             ).unwrap().unwrap();
             assert_eq!(plan.read(None).unwrap().unwrap(), replacement);
         }
         let cached = held.manifest.lock().unwrap().as_ref().unwrap().bytes.capacity() as u64;
+        let resident = DirectManifestCacheStats {
+            hits: 1, misses: 1, fills: 1, retained_entries: 1, retained_bytes: cached,
+        };
+        assert_eq!(*manifest_stats.lock().unwrap(), resident);
         let weight = held.charge.credit.size;
         assert_eq!(used(), before + cached);
         child.discard_open_read(4);
         assert!(read(edited, 4).is_none());
         assert_eq!(used(), before + cached);
+        assert_eq!(*manifest_stats.lock().unwrap(), resident);
         drop(held);
         assert_eq!(used(), before - weight);
+        assert_eq!(primary.direct_manifest_cache_stats().unwrap().1, DirectManifestCacheStats {
+            retained_entries: 0, retained_bytes: 0, ..resident
+        });
+        assert!(child.direct_manifest_cache_stats().is_none());
     }
 
     #[test]

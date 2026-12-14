@@ -413,6 +413,16 @@ and the generation check. It ends after copying a hit or recording demand
 on a miss. It excludes any subsequent engine read, access time update
 and FUSE transport. Concurrent probes can overlap.
 
+To check whether direct-read workers reuse metadata, look for `pinned
+manifest cache` in `tidefsctl pool status POOL`. JSON shows the same sample
+under `mounted_direct_manifest_cache.pool` and in the root dataset row
+under `datasets`. That is the only dataset eligible for this worker path.
+`hits`, `misses`, and `fills` count manifest reuse, fetch attempts, and
+admitted entries since import. They do not measure payload-cache hits.
+`retained_entries` and `retained_bytes` show charged manifest buffers,
+including any kept alive by a pending worker. Those bytes are already
+included in `mounted_inode_cache.retained_bytes`; don't add them again.
+
 To see how many files share read history, check
 `mounted_read_cache.history` or the `read history` line in text status.
 `detailed_files` counts files with detailed histories. `summary_files`
