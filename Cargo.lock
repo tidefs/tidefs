@@ -3465,6 +3465,7 @@ dependencies = [
  "tidefs-canonical-frame",
  "tidefs-dataset-catalog",
  "tidefs-delegation-rpc",
+ "tidefs-diagnostic-output",
  "tidefs-local-member",
  "tidefs-local-object-store",
  "tidefs-membership-epoch",

@@ -339,3 +339,18 @@ Theorem full_recall_pipe_preserves_stop_and_return staged recalled drained pin_d
 Proof. now destruct staged, recalled, drained, pin_discharged. Qed.
 
 Print Assumptions full_recall_pipe_preserves_stop_and_return.
+
+(* Reporting a discard cannot supply the matching receive completion,
+   replace the device or cache evidence, or act as a quorum return. *)
+Definition sink_finish_after_discard_report matched quiesced cache_gone returned output :=
+  match output with
+  | QueueRecall.Printed | QueueRecall.OutputError =>
+      matched && managed_reader_can_return true quiesced cache_gone && returned
+  end.
+
+Theorem full_discard_pipe_preserves_exact_reader_return staged matched quiesced cache_gone returned :
+  sink_finish_after_discard_report matched quiesced cache_gone returned (QueueRecall.pipe_progress staged false) =
+  (matched && quiesced && cache_gone && returned).
+Proof. now destruct staged, matched, quiesced, cache_gone. Qed.
+
+Print Assumptions full_discard_pipe_preserves_exact_reader_return.

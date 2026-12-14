@@ -172,7 +172,9 @@ impl<'a> FrameSink<'a> {
         if let Some(d) = self.pending.as_mut() {
             let receipt = d.wait_until(end)?;
             self.pending = None;
-            eprintln!("cluster frame sink: receive discarded: {receipt:?}");
+            tidefs_diagnostic_output::message(format_args!(
+                "cluster frame sink: receive discarded: {receipt:?}"
+            ));
         }
         Ok(())
     }
