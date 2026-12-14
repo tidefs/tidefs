@@ -151,6 +151,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             model_mode = '--cut-retirement-reply' if cut_retirement_reply else '--provision'
         if bridge_loss:
             model_mode = '--bridge-loss'
+        if mode == 'sparse-seed':
+            model_mode = '--sparse-copy'
         model_args = [card, *map(str, fds), model_mode]
         if replace_pair or replace is not None:
             request, model_control = pair(socket.SOCK_SEQPACKET)

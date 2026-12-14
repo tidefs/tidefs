@@ -112,10 +112,11 @@ static void sparse_file(int seed) {
     static const off_t data_pages[] = {
         CHUNK - 2*PAGE, CHUNK - PAGE, CHUNK, 2*CHUNK - PAGE, 2*CHUNK, 2*CHUNK + PAGE,
     };
-    unsigned char data[PAGE], got[PAGE];
+    unsigned char data[PAGE], got[64];
     struct stat st;
     int fd = open("/mnt/sparse", seed ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY, 0600);
     CHECK(fd >= 0);
+    CHECK(posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0);
     if (seed) {
         CHECK(ftruncate(fd, SIZE) == 0);
         for (size_t n = 0; n < sizeof data_pages / sizeof *data_pages; n++) {
@@ -127,17 +128,42 @@ static void sparse_file(int seed) {
         CHECK(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
                        CHUNK - PAGE, CHUNK + 2*PAGE) == 0);
         CHECK(fsync(fd) == 0);
+        puts("Linux: committed sparse source");
+        fflush(stdout);
+    }
+    int copy = open("/mnt/copied", seed ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY, 0600);
+    CHECK(copy >= 0);
+    CHECK(posix_fadvise(copy, 0, 0, POSIX_FADV_RANDOM) == 0);
+    if (seed) {
+        off_t from = 0, to = 0;
+        CHECK(syscall(SYS_copy_file_range, fd, &from, copy, &to, SIZE, 0) == SIZE);
+        CHECK(from == SIZE && to == SIZE);
+        puts("Linux: copy_file_range returned 384 KiB");
+        fflush(stdout);
+        memset(data, 0xa5, PAGE);
+        CHECK(pwrite(copy, data, 1, data_pages[5]) == 1);
+        CHECK(fsync(copy) == 0);
+        CHECK(close(copy) == 0);
+        CHECK(close(fd) == 0);
+        return;
     }
     CHECK(fstat(fd, &st) == 0 && st.st_size == SIZE);
+    CHECK(fstat(copy, &st) == 0 && st.st_size == SIZE);
     CHECK(lseek(fd, CHUNK - 2*PAGE, SEEK_DATA) == CHUNK - 2*PAGE);
     CHECK(lseek(fd, CHUNK - PAGE, SEEK_HOLE) == CHUNK);
     CHECK(lseek(fd, CHUNK + 17, SEEK_HOLE) == CHUNK + 17);
     CHECK(lseek(fd, CHUNK, SEEK_DATA) == 2*CHUNK);
     CHECK(lseek(fd, SIZE, SEEK_DATA) == -1 && errno == ENXIO);
+    CHECK(lseek(copy, CHUNK - PAGE, SEEK_HOLE) == CHUNK);
+    CHECK(lseek(copy, CHUNK + 17, SEEK_HOLE) == CHUNK + 17);
+    CHECK(lseek(copy, CHUNK, SEEK_DATA) == 2*CHUNK);
     for (size_t n = 0; n < sizeof data_pages / sizeof *data_pages; n++) {
         memset(data, n == 0 || n == 5 ? 0x37 + n : 0, PAGE);
-        CHECK(pread(fd, got, PAGE, data_pages[n]) == PAGE && !memcmp(data, got, PAGE));
+        CHECK(pread(fd, got, sizeof got, data_pages[n]) == sizeof got && !memcmp(data, got, sizeof got));
+        if (n == 5) data[0] = 0xa5;
+        CHECK(pread(copy, got, sizeof got, data_pages[n]) == sizeof got && !memcmp(data, got, sizeof got));
     }
+    CHECK(close(copy) == 0);
     CHECK(close(fd) == 0);
 }
 

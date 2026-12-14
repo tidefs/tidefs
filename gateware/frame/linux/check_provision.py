@@ -633,9 +633,9 @@ def run(kernel, initrd, card, peer, cli, mode=None):
         if mode == '--sparse':
             for session, method in enumerate(('sparse-seed', 'sparse-read'), start=1):
                 run_guest(kernel, initrd, card, peer, live, method, session,
-                          b'PASSED Linux found the file hole and retained bytes on both devices',
+                          b'PASSED Linux retained the sparse source, copied holes and both devices',
                           board_map=raw, configured=True)
-            print('PASSED sparse file survived a cold handback')
+            print('PASSED sparse copy offload, retained holes and independent data after cold handback')
             return
         if mode == '--zeroes':
             for session, method in enumerate(('zero-preserve', 'zero-unmap'), start=1):

@@ -68,6 +68,7 @@ struct Mac {
     // Guest syscalls can split. Measure the actual FUSE frames on the
     // ordinary lane, which has only one operation in flight at a time.
     bool reading = false, full_write = false, full_read = false;
+    bool saw_sparse_copy = false;
     void check_file(const vector<uint8_t> &request, const vector<uint8_t> &reply) {
         if (request[20] != 'F' || request[60] || request[61]) return;
         constexpr unsigned payload = 128 * 1024;
@@ -133,6 +134,17 @@ struct Mac {
         auto request = move(sent.front());
         sent.pop_front();
         require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
+        if (files && request.size() == 672 && request[20] == 'F' && request[62] == 1 &&
+                !request[60] && !request[61]) {
+            uint32_t length, opcode;
+            memcpy(&length, request.data() + 128, sizeof length);
+            memcpy(&opcode, request.data() + 132, sizeof opcode);
+            if (opcode == 47 && length == 96) { // FUSE_COPY_FILE_RANGE: header + seven words.
+                uint64_t count;
+                memcpy(&count, request.data() + 128 + 40 + 5*8, sizeof count);
+                saw_sparse_copy |= count == 3 * 128 * 1024;
+            }
+        }
         if (single_session) {
             require(replies.size() < 2, "too many pending MAC replies");
             replies.push_back(move(reply));
@@ -296,7 +308,7 @@ struct Board {
 
     int serial = -1, fences = -1, supervisor = -1;
     bool cut_retirement_reply = false, cut_rebind_reply = false, bridge_loss = false;
-    bool cut_pair_reply = false, cut_pair_install = false;
+    bool cut_pair_reply = false, cut_pair_install = false, expect_sparse_copy = false;
     unsigned serial_offset = 0;
     bool refused_ambiguous_return = false;
     tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {}, {}};
@@ -598,6 +610,8 @@ struct Board {
         }
         if (net.single_session) {
             require(block.interrupts && fs.interrupts, "missing single-session guest I/O");
+            if (expect_sparse_copy)
+                require(file.saw_sparse_copy, "no 384 KiB FUSE_COPY_FILE_RANGE crossed the file link");
             // Linux's driver unbind can leave ACKNOWLEDGE set. After
             // proxy disconnect, explicitly reset and drain each function
             // before certifying retirement and the owners' handback.
@@ -692,10 +706,13 @@ int main(int argc, char **argv) try {
     bool live_provision = cut_rebind_reply || cut_pair_reply || cut_pair_install ||
                           (argc == 9 && string(argv[7]) == "--replace");
     bool bridge_loss = argc == 8 && string(argv[7]) == "--bridge-loss";
-    bool provision = live_provision || cut_retirement_reply || bridge_loss || (argc == 8 && string(argv[7]) == "--provision");
+    bool sparse_copy = argc == 8 && string(argv[7]) == "--sparse-copy";
+    bool provision = live_provision || cut_retirement_reply || bridge_loss || sparse_copy ||
+                     (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
+    board.expect_sparse_copy = sparse_copy;
     board.net.single_session = board.file.single_session = single_session;
     board.net.connect(stoi(argv[3]), provision ? -1 : stoi(argv[5]));
     board.file.connect(stoi(argv[4]), provision ? -1 : stoi(argv[6]));

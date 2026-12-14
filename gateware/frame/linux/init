@@ -132,7 +132,7 @@ case " $cmdline " in
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
     $bb cmp /prefix /observed
     finish_pair
-    echo 'PASSED Linux found the file hole and retained bytes on both devices'
+    echo 'PASSED Linux retained the sparse source, copied holes and both devices'
     exit 0 ;;
 *\ tidefs-zero-preserve\ *|*\ tidefs-zero-unmap\ *)
     $bb mount -t virtiofs "$tag" /mnt

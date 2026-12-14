@@ -312,11 +312,13 @@ gateware/frame/linux/check.sh --recovery --profile "$install_dir/profile" \
     "/boot/vmlinuz-$release" "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
 ```
 
-Run `--sparse` to punch a hole across content-chunk boundaries and verify
-the result after cold handback. The fixture uses TideFS's default 128 KiB
-chunks: `SEEK_DATA` and `SEEK_HOLE` distinguish the unmapped middle chunk;
-the partial edges stay mapped but read back as zero. The guest also
-checks the preserved file bytes and a separate block payload on both boots.
+Run `--sparse` to punch a hole across content-chunk boundaries and copy the
+384 KiB file with `copy_file_range`. The card model checks that a FUSE copy
+request for the full range crossed the file link. After cold handback,
+Linux checks the hole in both files with `SEEK_DATA` and `SEEK_HOLE` and
+checks that changing the copy left the source bytes intact. The partial
+edges stay mapped but read back as zero. The test also checks a separate
+block payload on both boots.
 
 Run `--provision-tap` to exercise the trusted SUME launcher with Ethernet
 forwarding. Use the same isolated TAP pairs described below. The fixture
