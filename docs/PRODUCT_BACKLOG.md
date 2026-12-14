@@ -5333,6 +5333,10 @@ volume intact. After repair, deletion survived reopen. The writer still checks
 the admitted identity and repeats reclaim validation against the recovered
 state. The live path is unchanged.
 
+**Taken — session e384, report quorum authority for ordinary volume destruction.**
+Reject a voter-bound volume before reclaim planning rather than reporting its
+healthy Pool as corrupt. Verify that an unbound sibling can still be removed.
+
 **Uncertain offline dataset creation releases the stopped import claim.**
 A failed selector write on the second mirror member returned an error asking
 for reopen, removed the claim, and left both labels `ACTIVE`. Read-only
