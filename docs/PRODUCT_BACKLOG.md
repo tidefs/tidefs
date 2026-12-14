@@ -29537,6 +29537,11 @@ fenced further mutations. Opening a directory by its existing inode ID
 previously used the stale path and returned `ENOENT`. The open now resolves
 the restored path; the rollback still reports the error and requires reopen.
 
+**Taken — session e384, verify successful live rollback against the Linux FUSE page and dentry caches.**
+Read changed bytes through a file descriptor that stays open across rollback;
+check that the same descriptor and restored names show the selected snapshot
+after rollback returns, then cold-reopen the Pool.
+
 **Manual snapshot prune works on a writable mounted FUSE root.** The live
 route previously rejected the command as unsupported. Linux verified the
 retention report, deletion of an eligible snapshot, and preservation of a
