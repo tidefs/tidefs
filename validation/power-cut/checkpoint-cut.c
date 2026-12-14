@@ -242,7 +242,10 @@ ssize_t write(int fd, const void *buf, size_t count)
     }
     ssize_t n = real(fd, buf, count);
     hold_export_reply(buf, n);
-    if (n >= 0 && is_pool_root(buf, n) && access("/arm", F_OK) == 0) {
+    // The reclaim cut waits for a complete one-member dependency batch,
+    // even when an ordinary checkpoint between batches uses separate writes.
+    if (n >= 0 && is_pool_root(buf, n) && access("/arm", F_OK) == 0 &&
+        access("/cut-reclaim-page-one-member", F_OK) != 0) {
         struct stat opened;
         if (fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(21);
         if (access("/mixed-erasure", F_OK) == 0) {
