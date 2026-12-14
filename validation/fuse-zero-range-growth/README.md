@@ -73,6 +73,11 @@ exact atime after `fsync` and clean reopen.
 Use `--relatime-noatime-lifecycle` to check unread `O_NOATIME` opens and
 closes with writeback on and off. It verifies exact timestamps after clean
 reopen and checks that ordinary reads still advance atime.
+
+Use `--relatime-noatime-read` to toggle `O_NOATIME` on one descriptor and
+check exact bytes and timestamps on reads after page eviction. It verifies
+the final timestamp after clean reopen with writeback on and off.
+
 Use `--unlinked-hole-copy` to copy a hole through an open source descriptor
 after unlinking the source and giving its name to a different file. Check
 the retained source bytes, the replacement file, and the destination's

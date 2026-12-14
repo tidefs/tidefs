@@ -28034,10 +28034,13 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
-**Taken — snajpagent a013, `O_NOATIME` on observed local `relatime` reads.**
-Check the current `FUSE_READ` flags, including `F_SETFL` on an existing
-handle. Preserve the pending relatime hint and leave guest mounts and
-reads satisfied entirely by the kernel cache out of scope.
+**Local Linux FUSE `relatime` reads honor the current `O_NOATIME` flag.**
+Reads reaching FUSE previously advanced atime even when the request carried
+`O_NOATIME`. The [mounted check](../validation/fuse-zero-range-growth/)
+matched ext4 on Linux `6.8.0-147-generic`: toggling the flag on one open
+handle changed atime behavior without changing bytes, mtime, or ctime.
+The check passed with writeback on and off, and the final exact atime survived
+clean reopen. Guest mounts and reads satisfied by the kernel cache are unchanged.
 
 **Local Linux FUSE `relatime` open and release honor `O_NOATIME`.**
 An unread handle previously advanced atime at open with writeback on or off,
