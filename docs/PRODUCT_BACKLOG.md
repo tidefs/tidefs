@@ -54343,6 +54343,13 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
+**Taken — session nine, return an unused direct filesystem grant after lost replies.**
+Use the same still-running activation to return its exact grant after all
+acquisition replies are lost, without mounting or reopening admission.
+Keep refusal when the grant cannot be confirmed or returned. This covers
+`filesystem-mount` and the shared guest writer startup, not recovery of a
+holder that has died before recording a drain.
+
 **Unconfirmed clustered filesystem writer at startup.** A direct writer
 that times out now warns that a reservation may remain. In the
 [lost-grant test](../validation/clustered-filesystem/README.md#lost-direct-grant),
