@@ -40735,10 +40735,13 @@ without the child idle worker. Both witnesses and the retained snapshot
 verified. The refill test did not inspect that file's receipts, so the
 separate targeted retirement test does not explain the capacity result.
 
-**Taken — session e384, trace receipts for the 16 MiB named refill fixture.**
-Inspect the same file before rollback, at cold reopen, and after the idle
-window. Count authenticated original chunk receipts and selected queue
-entries to separate worker progress from the allocator's reuse behavior.
+**Named singleton rollback matched unlink after the child queue drained.**
+After the three-second window, 113 of the file's 129 original receipts
+still remained in each removal arm. After a later cut verified that all
+129 had retired, unlink and rollback each allowed 113 MiB of synced parent
+refill versus 101 MiB when keeping the file. Both witnesses and the retained
+snapshot verified. The [receipt cuts](../validation/filesystem-rollback-refill/README.md#refill-after-verifying-that-reclaim-finished)
+show bounded reclaim progressing across reopen, not a drain-time guarantee.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent

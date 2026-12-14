@@ -124,3 +124,38 @@ its former space was not available to the parent writer.
 | --- | --- |
 | Parent | `f9027cad85d0d80c3eae2e24aec008ac28c7f67d8cea1b79c48c036207ca207e` |
 | Child idle enabled | `d8c0bfe9356eec24d7b848ce04ed90286a8f0dd35ef06b481430bc63622c4d1c` |
+
+### Refill after verifying that reclaim finished
+
+With `08b7bb36c` on the same Linux singleton, the parent synced 113 MiB
+after the child's discarded file was fully retired, versus 101 MiB when
+keeping the file. Both unlink and rollback reached 113 MiB. Both witnesses
+stayed exact, and the retained child snapshot passed scrub.
+
+The probe captured the 16 MiB file's original layout and 128 chunk receipts
+before the action. At each cut, it cleanly exported the Pool, checked those
+exact receipts and queue entries through a read-only reopen, and imported
+the Pool again for the next interval. The table counts original receipts
+still present in the run that verified retirement before refill.
+
+| Cut | Keep | Unlink | Roll back |
+| --- | ---: | ---: | ---: |
+| Before action | 129 | 129 | 129 |
+| After action and export | 129 | 129 | 129 |
+| After 3 seconds idle and export | 129 | 113 | 113 |
+| After another 12 seconds idle and export | 129 | 35 | 34 |
+| After another 20 seconds idle and export | 129 | 0 | 0 |
+| Synced refill (bytes) | 105,906,176 | 118,489,088 | 118,489,088 |
+
+In both removal arms, the pending entries matched the remaining original
+receipts at every post-action cut. Before refill, neither the payload nor
+the receipt had a live raw slot for any of the 129 keys. The idle periods
+were separated by export and reopen. This run measures usable space in the
+fixture, not a drain deadline or the full allocator cost of the 16 MiB file.
+
+An earlier instrumented run started filling after the 12-second interval,
+with 36 unlink and 33 rollback receipts still present. It synced 109 MiB
+after unlink and 108 MiB after rollback. Neither arm had any of the original
+receipts after refill. Log SHA-256: `406b16c2b094d89ddff969e9315b7523f94f1571603810a7361e8b28ee3562af`
+(partial drain before refill) and `febbec3564a473213f274645e90cf263936b30a158d5a2115361d64305e6e892`
+(complete drain before refill).
