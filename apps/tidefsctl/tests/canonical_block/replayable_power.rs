@@ -1624,8 +1624,9 @@ fn replayable_image_ram_uses_host_cell() {
 
     let whole = Governor::mounted_read_cache_on_host();
     assert_eq!(whole.mounted_read_cache_host_status(), "reserved");
-    let (server, disk, _) = attach(member, seed.generation.get());
-    let disk = direct(&disk);
+    let (server, dev, _) = attach(member, seed.generation.get());
+    let disk = direct(&dev);
+    drop(dev);
     write(&disk, 4096, 0xa2);
     drop(whole);
     // The full policy denied the optional cache, not the live writer.
@@ -1634,13 +1635,15 @@ fn replayable_image_ram_uses_host_cell() {
     stop_export(server);
     println!("IMAGE-RAM full node: exact writes and no retained cell");
 
-    let (server, disk, sys) = attach(member, seed.generation.get());
-    let disk = direct(&disk);
+    let (server, dev, sys) = attach(member, seed.generation.get());
+    let disk = direct(&dev);
+    drop(dev);
     let seq = fs::read_to_string(sys.join("diskseq")).unwrap();
     write(&disk, 8192, 0xb3);
     check(&disk, 4096, 0xa2);
     assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), seq);
-    assert!(!PeerReadReservation::for_pool_verification_on_host(ID.pool).permits_retention());
+    assert!(!PeerReadReservation::for_pool_verification_on_host(ID.pool).permits_retention(),
+        "live replayable writer did not reserve the Pool verification cell");
     assert_eq!(set_mounted_ram_slots(1).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(Governor::mounted_read_cache_on_host().mounted_read_cache_host_status(), "bypassed");
     drop(disk);
