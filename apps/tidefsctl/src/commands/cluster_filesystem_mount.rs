@@ -101,6 +101,9 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 }
             });
             let returned = rt.block_on(queue.finish_unmounted(return_grant));
+            for (phase, start, end) in report.namespace_trace {
+                cluster_message(format_args!("NAMESPACE-TRACE {phase} {start} {end}"));
+            }
             for message in [report.first_write_failure.as_deref(), size_warning]
                 .into_iter()
                 .flatten()

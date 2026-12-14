@@ -25,9 +25,42 @@ fn file_inode(node: u64) -> Option<Nz> {
     Nz::new(node).filter(|n| n.get() != ROOT)
 }
 
+// Opt-in diagnostic only. Store bounded timestamps and static labels; never
+// write a trace from inside a kernel callback.
+#[derive(Default)]
+struct NamespaceTrace(Vec<(&'static str, u64, u64)>);
+
+impl NamespaceTrace {
+    fn from_env() -> Self {
+        if std::env::var_os("TIDEFS_TEST_NAMESPACE_TRACE").as_deref() == Some(OsStr::new("1")) {
+            Self(Vec::with_capacity(4096))
+        } else {
+            Self::default()
+        }
+    }
+
+    fn now() -> u64 {
+        // Use the same Linux clock as the fixture and the voter pread probe.
+        let mut stamp = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let ok = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut stamp) } == 0;
+        if ok { stamp.tv_sec as u64 * 1_000_000_000 + stamp.tv_nsec as u64 } else { 0 }
+    }
+
+    fn start(&self) -> Option<u64> {
+        (self.0.len() < self.0.capacity()).then(Self::now)
+    }
+
+    fn finish(&mut self, phase: &'static str, start: Option<u64>) {
+        if let Some(start) = start {
+            self.0.push((phase, start, Self::now()));
+        }
+    }
+}
+
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     report: &'q mut QuorumMountReport,
+    trace: NamespaceTrace,
     runtime: &'q tokio::runtime::Runtime,
     owner: (u32, u32),
     handles: BTreeMap<u64, (u64, i32)>,
@@ -60,10 +93,15 @@ impl Adapter<'_, '_> {
         if name.len() > MAX_NAME_BYTES {
             return Err(libc::ENAMETOOLONG);
         }
-        match self
-            .runtime
-            .block_on(self.queue.lookup(name.as_bytes()))
-            .map_err(|_| libc::EIO)?
+        let start = self.trace.start();
+        let result = self.runtime.block_on(self.queue.lookup(name.as_bytes()));
+        let phase = match &result {
+            Ok(FilesystemResult::File(..)) => "lookup-hit",
+            Ok(FilesystemResult::Absent) => "lookup-miss",
+            _ => "lookup-error",
+        };
+        self.trace.finish(phase, start);
+        match result.map_err(|_| libc::EIO)?
         {
             FilesystemResult::File(file, _) => Ok(Some(file)),
             FilesystemResult::Absent => Ok(None),
@@ -88,12 +126,19 @@ impl Adapter<'_, '_> {
             FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
         }
     }
-    fn confirmed_inode(&mut self, node: u64) -> Result<NamedFile, i32> {
+    fn confirmed_inode(&mut self, node: u64, phase: &'static str) -> Result<NamedFile, i32> {
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
-        self.runtime
-            .block_on(self.queue.mounted_inode(inode))
-            .map_err(|_| libc::EIO)?
-            .ok_or(libc::ENOENT)
+        let start = self.trace.start();
+        let result = self.runtime.block_on(self.queue.mounted_inode(inode));
+        self.trace.finish(phase, start);
+        result.map_err(|_| libc::EIO)?.ok_or(libc::ENOENT)
+    }
+
+    fn confirm_view(&mut self, phase: &'static str) -> io::Result<()> {
+        let start = self.trace.start();
+        let result = self.runtime.block_on(self.queue.check_mounted_view());
+        self.trace.finish(phase, start);
+        result
     }
     fn file_attr(&self, file: NamedFile) -> FileAttr {
         super::canonical_mount::file_attr(
@@ -186,11 +231,7 @@ impl Filesystem for Adapter<'_, '_> {
             // Linux checks root permissions before OPENDIR. Only the fixed
             // mount attributes are available on the way to a recovery sync.
             if !self.queue.pending() {
-                if self
-                    .runtime
-                    .block_on(self.queue.check_mounted_view())
-                    .is_err()
-                {
+                if self.confirm_view("getattr-root").is_err() {
                     return reply.error(libc::EIO);
                 }
             }
@@ -199,7 +240,7 @@ impl Filesystem for Adapter<'_, '_> {
                 PosixAttrs::canonical_root(self.owner, true),
             ))
         } else {
-            self.confirmed_inode(node).map(|file| self.file_attr(file))
+            self.confirmed_inode(node, "getattr-file").map(|file| self.file_attr(file))
         };
         match attr {
             Ok(a) => reply.attr(&TTL, &a),
@@ -270,7 +311,7 @@ impl Filesystem for Adapter<'_, '_> {
         let result = if flags & libc::O_TRUNC != 0 {
             self.resize_file(node, 0).map(|(_, changed)| changed)
         } else {
-            self.confirmed_inode(node).map(|_| false)
+            self.confirmed_inode(node, "open-file").map(|_| false)
         };
         let changed = match result {
             Ok(changed) => changed,
@@ -461,7 +502,10 @@ impl Filesystem for Adapter<'_, '_> {
             // the root must neither retry the edit nor offer any names.
             None
         } else {
-            match self.runtime.block_on(self.queue.capture_directory()) {
+            let start = self.trace.start();
+            let result = self.runtime.block_on(self.queue.capture_directory());
+            self.trace.finish("opendir", start);
+            match result {
                 Ok(rows) => Some(rows),
                 Err(_) => return reply.error(libc::EIO),
             }
@@ -478,16 +522,13 @@ impl Filesystem for Adapter<'_, '_> {
         }
         // An open handle preserves ordering and cookies, not authority to
         // respond from cached names after loss of the selected quorum view.
-        let Some(rows) = self.directories[&fh].as_deref() else {
-            return reply.error(libc::EIO);
-        };
-        if self
-            .runtime
-            .block_on(self.queue.check_mounted_view())
-            .is_err()
-        {
+        if self.directories[&fh].is_none() {
             return reply.error(libc::EIO);
         }
+        if self.confirm_view(if offset == 0 { "readdir-start" } else { "readdir-next" }).is_err() {
+            return reply.error(libc::EIO);
+        }
+        let rows = self.directories[&fh].as_deref().expect("same captured handle");
         super::canonical_mount::directory_page(rows, offset, reply);
     }
     fn releasedir(&mut self, _: &Request<'_>, node: u64, fh: u64, _: i32, reply: ReplyEmpty) {
@@ -513,6 +554,12 @@ impl Filesystem for Adapter<'_, '_> {
     }
 }
 
+impl Drop for Adapter<'_, '_> {
+    fn drop(&mut self) {
+        self.report.namespace_trace = std::mem::take(&mut self.trace.0);
+    }
+}
+
 impl Adapter<'_, '_> {
     fn sync_queue(&mut self, reply: ReplyEmpty) {
         // A fenced mount cannot start another edit. A refusal here belongs
@@ -533,6 +580,7 @@ pub struct QuorumMountReport {
     // FSYNC cannot publish a missed i_size change. Keep the fence unless
     // exact retry proves the pending edit never changed the file.
     pub writes_need_remount: bool,
+    pub namespace_trace: Vec<(&'static str, u64, u64)>,
 }
 
 /// The blocking FUSE session returns only after the mount has stopped.
@@ -558,6 +606,7 @@ pub fn run_quorum_mount(
     let adapter = Adapter {
         queue,
         report,
+        trace: NamespaceTrace::from_env(),
         runtime,
         owner: (
             rustix::process::geteuid().as_raw(),
