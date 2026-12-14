@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use super::quorum::{identity, read_der};
 use super::cluster_message;
+use super::quorum::{identity, read_der};
 use crate::commands::quorum_holder::return_grant;
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -241,11 +241,7 @@ pub(super) fn with_writer<T>(
                     match c.try_acquire(id, &h, Access::Write, Nz::MIN).await {
                         Ok(TryGrant::Granted(grant)) => return Ok((id, grant)),
                         Ok(TryGrant::Busy) => {
-                            let snapshot = c
-                                .filesystem_busy_reservations(id, &h, Nz::MIN)
-                                .await
-                                .ok()
-                                .flatten();
+                            let snapshot = c.filesystem_busy_reservations(id, &h, Nz::MIN).await;
                             let message = blocked_message(snapshot);
                             return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
                         }
@@ -271,11 +267,19 @@ pub(super) fn with_writer<T>(
     serve(&c, &h, &rt, slot, grant)
 }
 
-fn blocked_message(snapshot: Option<tidefs_delegation_rpc::authority::WriterWait>) -> String {
+fn blocked_message(
+    snapshot: io::Result<Option<tidefs_delegation_rpc::authority::WriterWait>>,
+) -> String {
     use crate::commands::pool::canonical_hex;
     use std::fmt::Write;
-    let Some(snapshot) = snapshot else {
-        return "filesystem writer is blocked; outstanding reservations unknown".into();
+    let snapshot = match snapshot {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => {
+            return "filesystem writer is blocked; outstanding reservations unknown (no verified snapshot)".into();
+        }
+        Err(_) => {
+            return "filesystem writer is blocked; outstanding reservations unknown (status request failed)".into();
+        }
     };
     if snapshot.blockers.is_empty() {
         return format!(
@@ -312,16 +316,20 @@ mod tests {
     use tidefs_delegation_rpc::authority::WriterWait;
 
     #[test]
-    fn blocked_mount_distinguishes_empty_from_unknown() {
+    fn blocked_mount_distinguishes_empty_missing_and_failed_status() {
         assert_eq!(
-            blocked_message(None),
-            "filesystem writer is blocked; outstanding reservations unknown"
+            blocked_message(Ok(None)),
+            "filesystem writer is blocked; outstanding reservations unknown (no verified snapshot)"
         );
         assert_eq!(
-            blocked_message(Some(WriterWait {
+            blocked_message(Err(io::Error::other("internal route details"))),
+            "filesystem writer is blocked; outstanding reservations unknown (status request failed)"
+        );
+        assert_eq!(
+            blocked_message(Ok(Some(WriterWait {
                 applied_index: Nz::MIN,
                 blockers: vec![]
-            })),
+            }))),
             "filesystem writer is blocked; no outstanding holder at applied index 1"
         );
     }

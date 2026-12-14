@@ -1511,6 +1511,27 @@ on this build.
 | Confirmed handback log | `dda0c1b1328f4d4a13d270580e1f639a9c6ac50b07f7bba8394f3513283e194b` |
 | Recall-only custody and diagnostic failure log | `1792d1f4a292516cb174438644354af6b69d9c5c7fab5bb124a28d167fb2fb0d` |
 
+#### Distinguish a failed reservation status request
+
+After a `Busy` refusal, the CLI reports `status request failed` if the
+status call returns an error, and `no verified snapshot` if the call
+returns no view. Neither result means the reservation list is empty.
+Only a verified snapshot can name a holder or report no outstanding
+holder. The CLI still refuses the mount and does not retry the lookup.
+
+A loopback relay on the copied survivor pair forwarded the exact saved
+`Busy` reply and closed only the subsequent status connection. The old
+CLI reported `outstanding reservations unknown`; the new CLI added
+`status request failed` without naming a grant. Without the cut, both
+versions reported recalled grant 1. Both cut runs left the journals at
+term 4, index 9. This controlled cut does not explain the earlier failure
+after holder death.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Baseline status cut log | `5d845ad5aeed53d1aa8d0392c1d1da44f2338edbae38f9b66bf3363976f50a80` |
+| Patched status cut log | `a431bc7ff9adb9651c9f03b0e20e985605b416b8dd7d9746755aea95ce0ae6ce` |
+
 ### Sync during a leader election
 
 ```sh
