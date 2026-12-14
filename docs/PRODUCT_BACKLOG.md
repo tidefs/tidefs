@@ -5909,6 +5909,11 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact live device replacement JSON receipts.**
+Check the serving Pool, both requested paths and the replacement outcome
+before reporting that the old member can be detached. Preserve typed
+refusals and incomplete rebuild diagnostics.
+
 **Live device removal JSON confirms the Pool, member path, and outcome.**
 The CLI rejects mismatched or contradictory reports. A completed receipt
 confirms the survivor topology was committed, without claiming secure erase.
