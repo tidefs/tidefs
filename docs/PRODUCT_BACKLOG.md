@@ -52122,6 +52122,13 @@ ublk, virtiofs and vhost-user-blk fixtures again from their expected nesting
 with the same archive, not a newer build. These VM and circuit checks do
 not qualify independent power cuts, hardware fencing or the real board.
 
+**Taken — session b851, M5 clustered ublk return checkpoint after a leader cut.**
+The signed `dad0a4a7e30b` return-renewal row reports that the held
+return checkpoint changed before a reply was seen. Holder hard-stop and
+committed-return replay passed, as did clustered FUSE. Compare the saved
+and reopened checkpoint and the packet hold, then repeat the exact row.
+No claim on warm read transport, provisioning, or the aligned block path.
+
 **Linux card owner-loss recovery from a disconnected install.**
 The [Linux card fixture](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 accepts `--profile` as of `117aa81c7`. It requires both installed executables
