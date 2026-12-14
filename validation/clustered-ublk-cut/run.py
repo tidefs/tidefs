@@ -1686,20 +1686,20 @@ def block_learner(lab, votes, elected, expiry_window):
         lab.isolated_voters.update({2, 6})
         command('REPLACEMENT-JOINT-OLD-ONLY', 'CUT-REPLACEMENT-JOINT-OLD-ONLY-UNCONFIRMED')
         lab.isolated_voters.clear()
-        if lab.opts.lagging_replacement:
-            # Keep the original three up so they can finish the joint
-            # transition. Do not send slot 4 the joint commit or final entry.
-            print('HOST: keep slot 4 isolated through the final replacement receipt', flush=True)
-            lab.isolated_voters.add(6)
-            dropped_at_cut = sum(count for pair, count in lab.dropped_isolated.items() if 6 in pair)
+        lagging = 6 if lab.opts.lagging_replacement else 1 if lab.opts.lagging_original else None
+        if lagging is not None:
+            # The other three can finish replacement without this slot.
+            print(f'HOST: keep guest {lagging} isolated through the final replacement receipt', flush=True)
+            lab.isolated_voters.add(lagging)
+            dropped_at_cut = sum(count for pair, count in lab.dropped_isolated.items() if lagging in pair)
         command('REPLACEMENT-CHECK-JOINT', 'CUT-REPLACEMENT-JOINT-HELD')
         if lab.opts.live_block_promotion:
             # Slots 1, 2 and 4 satisfy both joint majorities without the
             # retiring slot. The leader we cut must be a successor voter.
             lab.isolated_voters.add(3)
         command('REPLACEMENT-RETRY', 'CUT-REPLACEMENT-COMMITTED')
-        if lab.opts.lagging_replacement:
-            require(sum(count for pair, count in lab.dropped_isolated.items() if 6 in pair) > dropped_at_cut,
+        if lagging is not None:
+            require(sum(count for pair, count in lab.dropped_isolated.items() if lagging in pair) > dropped_at_cut,
                     'the final replacement did not withhold traffic to the lagging voter')
         if lab.opts.live_block_promotion:
             candidate = lab.vm[6]
@@ -1890,10 +1890,13 @@ def block_learner(lab, votes, elected, expiry_window):
                     'saved successor route did not report its receipt-delivery failure')
             print('PASS: saved slot 4 route enabled fresh quorum status, exact resume, ublk writes and return; no quorum still refused', flush=True)
             return
-        # Heal the surviving pair in both directions. Whichever leads
-        # must replicate to the other, including the promoted voter.
+        # Heal the surviving pair. In the lagging-original case, allow
+        # slot 1 to answer but require the promoted voter to initiate Raft.
+        if lab.opts.lagging_original:
+            lab.block_original_campaigns = 1
+        expected_leaders = (6,) if lab.opts.lagging_original else (1, 6)
         lab.wait('the only successor majority elects a leader',
-                 lambda: any(lab.has(s, 'confirmed a fresh majority') for s in (1, 6)),
+                 lambda: any(lab.has(s, 'confirmed a fresh majority') for s in expected_leaders),
                  60, holders=(4,))
         if lab.opts.rebuild_promoted_member:
             journal, = [m[1] for l in lab.lines[6]
@@ -1910,7 +1913,7 @@ def block_learner(lab, votes, elected, expiry_window):
         lab.wait('only the successor majority can complete exact I/O', lambda: 5 not in lab.vm, 150, holders=(5,))
         check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
         served_by = {dest for dest, _ in lab.successor_write_calls}
-        require(served_by <= {1, 6}, f'write escaped the only successor majority: {served_by}')
+        require(served_by <= set(expected_leaders), f'write escaped the expected successor routes: {served_by}')
         require(len(lab.boot_ids) == 19 + 3 * int(lab.opts.rebuild_promoted_member or lab.opts.check_promoted_service)
                 + 2 * int(lab.opts.check_promoted_consensus),
                 'missing independent replacement kernel restart')
@@ -4371,6 +4374,8 @@ def main():
                         help='send the first final replacement receipt to /dev/full; requires plain --block-replace')
     parser.add_argument('--block-replace', action='store_true',
                         help='replace one held voter, then exercise old and successor majorities')
+    parser.add_argument('--lagging-original', action='store_true',
+                        help='finish replacement without original slot 1, then elect slot 4 with slot 1')
     parser.add_argument('--lagging-replacement', action='store_true',
                         help='finish replacement without slot 4, then recover with it and one original')
     parser.add_argument('--replacement-expiry', action='store_true',
@@ -4729,10 +4734,11 @@ def main():
         require(opts.block_replace and not any(value is True for name, value in vars(opts).items()
                                                if name not in {'block_replace', 'replace_stdout_full'}),
                 '--replace-stdout-full requires plain --block-replace')
-    if opts.lagging_replacement:
-        require(opts.block_replace and not any(value is True for name, value in vars(opts).items()
-                                               if name not in {'block_replace', 'lagging_replacement'}),
-                '--lagging-replacement requires plain --block-replace')
+    for lag in ('lagging_replacement', 'lagging_original'):
+        if getattr(opts, lag):
+            require(opts.block_replace and not any(value is True for name, value in vars(opts).items()
+                                                   if name not in {'block_replace', lag}),
+                    f'--{lag.replace("_", "-")} requires plain --block-replace')
     require(not opts.learner_stdout_full or opts.block_learner,
             '--learner-stdout-full requires --block-learner')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
@@ -4767,7 +4773,7 @@ def main():
         if selected == 'maintenance_hold':
             allowed.add('maintenance_stdout_full')
         if selected == 'block_replace':
-            allowed.update({'replace_stdout_full', 'lagging_replacement'})
+            allowed.update({'replace_stdout_full', 'lagging_replacement', 'lagging_original'})
         if selected == 'block_learner':
             allowed.add('learner_stdout_full')
 

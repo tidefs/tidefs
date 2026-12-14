@@ -751,6 +751,13 @@ return through ublk. Slot 4 can answer a Raft vote request before applying
 its stored joint entry; it cannot start an election or serve holders before
 it applies the final replacement.
 
+Run `--block-replace --lagging-original --blocks 2 --member-mib 192`
+for the reverse cut. Keep original slot 1 isolated while the other voters
+finish replacement, then restart all voters. After the stale pair refuses,
+allow only slots 1 and 4 to talk, and allow only slot 4 to initiate Raft.
+The promoted voter must lead and complete the same exact hold, I/O and
+return checks.
+
 Add `--check-promoted-service --member-mib 192` to restart the promoted
 voter first without its holder-service arguments, then with a different
 service address. Neither attempt may start a listener. Restart the same

@@ -689,11 +689,28 @@ Plain replacement, the nonvoting-learner control, and Rocq passed.
 | Installed candidate CLI | `20499b0b84fa6a654d95abce1d82be5d6da978566290234ee2fc431b5d6e54cf` |
 | Candidate consoles, stopped journals, and switch traces | `36501632c3f494056f79a88b5707efd66803f0f4153b5907d11162efc875c7a6` |
 
-**Taken — session nine, promoted block election with a lagging original voter.**
-After an original misses the final replacement and the other original goes
-away, the promoted slot and the lagging voter cannot elect a leader. The
-Linux cut reproduced the stall with slot 4 committed at final and slot 1's
-stored membership still joint. Check the authenticated vote-request gate.
+**Fixed — a promoted block voter can lead with a lagging original.**
+In the [reverse Linux cut](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter),
+slot 4 committed the final configuration at index 15. Slot 1 had stored
+joint at index 12 but committed only through 11. The old CLI timed out
+when only those two could form a successor majority. Slot 1's election
+request gate expected to have already applied final locally.
+
+A retained original can now pass an authenticated request from slot 4 to
+Raft if its effective membership matches the applied replacement intent.
+While that membership is joint, slot 4 must report a log beyond the joint
+entry. This does not let slot 4 campaign or serve before it applies final,
+change the quorum, or extend certificate validity. On the candidate,
+slot 4 became leader, resumed the exact hold, served verified ublk reads
+and a synced write, and committed grant return on both survivors. The
+stale pair refused; the lagging-slot-4 and live-promotion controls and
+Rocq passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Old CLI timeout, stopped journals, and switch trace | `b61e6f60ecf49fbceb132e9047c2b2c3c72175148ec53fb5981d91d362c58852` |
+| Installed candidate CLI | `c794f4c39d0b73632dac1de65d6f2e603be8aa7edb7a259616d2e1e373c6023b` |
+| Candidate consoles, stopped journals, and switch traces | `2523a3c59f45e742252bccdd2ada39372e80891d7b5ade970e08ff003c80c7c7` |
 
 **Open — one plain block replacement run did not elect a successor.**
 After all voters restarted, the stale pair correctly refused fresh status
