@@ -35,6 +35,7 @@ tidefs-pool-runtime = { workspace = true }
 tidefs-durability-layout = { workspace = true }
 tidefs-types-vfs-core = { workspace = true, features = ["alloc"] }
 tidefs-vfs-engine = { workspace = true }
+rustix = { version = "1", features = ["fs"] }
 tidefs-types-vfs-owned = { workspace = true }
 tidefs-types-claim-ledger-core = { workspace = true, optional = true }
 tidefs-reserve-ledger = { workspace = true }
@@ -125,9 +126,6 @@ tidefs-types-dataset-lifecycle-core = { workspace = true }
 tidefs-reclaim = { workspace = true }
 tidefs-erasure-coding = { workspace = true }
 tidefs-replication-model = { workspace = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 fuser = { version = "0.14", default-features = false, features = ["abi-7-31", "test-receive-gate"] }

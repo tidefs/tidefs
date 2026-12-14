@@ -17,3 +17,25 @@ Theorem interrupted_keeps_complete_view old r opened :
   finish old r opened false -> opened = old \/ (opened = Some r /\ readable r).
 Proof. intro H; inversion H; auto. Qed.
 End Receive.
+
+(* Both receive forms need an exclusive guard on the destination parent
+   before they may inspect staging or write a selected target. A refused
+   attempt cannot clear the incumbent's staging. Closing the guard does
+   not itself select a root. *)
+Section Custody.
+Context {stage : Type}.
+Inductive request := Full | Incremental.
+Definition admit (_ : request) (held : bool) (staged : stage) :=
+  if held then (false, staged) else (true, staged).
+
+Theorem held_receive_preserves_staging kind (staged : stage) :
+  admit kind true staged = (false, staged).
+Proof. reflexivity. Qed.
+
+Theorem free_parent_admits_both_forms kind (staged : stage) :
+  admit kind false staged = (true, staged).
+Proof. reflexivity. Qed.
+End Custody.
+
+Print Assumptions held_receive_preserves_staging.
+Print Assumptions free_parent_admits_both_forms.

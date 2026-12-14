@@ -1799,8 +1799,15 @@ pub(crate) fn receive_changed_records_into_empty_root(
         target_dataset_uuid,
         authorization,
     )?;
-    let parent = root.parent().unwrap_or_else(|| Path::new("."));
+    let parent = receive_parent(root);
     fs::create_dir_all(parent).map_err(|source| fs_io_error("create_dir_all", parent, source))?;
+    let _guard = lock_receive_parent(parent)?;
+    if root.exists() {
+        return Err(FileSystemError::Unsupported {
+            operation: "send/receive import",
+            reason: "receive target root must not already exist",
+        });
+    }
     let staging = receive_staging_root(root)?;
 
     // Try to resume from an interrupted prior attempt.
@@ -2582,8 +2589,32 @@ fn normalize_received_content_receipts(
     Ok(())
 }
 
+fn receive_parent(root: &Path) -> &Path {
+    root.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn lock_receive_parent(parent: &Path) -> Result<fs::File> {
+    use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
+    use rustix::io::Errno;
+
+    // Lock an existing directory inode, not staging (which can be renamed or
+    // removed). Sibling destinations share the same nonblocking guard.
+    let directory = open(parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|err| fs_io_error("open receive parent", parent, err.into()))?;
+    flock(&directory, FlockOperation::NonBlockingLockExclusive).map_err(|err| match err {
+        Errno::WOULDBLOCK => FileSystemError::Unsupported {
+            operation: "receive",
+            reason: "another receive holds the destination parent",
+        },
+        _ => fs_io_error("lock receive parent", parent, err.into()),
+    })?;
+    Ok(directory.into())
+}
+
 pub(crate) fn receive_staging_root(root: &Path) -> Result<PathBuf> {
-    let parent = root.parent().unwrap_or_else(|| Path::new("."));
+    let parent = receive_parent(root);
     let name = root
         .file_name()
         .and_then(|name| name.to_str())
@@ -2674,6 +2705,13 @@ pub(crate) fn receive_incremental_changed_records(
         authorization,
     )?;
 
+    let _guard = lock_receive_parent(receive_parent(root))?;
+    if !root.exists() {
+        return Err(FileSystemError::Unsupported {
+            operation: "incremental receive",
+            reason: "target filesystem must already exist (containing the base snapshot)",
+        });
+    }
     // Keep the Pool owner that authorized the receive until its publication.
     // Quiesce mounted mutation and Drop before replacing that owner's state.
     let mut existing =
@@ -3141,7 +3179,7 @@ pub(crate) fn receive_changed_records_into_staging_with_skip(
     }
     fs::rename(staging_root, target_root)
         .map_err(|source| fs_io_error("rename", staging_root, source))?;
-    sync_directory_path(target_root.parent().unwrap_or_else(|| Path::new(".")))?;
+    sync_directory_path(receive_parent(target_root))?;
 
     Ok((
         ChangedRecordImportReport {
@@ -3376,6 +3414,17 @@ mod tests {
         );
         assert_eq!(selected(), old_root);
         assert_eq!(read(), old);
+        {
+            let _guard = lock_receive_parent(target_dir.path()).unwrap();
+            let busy = LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
+                &target_root, options.clone(), &delta, target_key, [0; 16], [0; 16], None, None,
+            ).expect_err("a second receiver cannot change the selected base");
+            assert!(matches!(busy, FileSystemError::Unsupported {
+                operation: "receive", reason: "another receive holds the destination parent",
+            }), "{busy}");
+            assert_eq!(selected(), old_root);
+            assert_eq!(read(), old);
+        }
         LocalFileSystem::receive_incremental_changed_records_with_root_authentication_key(
             &target_root,
             options.clone(),
@@ -3672,7 +3721,8 @@ mod tests {
     #[test]
     fn received_immutable_extent_maps_keep_the_incremental_base_identity() {
         let source_root = receive_test_root("receive-immutable-extent-source");
-        let target_root = receive_test_root("receive-immutable-extent-target");
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
         let options = StoreOptions::test_fast();
         let source_key = RootAuthenticationKey::from_bytes32([0xC1; ROOT_AUTHENTICATION_KEY_LEN]);
         let target_key = RootAuthenticationKey::from_bytes32([0xC2; ROOT_AUTHENTICATION_KEY_LEN]);
@@ -3741,7 +3791,8 @@ mod tests {
     #[test]
     fn receive_normalization_preserves_keep_local_content() {
         let source_root = receive_test_root("receive-normalize-keep-local-source");
-        let target_root = receive_test_root("receive-normalize-keep-local-target");
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
         let options = StoreOptions::test_fast();
         let source_key = RootAuthenticationKey::from_bytes32([0xB1; ROOT_AUTHENTICATION_KEY_LEN]);
         let target_key = RootAuthenticationKey::from_bytes32([0xB2; ROOT_AUTHENTICATION_KEY_LEN]);
@@ -4264,14 +4315,8 @@ mod tests {
                 .unwrap()
                 .as_nanos(),
         ));
-        let target_root = std::env::temp_dir().join(format!(
-            "tidefs-resume-test-target-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
         let source_key = crate::types::RootAuthenticationKey::from_bytes32(
             [0xAA_u8; crate::constants::ROOT_AUTHENTICATION_KEY_LEN],
         );
@@ -4471,14 +4516,8 @@ mod tests {
                 .unwrap()
                 .as_nanos(),
         ));
-        let target_root = std::env::temp_dir().join(format!(
-            "tidefs-bookmark-send-target-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
         let auth_key = crate::types::RootAuthenticationKey::from_bytes32(
             [0xEE_u8; crate::constants::ROOT_AUTHENTICATION_KEY_LEN],
         );
@@ -4554,14 +4593,8 @@ mod tests {
                 .unwrap()
                 .as_nanos(),
         ));
-        let target_root = std::env::temp_dir().join(format!(
-            "tidefs-stale-cp-target-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
         let source_key = crate::types::RootAuthenticationKey::from_bytes32(
             [0xCC_u8; crate::constants::ROOT_AUTHENTICATION_KEY_LEN],
         );
@@ -4872,14 +4905,8 @@ mod tests {
                 .unwrap()
                 .as_nanos(),
         ));
-        let target_root = std::env::temp_dir().join(format!(
-            "tidefs-pe-recv-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_root = target_dir.path().join("received");
         let auth_key = crate::types::RootAuthenticationKey::from_bytes32(
             [0xEE_u8; crate::constants::ROOT_AUTHENTICATION_KEY_LEN],
         );
