@@ -28005,6 +28005,10 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery: attribute the warm range witness cost.**
+Sample the installed experimental carrier with and without timed phases.
+Keep authority, cache admission, and the published runtime unchanged.
+
 **Measured — the 128 KiB range witness misses the kernel RBD comparison.**
 In three paired runs on the same host, TideFS reached 3.95 MiB/s at
 36.41 ms p95, versus 54.74 MiB/s at 2.76 ms p95 for kernel RBD.
