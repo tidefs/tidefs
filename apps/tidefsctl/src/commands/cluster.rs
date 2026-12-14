@@ -443,16 +443,28 @@ fn handle_cluster_identity(cmd: ClusterIdentityCommand) {
             public_identity_path,
         } => {
             let _guard = super::authz::require_local_only("cluster identity create");
-            match create_cluster_identity_files(node_id, &credential_path, &public_identity_path) {
-                Ok(identity) => {
-                    println!("created TideFS node identity {}", identity.node_id());
-                    println!("  private credential: {}", credential_path.display());
-                    println!("  public identity:    {}", public_identity_path.display());
-                }
+            let identity = match create_cluster_identity_files(node_id, &credential_path, &public_identity_path) {
+                Ok(identity) => identity,
                 Err(error) => {
-                    eprintln!("tidefsctl cluster identity create: {error}");
+                    cluster_message(format_args!("tidefsctl cluster identity create: {error}"));
                     process::exit(1);
                 }
+            };
+            let node_id = identity.node_id();
+            let credential = credential_path.display();
+            let public_identity = public_identity_path.display();
+            let receipt = format!(
+                "created TideFS node identity {node_id}\n  private credential: {credential}\n  public identity:    {public_identity}",
+            );
+            let delivery = {
+                let mut stdout = std::io::stdout().lock();
+                writeln!(stdout, "{receipt}").and_then(|()| stdout.flush())
+            };
+            if let Err(error) = delivery {
+                let mut stderr = std::io::stderr().lock();
+                let _ = writeln!(stderr, "tidefsctl cluster identity create: failed to write identity receipt to stdout: {error}");
+                let _ = writeln!(stderr, "{receipt}");
+                process::exit(1);
             }
         }
     }

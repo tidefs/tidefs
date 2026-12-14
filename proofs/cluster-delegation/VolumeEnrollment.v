@@ -112,6 +112,27 @@ Proof. now destruct synced, delivered. Qed.
 
 Print Assumptions credential_lost_receipt_requires_synced_name.
 
+(* Node identity creation syncs two files, not a bundle directory. The
+   receipt contains only the node ID and paths, not the credential bytes. *)
+Definition node_identity_receipt (id private_path public_path : nat)
+    (private_synced public_synced delivered : bool) :=
+  if private_synced && public_synced then
+    (delivered, if delivered then None else Some (id, private_path, public_path))
+  else (false, None).
+
+Theorem node_identity_lost_receipt_keeps_both_paths id private_path public_path :
+  node_identity_receipt id private_path public_path true true false =
+  (false, Some (id, private_path, public_path)).
+Proof. reflexivity. Qed.
+
+Theorem node_identity_receipt_requires_both_files_synced id private_path public_path private_synced public_synced delivered :
+  node_identity_receipt id private_path public_path private_synced public_synced delivered <>
+    (false, None) -> private_synced = true /\ public_synced = true.
+Proof. destruct private_synced, public_synced; simpl; intuition discriminate. Qed.
+
+Print Assumptions node_identity_lost_receipt_keeps_both_paths.
+Print Assumptions node_identity_receipt_requires_both_files_synced.
+
 Definition allowed_leaf (request_proves_key explicit_role signer_matches : bool) :=
   request_proves_key && explicit_role && signer_matches.
 
