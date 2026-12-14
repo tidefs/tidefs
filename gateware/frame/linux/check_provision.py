@@ -630,6 +630,13 @@ def run(kernel, initrd, card, peer, cli, mode=None):
                       configured=True, tap=True)
             print('PASSED Ethernet bridges carried both devices across cold handback')
             return
+        if mode == '--file-allocation':
+            for session, method in enumerate(('allocation-seed', 'allocation-read'), start=1):
+                run_guest(kernel, initrd, card, peer, live, method, session,
+                          b'PASSED Linux checked KEEP_SIZE accounting and ZERO_RANGE neighbors',
+                          board_map=raw, configured=True)
+            print('PASSED file reservations and zeroed bytes survived a cold Pool reopen')
+            return
         if mode == '--rename-flags':
             run_guest(kernel, initrd, card, peer, live, 'rename-seed', 1,
                       b'PASSED Linux refused replacement and exchanged names without retargeting handles',

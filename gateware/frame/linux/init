@@ -119,6 +119,21 @@ case " $cmdline " in
         echo 'PASSED Linux recovered the block write and sibling file'
     fi
     exit 0 ;;
+*\ tidefs-allocation-seed\ *|*\ tidefs-allocation-read\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    if $bb grep -qw tidefs-allocation-seed /proc/cmdline; then
+        $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        /bin/probe allocation-seed
+        $bb sync /mnt
+    else
+        /bin/probe allocation-read
+    fi
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+    $bb cmp /prefix /observed
+    finish_pair
+    echo 'PASSED Linux checked KEEP_SIZE accounting and ZERO_RANGE neighbors'
+    exit 0 ;;
 *\ tidefs-rename-seed\ *|*\ tidefs-rename-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1

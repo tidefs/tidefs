@@ -326,6 +326,12 @@ Run `--rename-flags` to check cross-directory `renameat2` through virtio-fs.
 original inodes and data. A second boot checks the swapped names and both
 payloads from the reopened Pool.
 
+Run `--file-allocation` to check two Linux `fallocate` modes on virtio-fs.
+`KEEP_SIZE` reserves 4 KiB beyond EOF without extending the file.
+`ZERO_RANGE` clears only the requested bytes inside a file. The second
+boot checks the reservation in `st_blocks`, the unchanged EOF, and the
+zeroed bytes and their neighbors.
+
 Run `--provision-tap` to exercise the trusted SUME launcher with Ethernet
 forwarding. Use the same isolated TAP pairs described below. The fixture
 rejects an unbound or swapped owner port before sending a board command,

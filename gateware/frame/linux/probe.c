@@ -210,6 +210,37 @@ static void flagged_rename(int seed) {
     CHECK(close(left) == 0 && close(right) == 0);
 }
 
+static void file_allocation(int seed) {
+    enum { PAGE = 4096, SPAN = 64, FIRST = 15, LAST = 49 };
+    struct stat st;
+    unsigned char data[SPAN], got[SPAN];
+    int flags = seed ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY;
+    int reserve = open("/mnt/reserved", flags, 0600);
+    CHECK(reserve >= 0);
+    if (seed) {
+        CHECK(fstat(reserve, &st) == 0 && st.st_size == 0 && st.st_blocks == 0);
+        CHECK(fallocate(reserve, FALLOC_FL_KEEP_SIZE, 2 * PAGE, PAGE) == 0);
+        CHECK(fsync(reserve) == 0);
+    }
+    CHECK(fstat(reserve, &st) == 0 && st.st_size == 0 && st.st_blocks == PAGE / 512);
+    CHECK(pread(reserve, got, sizeof got, 2 * PAGE) == 0);
+    CHECK(close(reserve) == 0);
+
+    int zero = open("/mnt/zero-range", flags, 0600);
+    CHECK(zero >= 0);
+    memset(data, 0x7d, sizeof data);
+    if (seed) {
+        CHECK(write(zero, data, sizeof data) == sizeof data);
+        CHECK(fsync(zero) == 0);
+        CHECK(fallocate(zero, FALLOC_FL_ZERO_RANGE, FIRST, LAST - FIRST) == 0);
+        CHECK(fsync(zero) == 0);
+    }
+    memset(data + FIRST, 0, LAST - FIRST);
+    CHECK(fstat(zero, &st) == 0 && st.st_size == SPAN);
+    CHECK(pread(zero, got, sizeof got, 0) == sizeof got && !memcmp(data, got, sizeof data));
+    CHECK(close(zero) == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && (!strcmp(argv[1], "bridge-loss") || !strcmp(argv[1], "bridge-recover"))) {
         enum { SECTOR = 512, AT = 16384 };
@@ -235,6 +266,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && (!strcmp(argv[1], "rename-seed") || !strcmp(argv[1], "rename-read"))) {
         flagged_rename(!strcmp(argv[1], "rename-seed"));
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "allocation-seed") || !strcmp(argv[1], "allocation-read"))) {
+        file_allocation(!strcmp(argv[1], "allocation-seed"));
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "discard")) {
