@@ -5898,6 +5898,10 @@ member contents ended up unchanged. With preflight, the same refusals issued
 no member writes. A successful volume rename wrote the member and preserved
 its GUID. Live routing and writable revalidation remain unchanged.
 
+**Taken — snajpagent ba0690, preserve offline dataset rename outcomes when stdout fails.**
+Keep the completed filesystem or volume rename visible on stderr if its text
+receipt cannot be written. Leave live routing, mutation and export unchanged.
+
 **Offline catalog edits release the claim when recovery is required.** A
 mirrored volume rename returned an error after a selector write failed. The
 old CLI left a stale import record. The Linux check now finds no claim and
