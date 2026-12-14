@@ -3828,11 +3828,11 @@ read-only owner supplies the live mountpoint. Hiding its endpoint leaves the
 import claim intact and causes refusal rather than an offline reopen.
 Offline properties, snapshot listing, and mutation commands are unchanged.
 
-**Taken — snajpagent 065d, preserve import records during offline dataset listing.**
-Use the vacant-only observation claim for the shared dataset, filesystem,
-and volume list path. Verify that a stale record survives without a catalog
-report and that the idle Pool still reports the exact rows. Leave edits and
-live routing unchanged.
+**Offline dataset listing preserves existing import records.** On Linux,
+`dataset list --devices` previously removed a dead owner's record and
+reported catalog rows. Dataset, filesystem, and volume listing now refuse
+without changing the record or member bytes. With no record, each command
+still reports its exact rows. Catalog edits and live listing are unchanged.
 
 **Offline inspection keeps the admitted member handles.** On Linux
 `6.8.0-147-generic`, the previous mirror catalog listing reopened members
