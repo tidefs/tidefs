@@ -407,8 +407,12 @@ shrink to a nonzero chunk boundary; no chunk needs rewriting. Use
 `shrink-aligned-cold-seal --expect-wait` leaves the larger file cold. Both
 check exact EOF and bytes after reopen and zeros after regrowth. With
 `--mirror`, these cases hold the first peer manifest read instead of the
-second singleton read. Warm aligned shrink overlaps; the cold aligned
-and warm partial (`shrink-warm-seal`) controls wait.
+second singleton read. Warm aligned shrink overlaps; cold aligned waits.
+Use `shrink-warm-seal --mirror` to hold the peer manifest during warm
+partial shrink and `shrink-tail --mirror` to hold the exact retained data
+chunk instead. Both wait on the aligned-only baseline and overlap on the
+partial-shrink candidate. `shrink-tail-cold --mirror` and
+`shrink-partial --mirror` still wait: the latter has a buffered write.
 
 `shrink-zero-warm-seal` holds the second manifest read during clean
 `ftruncate(0)` after warming the allocation cache. Use `--expect-wait` on

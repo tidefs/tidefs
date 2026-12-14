@@ -96,7 +96,7 @@ SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LO
 SHRINK_COLD_SEAL = "shrink-cold-seal"
 SHRINK_WARM_SEAL = "shrink-warm-seal"
 SHRINK_ALIGNED_MANIFEST = ("shrink-aligned-warm-seal", "shrink-aligned-cold-seal")
-MIRROR_SHRINK = (*SHRINK_ALIGNED_MANIFEST, SHRINK_WARM_SEAL)
+MIRROR_SHRINK = (*SHRINK_ALIGNED_MANIFEST, SHRINK_WARM_SEAL, *SHRINK_TAIL, "shrink-partial")
 SHRINK_ZERO_BATCH = "shrink-zero-cold-batch"
 SHRINK_ZERO_MANIFEST = ("shrink-zero-warm-seal", "shrink-zero-cold-seal", SHRINK_ZERO_BATCH)
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
@@ -666,9 +666,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         if mirror:
             child_env["TIDEFS_TEST_STALL_MEMBER"] = str(members[1])
-            if overwrite_admission in MIRROR_SHRINK:
-                # Hold the peer's first payload, whether the verifier is
-                # detached or the ordinary path reads it under the owner.
+            if overwrite_admission in (*SHRINK_ALIGNED_MANIFEST, SHRINK_WARM_SEAL):
+                # Hold the peer's first manifest. The shrink-tail cases
+                # instead match a marker in the data chunk containing new EOF.
                 child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
         if overwrite_admission in SYNC_OVERWRITE and overwrite_admission != "overwrite-sync-whole":
             # Find this exact old chunk on the peer after exporting the seed.
