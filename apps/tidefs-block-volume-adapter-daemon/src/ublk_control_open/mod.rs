@@ -160,7 +160,7 @@ pub struct UblkDataQueueIoLoopReport {
     pub(crate) drain_hung_io_count: u64,
     pub(crate) data_queue_open_errno: Option<i32>,
     pub(crate) data_queue_open_error_str: Option<String>,
-    pub(crate) final_flush_completed: bool,
+    final_flush: Option<Result<(), String>>,
     pub(crate) stop_dev_uring_cmd_completed: bool,
     pub(crate) set_params_errno: Option<i32>,
     /// Aggregate flush-barrier audit entries from all workers.
@@ -207,8 +207,14 @@ impl UblkDataQueueIoLoopReport {
                 self.drain_hung_io_count, self.drain_timed_out
             ));
         }
-        if !read_only && !self.final_flush_completed {
-            failures.push("final writable backend flush did not complete".to_string());
+        if !read_only {
+            match &self.final_flush {
+                Some(Ok(())) => (),
+                Some(Err(error)) => failures.push(format!(
+                    "final writable backend flush did not complete: {error}"
+                )),
+                None => failures.push("final writable backend flush did not complete".to_string()),
+            }
         }
         if !self.stop_dev_uring_cmd_completed {
             failures.push("UBLK_CMD_STOP_DEV did not complete".to_string());
@@ -311,7 +317,7 @@ impl UblkDataQueueIoLoopReport {
         println!("shutdown.drain_hung_io_count={}", self.drain_hung_io_count);
         println!(
             "shutdown.final_flush_completed={}",
-            self.final_flush_completed
+            matches!(self.final_flush, Some(Ok(())))
         );
         println!("set_params.errno={:?}", self.set_params_errno);
         println!("data_queue_open.errno={:?}", self.data_queue_open_errno);

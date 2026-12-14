@@ -722,7 +722,7 @@ fn run_ublk_data_queue_io_loop_impl(
     let mut drain_iterations: u64 = 0;
     let mut drain_timed_out = false;
     let mut drain_hung_io_count: u64 = 0;
-    let mut final_flush_completed = false;
+    let mut final_flush = None;
     let mut stop_dev_uring_cmd_completed = false;
     let mut image_bytes_read: u64 = 0;
     let mut image_bytes_written: u64 = 0;
@@ -1912,15 +1912,12 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         progress(format_args!("tidefs ublk-serve: shutdown phase: read-only backend has no dirty data to flush"));
                                                     } else {
                                                         progress(format_args!("tidefs ublk-serve: shutdown phase: issuing final backend flush"));
-                                                        match backend.final_flush() {
-                                                            Ok(()) => {
-                                                                final_flush_completed = true;
-                                                                progress(format_args!("tidefs ublk-serve: shutdown phase: backend flush complete"));
-                                                            }
-                                                            Err(e) => {
-                                                                progress(format_args!("tidefs ublk-serve: shutdown phase: final flush failed ({e})"));
-                                                            }
+                                                        let result = backend.final_flush().map_err(|error| error.to_string());
+                                                        match &result {
+                                                            Ok(()) => progress(format_args!("tidefs ublk-serve: shutdown phase: backend flush complete")),
+                                                            Err(error) => progress(format_args!("tidefs ublk-serve: shutdown phase: final flush failed ({error})")),
                                                         }
+                                                        final_flush = Some(result);
                                                     }
                                                 }
                                             } else {
@@ -2146,7 +2143,7 @@ fn run_ublk_data_queue_io_loop_impl(
         drain_iterations,
         drain_timed_out,
         drain_hung_io_count,
-        final_flush_completed,
+        final_flush_completed: matches!(final_flush, Some(Ok(()))),
         stop_dev_attempted,
         stop_dev_succeeded: stop_dev_uring_cmd_completed,
         del_dev_attempted,
@@ -2190,7 +2187,7 @@ fn run_ublk_data_queue_io_loop_impl(
         drain_iterations,
         drain_timed_out,
         drain_hung_io_count,
-        final_flush_completed,
+        final_flush,
         stop_dev_uring_cmd_completed,
         set_params_errno,
         data_queue_open_errno,
@@ -2369,7 +2366,7 @@ mod tests {
         assert_eq!(report.drain_iterations, 0);
         assert!(!report.drain_timed_out);
         assert_eq!(report.drain_hung_io_count, 0);
-        assert!(!report.final_flush_completed);
+        assert!(report.final_flush.is_none());
 
         drop(image);
         let _ = dir.close();
@@ -2405,7 +2402,7 @@ mod tests {
             drain_iterations: 0,
             drain_timed_out: false,
             drain_hung_io_count: 0,
-            final_flush_completed: false,
+            final_flush: None,
             stop_dev_uring_cmd_completed: false,
             set_params_errno: None,
             data_queue_open_errno: None,
@@ -2419,7 +2416,7 @@ mod tests {
         };
         assert!(!report.shutdown_graceful);
         assert!(!report.drain_timed_out);
-        assert!(!report.final_flush_completed);
+        assert!(report.final_flush.is_none());
         let mut refused = report.clone();
         refused.io_loop_failure_class = UblkDataQueueIoLoopFailureClass::AddDevFailed;
         refused.add_dev_error = Some("allocation lock contended".into());
@@ -2483,7 +2480,7 @@ mod tests {
             drain_iterations: 2,
             drain_timed_out: false,
             drain_hung_io_count: 0,
-            final_flush_completed: true,
+            final_flush: Some(Ok(())),
             stop_dev_uring_cmd_completed: true,
             set_params_errno: None,
             data_queue_open_errno: None,
@@ -2499,7 +2496,7 @@ mod tests {
         assert_eq!(report.drain_cqes_processed, 4);
         assert_eq!(report.drain_iterations, 2);
         assert!(!report.drain_timed_out);
-        assert!(report.final_flush_completed);
+        assert_eq!(report.final_flush, Some(Ok(())));
         assert!(report.clean_close_result(false).is_ok());
 
         report.ublk_device_pair_created = false;
@@ -2537,14 +2534,18 @@ mod tests {
         assert!(error.contains("ublk service loop did not reach graceful shutdown"));
 
         report.shutdown_graceful = true;
-        report.final_flush_completed = false;
+        report.final_flush = Some(Err("unsettled write with no receipt".to_string()));
         let error = report
             .clean_close_result(false)
             .expect_err("failed final flush must refuse clean close");
-        assert!(error.contains("final writable backend flush did not complete"));
+        assert_eq!(error, "final writable backend flush did not complete: unsettled write with no receipt");
         assert!(report.clean_close_result(true).is_ok());
 
-        report.final_flush_completed = true;
+        report.final_flush = None;
+        assert_eq!(report.clean_close_result(false).unwrap_err(),
+                   "final writable backend flush did not complete");
+
+        report.final_flush = Some(Ok(()));
         report.stop_dev_uring_cmd_completed = false;
         let error = report
             .clean_close_result(false)
@@ -2587,7 +2588,7 @@ mod tests {
             drain_iterations: 3,
             drain_timed_out: true,
             drain_hung_io_count: 2,
-            final_flush_completed: false,
+            final_flush: None,
             stop_dev_uring_cmd_completed: false,
             set_params_errno: None,
             data_queue_open_errno: None,
@@ -2602,7 +2603,7 @@ mod tests {
         assert!(report.shutdown_graceful);
         assert!(report.drain_timed_out);
         assert_eq!(report.drain_hung_io_count, 2);
-        assert!(!report.final_flush_completed);
+        assert!(report.final_flush.is_none());
         assert!(report.ublk_device_pair_deleted); // DEL_DEV still happens after timeout
         let error = report
             .clean_close_result(false)

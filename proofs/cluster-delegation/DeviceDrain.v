@@ -367,3 +367,28 @@ Theorem full_writer_trace_pipe_preserves_refusal (q:queue) staged :
 Proof. now destruct staged. Qed.
 
 Print Assumptions full_writer_trace_pipe_preserves_refusal.
+
+(* Preserve the backend's refusal independently of progress output. A
+   refused final flush cannot supply a clean-close event or drop the pin. *)
+Definition report_final_flush (result : option (option nat)) output :=
+  match output with
+  | QueueRecall.Printed | QueueRecall.OutputError => result
+  end.
+
+Definition writer_close_event (quiesced : bool) (reported : option (option nat)) :=
+  match reported with
+  | Some None => if quiesced then CleanClose else Ambiguous
+  | _ => Ambiguous
+  end.
+
+Theorem reported_flush_failure_keeps_writer_pin h q g pin quiesced cause output :
+  pinned h g pin ->
+  let reported := report_final_flush (Some (Some cause)) output in
+  reported = Some (Some cause) /\
+  pinned (advance_gate h q (writer_close_event quiesced reported) g pin) g pin.
+Proof.
+  intros P. destruct output; cbn; split; auto;
+    apply device_pin_survives_without_clean_close; auto; discriminate.
+Qed.
+
+Print Assumptions reported_flush_failure_keeps_writer_pin.
