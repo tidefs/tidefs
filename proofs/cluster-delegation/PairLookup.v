@@ -105,3 +105,32 @@ Proof. unfold admit_demand. destruct (locate _ _ _ _ _ _ _ _) as [q|] eqn:L; [|d
  apply reciprocal_pair in S as (x & y & X & Y & -> & _ & _ & _ & _ & C & _).
  simpl in P. apply andb_true_iff in P as [A B]. apply Nat.eqb_eq in A,B.
  unfold compatible in C. rewrite !andb_true_iff in C. exists t,x,y. tauto. Qed.
+
+(* The deployment pin can authenticate a demand without a live snapshot.
+   Authentication does not authorize either endpoint to start a transfer. *)
+Definition accept_sealed_demand sealed_sink tls_sink := sealed_sink =? tls_sink.
+Definition admit_sealed_demand sealed_sink attempts src sink cert g idx digest tls_src tls_sink :=
+ if accept_sealed_demand sealed_sink tls_sink then
+   admit_demand attempts src sink cert g idx digest tls_src tls_sink
+ else None.
+
+Theorem authenticated_demand_without_validated_pair_cannot_send sealed_sink attempts src sink cert g idx digest a :
+ accept_sealed_demand sealed_sink sealed_sink = true /\
+ ((forall t, ~ In (Validated t) attempts) ->
+  admit_sealed_demand sealed_sink attempts src sink cert g idx digest a sealed_sink = None).
+Proof. unfold admit_sealed_demand, accept_sealed_demand, admit_demand, locate.
+ rewrite Nat.eqb_refl. split; [reflexivity|]. intro H.
+ rewrite no_validated_round_no_decision by exact H. reflexivity. Qed.
+
+Theorem admitted_sealed_demand_needs_both_pins_and_snapshot sealed_sink attempts src sink cert g idx digest a b p :
+ admit_sealed_demand sealed_sink attempts src sink cert g idx digest a b = Some p ->
+ b = sealed_sink /\
+ exists t x y, In (Validated t) attempts /\ t src=Some x /\ t sink=Some y /\
+   open_read x=true /\ open_read y=true /\ a=leaf x /\ b=leaf y /\ p=((src,x),(sink,y)).
+Proof. unfold admit_sealed_demand, accept_sealed_demand.
+ destruct (sealed_sink =? b) eqn:E; [|discriminate].
+ intro H. apply Nat.eqb_eq in E. split; [symmetry; exact E|].
+ eapply admitted_demand_has_current_pinned_rows; eauto. Qed.
+
+Print Assumptions authenticated_demand_without_validated_pair_cannot_send.
+Print Assumptions admitted_sealed_demand_needs_both_pins_and_snapshot.

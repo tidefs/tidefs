@@ -877,7 +877,12 @@ impl Validated {
         let owner = self.holder_owner(id, route.state_dir)?;
         let state = owner.check_state_dir();
         let binding = frame_source::Binding::new(
-            owner, sink.holder.scope, route.listen, route.local_gid, route.sink_gid,
+            owner,
+            sink.holder.scope,
+            sink.holder.leaf.clone(),
+            route.listen,
+            route.local_gid,
+            route.sink_gid,
         )?;
         // Validate the route even if its local state cannot be opened. Skip
         // only an absent directory on reopen, not invalid path or permissions.

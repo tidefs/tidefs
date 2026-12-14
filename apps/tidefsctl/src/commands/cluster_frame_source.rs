@@ -4,6 +4,7 @@ use super::cluster_message;
 use crate::commands::quorum_holder::{
     acquire_reader, check_address, paired_gids, return_grant, route, Owner,
 };
+use rustls::pki_types::CertificateDer;
 use std::{
     future::Future,
     io,
@@ -20,7 +21,7 @@ use tidefs_pool_log::{
     write_rpc::{CanonicalFrameSource, Client, FrameSourceError, RecallPoll},
     Voter,
 };
-use tidefs_rdma_stage::peer::{Identity, IncomingDemand, Role};
+use tidefs_rdma_stage::peer::{Identity, IncomingDemand};
 use tokio::{runtime::Handle, task::JoinHandle};
 
 const WAIT: Duration = Duration::from_secs(3);
@@ -31,6 +32,7 @@ pub(super) struct Binding {
     owner: Owner,
     identity: Identity,
     sink: Scope,
+    sink_leaf: CertificateDer<'static>,
     gids: [[u8; 16]; 2],
 }
 
@@ -38,6 +40,7 @@ impl Binding {
     pub fn new(
         owner: Owner,
         sink: Scope,
+        sink_leaf: CertificateDer<'static>,
         listen: SocketAddr,
         local_gid: Ipv6Addr,
         sink_gid: Ipv6Addr,
@@ -50,6 +53,7 @@ impl Binding {
             owner,
             identity,
             sink,
+            sink_leaf,
             gids,
         })
     }
@@ -127,12 +131,12 @@ impl Prepared {
     }
 
     fn run(self, rt: &Handle, voter: &Voter, stop: &AtomicBool) -> io::Result<()> {
-        use tidefs_delegation_rpc::authority::pairing::Lookup;
         let Self { listener, binding } = self;
         let Binding {
             owner,
             identity,
             sink,
+            sink_leaf,
             gids,
             ..
         } = binding;
@@ -153,11 +157,6 @@ impl Prepared {
             voter,
             identity: &identity,
             gids,
-        };
-        let lookup = Lookup {
-            own: offer,
-            other: sink,
-            side: Role::Source,
         };
         let mut failure = None;
         // The outstanding read-only poll is dropped before closing the grant.
@@ -201,25 +200,9 @@ impl Prepared {
                         break None;
                     }
                 };
-                // No leaf from an unauthenticated request. Use the already
-                // committed reader row, then check it again before provider work.
-                let (id, pair) = match rt.block_on(client.locate_read_pair_outcome(slot, lookup)) {
-                    Ok((id, Some(pair))) => (id, pair),
-                    Ok((id, None)) => {
-                        cluster_message(format_args!(
-                            "cluster frame demand refused before TLS: no confirmed read pair at voter {id}"
-                        ));
-                        continue;
-                    }
-                    Err(e) => {
-                        cluster_message(format_args!(
-                            "cluster frame demand refused before TLS: read pair lookup unconfirmed: {e}"
-                        ));
-                        continue;
-                    }
-                };
-                slot = id;
-                let req = match IncomingDemand::accept(&identity, socket, &pair.sink().1) {
+                // The deployment pins the sink for TLS. The live pair and block
+                // witness are still required by start_send before provider work.
+                let req = match IncomingDemand::accept(&identity, socket, &sink_leaf) {
                     Ok(req) => req,
                     Err(e) => {
                         cluster_message(format_args!(
@@ -239,7 +222,10 @@ impl Prepared {
                             break Some(posted.flight);
                         }
                     }
-                    Err(FrameSourceError::NoPair { voter }) => slot = voter,
+                    Err(e @ FrameSourceError::NoPair { voter }) => {
+                        slot = voter;
+                        cluster_message(format_args!("cluster frame demand refused before SEND: {e}"));
+                    }
                     Err(FrameSourceError::Uncertain(e)) => return Err(retained(e)),
                     Err(e) => cluster_message(format_args!("cluster frame demand refused: {e}")),
                 }
