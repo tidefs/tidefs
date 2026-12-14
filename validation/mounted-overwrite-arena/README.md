@@ -61,3 +61,9 @@ row-pressure fold. The fixture fills the member through real mounted
 writes, verifies the baseline refuses the next write, and then mounts
 the same member with the candidate. Use the enlarged QA seeder from
 `e72ba8a24` or later. Do not use any existing Pool member for this test.
+
+Use `--wide-wire` to check Linux request sizing on a two-grain `alpha`
+seed. The probe compares the default `max_write` with 256 KiB selected
+by `TIDEFS_ARENA_QA_PROBE_WIDE_WRITE=1`. The probe does not enable
+256 KiB placement. A wide FUSE WRITE must return `EOPNOTSUPP` and leave
+both grains and the selected generation unchanged.

@@ -848,3 +848,32 @@ the caller already submitted, not a gather timer.
 | Mount binary | `f7d7331d10a48f59dd4884b7d5ebba170e9c4c4c90a493f6bc973c28cd5f64a8` |
 | Interposer binary | `720e1f03fec5241037aa19d7a60cb73031357796d1b82a36a4931c6ddbf832cc` |
 | 36-arm phase transcript, Linux `7.0.0-44-generic` | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
+
+## Check the aligned two-grain request on the FUSE wire
+
+Linux `7.0.0-44-generic` on 4 KiB pages sent one 256 KiB FUSE WRITE for
+both an aligned `pwrite` and an aligned `pwritev` with two 128 KiB vectors.
+The private mount returned FUSE ABI 7.31, `FUSE_MAX_PAGES`,
+`max_write=262144`, and `max_pages=64` in the actual INIT reply. The
+128 KiB control returned `max_pages=32` and split each submission at
+128 KiB, at offsets 0 and 131072. The wire log checks the request length,
+payload length and offset. The memory mappings are page-aligned and
+both calls use the existing FUSE direct-I/O path.
+
+The wider negotiation probe still returns `EOPNOTSUPP` for a 256 KiB
+request. The fixture checks unchanged selector copies, exact live data,
+and exact retained predecessor bytes after reimport. The narrow control
+successfully overwrites both halves of the same initialized file, then
+calls `fsync` and verifies the exact new bytes after reimport. The
+ordinary 128 KiB wire contract and default and early-reply mounted
+regressions passed. No placement, sync, or publisher behavior changed.
+This verifies request sizing for these aligned calls and this kernel;
+it is not a two-grain commit or performance result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Linux wide and narrow request transcript | `f25ccb06ada46ba1b52dc74280141552b40cd33d8dcdabed67048622e3e91e44` |
+| Exact optimized QA mount binary | `e266eb2d15e86b1e86153d260490173e0f977edf852cabc04155b73b6ff0f735` |
+| Exact optimized QA seed binary | `12a4665b26c31100884709afba242830c80b866055834f4bdeb79a7c23780945` |
+| Focused Linux tests, 211 passed and two ignored | `0888d0ae5110c0406929b01f145a87c4ecfbe2e7e19b08bbd9a8d5d08a95d8db` |
+| Default and early-reply mounted regressions | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |

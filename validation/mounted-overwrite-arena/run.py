@@ -128,7 +128,7 @@ def overwrite(path, byte, started=None):
         os.close(fd)
 
 
-def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=None):
+def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=None, wide_wire=False):
     sockets, locks = (scratch / name for name in ("sockets", "locks"))
     sockets.mkdir(mode=0o700)
     locks.mkdir(mode=0o700)
@@ -183,11 +183,15 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
         until(lambda: owner_socket_count(owner) > idle_sockets or job.done(), "posted WRITE socket")
         assert not job.done(), f"WRITE settled before it posted: {job.exception()!r}"
 
-    def check_write_contract():
-        shim, events = scratch / "flags.so", scratch / "flags.log"
+    def wire_shim():
+        shim = scratch / "flags.so"
         subprocess.run(["cc", "-std=gnu11", "-Werror", "-Wall", "-Wextra", "-shared", "-fPIC",
                         "-o", shim, pathlib.Path(__file__).with_name("write-flags.c"), "-ldl"],
                        check=True, timeout=6)
+        return shim
+
+    def check_write_contract():
+        shim, events = wire_shim(), scratch / "flags.log"
         member, target = scratch / "flags-member", scratch / "flags-mount"
         target.mkdir()
         ids = ("a1" * 16, "a2" * 16, "a3" * 16)
@@ -201,7 +205,7 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
 
         def rows():
             return [(op, int(fh), int(flags), int(wf)) for op, fh, flags, wf in
-                    [line.split() for line in events.read_text().splitlines()]]
+                    [line.split()[:4] for line in events.read_text().splitlines() if not line.startswith("INIT ")]]
 
         cases = (("ordinary", 0, 0, 0, (1, 0)),
                  ("open-dsync", os.O_DSYNC, 0, os.O_DSYNC, ()),
@@ -246,6 +250,72 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
         assert pread(member, DATA, GRAIN) == b"A" * GRAIN
         unmount(target, owner)
         print("PASS: exact live, disjoint and retained bytes after reopen", flush=True)
+
+    def check_wide_wire():
+        shim = wire_shim()
+        for wide in (False, True):
+            size = (2 if wide else 1) * GRAIN
+            tag = "wide" if wide else "narrow"
+            member, target, events = (scratch / f"{tag}-{part}" for part in ("member", "mount", "events"))
+            target.mkdir()
+            ids = (("b1" if wide else "a1") * 16, "a2" * 16, "a3" * 16)
+            spec = member, target, f"arena-qa-wire-{tag}", *ids
+            subprocess.run([binaries / "tidefs-arena-seed", member, *spec[2:], "8", "--wide-alpha"],
+                           input=KEY, check=True, timeout=6)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TIDEFS_") and k != "LD_PRELOAD"}
+            env.update(LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_WRITE_FLAGS=str(events))
+            if wide:
+                env["TIDEFS_ARENA_QA_PROBE_WIDE_WRITE"] = "1"
+            owner = mount(*spec, env=env)
+            init, = [line.split()[1:] for line in events.read_text().splitlines() if line.startswith("INIT ")]
+            minor, max_pages_cap, max_write, max_pages = map(int, init)
+            assert minor >= 28 and max_pages_cap and max_write == size
+            assert max_pages == size // os.sysconf("SC_PAGESIZE")
+            print(f"{tag}: FUSE INIT minor {minor}, max_write {max_write}, max_pages {max_pages}", flush=True)
+            path = target / "alpha"
+            assert path.stat().st_size == 2 * GRAIN
+
+            def check_files(alpha):
+                assert pread(path, 0, GRAIN) == alpha[:GRAIN]
+                assert pread(path, GRAIN, GRAIN) == alpha[GRAIN:]
+                assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
+                assert [pread(member, DATA + n * GRAIN, GRAIN) for n in range(3)] == [x * GRAIN for x in (b"A", b"B", b"C")]
+
+            original = b"A" * GRAIN + b"C" * GRAIN
+            check_files(original)
+            for i, method in enumerate(("pwrite", "pwritev")):
+                before = len(events.read_text().splitlines())
+                selectors = [pread(member, off, FRAME) for off in COPIES]
+                new = bytes([0x61 + i]) * GRAIN + bytes([0x71 + i]) * GRAIN
+                fd = os.open(path, os.O_RDWR | os.O_DIRECT)
+                try:
+                    with mmap.mmap(-1, 2 * GRAIN) as body:
+                        body[:] = new
+                        def submit():
+                            if method == "pwrite":
+                                return os.pwrite(fd, body, 0)
+                            with memoryview(body) as view:
+                                return os.pwritev(fd, [view[:GRAIN], view[GRAIN:]], 0)
+                        if wide:
+                            expect_io({errno.EOPNOTSUPP}, submit)
+                        else:
+                            assert submit() == 2 * GRAIN
+                            os.fsync(fd)
+                finally:
+                    os.close(fd)
+                rows = [line.split() for line in events.read_text().splitlines()[before:]]
+                writes = [(int(off), int(length)) for op, _, _, _, off, length in rows if op == "W"]
+                assert writes == ([(0, 2 * GRAIN)] if wide else [(0, GRAIN), (GRAIN, GRAIN)]), rows
+                assert all(not int(row[3]) & 1 for row in rows if row[0] == "W")
+                print(f"PASS: {tag} {method}, FUSE writes {writes}", flush=True)
+                if wide:
+                    assert [pread(member, off, FRAME) for off in COPIES] == selectors
+                check_files(original if wide else new)
+            unmount(target, owner)
+            owner = mount(*spec)
+            check_files(original if wide else new)
+            unmount(target, owner)
+            print(f"PASS: {tag} exact live, disjoint and retained bytes after reimport", flush=True)
 
     def check_live_write(shim):
         for index, outcome in enumerate(("cut", "sync", "error", "open-sync", "call-sync")):
@@ -465,6 +535,9 @@ def run(binaries, scratch, write_contract=False, live_write=False, row_baseline=
             until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} endpoint")
         if write_contract:
             check_write_contract()
+            return
+        if wide_wire:
+            check_wide_wire()
             return
         if live_write:
             check_live_write(shim)
@@ -821,12 +894,13 @@ def main():
     modes.add_argument("--write-contract", action="store_true", help="trace Linux WRITE, FSYNC and close requests")
     modes.add_argument("--full-rows", type=pathlib.Path, metavar="BASELINE_MOUNT",
                        help="resume a full arena populated by this prior QA mount binary")
+    modes.add_argument("--wide-wire", action="store_true", help="trace aligned two-grain direct writes")
     args = parser.parse_args()
     if os.geteuid() != 0 or args.disposable_host != os.uname().nodename:
         parser.error("requires root on the named disposable host")
     with tempfile.TemporaryDirectory(prefix="tidefs-arena-", dir="/tmp") as directory:
         baseline = args.full_rows.resolve(strict=True) if args.full_rows else None
-        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write, baseline)
+        run(args.bin_dir.resolve(strict=True), pathlib.Path(directory), args.write_contract, args.live_write, baseline, args.wide_wire)
 
 
 if __name__ == "__main__":
