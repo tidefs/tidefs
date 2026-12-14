@@ -45,3 +45,11 @@ Proof. destruct wrote, synced, exact; simpl; try discriminate. auto. Qed.
 Print Assumptions failed_attempt_can_change_a_copy.
 Print Assumptions confirmed_rollback_restores_attempted_prefix.
 Print Assumptions rollback_confirmation_requires_all_three_checks.
+
+(* An image may compare equal even if a restoration write failed. The
+   operator result must still keep that failure distinct from confirmation. *)
+Theorem failed_restoration_write_stays_unconfirmed synced exact :
+  report_rollback false synced exact = ExportFailedUnconfirmed.
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_restoration_write_stays_unconfirmed.

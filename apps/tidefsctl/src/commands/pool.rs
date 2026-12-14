@@ -2195,6 +2195,22 @@ fn handle_pool_export(
                 println!("  (forced)");
             }
         }
+        Err(tidefs_pool_import::ImportError::ExportLabelRollback { export, rollback }) if json => {
+            let rollback_errors: Vec<_> = rollback.iter().map(ToString::to_string).collect();
+            let report = serde_json::json!({
+                "ok": false,
+                "command": "pool",
+                "operation": "export",
+                "pool_name": pool_name,
+                "attempted_pool_uuid": hex_guid(&config.pool_uuid).replace('-', ""),
+                "kind": "export_label_rollback_unconfirmed",
+                "members_may_have_changed": true,
+                "error": export.to_string(),
+                "rollback_errors": rollback_errors,
+            });
+            println!("{report}");
+            process::exit(1);
+        }
         Err(err) if json => exit_pool_export_error(&pool_name, true, err),
         Err(err) => {
             eprintln!("tidefsctl: pool export failed: {err}");
