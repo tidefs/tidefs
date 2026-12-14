@@ -715,6 +715,8 @@ fn exit_owner_error(
             write_live_report_json_or_exit(&route, &out, "status", Some(message));
         } else if is_property_read_route(&route) {
             write_live_report_json_or_exit(&route, &out, "property", Some(message));
+        } else if is_scoped_inventory_route(&route) {
+            write_live_report_json_or_exit(&route, &out, "inventory", Some(message));
         } else {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
@@ -1501,7 +1503,7 @@ fn print_live_owner_response(
     if snapshot_list_json {
         if exit_code == 0 {
             let value = parse_live_snapshot_inventory(&response.body, route)?;
-            println!("{value:#}");
+            write_live_report_json_or_exit(route, &value, "inventory", None);
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -1514,7 +1516,7 @@ fn print_live_owner_response(
     if dataset_list_json {
         if exit_code == 0 {
             let value = parse_live_dataset_inventory(&response.body, route)?;
-            println!("{value:#}");
+            write_live_report_json_or_exit(route, &value, "inventory", None);
             return Ok(exit_code);
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
@@ -2004,6 +2006,10 @@ fn live_owner_bytes_json(bytes_hex: &str, bytes: usize) -> serde_json::Value {
         "bytes": bytes,
         "bytes_hex": bytes_hex,
     })
+}
+
+fn is_scoped_inventory_route(route: &LivePoolRoute<'_>) -> bool {
+    matches!((route.command, route.operation), ("dataset" | "snapshot", "list"))
 }
 
 fn is_property_read_route(route: &LivePoolRoute<'_>) -> bool {

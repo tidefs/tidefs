@@ -1047,7 +1047,7 @@ Qed.
 
 Print Assumptions live_direct_status_requires_timely_identified_reply.
 
-(* Direct status and property replies share the checked output path. *)
+(* Direct status, property and scoped inventory replies share the checked output path. *)
 Definition live_report_json_exit owner_exit written flushed :=
   if written && flushed then owner_exit else 1.
 
