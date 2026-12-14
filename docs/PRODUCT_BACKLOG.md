@@ -4633,6 +4633,11 @@ while the record is held, with unchanged claim and member bytes. After the
 last release, background read-only import recovers the exact synced file and
 exports cleanly. Reachable owners and other offline commands are unchanged.
 
+**Taken — snajpagent bb61, report offline snapshot inventory setup failures.**
+Preserve the requested output format when `snapshot list --devices` cannot
+prepare its metadata directory. Verify that both snapshot kinds remain listed
+after a retry.
+
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
 Linux CLI regression now lists the volume snapshot on an exported singleton
