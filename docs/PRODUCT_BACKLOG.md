@@ -5645,6 +5645,11 @@ the exact source. A single writable root accepted name-only create and delete;
 read-only and imported-but-unmounted roots refused. The exported bookmark
 lifecycle still passed.
 
+**Taken — snajpagent deeb, preserve the reason for refused live bookmark edits.**
+Pinpoint the named-mounted-filesystem refusal that reports an unsupported
+command. Keep the existing mutation guard and verify the actual refusal
+and unchanged bookmark inventory through the Linux mount.
+
 **Create and delete bookmarks on named live filesystems.** Linux FUSE
 accepted `POOL/FILESYSTEM@BOOKMARK` with a local source name for creation.
 The child edit left root and sibling entries unchanged and survived remount.
