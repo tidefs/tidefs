@@ -12619,6 +12619,52 @@ fn offline_volume_properties_need_no_filesystem_root() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_create_survives_failed_receipt_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-snapshot-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let volume = format!("{}/data", pool.name);
+    let filesystem_snapshot = format!("{}@saved", pool.name);
+    let volume_snapshot = format!("{volume}@saved");
+    let file = pool.mount.join("file");
+    fs::write(&file, b"captured bytes").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+
+    for (target, receipt) in [
+        (&filesystem_snapshot, "snapshot 'saved'"),
+        (&volume_snapshot, "volume snapshot 'data@saved'"),
+    ] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args(["snapshot", "create", target])
+            .stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live create receipt to stdout:"), "{stderr}");
+        assert!(stderr.lines().any(|line| line.starts_with(receipt) && line.ends_with(" created")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+    let normal = ctl().args(["snapshot", "create", &format!("{}@normal", pool.name)])
+        .output().unwrap();
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    assert!(String::from_utf8(success(normal)).unwrap().starts_with("snapshot 'normal'"));
+    fs::write(&file, b"current bytes").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    json(ctl().args(["volume", "resize", &volume, "--size", "8MiB"]));
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(success(ctl().args(["snapshot", "extract", &filesystem_snapshot, "/file"])
+        .output().unwrap()), b"captured bytes");
+    assert_eq!(fs::read(&file).unwrap(), b"current bytes");
+    assert_eq!(json(ctl().args(["snapshot", "get", &volume_snapshot, "space.capacity"]))["value"], 4 << 20);
+    assert_eq!(json(ctl().args(["volume", "get", &volume, "space.capacity"]))["value"], 8 << 20);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn ordinary_volume_snapshot_create_respects_readonly_source() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "readonly-volume-snapshot");
