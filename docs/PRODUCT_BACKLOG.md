@@ -5,6 +5,14 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — snajpagent 926a2f2b, volatile local pack backing.** The named
+Linux backing graph must refuse a filesystem on a known RAM-backed block
+node before committing pack placement, including when a stacked device
+hides that leaf. Keep the same check for cold open. Test on a live ublk
+attachment and cut the guest, preserving the original handle and exact
+cold live and snapshot data with persistent backing. No new tier or
+mirror publisher change.
+
 **Cold ublk attach checks the local pack backing graph.** The Pool now
 applies the same bounded check at import and live configuration. The
 Linux test presents the same sealed pack disk through NBD after a guest
