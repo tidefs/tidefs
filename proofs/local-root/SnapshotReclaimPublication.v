@@ -32,8 +32,22 @@ Theorem unknown_survivor_blocks_selection released prior :
   release_candidates false released prior = None.
 Proof. reflexivity. Qed.
 
+(* One mirror deletion can read any other retained manifest, even one
+   selected for a later deletion. Check the original set before selecting. *)
+Definition mirror_prune_preflight (retained : list bool) :=
+  forallb (fun readable => readable) retained.
+
+Theorem mirror_prune_requires_every_retained_manifest retained :
+  mirror_prune_preflight retained = true -> ~ In false retained.
+Proof.
+  unfold mirror_prune_preflight. rewrite forallb_forall.
+  intros Verified Unreadable. specialize (Verified false Unreadable). discriminate.
+Qed.
+
 Theorem deferred_release_adds_no_omissions prior protected next key :
   release_candidates true None prior = Some next ->
   may_omit next protected key -> may_omit prior protected key.
 Proof. cbn. intros H. now inversion H. Qed.
 End SnapshotReclaimPublication.
+
+Print Assumptions mirror_prune_requires_every_retained_manifest.

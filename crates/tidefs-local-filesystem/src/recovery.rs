@@ -2276,6 +2276,30 @@ pub(crate) fn reclaim_protected_content_keys_pool(
     Ok(protected_keys)
 }
 
+// Reclaim and its preflight must use the same primary-member manifest read.
+pub(crate) fn read_primary_retention_manifest(
+    store: &LocalObjectStore,
+    root: &RootCommitRecord,
+    root_authentication_key: RootAuthenticationKey,
+    keyspace: FilesystemObjectKeyspace,
+) -> Result<(TransactionManifestRecord, Vec<ObjectKey>)> {
+    let authentication = validate_root_authentication_record(root, root_authentication_key)?;
+    let manifest_key = keyspace.transaction_manifest(root.transaction_id);
+    let stored = read_primary_retention_bytes(store, manifest_key)?.ok_or(
+        FileSystemError::CorruptState {
+            reason: "retention planner: primary committed root manifest is missing",
+        },
+    )?;
+    let pages = manifest_page_keys(keyspace, root.transaction_id, &stored, Some(root.manifest_entry_count))?
+        .map_or_else(Vec::new, |(_, keys)| keys.collect());
+    let bytes = read_transaction_manifest_payload(
+        keyspace, root.transaction_id, stored, Some(root.manifest_entry_count),
+        |key| read_primary_retention_bytes(store, key),
+    )?;
+    let manifest = validate_root_transaction_manifest_bytes(root, &authentication, &bytes)?;
+    Ok((manifest, pages))
+}
+
 pub(crate) fn object_keys_for_committed_root_summary_in_keyspace(
     store: &mut LocalObjectStore,
     summary: &CommittedRootSummary,
@@ -2288,31 +2312,9 @@ pub(crate) fn object_keys_for_committed_root_summary_in_keyspace(
     keys.insert(keyspace.transaction_superblock(root.transaction_id));
 
     if root.has_manifest() {
-        let manifest_key = keyspace.transaction_manifest(root.transaction_id);
-        keys.insert(manifest_key);
-        let manifest_bytes = read_primary_retention_bytes(store, manifest_key)?.ok_or(
-            FileSystemError::CorruptState {
-                reason: "retention planner: committed root manifest is missing",
-            },
-        )?;
-        if let Some((_, pages)) = manifest_page_keys(
-            keyspace,
-            root.transaction_id,
-            &manifest_bytes,
-            Some(root.manifest_entry_count),
-        )? {
-            keys.extend(pages);
-        }
-        let manifest_bytes = read_transaction_manifest_payload(
-            keyspace,
-            root.transaction_id,
-            manifest_bytes,
-            Some(root.manifest_entry_count),
-            |key| read_primary_retention_bytes(store, key),
-        )?;
-        let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
-        let manifest =
-            validate_root_transaction_manifest_bytes(&root, &authentication, &manifest_bytes)?;
+        keys.insert(keyspace.transaction_manifest(root.transaction_id));
+        let (manifest, pages) = read_primary_retention_manifest(store, &root, root_authentication_key, keyspace)?;
+        keys.extend(pages);
         for entry in &manifest.entries {
             keys.insert(entry.object_key);
         }

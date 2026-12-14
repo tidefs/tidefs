@@ -1783,6 +1783,7 @@ impl LocalFileSystem {
                 self.ensure_snapshot_record_authority(record)?;
                 self.check_snapshot_manifest(record)?;
             }
+            self.check_mirror_prune_retained_manifests()?;
         }
         self.apply_snapshot_prune(names, report)
     }
@@ -1899,6 +1900,7 @@ impl LocalFileSystem {
             return Ok(ControlFlow::Break(self.finish_snapshot_prune_report(report)));
         }
         let targets = self.snapshot_prune_targets(&names)?;
+        self.check_mirror_prune_retained_manifests()?;
         Ok(ControlFlow::Continue(SnapshotPruneAdmission { policy, targets }))
     }
 
@@ -1916,7 +1918,30 @@ impl LocalFileSystem {
                 reason: "deletion set changed during writable recovery; inspect and retry",
             });
         }
+        self.check_mirror_prune_retained_manifests()?;
         self.apply_snapshot_prune(names, report)
+    }
+
+    fn check_mirror_prune_retained_manifests(&self) -> Result<()> {
+        let pool = self.store.pool();
+        if !pool.has_complete_raw_protection_mirror() {
+            return Ok(());
+        }
+        let primary = pool.raw_primary_store();
+        let key = self.filesystem.root_authentication_key;
+        let keyspace = self.object_keyspace();
+        // The deadlist walker reads other retained roots on the primary,
+        // including targets that will only be removed by later deletions.
+        for record in self.state.snapshots.values().filter(|record| snapshot_record_retains_data(record)) {
+            let root = crate::recovery::root_commit_from_summary(&record.root);
+            crate::recovery::read_primary_retention_manifest(primary, &root, key, keyspace)
+                .map_err(|source| FileSystemError::SnapshotPruneInterrupted {
+                    completed: Vec::new(),
+                    failed: snapshot_record_display_name(record),
+                    source: Box::new(source),
+                })?;
+        }
+        Ok(())
     }
 
     fn snapshot_prune_targets(&self, names: &[String]) -> Result<Vec<(String, DatasetRootRef)>> {

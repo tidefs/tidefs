@@ -122,6 +122,13 @@ It still publishes deletions individually, so a later publication failure
 can leave a confirmed prefix. Coupled singleton pruning continues to check
 manifests as it stages each group.
 
+On a complete raw mirror, manual prune also authenticates the retained
+manifests on the primary member before selecting its first deletion. This
+is the member the deadlist walk reads. Later targets, held snapshots, and
+clones can all protect objects during that walk. Explicit-member inspection
+checks them before opening a writer and repeats the check after recovery.
+A no-op needs no deadlist walk, and the check does not read file payloads.
+
 Source: `crates/tidefs-local-filesystem/src/snapshot.rs` prune_snapshots, SnapshotRetentionPolicy.
 
 ### 1.6 Object-protection contract
