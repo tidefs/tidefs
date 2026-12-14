@@ -51816,6 +51816,13 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
+**Taken — session b851, cumulative VM replay on the signed card-owner package.**
+Reinstall the same `dad0a4a7e30b` archive for the established M2 two-cut
+and correspondence rows, M3 cross-carrier and M4 reset rows, then M5
+clustered FUSE, ublk, virtiofs and vhost-user-blk recovery. Keep one package
+identity across all rows; stop at the first unexplained failure. This does
+not change the carrier implementations or qualify independent power cuts.
+
 **Signed offline installation includes the existing card owner.**
 `fab4c5b3ac05` installs `bin/tidefs-card-owner` and checks that
 it resolves to the signed workspace output before publishing the profile.
