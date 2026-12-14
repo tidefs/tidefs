@@ -6368,6 +6368,10 @@ CLI checks the Pool, dataset name and type, and property selection before
 printing values. Failed replies cannot publish property values. Text and
 offline property reads are unchanged.
 
+**Taken — snajpagent deeb, reject ambiguous live dataset inventory rows.**
+Validate canonical stable dataset IDs and refuse duplicate IDs or paths
+within one Pool's JSON inventory. Keep independent owner batches separate.
+
 **Live dataset inventory JSON identifies each row's Pool by UUID.**
 The CLI checks the batch identity and row scope before printing or merging.
 An aggregate list reports an inconsistent batch without discarding the
