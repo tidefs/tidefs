@@ -51935,12 +51935,19 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: recover an interrupted card handback.**
-An owner exit without a drain leaves the manager's attachment record busy.
-Keep ordinary restart fail-closed. Add an explicit recovery path for the
-same named storage after fencing the old card session and verifying the
-selected committed root. Reject stale or wrong roots and preserve the
-session floor. Exercise a fresh Linux attachment after real owner loss.
+**Taken — FPGA gateware maintainer: expose named snapshots on both guest devices.**
+The named card owner serves a live filesystem or volume today. Extend its
+selection to immutable filesystem and volume snapshots, with the normal
+read-only enforcement and a distinct identity. Boot Linux and verify the
+snapshot bytes differ from the live head. Refuse missing or wrong
+snapshots without opening a writable export. This does not change the
+snapshot create or destroy commands.
+
+[Explicit card recovery](../gateware/frame/README.md#recover-a-busy-attachment)
+now confirms a fenced session and the exact selected root. Linux synced
+both devices, lost both serving workers, and read the same bytes through
+fresh sessions. Both successors retired and returned cleanly. Ordinary
+restart, stale session selection and wrong digests still refuse admission.
 
 The [freestanding firmware driver](../gateware/frame/README.md#use-the-management-driver-in-board-firmware)
 programs both LiteX ports, and replaces either independently. Linux passed
