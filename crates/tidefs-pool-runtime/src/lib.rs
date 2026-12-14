@@ -6921,9 +6921,7 @@ impl PoolVolume {
         if !cost.is_ok_and(|bytes| bytes <= budget) {
             return Ok(false);
         }
-        // The standalone owner already services named inventory retirement.
-        let mirror = runtime.pool.has_complete_raw_protection_mirror();
-        if mirror && runtime.pool.checkpoint_needs_receipt_refill(dependencies.len()) {
+        if runtime.pool.checkpoint_needs_receipt_refill(dependencies.len()) {
             match runtime.refill_standalone_checkpoint_receipts(&dependencies, len, protected) {
                 Err(error @ PoolRuntimeError::PublicationOutcomeUncertain(_)) => return Err(error),
                 Err(_) => return Ok(false),
@@ -6938,7 +6936,8 @@ impl PoolVolume {
             len,
             &dependencies,
             protected,
-            mirror,
+            // The standalone owner already services named inventory retirement.
+            runtime.pool.has_complete_raw_protection_mirror(),
             &mut || {},
         ) {
             Ok(true) => runtime.finish_root_publication(next, len, true)?,

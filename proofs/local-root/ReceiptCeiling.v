@@ -248,6 +248,16 @@ Proof.
   now apply complete_reservation_verifies_every_copy in R.
 Qed.
 
+(* The standalone singleton can reuse the same decision. Its sole copy
+   must be verified, and the fresh quote must still cover both requests. *)
+Theorem singleton_pair_refill_reprices funded old proposed synced copy :
+  pair_refill_outcome funded old proposed synced (copy :: nil)%list = PairReprice ->
+  funded = true /\ synced = true /\ copy = Some proposed.
+Proof.
+  intro R. apply pair_refill_reprices_only_a_funded_verified_marker in R
+    as [F [S [_ Copies]]]. inversion Copies. auto.
+Qed.
+
 (* The admitted nonwriting views share the same old receipt limit. An exact
    selected root is evidence for reads, not permission to repair or allocate. *)
 Definition readonly_split_root split exact_selected_root old generation :=
