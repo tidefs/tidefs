@@ -29156,6 +29156,10 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
+**Taken — attribute the clustered FUSE namespace reference gap.**
+Split warm namespace calls and correlate mounted confirmations with voter
+member reads, without changing authority or kernel caching.
+
 **Measured — kernel CephFS reference for clustered filesystem reads.**
 In [six same-host runs](../validation/clustered-filesystem/README.md#kernel-cephfs-read-reference),
 TideFS reached 39.7% of the CephFS direct-read rate and 0.94% of its warm
