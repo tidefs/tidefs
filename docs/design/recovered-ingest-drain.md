@@ -1332,6 +1332,45 @@ next funded interval with direct TideFS and matched OpenZFS/Ceph, including
 reopen, bytes temporarily withheld and checkpoint tail latency. Keep
 replayable replies disabled until the whole cycle works on a real carrier.
 
+## Mounted truncate and refill
+
+Keep ordinary FUSE writes on the existing authenticated Pool root selector.
+The protected-ingest fixtures above do not give mounted admission a range
+or enable early replies. In the pinned 256 MiB mixed-tree run on
+`50a3b3cd1`, the selected filesystem graph and its ordinary receipts left
+at most 7,818,804 bytes before the first replacement truncate, even when
+the projection gave all other space back and charged no inventory. The
+current 8,371,200-byte
+reserve alone exceeds that upper bound; admitting even one data byte
+would require another 552,397 bytes. The bound excludes the existing stop
+and applies to that measured layout and representation, not every full
+Pool. Repacking the same live bytes or parking the same reserve elsewhere
+on the member cannot supply those bytes at that cut. Start before this
+frontier or change the amount that must remain live.
+
+The mounted owner supplies the exact successor it will select: old
+accepted work, truncate or replacement data and mapping, signed filesystem
+root and manifest, and the reclaim records coupled to that root. Charge
+required finish writes, including intent retirement when it has a disk
+record; do not assume that a clean in-memory intent costs the same. The
+Pool planner supplies the ordered framed placement, including the typed
+Pool root, receipts and any generation marker, selection and stop costs.
+Keep other holds and the recovery allowance outside that spend. A quote
+must bind the observed selection, member cursor and receipt identity.
+A clean refusal leaves the accepted image and both frontiers unchanged;
+an uncertain selector fences the owner. Bytes retired by the new root
+cannot fund staging that root while the predecessor is recoverable.
+
+After a verified selection, price the next complete publication again at
+its actual frontier. Do not turn the first quote, a queued deletion, or
+an offline range assignment into ordinary admission credit. The mounted
+caller owns the quote and retry; the raw planner owns placement, release
+and the verified selector. Reject the design if it preserves only the
+first replacement, clips any stock first-copy prefix, or fails the next
+funded publication. The [pinned two-copy gate](../../validation/fuse-full-copy-reuse/README.md#pinned-generic077-with-a-mixed-file-tree)
+checks both FUSE profiles with distinct second-copy bytes and exact owner-loss
+recovery. No new on-disk format or recovery-floor change is implied here.
+
 ## Check the recovery boundary on the carrier
 
 [RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)

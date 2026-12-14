@@ -41619,6 +41619,7 @@ and dataset creation, and leaves raw free-space inventory, protected locations,
 and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
+See the [mounted funding cut](design/recovered-ingest-drain.md#mounted-truncate-and-refill).
 
 **Mounted `generic/077` — check new bytes on the second copy.**
 The pinned test output alone does not establish sustained reuse: it does
