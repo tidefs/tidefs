@@ -26999,11 +26999,13 @@ reopen passed. The worker keeps one verified result, without the pin,
 and rechecks the cursor, generation, both births and mount access.
 Initial admission and time spent in member I/O remain unbounded.
 
-**Taken — snajpagent, refuse local FUSE unmount before detach when the Pool owner is busy.**
-Use the existing typed retryable refusal if the catalog lookup would
-queue behind a held member read. Keep the same mounted carrier on
-refusal. Verify a retry closes it normally on Linux FUSE after releasing
-a live scrub. Leave actual carrier drain and export custody unchanged.
+**Local FUSE unmount can refuse a busy owner before detaching the carrier.**
+In three [matched Linux FUSE pairs](../validation/local-read-progress/README.md#refuse-local-filesystem-unmount-before-detaching-a-busy-carrier),
+the old child unmount waited while a live root scrub held the owner on a
+member read. The candidate returned retryable `owner_busy` without
+changing the child mount ID. Retry after scrub closed the child normally;
+read-only reopen verified exact root and child bytes in both arms. This
+bounds neither carrier drain after admission nor export.
 
 **Skipping idle reclaim did not close the mounted singleton sync gap.**
 Three interleaved runs per arm on Linux `7.0.0-44-generic` used fresh
