@@ -35,7 +35,13 @@ pub(super) fn attach(writer: HolderArgs, handoff: Option<u64>) -> Result<(), Str
         writer,
         handoff,
         "cluster block attach",
-        ManagedEndpoint::bind,
+        |socket| {
+            // A known host refusal must not activate a holder, order a grant,
+            // or queue a recall. The serving loop still checks its own fd.
+            tidefs_block_volume_adapter_daemon::ublk_control_open::check_attached_export_host()
+                .map_err(io::Error::other)?;
+            ManagedEndpoint::bind(socket)
+        },
         |endpoint, client, holder, offer, id, shutdown| {
             endpoint.run_writer(client, holder, offer, id, shutdown)
         },

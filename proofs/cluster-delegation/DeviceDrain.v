@@ -268,6 +268,22 @@ Proof. reflexivity. Qed.
 
 Print Assumptions reader_host_refusal_spends_no_grant_or_ram.
 
+(* A Linux writer that fails host preflight never starts its persistent
+   activation or asks quorum for an immediate grant or a handoff ticket. *)
+Definition writer_start host_ready handoff :=
+  (host_ready, host_ready && negb handoff, host_ready && handoff).
+
+Theorem writer_host_refusal_spends_no_activation_or_authority handoff :
+  writer_start false handoff = (false, false, false).
+Proof. reflexivity. Qed.
+
+Theorem admitted_writer_keeps_its_requested_mode handoff :
+  writer_start true handoff = (true, negb handoff, handoff).
+Proof. reflexivity. Qed.
+
+Print Assumptions writer_host_refusal_spends_no_activation_or_authority.
+Print Assumptions admitted_writer_keeps_its_requested_mode.
+
 (* A managed reader takes its attachment pin before the first possible
    device allocation. When it cannot reach that boundary, it can return
    after local cache disposal without manufacturing a kernel clean-close
