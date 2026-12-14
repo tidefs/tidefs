@@ -5129,9 +5129,11 @@ refuses without member writes. Releasing the child's grant allows rollback and
 cold reopen shows the restored reservation. Writable admission still checks
 actual free space; live rollback is unchanged.
 
-**Taken — session e384, check current filesystem quota at snapshot rollback.**
-Exercise a saved filesystem above the selected logical quota. Check refusal
-before member writes and exact rollback after the operator raises the quota.
+**Filesystem rollback honors the currently selected logical quota.** On Linux,
+offline rollback used to restore a 512 KiB snapshot under a 128 KiB quota.
+It now refuses without writing to the member. Raising the quota allows the
+same snapshot to restore its exact bytes. The recovered writer checks the
+quota again; a rollback that reduces usage remains eligible.
 
 **Offline rollback retains the exact admitted snapshot through recovery.**
 The filesystem and volume writers compare the typed reference before rollback.
