@@ -105,6 +105,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
                 report.first_write_failure.as_deref(),
                 size_warning,
                 report.first_directory_failure.as_deref(),
+                report.first_inode_failure.as_deref(),
             ]
             .into_iter()
             .flatten()

@@ -26,6 +26,20 @@ fn file_inode(node: u64) -> Option<Nz> {
     Nz::new(node).filter(|n| n.get() != ROOT)
 }
 
+fn observation_failure(
+    subject: &str,
+    operation: &str,
+    error: io::ErrorKind,
+    route: Option<(u64, io::ErrorKind)>,
+) -> String {
+    let mut line = format!("first {subject} observation EIO during {operation} ({error:?})");
+    if let Some((slot, kind)) = route {
+        use std::fmt::Write;
+        let _ = write!(line, "; first failed route: voter {slot} ({kind:?})");
+    }
+    line
+}
+
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     report: &'q mut QuorumMountReport,
@@ -133,11 +147,21 @@ impl Adapter<'_, '_> {
             FilesystemResult::Directory(_) | FilesystemResult::RenameOperands(_) => Err(libc::EIO),
         }
     }
-    fn confirmed_inode(&mut self, node: u64) -> Result<NamedFile, i32> {
+    fn confirmed_inode(&mut self, node: u64, operation: &str) -> Result<NamedFile, i32> {
         let inode = file_inode(node).ok_or(libc::ENOENT)?;
         self.runtime
             .block_on(self.queue.mounted_inode(inode))
-            .map_err(|_| libc::EIO)?
+            .map_err(|error| {
+                self.report.first_inode_failure.get_or_insert_with(|| {
+                    observation_failure(
+                        "inode",
+                        operation,
+                        error.kind(),
+                        self.queue.first_failed_route(),
+                    )
+                });
+                libc::EIO
+            })?
             .ok_or(libc::ENOENT)
     }
     fn file_attr(&self, file: NamedFile) -> FileAttr {
@@ -149,13 +173,12 @@ impl Adapter<'_, '_> {
     fn remember_directory_failure(&mut self, operation: &str, error: io::ErrorKind) {
         // Keep only the first failure. The CLI reports it after the session stops.
         self.report.first_directory_failure.get_or_insert_with(|| {
-            let mut line =
-                format!("first directory observation EIO during {operation} ({error:?})");
-            if let Some((slot, kind)) = self.queue.first_failed_route() {
-                use std::fmt::Write;
-                let _ = write!(line, "; first failed route: voter {slot} ({kind:?})");
-            }
-            line
+            observation_failure(
+                "directory",
+                operation,
+                error,
+                self.queue.first_failed_route(),
+            )
         });
     }
     // Never write to a potentially blocked log while serving the kernel.
@@ -253,7 +276,8 @@ impl Filesystem for Adapter<'_, '_> {
                 PosixAttrs::canonical_root(self.owner, true),
             ))
         } else {
-            self.confirmed_inode(node).map(|file| self.file_attr(file))
+            self.confirmed_inode(node, "GETATTR")
+                .map(|file| self.file_attr(file))
         };
         match attr {
             Ok(a) => reply.attr(&TTL, &a),
@@ -324,7 +348,7 @@ impl Filesystem for Adapter<'_, '_> {
         let result = if flags & libc::O_TRUNC != 0 {
             self.resize_file(node, 0).map(|(_, changed)| changed)
         } else {
-            self.confirmed_inode(node).map(|_| false)
+            self.confirmed_inode(node, "OPEN").map(|_| false)
         };
         let changed = match result {
             Ok(changed) => changed,
@@ -586,6 +610,7 @@ impl Adapter<'_, '_> {
 pub struct QuorumMountReport {
     pub first_write_failure: Option<String>,
     pub first_directory_failure: Option<String>,
+    pub first_inode_failure: Option<String>,
     // Linux DIRECT_IO can select append's offset from i_size without GETATTR.
     // FSYNC cannot publish a missed i_size change. Keep the fence unless
     // exact retry proves the pending edit never changed the file.
