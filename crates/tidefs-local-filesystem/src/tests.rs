@@ -6588,6 +6588,72 @@ fn snapshot_rollback_restores_an_isolated_committed_root() {
 }
 
 #[test]
+fn snapshot_rollback_rechecks_selected_read_only_policy() {
+    let root = temp_root("snapshot-rollback-recovered-read-only");
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    fs.create_file("/file", 0o644).unwrap();
+    fs.write_file("/file", 0, b"saved bytes").unwrap();
+    fs.create_snapshot("saved").unwrap();
+    fs.replace_file("/file", b"newer bytes").unwrap();
+    fs.sync_all().unwrap();
+    assert!(!fs.mounted_access_readonly().unwrap());
+    fs.check_snapshot_rollback("saved").unwrap();
+
+    // The catalog-only publication retains the same snapshot identity.
+    let policy = PropertyKey::new("access.readonly");
+    let snapshot = fs.dataset_catalog().snapshot_lookup("root@saved").unwrap();
+    let captured = *fs.pool_runtime().dataset_root(snapshot).unwrap();
+    let stage_access = |fs: &mut LocalFileSystem, read_only| {
+        let mut props = fs.dataset_catalog().get_properties("root").unwrap();
+        props.set_local(policy.clone(), PropertyValue::Bool(read_only));
+        fs.dataset_catalog_mut()
+            .unwrap()
+            .set_properties("root", &props)
+            .unwrap();
+    };
+    stage_access(&mut fs, true);
+    fs.persist_dataset_catalog().unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    assert!(fs.mounted_access_readonly().unwrap());
+    assert_eq!(fs.pool_runtime().dataset_root(snapshot), Some(&captured));
+    let selected = fs.selected_committed_root_summary().unwrap();
+    let generation = fs.pool_runtime().generation();
+    let refuse = |fs: &mut LocalFileSystem| {
+        let error = fs
+            .rollback_to_snapshot("saved")
+            .expect_err("rollback must refuse once the writer selects a read-only filesystem");
+        assert!(
+            matches!(
+                error,
+                FileSystemError::Unsupported {
+                    reason: "filesystem is read-only",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    };
+    refuse(&mut fs);
+    stage_access(&mut fs, false);
+    refuse(&mut fs);
+    assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+    assert_eq!(fs.pool_runtime().generation(), generation);
+    assert_eq!(fs.read_file("/file").unwrap(), b"newer bytes");
+
+    fs.persist_dataset_catalog().unwrap();
+    fs.rollback_to_snapshot("saved").unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+    let fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
+    assert_eq!(fs.read_file("/file").unwrap(), b"saved bytes");
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn snapshot_rollback_pre_publish_failure_restores_previous_live_state() {
     let root = temp_root("snapshot-rollback-pre-publish-failure");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
