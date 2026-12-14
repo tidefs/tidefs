@@ -30318,6 +30318,11 @@ and returned the charge on unmount. The other budget partition was
 unchanged, and both files reopened with exact data. This does not bound
 transient write scratch or the retained snapshot union.
 
+**Taken — snajpagent cache goal: charge retained snapshot allocation summaries.**
+Close the existing uncharged retention path under the mounted dataset and Pool
+RAM limits. Preserve the current capacity check and exact receipt fallback;
+do not promote the experimental sorted union or claim a speedup.
+
 **Experimental — charge mounted snapshot allocation summaries to inode RAM.**
 `tidefs/tidefs@7b686e662` on `experiment/mounted-retained-root-charge`
 charges the exact root list and allocation rows to the mounted dataset
