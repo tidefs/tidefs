@@ -18819,6 +18819,11 @@ or malformed `--from-root`. Linux tests verify early refusal without output
 for invalid keys on live and offline sends. Valid keys still resolve against
 the authenticated source and produce the same VFSSEND1 and VFSSEND2 deltas.
 
+**Taken — snajpagent a013, refuse a live send base without incremental mode.**
+Make the mounted owner reject contradictory or mistyped mode and base
+arguments instead of producing a full file. Verify refusal and a valid full
+send through the Linux owner socket. Leave offline and remote paths unchanged.
+
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
 snapshot list still showed. Both send callers now resolve the exact root
