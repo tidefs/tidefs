@@ -3,6 +3,7 @@
 //!
 //! Usage:
 //!   tidefs-storage-node server --node-id N --bind ADDR --store PATH [--store PATH...] [--fs-root PATH --root-auth-key HEX]
+//!   tidefs-storage-node server --config PATH
 //!   tidefs-storage-node client --node-id N --server-node-id S --connect ADDR CMD [ARGS...]
 
 // Signal handling (SIGINT/SIGTERM) requires unsafe libc calls;
@@ -99,11 +100,11 @@ enum Command {
 
 #[derive(Args)]
 struct ServerArgs {
-    #[arg(long)]
-    node_id: u64,
+    #[arg(long, required_unless_present = "config_file")]
+    node_id: Option<u64>,
 
-    #[arg(long, value_parser = parse_socket_addr)]
-    bind: SocketAddr,
+    #[arg(long, value_parser = parse_socket_addr, required_unless_present = "config_file")]
+    bind: Option<SocketAddr>,
 
     #[arg(long, value_parser = parse_member_class)]
     member_class: Option<MemberClass>,
@@ -138,7 +139,14 @@ struct ServerArgs {
     /// fails closed when an RDMA claim cannot be satisfied.
     #[arg(long = "carrier-policy", value_parser = parse_carrier_policy, default_value = "prefer")]
     carrier_policy: CarrierPolicy,
-    #[arg(long = "config")]
+    /// Load all server settings from JSON instead of server flags.
+    #[arg(long = "config", value_name = "PATH", conflicts_with_all = [
+        "node_id", "bind", "member_class", "failure_domain", "membership_bind",
+        "membership_peers", "replica_peers", "store_paths", "fs_root", "root_auth_key_hex",
+        "pool_devices", "rdma", "carrier_policy", "node_identity", "replication_factor",
+        "membership_checkpoint_dir", "cluster_lease", "transport_node_credential",
+        "transport_trusted_peer_identities",
+    ])]
     config_file: Option<PathBuf>,
 
     #[arg(long = "node-identity")]
@@ -167,7 +175,6 @@ struct ServerArgs {
         long = "transport-node-credential",
         value_name = "PATH",
         requires = "transport_trusted_peer_identities",
-        conflicts_with = "config_file",
         required_if_eq("cluster_lease", "true")
     )]
     transport_node_credential: Option<PathBuf>,
@@ -178,7 +185,6 @@ struct ServerArgs {
         value_name = "PATH",
         action = clap::ArgAction::Append,
         requires = "transport_node_credential",
-        conflicts_with = "config_file",
         required_if_eq("cluster_lease", "true")
     )]
     transport_trusted_peer_identities: Vec<PathBuf>,
@@ -336,6 +342,8 @@ fn run_server(args: ServerArgs) -> ! {
             std::process::exit(1);
         })
     } else {
+        let node_id = node_id.expect("Clap requires --node-id without --config");
+        let bind_addr = bind_addr.expect("Clap requires --bind without --config");
         // ── Construct the runtime authority spine ─────────────────────
         let disclosure = if rdma {
             BackendDisclosure::Rdma(bind_addr.to_string())
@@ -572,8 +580,8 @@ mod tests {
     #[test]
     fn cli_parse_server_minimal() {
         let args = parse_server(&["--node-id", "1", "--bind", "127.0.0.1:9000"]);
-        assert_eq!(args.node_id, 1);
-        assert_eq!(args.bind, "127.0.0.1:9000".parse().unwrap());
+        assert_eq!(args.node_id, Some(1));
+        assert_eq!(args.bind, Some("127.0.0.1:9000".parse().unwrap()));
         assert!(args.store_paths.is_empty());
         assert!(args.pool_devices.is_empty());
         assert!(args.node_identity.is_none());
@@ -682,9 +690,12 @@ mod tests {
 
     #[test]
     fn server_config_rejects_blank_store_path() {
-        let args = parse_server(&["--node-id", "1", "--bind", "127.0.0.1:9000", "--store", ""]);
-        let err = require_explicit_store_paths(args.store_paths).expect_err("blank stores fail");
-        assert!(err.contains("non-empty"));
+        let argv = make_argv("server", &["--node-id", "1", "--bind", "127.0.0.1:9000", "--store", ""]);
+        let Err(error) = Cli::try_parse_from(argv) else {
+            panic!("blank store path parsed successfully");
+        };
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        assert!(error.to_string().contains("--store"));
     }
 
     #[test]
@@ -721,8 +732,8 @@ mod tests {
             "--replication-factor",
             "3",
         ]);
-        assert_eq!(args.node_id, 7);
-        assert_eq!(args.bind, "0.0.0.0:9999".parse().unwrap());
+        assert_eq!(args.node_id, Some(7));
+        assert_eq!(args.bind, Some("0.0.0.0:9999".parse().unwrap()));
         assert_eq!(args.member_class, Some(MemberClass::Learner));
         assert_eq!(args.failure_domain, Some(3));
         assert_eq!(
@@ -1109,8 +1120,8 @@ mod tests {
             "/tmp/tidefs-storage-node-test-cli-minimal",
         ]);
         let config = StorageNodeConfig {
-            bind_addr: args.bind,
-            node_id: args.node_id,
+            bind_addr: args.bind.unwrap(),
+            node_id: args.node_id.unwrap(),
             member_class: args.member_class,
             failure_domain: args.failure_domain,
             membership_bind_addr: args.membership_bind,
@@ -1155,8 +1166,8 @@ mod tests {
             "storage-north-3",
         ]);
         let config = StorageNodeConfig {
-            bind_addr: args.bind,
-            node_id: args.node_id,
+            bind_addr: args.bind.unwrap(),
+            node_id: args.node_id.unwrap(),
             member_class: args.member_class,
             failure_domain: args.failure_domain,
             membership_bind_addr: args.membership_bind,

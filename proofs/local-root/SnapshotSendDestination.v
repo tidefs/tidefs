@@ -104,3 +104,27 @@ Proof. destruct credential, peers as [[]|], validated; cbn; intuition discrimina
 
 Print Assumptions explicit_trust_never_falls_back.
 Print Assumptions provisioned_listener_requires_complete_validated_trust.
+
+(* Select one source before loading its configuration. The presence of any
+   explicit flag rules out file mode, even if its value equals a default. *)
+Inductive launch_source := ConfigFile | ServerFlags.
+
+Definition server_launch (file other_flags node_id bind : bool) :=
+  match file, orb other_flags (orb node_id bind), andb node_id bind with
+  | true, false, _ => Some ConfigFile
+  | false, _, true => Some ServerFlags
+  | _, _, _ => None
+  end.
+
+Theorem file_launch_reads_only_the_file other_flags node_id bind :
+  server_launch true other_flags node_id bind = Some ConfigFile <->
+  other_flags = false /\ node_id = false /\ bind = false.
+Proof. destruct other_flags, node_id, bind; cbn; intuition discriminate. Qed.
+
+Theorem flag_launch_requires_both_endpoint_flags other_flags node_id bind :
+  server_launch false other_flags node_id bind = Some ServerFlags <->
+  node_id = true /\ bind = true.
+Proof. destruct other_flags, node_id, bind; cbn; intuition discriminate. Qed.
+
+Print Assumptions file_launch_reads_only_the_file.
+Print Assumptions flag_launch_requires_both_endpoint_flags.
