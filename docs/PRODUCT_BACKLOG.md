@@ -30861,10 +30861,12 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
-**Taken — session 1550, measure warm-set loss after a buffered scan.**
-Use the mounted Pool's read-cache counters and the same byte-checked
-read sequence on OpenZFS and CephFS/FUSE. Report each cache's limit
-and test the longer scan that can exhaust TideFS's cold-fill allowance.
+**A long buffered scan evicts the mounted Pool's warm set.**
+The [mounted reproducer](../validation/owner-cache-scan/README.md) shows
+that a 127-file scan preserves the full warm set, but a 381-file scan
+exhausts the bypass allowance and evicts it. The next policy change
+must preserve demand under one-pass pressure and admit a returning
+replacement set without raising the Pool or dataset budget.
 
 **The mounted Pool retains a full page with its buffered EOF tail.**
 One inode entry holds both charged ranges. The cache joins them only
