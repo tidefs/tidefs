@@ -867,6 +867,35 @@ This covers failure before Linux attempts device allocation. To check a
 live writer is not released while Linux still has an opener, use
 `--writer-handoff --blocks 2 --member-mib 192` separately.
 
+#### Independent signed late-refusal and live-opener checks
+
+On the [disconnected install of `tidefs/tidefs@dc0544005`](../offline-transfer/README.md#offline-verified-dc0544005),
+quorum confirmed writer grant serial 2 at applied index 7 before the guest
+received the original reply. The writer then refused before Linux device
+allocation. It exposed no socket or device, returned that exact grant,
+and left no grant or ticket at confirmed applied index 9. A distinct writer
+read both original blocks, synced a third, read all three exactly, and
+returned its grant.
+
+In the separate live-opener control, the successor obtained a ticket but
+could not attach or write while the old writer retained its original open
+block descriptor. After the old holder drained and returned its grant, the
+successor performed the same exact read, synced write, and readback, then
+returned. Both tests used separate voter and holder kernels on one physical
+host with packaged Linux 7.3.8 and TCP. They do not test RXE routing or a
+refusal after Linux device allocation begins.
+
+Rocq and `rocqchk` checked `DeviceDrain`: unused writer return requires pin
+discharge; a managed writer with a pin cannot return, and an attempted
+writer requires quiescence. The quorum queries and Linux holder checks
+establish what the actual test observed; the model does not prove them.
+
+| Test | Log SHA-256 |
+| --- | --- |
+| Refusal after committed grant | `9d3973138a40c73b3633380abcca303fe6bee9669bf9a2f7d06047331a2e1f8f` |
+| Live-opener handoff | `d8f96310bfe335b34d71e270a63e9bf838dca698038d4abc81f958cb2f24fff7` |
+| Rocq check | `aa54f9af7ade50c349b8e1f76ce1c274ab7f755ba473f40c482a1e75a56fc1fe` |
+
 ### Independent signed TCP writer and recovery checks
 
 The [disconnected install of `tidefs/tidefs@b484b22e4`](../offline-transfer/README.md#offline-verified-b484b22e4)

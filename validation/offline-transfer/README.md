@@ -1212,3 +1212,23 @@ does not qualify RXE after source rejoin or sustained performance.
 | Receiver runtime manifest | `637ff7bba7c5065cceb2333b17bd35646c024c6ac759e80cbf49951bd6e03dfe` |
 | Offline install and local recovery | `f188d76f932737b71d73a1098398d458d3c199107f7526bb86b4449d75eb59e6` |
 | Combined Rocq check | `434afd43bf28b23abb09b309c31cde65a6bd317ae62dbcd4f52d2b3b2a41424d` |
+
+<a id="offline-verified-dc0544005"></a>
+
+### Signed receiver with writer grant refusal and paired mirror FLUSH
+
+The disconnected install from `tidefs/tidefs@dc0544005b335dcaaebde87e527f3a2733510373` on December 14,
+2026 UTC verified 28 closure paths and rejected all eight invalid
+transfers. The local VM passed cut, corruption refusal, native hardlink
+recovery and acknowledged 2,048-block replay with packaged Linux 7.3.8.
+The same signed CLI passed [late clustered writer refusal and live-opener
+handoff](../clustered-ublk-cut/README.md#independent-signed-late-refusal-and-live-opener-checks)
+and [deepest ready-pair mirror FLUSH](../standalone-volume-read-progress/README.md#signed-deepest-ready-pair-flush).
+The QA signer is not an official release signer.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `8b83e6442a2f1bd9428162495b44e374e76e81fa9455d1cf873ce46e59de5e11` |
+| Signed transfer manifest | `ff332d873f3a3e76a78a28289804181ec172f84d5896dd2867d221d4ce1f818f` |
+| Receiver runtime manifest | `d5bbe5f182a9546deba7b710c7d20e68b5001cc1f627abfcd5c50c9014f4dc3d` |
+| Offline install and local recovery | `bb74eb3c24b2f9f5a7d797912275b35725f3c05e9787616a5c92b7ddddefefd5` |

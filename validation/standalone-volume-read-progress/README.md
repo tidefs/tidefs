@@ -372,6 +372,33 @@ persistence or measure scheduling progress.
 | Initial run with the short-read assertion stop | `8a6fcb1eb1c119698144570ddd69393475cb8da13c110df8f6a094e9aa617e92` |
 | Combined Rocq check | `7c15d37475987637d47ba3806c1cdfa508dc440fa3b4b12c3f393873745db830` |
 
+### Signed deepest ready-pair FLUSH
+
+The [disconnected install of `tidefs/tidefs@dc0544005`](../offline-transfer/README.md#offline-verified-dc0544005)
+ran the two-ready-request fixture on packaged Linux 7.3.8. An unrelated
+clean FLUSH completed during the held deepest sparse-map read, before
+either paired request replied or selected a root. Both requests selected
+one generation (9) on both members. An injected short peer read still
+allowed overlap and fell back to the guarded mirror. All three named
+volumes reopened byte-for-byte in both trials.
+
+In two other trials, a failure before selection and a one-member selector
+failure both returned `EIO` to both callers and fenced both retries. Fresh
+read-only attaches verified the complete predecessor in the first case
+and the complete successor in the second, with no mixed result. This is
+not a physical power cut or a throughput comparison.
+
+Rocq and `rocqchk` checked `DirtyVolumeMap`: `mirror_pair_work_bounded`
+bounds the combined candidates at 44, and
+`mirror_pair_wide_side_keeps_eight_paths` preserves the detached work bound
+on the wide side. The model does not prove thread scheduling or media
+persistence.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Four-arm ublk run and Rocq check | `c8f7b49a2812efe1da3d936e3ad3c2253e1d8baad176805f5d132a6dfef5c2f5` |
+| Normalized guest outcomes | `abe87a31b49800679b1b5a783cbee05f49373b43f30c52cdba78528fd391fdfd` |
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to
