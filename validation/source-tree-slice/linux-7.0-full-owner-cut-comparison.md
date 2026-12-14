@@ -153,3 +153,69 @@ runs do not isolate an extraction speedup from the manifest change.
 | Installed TideFS CLI | `19d13032cf3ba4037cb1be09812800017c324212ca2ab4849cbd5815e693e715` |
 | Full run guest initramfs | `4c192c4f4404bbd6e259c0b3c8e7d5f99164d8689c9030026f4d0e1a235e0048` |
 | Full matched run log | `f4c13e2111e6547281318618f5e50313fb00103f2949e522b6e87474d4a35ddb` |
+
+## Measure member waits inside close
+
+On the first 8,192 regular files from this archive, all 8,192 ordinary
+TideFS `FLUSH` requests from `tar` waited for a member sync. The 8,206 sync
+calls occupied 27.510 s of the 38.616 s spent inside the completed close
+callbacks. The other 11.107 s include work and scheduling, not just CPU.
+The median, p95 and p99 member sync times were 2.507, 6.703 and 20.175 ms.
+
+| Pinned 8,192-file prefix | TideFS with trace (s) | OpenZFS (s) |
+| --- | ---: | ---: |
+| Extract | 72.917696 | 1.123729 |
+| Explicit file sync | 7.975872 | 0.681590 |
+| Explicit directory sync | 0.185476 | 0.018360 |
+| Through final sync | 81.079044 | 1.823679 |
+
+During TideFS's explicit file sync phase, one `FSYNC` callback made eight
+member sync calls totaling 0.021735 s. `FSYNCDIR` and the read-only closes
+after syncing had no member sync calls. This only rules out those recorded
+calls as the main cost of the explicit sync phase; it does not identify
+where the rest of that time went.
+
+The diagnostic used the same installed TideFS binary and raw 12 GiB
+carrier geometry as the preceding full comparison. A guest-side preload
+recorded the FUSE request and reply boundaries and successful `fsync`
+and `fdatasync` calls for the exact raw member. The parser joined requests
+and replies by FUSE unique ID and joined intervening member calls by the
+same worker and callback interval. It found no missing replies or unjoined
+member calls in the measured windows. The measurement excludes time before
+daemon request delivery, includes preemption inside the sync calls, and
+does not measure physical device flush latency.
+
+Both filesystems passed two exact writable-reopen checks for 8,597 paths,
+31,239,519 file bytes and one symlink. The TideFS checker sent `SIGKILL`
+to the exact owner immediately after acknowledged file and directory
+syncs. Trace transfer began after owner exit 137 and before the guest-cut
+marker, so guest cut timing is not matched. OpenZFS used `sync=standard`;
+this comparison applies at the final explicit sync, not across identical
+ordinary-close guarantees.
+
+### Full archive controls and trace failures
+
+In the two uninstrumented full runs above, guest whole-carrier flushes
+during extraction were 94,281 in both TideFS runs and 90 and 92 in the
+paired OpenZFS runs. The aggregate completed flush times from the guest
+block counter were 118.278 and 107.718 s for TideFS and 1.184 and 1.620 s
+for OpenZFS. These counters do not establish nonoverlapping application
+wait or time on physical media.
+
+Keep both full trace failures in the record. The unfiltered run extracted
+in 581.218424 s, but the 2 GiB guest ran out of memory and killed the
+owner during explicit file sync. A filtered recorder passed the 64-file
+cut and exact reopen checks, but the full TideFS repeat reached the
+600-second extraction cutoff. Neither instrumented full run provides a
+TideFS cut/reopen result or a joined full-archive close budget. The two
+OpenZFS arms completed with exact readback in both passes and took
+24.739849 and 24.296272 s through final sync, respectively. Neither
+failure changes the separate uninstrumented TideFS correctness results.
+
+| Diagnostic input or result | SHA-256 |
+| --- | --- |
+| Raw archive prefix, 8,192 files | `36d44d48c7bfe6ef2100f1b829beb3442e7aafccdcd10c47f81798dbb2ffffd6` |
+| Prefix trace events | `b9aa8ab95b768c69ccd7f9eea06dbf55abe38ea24c5a36ac88e7cc782ab416ac` |
+| Prefix run log | `c9193bdaa4324d12010eb921d4f318424121ec82c01b669e185c6efdeaaba970` |
+| Full unfiltered run log | `4dcf700afe8ea2b9cfedc79c38dd44a650647ad9c1e8be7596fbb089c8e83c51` |
+| Full filtered run log | `4221a3ae211429d5878b8770ccd0b7765e1181d4b77691a893dd7e2d860525e1` |

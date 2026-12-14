@@ -621,17 +621,17 @@ kept about 4,100 guest flushes per extraction. All six runs recovered
 exact bytes after explicit sync and owner loss. Keep the raw member as a
 comparison for carrier cost, not a way to remove the close barrier.
 
-Price one verified member wait per data-bearing close against the
-[full archive comparison](../../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md).
-Count the nonoverlapping member-sync intervals inside completed close
-callbacks and report the rest of each close separately. Keep the same
-raw carrier geometry, and join explicit sync and the actual owner cut
-without changing the package. Trace timing can be slower than the accepted
-untraced control. Neither a sum of overlapping block counters nor a run
-with flushes disabled is a latency bound. If retaining the observed waits
-alone exceeds the matched OpenZFS boundary, removing CPU or copying cannot
-close that run's gap; a candidate must change the persistence mechanism or
-lower the cost of the same stable operation and pass the same loss tests.
+The [8,192-file trace](../../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-member-waits-inside-close)
+measured 27.51 s in member syncs inside ordinary close. Keeping those same
+serial waits at their observed durations would exceed the 1.82 s OpenZFS
+result through explicit file and directory syncs, even if all other work
+were free. Two full untraced TideFS runs issued 94,281 guest-carrier flushes
+each, but overlapping block counters do not measure serialized close time.
+The two full trace attempts did not establish that time. A candidate that
+removes one of the observed waits must still return the same close error,
+preserve acknowledged file and directory syncs, and pass the same loss
+tests. CPU and copying work can proceed separately without changing that
+boundary.
 
 The [mounted close controls](../../validation/mounted-close-member-write-failure/README.md)
 persisted both a complete append and a torn prefix, then killed the

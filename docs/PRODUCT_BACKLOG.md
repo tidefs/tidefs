@@ -17850,12 +17850,13 @@ FUSE name, attribute, open, data and close work from carrier reads. Measure
 before changing page retention or cache credit. Leave buffered EOF-tail
 admission and the wide-directory cursor with their existing owners.
 
-**Taken — session eight, measure the serial close budget on the archive carrier.**
-Attribute completed member barriers to the default FUSE close and explicit sync
-windows on the same raw QEMU geometry as the full archive comparison. Separate
-actual wait coverage from the guest's aggregate flush counters. Keep the
-owner-cut and exact reopen checks; do not change reply policy, receipt layout,
-intent head selection, or the backing device to improve the result.
+**Measured — member waits inside ordinary archive closes.**
+On a pinned 8,192-file prefix, [member syncs inside completed `FLUSH` callbacks](../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#measure-member-waits-inside-close)
+occupied 27.51 s of a 72.92 s extraction. Every data-bearing close waited.
+Both filesystems recovered the exact prefix after the final file and
+directory syncs. Two full trace attempts did not complete TideFS's cut and
+readback. This is diagnostic evidence, not a close-policy change or full
+performance acceptance.
 
 **Done: sync open directories by their retained inode.**
 `fsyncdir` uses the validated directory handle, even when rename displaces
