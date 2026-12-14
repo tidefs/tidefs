@@ -5,6 +5,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::Instant;
 use tidefs_local_filesystem::native_checkpoint_probe::{
     Pending, SharedCheckpointSync, SharedCheckpointSyncResult,
 };
@@ -25,7 +26,7 @@ pub(super) struct Probe {
     inode: InodeId,
     submit: Option<SyncSender<SharedCheckpointSync>>,
     wake: UnixStream,
-    results: Receiver<SharedCheckpointSyncResult>,
+    results: Mutex<Receiver<SharedCheckpointSyncResult>>,
     turn: Option<Turn>,
     lost: bool,
 }
@@ -102,7 +103,7 @@ impl Probe {
 
     pub(super) fn collect(&mut self, adapter: &FuseVfsAdapter) -> io::Result<()> {
         self.wake.read_exact(&mut [0])?;
-        let completion = self.results.try_recv().map_err(io::Error::other)?;
+        let completion = self.results.get_mut().unwrap().try_recv().map_err(io::Error::other)?;
         let Turn {
             pending,
             dirty,
@@ -141,7 +142,7 @@ impl Probe {
         }
         // Teardown, never dispatch: the test service drops its sender only
         // after dropping the job or observing the syscall's terminal result.
-        let _terminal = self.results.recv();
+        let _terminal = self.results.get_mut().unwrap().recv();
         self.turn.take();
         Err(libc::EIO)
     }
@@ -198,7 +199,7 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         inode: first,
         submit: Some(submit),
         wake,
-        results,
+        results: Mutex::new(results),
         turn: None,
         lost: false,
     });
