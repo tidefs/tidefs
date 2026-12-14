@@ -2,6 +2,7 @@
 """Cut real local owners after Linux sync, then boot on verified successors."""
 
 import os
+import pty
 import signal
 import socket
 import subprocess as sp
@@ -31,7 +32,8 @@ def kill_owner(child):
         os.close(pidfd)
 
 
-def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False):
+def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
+              board_map=None, cut_retirement_reply=False):
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
             return [stack.enter_context(sock) for sock in socket.socketpair(type=kind)]
@@ -57,8 +59,34 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             ports.append((proxy, pci, mac, board))
             owners.append((child, setup, errors, token))
         blk, fs = ports
-        fds = tuple(sock.fileno() for sock in (blk[0], fs[0], blk[2], fs[2], blk[3], fs[3]))
-        model = launch([card, *map(str, fds), '--single-session'], stdin=sp.DEVNULL, pass_fds=fds)
+        controls = (blk[3], fs[3])
+        broker = None
+        if board_map is not None:
+            app, slave = pty.openpty()
+            stack.callback(os.close, app)
+            stack.callback(os.close, slave)
+            fences, platform = pair()
+            control_fds = app, platform.fileno()
+        else:
+            control_fds = tuple(sock.fileno() for sock in controls)
+        fds = tuple(sock.fileno() for sock in (blk[0], fs[0], blk[2], fs[2])) + control_fds
+        model_mode = '--single-session'
+        if board_map is not None:
+            model_mode = '--cut-retirement-reply' if cut_retirement_reply else '--provision'
+        model = launch([card, *map(str, fds), model_mode], stdin=sp.DEVNULL, pass_fds=fds)
+        if board_map is not None:
+            platform.close()
+            # Verilator allocates and initializes the full DDR model before
+            # it can read the first command. Keep that outside the serial budget.
+            fences.settimeout(120)
+            require(fences.recv(1) == b'R', 'board model not ready for management')
+            fences.settimeout(None)
+            config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'map.json'
+            config.write_bytes(board_map)
+            fds = tuple(sock.fileno() for sock in controls)
+            broker = launch([sys.executable, '-B', Path(__file__).with_name('sume_control.py'),
+                             os.ttyname(slave), config, *map(str, fds)], stdin=fences, pass_fds=fds)
+            fences.close()
         vm, serial = launch_guest(stack, launch, kernel, initrd, blk[1], fs[1],
                                   ' tidefs-' + mode)
         for sock in (*blk, *fs):
@@ -84,6 +112,16 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                 if not cut and vm.poll() is not None:
                     require(vm.returncode == 0 and passed in data, f'guest {mode} failed')
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
+                    if cut_retirement_reply:
+                        require(broker.wait(timeout=120) != 0, 'broker accepted a short retirement reply')
+                        for child, setup, errors, _ in owners:
+                            require(child.wait(timeout=120) != 0 and not setup.recv(1),
+                                    'short retirement reply certified clean return')
+                            errors.seek(0)
+                            require(b'missing card drain' in errors.read(), 'unexpected handback refusal')
+                        break
+                    if broker:
+                        require(broker.wait(timeout=120) == 0, 'serial management failed')
                     for child, setup, _, token in owners:
                         require(child.wait(timeout=120) == 0, 'recovered owner did not export')
                         expected = ROOT.unpack(token)[0] if token is not None else 1
@@ -92,7 +130,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                                 'invalid recovered session return')
                     break
                 require(all(child.poll() is None for child, *_ in owners) and
-                        model.poll() is None and vm.poll() is None, 'unexpected owner, model or guest exit')
+                        model.poll() is None and vm.poll() is None and
+                        (broker is None or broker.poll() is None), 'unexpected carrier exit')
                 require(time.monotonic() < until, 'recovery guest timed out')
                 time.sleep(0.1)
         finally:

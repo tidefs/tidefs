@@ -7,9 +7,10 @@ case ${1:-} in
     --tap) boot=tap.py; shift ;;
     --recovery) boot=recovery.py; shift ;;
     --snapshots) boot=snapshots.py; shift ;;
+    --provision) boot=check_provision.py; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots|--provision] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 }
 wide=
@@ -70,8 +71,10 @@ python3 -B "$here/boot.py" --disconnect "$peer" "$cli"
 python3 -B "$rtl/build.py" ddr_sim "$work/card.v" ${wide:+"$wide"}
 cc -std=c11 -ffreestanding -Wall -Wextra -Werror -O2 -c \
     "$here/../firmware/card.c" -o "$work/management.o"
+cc -std=c11 -ffreestanding -Wall -Wextra -Werror -O2 -c \
+    "$here/../firmware/provision.c" -o "$work/provision.o"
 verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj" \
-    -Wno-fatal -LDFLAGS "$work/management.o" "$work/card.v" "$here/card.cpp" >"$work/build.log" 2>&1 || {
+    -Wno-fatal -LDFLAGS "$work/management.o $work/provision.o" "$work/card.v" "$here/card.cpp" >"$work/build.log" 2>&1 || {
     tail -50 "$work/build.log" >&2
     exit 1
 }

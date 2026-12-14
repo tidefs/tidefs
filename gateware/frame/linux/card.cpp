@@ -2,6 +2,7 @@
 // Clock the LiteX card with LiteDRAM and a DFI-level DDR3 model.
 #include "Vtidefs_ddr_sim.h"
 #include "../firmware/card.h"
+#include "../firmware/provision.h"
 #include <algorithm>
 #include <array>
 #include <deque>
@@ -293,6 +294,28 @@ struct Board {
     unsigned enable_calls = 0;
     tidefs_bus bus{this, transfer, enable};
 
+    int serial = -1, fences = -1;
+    bool cut_retirement_reply = false;
+    tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {false, false}};
+    static int read_serial(void *context) {
+        auto &board = *static_cast<Board *>(context);
+        uint8_t byte;
+        ssize_t n;
+        do { n = read(board.serial, &byte, 1); } while (n < 0 && errno == EINTR);
+        return n == 1 ? byte : -1;
+    }
+    static bool reply_serial(void *context, const uint8_t *bytes, unsigned count) {
+        auto &board = *static_cast<Board *>(context);
+        if (board.cut_retirement_reply && board.provisioning.retired[0]) {
+            require(write(board.serial, bytes, 13) == 13, "failed to cut retirement reply");
+            // Let the host consume the partial reply before the PTY closes.
+            uint8_t extra;
+            require(recv(board.fences, &extra, 1, 0) == 0, "host accepted a partial reply");
+            return false;
+        }
+        return write(board.serial, bytes, count) == ssize_t(count);
+    }
+
     static void enable(void *context, bool files, bool allow) {
         auto &board = *static_cast<Board *>(context);
         if (allow) ++board.enable_calls;
@@ -350,6 +373,7 @@ struct Board {
         return map;
     }
     void cold_reset() {
+        provisioning.booted = provisioning.retired[0] = provisioning.retired[1] = false;
         c.net_online = c.file_online = c.ddr_admitted = 0;
         c.bar_reply_ready = 1;
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 1;
@@ -542,7 +566,20 @@ struct Board {
             for (bool files : {false, true}) {
                 enable(this, files, false);
                 reset(files, true);
-                confirmed(tidefs_retire(&bus, files, 4096), "single-session test retirement");
+                if (serial < 0) {
+                    confirmed(tidefs_retire(&bus, files, 4096), "single-session test retirement");
+                } else {
+                    auto &port = files ? file : net;
+                    require(port.drained(), "platform fence before MAC drain");
+                    require(write(fences, files ? "F" : "B", 1) == 1, "lost platform fence");
+                    bool accepted = tidefs_provision_once(&provisioning);
+                    require(provisioning.retired[files], "serial command did not retire the selected device");
+                    if (cut_retirement_reply) {
+                        require(!accepted && !files && c.file_online, "bad retirement reply cut");
+                        return;
+                    }
+                    require(accepted, "serial retirement stopped");
+                }
             }
         } else {
             require(file.grants == 3 && net.grants == 4, "missing driver replacement");
@@ -570,6 +607,13 @@ struct Board {
         require(file.drained() && net.drained(), "MAC still active at shutdown");
         c.final();
         // A dropped simulator socket alone is not a clean handback.
+        if (serial >= 0) {
+            // Keep the MAC descriptors live while the manager consumes D
+            // and returns. A broken broker cannot certify handback.
+            uint8_t extra;
+            require(recv(fences, &extra, 1, 0) == 0, "unexpected platform traffic after retirement");
+            return;
+        }
         net.drain(); file.drain();
         // Keep both frame descriptors open through handback. In particular
         // SOCK_SEQPACKET EOF must not race the control byte. boot.py also
@@ -589,13 +633,23 @@ int main(int argc, char **argv) try {
         contention();
         return 0;
     }
-    bool single_session = argc == 8 && string(argv[7]) == "--single-session";
+    bool cut_retirement_reply = argc == 8 && string(argv[7]) == "--cut-retirement-reply";
+    bool provision = cut_retirement_reply || (argc == 8 && string(argv[7]) == "--provision");
+    bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
     board.net.single_session = board.file.single_session = single_session;
-    board.net.connect(stoi(argv[3]), stoi(argv[5]));
-    board.file.connect(stoi(argv[4]), stoi(argv[6]));
-    board.power_on();
+    board.net.connect(stoi(argv[3]), provision ? -1 : stoi(argv[5]));
+    board.file.connect(stoi(argv[4]), provision ? -1 : stoi(argv[6]));
+    if (provision) {
+        board.cut_retirement_reply = cut_retirement_reply;
+        board.serial = stoi(argv[5]);
+        board.fences = stoi(argv[6]);
+        board.cold_reset();
+        require(write(board.fences, "R", 1) == 1, "lost management readiness");
+        require(tidefs_provision_once(&board.provisioning) && board.provisioning.booted,
+                "serial boot stopped");
+    } else board.power_on();
     board.run(stoi(argv[1]), stoi(argv[2]));
     return 0;
 } catch (const exception &e) {
