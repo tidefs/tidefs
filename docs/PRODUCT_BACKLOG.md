@@ -14825,19 +14825,16 @@ old chunk, syncs its replacement, then submits the verified old result to
 the punch. The filesystem rejects the stale result and reopen preserves
 the replacement bytes outside the punched range.
 
-**Taken — verify clean mirrored FUSE sparse seek manifests off-lock (snajpagent).**
-Reuse the strict two-member manifest verifier for `SEEK_DATA` and
-`SEEK_HOLE` on the ordinary writable FUSE carrier. An unrelated writer
-must sync while the peer manifest is held. Check exact offsets and cold
-reopen; keep dirty and uncertain observations on the guarded path.
-
 **Clean FUSE sparse seeks verify the manifest outside the Pool lock.**
 On primary and attached mounts, an unrelated writer synced during a held
 `SEEK_HOLE` or `SEEK_DATA` manifest read. Both baselines waited. The buffered
 control stayed guarded and found the unsynced data. All cases checked exact
 seek offsets before export and exact bytes after reopen. Live layout and
 dirty ranges still determine the result; a fenced owner does not admit a
-detached read.
+detached read. The attached mirror checks also let an unrelated writer
+sync during the held peer manifest read for both seek modes, where the
+baseline waited. The buffered mirror control still waited and found the
+unsynced data.
 
 **Installed — failed FUSE allocation leaves no reserved blocks.**
 The installed `tidefs/tidefs@5f2e82f6e` control returned `EIO` on a

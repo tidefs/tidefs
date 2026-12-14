@@ -365,7 +365,10 @@ receipts outside the owner. Reuse the edges only if all required rows
 verify and their births and geometry still match the live manifest. If
 one of two partial boundaries is a hole, the live manifest must prove
 its absence before reuse of the other boundary. An edit with no data
-boundary or a zero range extending past EOF stays guarded.
+boundary or a zero range extending past EOF stays guarded. Clean sparse
+seeks can use the same strict mirror manifest verifier. The query still
+checks the selected inode and manifest births under the owner and derives
+the offsets from the live size and data ranges. Dirty inodes stay guarded.
 
 For mirrored FUSE sync, a bounded dirty image that covers each touched
 chunk without changing EOF can use the same detached manifest verifier.
