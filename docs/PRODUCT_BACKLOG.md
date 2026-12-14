@@ -29488,6 +29488,10 @@ cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
 trial does not qualify RAM-hit latency parity or performance against
 kernel RBD. No runtime change landed.
 
+**Taken — Pool cache delivery: account for replayable member frame images.**
+Bring exact verification templates under the host RAM policy without making
+retention a prerequisite for writes or changing fresh media checks.
+
 **Verified experimentally — fall back after live clustered NVMe cache removal.**
 The [Linux ublk trial](../validation/clustered-ublk-cut/README.md#remove-a-live-clustered-nvme-cache)
 found and corrected PCIe namespace admission on the experimental branch.
