@@ -1025,7 +1025,8 @@ The live command uses the mounted filesystem's owner or, for a named volume,
 the local FUSE or standalone ublk owner. To check a snapshot on an exported
 Pool without mounting it, add `--devices <member>...` and list its members.
 Live JSON scan reports include `pool_name` and `pool_uuid`, even if the scan
-fails. The CLI checks that both identify the selected Pool before printing.
+fails. Before printing, the CLI checks the Pool identity, snapshot selector,
+and whether the verdict agrees with the exit status.
 Filesystem snapshot scrub checks the selected snapshot descriptor, the
 captured filesystem root, the retained transaction, and its receipted content.
 It does not fall back to the current filesystem root. Missing snapshots,

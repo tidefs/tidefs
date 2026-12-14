@@ -1297,6 +1297,30 @@ fn print_live_owner_response(
                 "live scrub report did not confirm the requested Pool name and UUID",
             ));
         }
+        if route.command == "snapshot" {
+            let Some(LivePoolAdminArg::String(target)) = route.args.0.get("target") else {
+                return Err(malformed("missing requested snapshot target"));
+            };
+            let qualified = format!("{}/{target}", route.pool);
+            let matches_target = match (value.get("snapshot"), value.get("target")) {
+                (Some(snapshot), None) => {
+                    // The filesystem report prints the root as POOL@SNAPSHOT.
+                    let filesystem = target
+                        .strip_prefix("root@")
+                        .map(|name| format!("{}@{name}", route.pool));
+                    snapshot.as_str() == Some(filesystem.as_deref().unwrap_or(&qualified))
+                }
+                // Volume scans and unresolved sources keep the full selector.
+                (None, Some(target)) => target.as_str() == Some(qualified.as_str()),
+                _ => false,
+            };
+            if !matches_target {
+                return Err(malformed("live scrub report did not confirm the requested snapshot"));
+            }
+            if value["pass"].as_bool() != Some(exit_code == 0) {
+                return Err(malformed("live snapshot scrub verdict did not match the exit status"));
+            }
+        }
         println!("{value:#}");
         return Ok(exit_code);
     }

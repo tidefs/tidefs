@@ -1077,20 +1077,37 @@ Qed.
 
 Print Assumptions live_committed_volume_scrub_requires_exact_target_and_verdict.
 
-(* A failed snapshot scan is still a report about an exact Pool, unlike a
-   typed refusal before dispatch. The scan verdict never bypasses identity. *)
-Definition live_snapshot_scrub_report (_passed : bool) := live_pool_scrub_report.
+(* Snapshot reports have one of two selector fields. Compare the selected
+   field against the requested selector in that report's spelling. *)
+Definition live_snapshot_scrub_report expected reply legacy_name filesystem_target volume_target
+    filesystem_reply volume_reply success reported_pass :=
+  live_pool_scrub_report expected reply legacy_name &&
+  (match filesystem_reply, volume_reply with
+  | Some actual, None => Nat.eqb filesystem_target actual
+  | None, Some actual => Nat.eqb volume_target actual
+  | _, _ => false
+  end) && Bool.eqb success reported_pass.
 
-Theorem live_snapshot_scrub_refuses_other_pool passed expected reply legacy_name :
-  reply <> Some expected ->
-  live_snapshot_scrub_report passed expected reply legacy_name = false.
+Theorem live_snapshot_scrub_requires_exact_target_and_verdict
+    expected reply legacy_name filesystem_target volume_target filesystem_reply volume_reply
+    success reported_pass :
+  live_snapshot_scrub_report expected reply legacy_name filesystem_target volume_target
+    filesystem_reply volume_reply success reported_pass = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ reported_pass = success /\
+    ((filesystem_reply = Some filesystem_target /\ volume_reply = None) \/
+     (filesystem_reply = None /\ volume_reply = Some volume_target)).
 Proof.
-  intros Different. unfold live_snapshot_scrub_report.
-  destruct (live_pool_scrub_report expected reply legacy_name) eqn:Reported; [|reflexivity].
-  apply live_scrub_findings_require_matching_identity in Reported. tauto.
+  unfold live_snapshot_scrub_report. rewrite !andb_true_iff.
+  intros [[Pool Target] Verdict].
+  apply live_scrub_findings_require_matching_identity in Pool as [Identity Name].
+  assert (reported_pass = success) as Pass by (symmetry; now apply Bool.eqb_true_iff).
+  split; [exact Identity|]. split; [exact Name|]. split; [exact Pass|].
+  destruct filesystem_reply as [filesystem|], volume_reply as [volume|]; try discriminate.
+  - left. apply Nat.eqb_eq in Target. now subst filesystem.
+  - right. apply Nat.eqb_eq in Target. now subst volume.
 Qed.
 
-Print Assumptions live_snapshot_scrub_refuses_other_pool.
+Print Assumptions live_snapshot_scrub_requires_exact_target_and_verdict.
 
 Definition live_snapshot_property_report expected reply legacy_name (target reported : nat) :=
   live_pool_scrub_report expected reply legacy_name && Nat.eqb target reported.
