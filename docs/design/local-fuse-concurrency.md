@@ -370,6 +370,46 @@ Slot and byte reservations do not fund service on a shared backing queue.
 The [deferred service budget](deferred-service-budget.md) keeps foreground,
 control, and durable drain capacity separate before admitting optional work.
 
+#### Redistribute surplus without lending protected reservations
+
+Keep the fixed reservations as the baseline. If measurements justify
+retuning, redistribute only the surplus after funding the carrier buffers,
+protected Pool slots, and control capacity. Keep protected and surplus
+charges separate, even when both use the same fixed worker pool. Optional
+work cannot borrow protected capacity, and one Pool cannot borrow another
+Pool's protected reservation. Neither an in-flight provider nor an
+uncollected result frees capacity for redistribution, even if its owner
+has stopped.
+
+Recompute both dimensions at the existing lane owner on a bounded policy
+turn, not on each request. Publish a new pair of surplus limits only if
+each still covers its live charges and the sum fits the backed surplus.
+Check and install both limits together with admission serialized against
+the change. Check the executor incarnation and current limit generation
+to reject a delayed resize, including one from before an executor restart.
+Do not reset balances or change the reservation named by an existing slot.
+If the donor cannot shrink yet, stop issuing new surplus work there and
+wait outside the owner for exact collection, then quote again. Keep
+protected admission and completion available through the wait. Do not
+claim that resizing can make a stalled provider finish.
+
+Use the [marginal payback check](adaptive-marginal-payback.md) before
+enabling this policy. On a small host, zero surplus is a valid choice and
+keeps the fixed path unchanged. On a wide host, retune within one backed
+lane, keeping common media, CPU, and link service limits separate. Compare
+against the fixed policy under the same offered read, write, and sync load,
+including drain. More admitted jobs are not a win if the same barrier
+stalls their completions. No equal-guarantee performance gain follows from
+this accounting rule alone.
+
+[HostExecutorLaneBudget.OptionalResize](../../proofs/local-root/HostExecutorLaneBudget.v)
+checks that retuning preserves backed limits and leaves protected
+reservations and live charges unchanged. For the carrier test, hold the
+donor's result after provider release, try a one-slot or one-byte-short
+shrink, and complete protected work in the peer. Then collect the exact
+result and retry. Repeat with a delayed resize from the previous generation.
+No executor policy is enabled by this design.
+
 #### Budget the whole request in each reserved slot
 
 The disposable compact WRITE service uses shared limits and per-Pool

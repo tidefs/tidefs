@@ -171,3 +171,71 @@ Example a_stalled_pool_does_not_consume_the_live_pools_completion :
   settle full Second 8 (Ready b true) b =
     (Lane (Charge 1 8) (Charge 0 0) (Charge 1 4), Free 1, true).
 Proof. repeat split; reflexivity. Qed.
+
+Module OptionalResize.
+
+(* Fixed Pool and control limits are outside the surplus. The owner
+   serializes each resize with admission and exact result collection. *)
+Record surplus := Surplus { left_extra : charge; right_extra : charge }.
+Definition surplus_total s := plus_charge (left_extra s) (right_extra s).
+
+Record state := State {
+  protected_limits : lane;
+  charged : surplus;
+  limits : surplus;
+  incarnation : nat;
+  revision : nat
+}.
+
+Definition resize host s owner quoted next : option state :=
+  if (owner =? incarnation s) && (quoted =? revision s) &&
+     fits (left_extra (charged s)) (left_extra next) &&
+     fits (right_extra (charged s)) (right_extra next) &&
+     fits (plus_charge (total (protected_limits s)) (surplus_total next)) host
+  then Some (State (protected_limits s) (charged s) next (incarnation s) (S (revision s)))
+  else None.
+
+Theorem resize_preserves_fixed_and_live_charges host s owner quoted next after :
+  resize host s owner quoted next = Some after ->
+  protected_limits after = protected_limits s /\ charged after = charged s /\
+  limits after = next /\ incarnation after = incarnation s /\
+  revision after = S (revision s).
+Proof.
+  unfold resize. destruct (_ && _ && _ && _ && _); intros H; inversion H; auto.
+Qed.
+
+Theorem resize_preserves_both_dimensions_and_host_backing host s owner quoted next after :
+  resize host s owner quoted next = Some after ->
+  within (left_extra (charged after)) (left_extra (limits after)) /\
+  within (right_extra (charged after)) (right_extra (limits after)) /\
+  within (plus_charge (total (protected_limits after)) (surplus_total (limits after))) host.
+Proof.
+  unfold resize. destruct (_ && _ && _ && _ && _) eqn:E; [|discriminate].
+  intros [= <-]. simpl. rewrite !andb_true_iff, !fits_within in E. tauto.
+Qed.
+
+Theorem stale_resize_refuses host s owner quoted next :
+  owner <> incarnation s \/ quoted <> revision s ->
+  resize host s owner quoted next = None.
+Proof.
+  intros [Old | Old]; apply Nat.eqb_neq in Old; unfold resize; rewrite Old;
+    now repeat rewrite andb_false_r.
+Qed.
+
+Example a_held_result_blocks_a_shrink_in_either_dimension :
+  let protected := Lane (Charge 1 4) (Charge 1 4) (Charge 1 2) in
+  let old := Surplus (Charge 1 4) (Charge 0 0) in
+  let next := Surplus (Charge 0 0) (Charge 1 4) in
+  let empty := Surplus (Charge 0 0) (Charge 0 0) in
+  let s := State protected old old 2 5 in
+  let host := Charge 4 14 in
+  resize host s 2 5 (Surplus (Charge 0 4) (Charge 1 0)) = None /\
+  resize host s 2 5 (Surplus (Charge 1 3) (Charge 0 1)) = None /\
+  resize host (State protected empty old 5 5) 2 5 next = None /\
+  resize host (State protected empty old 2 5) 2 5 next = Some (State protected empty next 2 6).
+Proof. repeat split; reflexivity. Qed.
+
+Print Assumptions resize_preserves_fixed_and_live_charges.
+Print Assumptions resize_preserves_both_dimensions_and_host_backing.
+Print Assumptions stale_resize_refuses.
+End OptionalResize.
