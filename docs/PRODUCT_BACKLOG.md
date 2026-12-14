@@ -12416,6 +12416,28 @@ the timer and verified its SHA-256 on the host. Guest b851
 raw-without-walk classification manifest:
 `24029e4c6050b1da8a91b0d3d6bbb44698097b2b885ad16b9b440751aea45089`.
 
+**Both EOF growth and namespace edits need bounded work in native `generic/001`.**
+Classifying the same 12,618 kernel sample call chains by foreground caller
+splits the full walks and the raw work outside those walks:
+
+| Call-chain tags | Full walk | Raw outside full walk | Other | Total |
+| --- | ---: | ---: | ---: | ---: |
+| EOF growth only | 3,976 | 1,471 | 1,079 | 6,526 |
+| Namespace mutation only | 4,464 | 835 | 558 | 5,857 |
+| Both tags | 11 | 5 | 0 | 16 |
+| Neither tag | 3 | 11 | 205 | 219 |
+
+These are disjoint sample counts, not timings or exhaustive syscall
+identification. Even eliminating every exclusively tagged EOF sample leaves
+about 48% of this profile; eliminating the namespace-only samples leaves
+about 54%. The two-vCPU gate allows only about 7% of the measured system and
+interrupt work. Neither a growth-only intent nor a rename-only editor can
+qualify the row on its own. Measure the shared authenticated edit across
+both caller groups and the raw publication remainder separately. Guest
+b851 `m3-native-generic001-op-attribution.usOEbP`, derived from the verified
+`dad0a4a7e30b` sample stream; checkset SHA-256
+`a483633bc9bdb6be62e427731102acaa3afe36f147a78315554de0bb1315df02`.
+
 **The signed native row spends more CPU time than the gate allows.**
 A separate attribution run on `tidefs/tidefs@149c5fa8f` bracketed the same
 six alternating `generic/001` runs with guest `/proc/stat` snapshots.
