@@ -161,6 +161,10 @@ candidate must let the FUSE fsync finish before the receipt is released.
 `block-read-pair-wide-gap --mirror` retains the guarded path. Each run
 checks exact bytes after damaging the peer receipt and after clean reopen.
 
+Add `--outer-padding` to either mirror pair comparison to include a hole
+at each end. The padded two-block-gap control must still wait. The
+receipt damage and reopen checks include the exact zero bytes.
+
 For a payload hold, run `block-read-allocation-payload-serial --mirror`
 on the baseline and `block-read-allocation-payload-overlap --mirror` on
 the candidate. The fixture stalls the exact allocation offset on either
