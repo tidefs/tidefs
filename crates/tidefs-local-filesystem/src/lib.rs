@@ -11012,15 +11012,26 @@ impl PoolDatasetOwner {
         Ok(summary)
     }
 
-    /// Authenticate a rollback target and reject impossible reservation totals without writing.
+    /// Authenticate a rollback target and check the selected quota and reservation totals without writing.
     pub fn check_snapshot_rollback(&self, name: &str) -> Result<()> {
-        let (_, restored) = self.snapshot_rollback_state(name)?;
+        let catalog = self
+            .store
+            .committed_dataset_catalog()
+            .snapshot()
+            .ok_or(FileSystemError::CorruptState {
+                reason: "committed dataset catalog is unavailable",
+            })?;
+        let (_, restored) = self.snapshot_rollback_state(name, &catalog)?;
         self.store.check_restored_file_reservations_fit(
             self.object_keyspace().dataset_id(), restored.space_accounting.counters().reserved_bytes,
         ).map_err(|error| self.map_physical_capacity_error(error))
     }
 
-    fn snapshot_rollback_state(&self, name: &str) -> Result<(SnapshotRecord, FileSystemState)> {
+    fn snapshot_rollback_state(
+        &self,
+        name: &str,
+        catalog: &DatasetCatalog,
+    ) -> Result<(SnapshotRecord, FileSystemState)> {
         self.ensure_snapshot_authority_consistent()?;
         let name = snapshot_name_bytes(name)?;
         let snapshot = self
@@ -11041,15 +11052,34 @@ impl PoolDatasetOwner {
         self.ensure_snapshot_record_authority(&snapshot)?;
         let root = root_commit_from_summary(&snapshot.root);
         let dataset_id = self.object_keyspace().dataset_id();
-        let restored = load_state_from_transaction_pool_for_dataset(
+        let mut restored = load_state_from_transaction_pool_for_dataset(
             self.store.pool(), dataset_id, &root, self.filesystem.root_authentication_key,
         )?;
-        let reserved = restored.space_accounting.counters().reserved_bytes;
-        if reserved != committed_extent_usage(&restored)?.unwrap_or_default().1 {
+        let next = restored.space_accounting.counters();
+        if next.reserved_bytes != committed_extent_usage(&restored)?.unwrap_or_default().1 {
             return Err(FileSystemError::CorruptState {
                 reason: "snapshot accounting does not match unwritten extents",
             });
         }
+        let path = self.mounted_dataset_path();
+        let quota = mounted_space_quota_from_catalog(catalog, path)?.unwrap_or(0);
+        let current = self.filesystem.state.space_accounting.counters();
+        // Check the replacement's net growth. A reduction can bring an
+        // over-quota dataset back under its limit.
+        let current_consumed = current.total_consumed_bytes();
+        let next_consumed = next.total_consumed_bytes();
+        let growth = next_consumed.saturating_sub(current_consumed);
+        if growth != 0 && quota != 0 && next_consumed > quota.saturating_sub(current.slop_bytes) {
+            return Err(FileSystemError::QuotaExceeded {
+                path: path.to_owned(),
+                limit: quota,
+                usage: current_consumed,
+                delta: growth,
+                kind: crate::error::QuotaExceededKind::HardBytes,
+            });
+        }
+        restored.space_accounting.set_quota(quota);
+        restored.space_accounting.set_slop(current.slop_bytes);
         Ok((snapshot, restored))
     }
 
@@ -11073,7 +11103,7 @@ impl PoolDatasetOwner {
                 reason: "filesystem is read-only",
             });
         }
-        let (snapshot, mut restored) = self.snapshot_rollback_state(name.as_ref())?;
+        let (snapshot, mut restored) = self.snapshot_rollback_state(name.as_ref(), &catalog)?;
         let previous_state = self.filesystem.state.clone();
         let allocator = allocator_from_committed_extents(&restored)?;
         let reserved = restored.space_accounting.counters().reserved_bytes;
@@ -11081,8 +11111,6 @@ impl PoolDatasetOwner {
         if reserved > held {
             self.check_unwritten_growth(held, reserved - held)?;
         }
-        // Quota is current catalog policy, not part of snapshot rollback.
-        restored.space_accounting.set_quota(previous_state.space_accounting.counters().quota_bytes);
         restored.space_accounting.set_domain(previous_state.space_accounting.domain_id());
         restored.snapshots = previous_state.snapshots.clone();
         restored.set_inode_authority_next_inode_id(
