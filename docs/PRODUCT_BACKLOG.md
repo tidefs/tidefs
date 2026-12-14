@@ -3824,6 +3824,10 @@ inspection claim. Linux checks covered both member orders and preserved the
 member bytes and any existing import record. Segment-format root selection
 and ordinary import are unchanged. Diagnostics do not reconcile the labels.
 
+**Taken — snajpagent ba0690, report selected Store device class disagreement in offline diagnostics.**
+Distinguish different device classes before taking the diagnostic Store
+inspection claim. Leave segment-format evidence and ordinary import unchanged.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
