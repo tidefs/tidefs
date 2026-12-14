@@ -241,6 +241,24 @@ on the original ticket, activation, recall and release. A third writer
 must mount, read the unchanged file and return its own grant. Both
 cases passed twice on a single Linux VM with a stable leader.
 
+#### Fail the last signal check after receiving an offer
+
+If the final signal check fails after the waiter receives a grant, the
+waiter does not mount. It attempts to return the unused grant and reports
+the committed release index only if it confirms the return.
+
+A QA shim failed that read after grant 2 committed at index 7. The
+baseline left the grant outstanding. With quorum, the fixed CLI returned
+it at index 9 and a third writer read the unchanged file. With only one
+voter, the CLI reported the return as unconfirmed. The cold pair still
+refused a third writer on the original grant. When the signal check
+succeeded, the second writer mounted normally and returned its grant.
+None of these runs edited a member.
+
+A separate run with an undrained stderr pipe timed out waiting for the
+second holder to exit after activation. It did not confirm a return.
+The focused signal check tests do not explain that timeout.
+
 <a id="withdraw-during-election"></a>
 **Withdraw during election.** Stop the leader just before sending
 `SIGTERM` to the queued writer. Run each case in a fresh work directory:
