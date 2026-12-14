@@ -22893,6 +22893,11 @@ lengths, overflow, and incomplete coverage of the terminal's declared
 length. The filesystem still needs to compare those spans with the
 signed successor layout and verify unrelated state is unchanged.
 
+**Taken — snajpagent: retain direct coverage operands in the signed graph walk.**
+Capture the destination's whole plain chunk rows during existing reads,
+and test the ordered join on the closed Linux member. Keep the final
+coverage verdict disabled until unrelated signed state is compared.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
