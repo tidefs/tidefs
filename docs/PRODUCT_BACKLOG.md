@@ -689,6 +689,12 @@ Plain replacement, the nonvoting-learner control, and Rocq passed.
 | Installed candidate CLI | `20499b0b84fa6a654d95abce1d82be5d6da978566290234ee2fc431b5d6e54cf` |
 | Candidate consoles, stopped journals, and switch traces | `36501632c3f494056f79a88b5707efd66803f0f4153b5907d11162efc875c7a6` |
 
+**Taken — session nine, promoted block election with a lagging original voter.**
+After an original misses the final replacement and the other original goes
+away, the promoted slot and the lagging voter cannot elect a leader. The
+Linux cut reproduced the stall with slot 4 committed at final and slot 1's
+stored membership still joint. Check the authenticated vote-request gate.
+
 **Open — one plain block replacement run did not elect a successor.**
 After all voters restarted, the stale pair correctly refused fresh status
 and resume, but the surviving pair timed out waiting for an election.
