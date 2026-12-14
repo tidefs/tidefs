@@ -11229,6 +11229,54 @@ mod tests {
         assert_eq!(inspect.physical_capacity().unwrap(), inspect.unreserved_capacity(std::iter::empty()).unwrap());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closed_ingest_startup_verifies_the_typed_root_without_resuming_volume_reclaim() {
+        use std::os::unix::fs::FileExt;
+        use tidefs_local_object_store::pool::{AdmittedPoolMember, AdmittedPoolOpen};
+        use tidefs_local_object_store::pool_label::POOL_LABEL_SIZE;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "released", 43);
+        let mut volume = owner.open_volume("released").unwrap();
+        volume.write_blocks(&owner, 0, &[0x43; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "released");
+        assert!(!candidates.is_empty());
+        let selected_generation = owner.generation();
+        let mut unselected = owner.root.clone();
+        unselected.generation = next_generation(selected_generation).unwrap();
+        unselected.volume_reclaim_cursors.clear();
+        owner.pool.raw_primary_store_mut().put(canonical_pool_root_key(), &encode_pool_root(&unselected)).unwrap();
+        owner.pool.sync_all().unwrap();
+        let frontier = owner.pool.raw_member_next_records();
+        let config = owner.pool.config().clone();
+        drop(owner);
+
+        let member = config.devices[0].path.clone();
+        let before = std::fs::read(&member).unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&member).unwrap();
+        let mut label = vec![0; POOL_LABEL_SIZE];
+        file.read_exact_at(&mut label, 0).unwrap();
+        let options = StoreOptions::default();
+        let mut closed = PoolRuntime::open(Pool::open_admitted(
+            config.clone(), PoolProperties::default(), &options,
+            AdmittedPoolOpen::IngestStartupInspection,
+            [(member.clone(), AdmittedPoolMember { file, selected_label: label })].into(),
+        ).unwrap()).unwrap();
+        assert_eq!(closed.generation(), selected_generation);
+        assert_eq!(closed.pending_volume_reclaim_objects(), candidates.len() as u64);
+        assert_eq!(closed.pool.raw_member_next_records(), frontier);
+        assert!(closed.pool_mut().sync_data().is_err());
+        drop(closed);
+        assert!(std::fs::read(&member).unwrap() == before);
+
+        let normal = PoolRuntime::open(Pool::open(config, PoolProperties::default(), &options).unwrap()).unwrap();
+        assert_eq!(normal.pending_volume_reclaim_objects(), 0);
+        assert_eq!(normal.last_volume_reclaim_outcome().handed_off_objects, candidates.len() as u64);
+    }
+
     #[test]
     fn singleton_reopen_leaves_volume_reclaim_pending_at_the_file_grant_floor() {
         let dir = tempfile::tempdir().unwrap();

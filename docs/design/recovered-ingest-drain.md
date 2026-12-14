@@ -122,8 +122,9 @@ root or hold fails validation, return without running append-spending
 cleanup. Once the hold is in force, price both Pool deletion reconciliation
 and Runtime volume reclaim against unheld space, or leave them pending
 for a bounded maintenance turn. Continue to hide committed deletions
-while cleanup waits. This split is proposed, not implemented. Audit
-other pre-Runtime mutations and multi-member repair separately.
+while cleanup waits. The closed inspection below does not restore a
+hold or grant mutation. Audit other pre-Runtime mutations and
+multi-member repair separately.
 
 A private Linux probe opened a plain 64 MiB singleton on one admitted
 writable member handle, replayed it once, and kept both the Pool namespace
@@ -136,6 +137,23 @@ still completed their cleanup. The probe did not restore a persisted hold
 or convert the closed owner to a writer, and did not exercise torn labels
 or a mounted carrier. Keep it private. Linux log SHA-256:
 `04a94ee985d0f296a5c220698c4e76695d1b3af43728b9edd1e5e75c777210a3`.
+
+`AdmittedPoolOpen::IngestStartupInspection` now gives the Runtime a
+non-serving owner on the retained Linux singleton. It requires two
+exact admitted labels, a settled raw span and receipt selection, a
+clean stop, and the exact canonical root birth. A newer unselected
+root cannot hide that birth. No mount selects this view, and it has
+no transition to a writer.
+
+In separate Linux file-backed fixtures, Pool inspection replayed
+once and kept a committed deletion hidden without completing its
+handoff. A missing label or span selector copy caused refusal with
+no media changes. Typed Runtime inspection left a volume reclaim
+cursor pending despite a newer unselected root that cleared it.
+Ordinary writable controls still drained their queues. These tests
+do not establish hold restoration or both queues under one active
+hold. Linux log SHA-256:
+`68707f8006d33e7f311828813147bca3bc0ac3969131879c2e3e920cff425ad1`.
 
 [RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)
 checks that starting work requires a verified hold from the exact owner

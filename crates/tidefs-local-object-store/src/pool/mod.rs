@@ -26523,6 +26523,8 @@ mod tests {
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let released = ObjectKey::from_name(b"released before ingest hold recovery");
         let guard = ObjectKey::from_name(b"guard across raw Pool open");
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"selected startup composition").unwrap();
         pool.put(IoClass::Data, released, b"released").unwrap();
         pool.put(IoClass::Data, guard, b"exact guard bytes").unwrap();
         pool.sync_all().unwrap();
@@ -26541,6 +26543,48 @@ mod tests {
         assert_eq!(pool.pending_deletions[&handoff].phase, PendingDeletionPhase::Committed);
         check_view(&pool);
         drop(pool);
+
+        #[cfg(target_os = "linux")]
+        {
+            let member = &config.devices[0];
+            let label = read_pool_label_copies(member).unwrap().remove(0).bytes;
+            let disk = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+            let snapshot = || fs::read(&member.path).unwrap();
+            let startup = || Pool::open_admitted(
+                config.clone(), properties.clone(), &options, AdmittedPoolOpen::IngestStartupInspection,
+                [(member.path.clone(), AdmittedPoolMember {
+                    file: disk.try_clone().unwrap(), selected_label: label.clone(),
+                })].into(),
+            );
+            let original = snapshot();
+            crate::store::BLOCK_STORE_OPEN_SCANS.with(|count| count.set(0));
+            let mut closed = startup().unwrap();
+            assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.with(std::cell::Cell::get), 1);
+            let (root_bytes, pending) = closed.read_canonical_root_for_open().unwrap();
+            assert_eq!(root_bytes.as_deref(), Some(&b"selected startup composition"[..]));
+            assert!(pending.is_none() && closed.is_read_only());
+            assert!(!closed.raw_store_mutation_allowed.allows_mutation());
+            assert_eq!(frontier(&closed), before);
+            assert_eq!(closed.pending_deletions[&handoff].phase, PendingDeletionPhase::Committed);
+            check_view(&closed);
+            assert!(closed.put(IoClass::Data, guard, b"must not write").is_err());
+            let [(span_offset, span), _] = closed.raw_primary_store().span_slots_for_test();
+            drop(closed);
+            assert!(snapshot() == original);
+
+            for (offset, good, reason) in [
+                (span_offset, span.as_slice(), "exact settled canonical root"),
+                ((64 << 20) - pool_label::POOL_LABEL_SIZE as u64, label.as_slice(), "both exact admitted labels"),
+            ] {
+                disk.write_all_at(&[0], offset).unwrap();
+                disk.sync_all().unwrap();
+                let cut = snapshot();
+                assert_invalid_options_reason_contains(startup().and_then(|pool| pool.read_canonical_root_for_open()), reason);
+                assert!(snapshot() == cut);
+                disk.write_all_at(good, offset).unwrap();
+                disk.sync_all().unwrap();
+            }
+        }
 
         let pool = open();
         let after = frontier(&pool);
