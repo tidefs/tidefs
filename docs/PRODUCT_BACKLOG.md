@@ -34923,6 +34923,11 @@ property reads and volume removal on the fresh disposable `tank`.
 Compression values are existing write observations, not current occupancy
 or durable lifetime totals. No counters or persistent fields were added.
 
+**Taken — snajpagent 1c37, recursive path defrag on local Linux FUSE.**
+Check that `tidefsctl defrag --recursive <directory>` reaches nested regular
+files in the selected tree and counts each inode once. Keep dataset-wide defrag,
+physical placement, and clustered carriers out of this slice.
+
 **Single-file defrag reports no-ops on local Linux FUSE.** An existing file
 without an extent map no longer fails as missing. `tidefsctl defrag <file>`
 reports zero changed inodes when there is nothing to merge. Missing paths
