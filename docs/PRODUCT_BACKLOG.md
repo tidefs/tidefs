@@ -7086,6 +7086,11 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
+**Taken — session nine, blocked diagnostics on the clustered block frame source.**
+Check the installed `volume-voter` with an unread full stderr pipe on its
+frame-source node. Logging must not block source startup, authorized cold
+ublk reads or durable grant return. Keep admission and wire behavior unchanged.
+
 **Fixed — transient RXE route loss before READY on the first cold read.**
 A traced restart reproduced `ENETUNREACH` during reader queue-pair setup,
 after the authenticated frame route reply and before either work request.
