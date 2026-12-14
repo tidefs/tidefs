@@ -397,6 +397,63 @@ fn incomplete_exported_store_roster_is_reported_before_inspection() {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn encrypted_exported_pool_diagnostics_report_the_keyless_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("private-encrypted-member");
+    let envelope = temp.path().join("private-key-envelope");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let create = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .env(tidefs_local_filesystem::ROOT_AUTHENTICATION_ENV_VAR, "42".repeat(32))
+        .args([
+            "pool", "create", "--no-mount", "diag-encrypted", "--file-devices", "--json",
+            "--feature-flags", "encryption", "--encryption-envelope",
+        ])
+        .arg(&envelope)
+        .arg("--devices")
+        .arg(&member)
+        .output()
+        .unwrap();
+    assert!(create.status.success(), "{create:?}");
+    let digest = |path: &Path| {
+        blake3::Hasher::new()
+            .update_reader(File::open(path).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let member_digest = digest(&member);
+    let envelope_digest = digest(&envelope);
+    let created: Value = serde_json::from_slice(&create.stdout).unwrap();
+    let claim = Path::new("/run/tidefs/import")
+        .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+
+    for existing_record in [false, true] {
+        if existing_record {
+            // This record requires operator recovery; keyless diagnostics do not inspect it.
+            fs::write(&claim, "unreadable import record\n").unwrap();
+        }
+        let report = diag(&[&member]);
+        let entry = &report["entries"][0];
+        assert_eq!(report["availability"], "limited", "{report}");
+        assert_eq!(entry["fact_set"], "exported-label-only-encryption-key-required", "{report}");
+        assert_eq!(entry["state"], "EXPORTED");
+        assert_eq!(entry["committed_root_count"], 0);
+        assert!(entry["selected_composition_generation"].is_null());
+        assert!(entry["latest_txg"].is_null());
+        assert!(!report.to_string().contains("private-"));
+        if existing_record {
+            assert_eq!(fs::read_to_string(&claim).unwrap(), "unreadable import record\n");
+            fs::remove_file(&claim).unwrap();
+        } else {
+            assert!(!claim.exists());
+        }
+    }
+    assert_eq!(digest(&member), member_digest);
+    assert_eq!(digest(&envelope), envelope_digest);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn ordinary_exported_diag_reports_only_a_checked_composition() {
     use std::os::unix::fs::MetadataExt;
     use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
