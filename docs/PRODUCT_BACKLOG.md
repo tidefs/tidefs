@@ -17985,6 +17985,11 @@ directory syncs. Two full trace attempts did not complete TideFS's cut and
 readback. This is diagnostic evidence, not a close-policy change or full
 performance acceptance.
 
+**Taken — snajpagent a013, reopen a detached local FUSE directory by descriptor.**
+Compare `openat(dirfd, ".", O_DIRECTORY)` after removal and name reuse
+with ext4. The new descriptor must address the held inode; relative child
+creation must not reattach it or change the replacement directory.
+
 **Local mounted `rmdir` preserves an open directory until its last close.**
 The [Linux FUSE regression](../validation/mounted-held-directory-sync/README.md)
 matched ext4: after `rmdir` and name reuse, the old descriptor still reports
