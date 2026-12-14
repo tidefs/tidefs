@@ -19917,6 +19917,10 @@ Linux verified the refill deduction without writes and confirmed that
 the Runtime quote still withholds selected file grants. This does not
 restore an ingest hold or grant write access.
 
+**Taken — snajpagent: retain the selected raw root identity at closed startup.**
+Bind Runtime's typed root to the exact receipt and record births read by
+the retained singleton, even with a newer unselected canonical record.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
