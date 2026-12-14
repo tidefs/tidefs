@@ -30921,9 +30921,11 @@ the Linux ublk reader served exact peer reads and released its node pages.
 The cluster allowance remained held until the grant returned. The runtime
 remains experimental; physical media and performance were not qualified.
 
-**Taken — lose a committed disk surrender reply on Linux ublk.**
-Prove exact receipt recovery on the original reader while a second reader
-uses the sole cluster disk credit.
+**Verified experimentally — replay the exact disk surrender receipt after reply loss.**
+[The Linux ublk run](../validation/clustered-ublk-cut/README.md#recover-a-lost-disk-surrender-reply)
+cut the deciding leader after it suppressed the reply. A second node took
+the sole disk credit before the original reader recovered its receipt.
+A third node was still denied disk credit. No runtime change landed.
 
 **Verified experimentally — reuse surrendered cluster disk credit.**
 [Matched Linux ublk runs](../validation/clustered-ublk-cut/README.md#surrender-disk-credit-without-detaching-the-reader)

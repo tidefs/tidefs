@@ -3393,3 +3393,40 @@ on the experiment branch.
 | Candidate transcript | `5cdc937613829ea2489664cd266cbf5c86d59691e8279d9b8e40a1655f0592f6` |
 | Delegation tests | `8b68d7abe621e9cbb4b218909f11c6ba8f463221ff72d53d4bf2a06b33169b12` |
 | Rocq audit | `b0682dd8dfe272169841a8b25b499d1bb5953556b98f47c9380f1e911ac222e9` |
+
+### Recover a lost disk surrender reply
+
+Use `tidefs/tidefs@bb1152d99` and the [disk surrender fixture](#surrender-disk-credit-without-detaching-the-reader).
+Build the full CLI with the additional `tidefs-pool-log/fixture-disk-surrender-reply`
+feature. Use `--live-disk-surrender lost` to suppress the first response
+after the voter applies the surrender, before it sends the reply. Run
+`--live-disk-surrender reuse` as a no-fault control with the same binary.
+The hook is absent from ordinary builds and does not change the decision.
+
+1. The original Linux ublk reader lost its disposable PCIe NVMe cache
+   controller, closed its extent, and read exact bytes over RXE. Voter 1
+   applied surrender for grant 4 at index 13 but sent no reply. The same
+   reader still reported no receipt. The runner cut voter 1; voter 2 then
+   confirmed a fresh majority.
+2. A reader on a second kernel filled and hit the only 64 KiB cache extent
+   before the original reader retried. Its warm read consumed 16 cache
+   sectors and no RXE payload. The original reader still had no receipt.
+3. A subsequent read on the original ublk device drove the retry. Voter 2
+   replayed the same grant and index without a new surrender. A third
+   reader with local quota and free pages was denied disk credit and read
+   exact bytes over RXE while the second continued hitting disk. The
+   original device identity stayed unchanged, and all three readers and
+   their sources returned their grants.
+
+The no-fault control and cluster-delegation Rocq audit also passed. This
+covers committed reply loss and election in the Linux carrier, not voter
+replacement, mixed-version deployment, physical NVMe, or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Fixture CLI | `72de821b9d22a6866aff9ea8d9d132ae35f95d987529d42b64da53f2c102d5df` |
+| Reply-loss transcript | `33b7803487e5d2ee481c76596b9bf95acfc6d6987e9ef062f9f45000bed7220a` |
+| No-fault transcript | `677afaca3b1a8e06957d851ef4133f1f6419ddda5ea605569f3b88fd7461a403` |
+| Guest script | `5406f7413e466ac346b83e9209e5c5a8d2eff84868014d27ffab356d3e4c0d06` |
+| Runner | `4db39057d2a23239804929d3fb3c5bd79eafe920372b640f93d6efde94444831` |
+| Rocq audit | `b0682dd8dfe272169841a8b25b499d1bb5953556b98f47c9380f1e911ac222e9` |
