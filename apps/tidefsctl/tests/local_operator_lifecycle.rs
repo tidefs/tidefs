@@ -356,7 +356,12 @@ fn background_import_keeps_the_refusal_when_json_stdout_fails() {
         let failed = import().stdout(Stdio::from(full)).output().unwrap();
         let stderr = String::from_utf8_lossy(&failed.stderr);
         assert_eq!(failed.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains(error), "{stderr}");
+        let selection = match expected_uuid {
+            Some(uuid) => format!("Pool '{}' ({uuid})", pool.name),
+            None => format!("Pool '{}'", pool.name),
+        };
+        assert!(stderr.contains(&format!("{selection} import refused: {error}")), "{stderr}");
+        assert_eq!(stderr.contains(&uuid), expected_uuid.is_some(), "{stderr}");
         assert!(stderr.contains("failed to write JSON refusal to stdout") && stderr.contains("No space left on device"), "{stderr}");
         assert!(!stderr.contains("panicked"), "{stderr}");
         assert!(!claim.exists() && !manifest.exists());
