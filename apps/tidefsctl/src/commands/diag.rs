@@ -109,8 +109,8 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         );
     }
 
-    let by_pool = match tidefs_pool_scan::scan_diagnostic_pools(device_paths) {
-        Ok(by_pool) => by_pool,
+    let scan = match tidefs_pool_scan::scan_diagnostic_pools(device_paths) {
+        Ok(scan) => scan,
         Err(_) => {
             return EvidenceSection {
                 source: EvidenceSource::OfflineDeviceScan,
@@ -125,22 +125,26 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         }
     };
 
-    if by_pool.is_empty() {
+    let unlabeled = scan.devices_without_valid_labels;
+    let no_valid_label_note = match unlabeled {
+        0 => None,
+        1 => Some("1 supplied device had no valid TideFS label".to_string()),
+        count => Some(format!("{count} supplied devices had no valid TideFS labels")),
+    };
+    if scan.pools.is_empty() {
         return EvidenceSection {
             source: EvidenceSource::OfflineDeviceScan,
             availability: EvidenceAvailability::Unavailable,
             source_count: 1,
             entries: Vec::new(),
-            note: Some(
-                "explicit offline device scan found no valid TideFS pool labels".to_string(),
-            ),
+            note: no_valid_label_note,
         };
     }
 
     let mut summaries = Vec::new();
     let mut limited = false;
     let mut selection_failed = false;
-    for (pool_guid, selected) in by_pool {
+    for (pool_guid, selected) in scan.pools {
         let Ok(selected) = selected else {
             selection_failed = true;
             continue;
@@ -157,25 +161,30 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         summaries.push(summary);
     }
 
+    let mut notes = Vec::new();
+    if selection_failed {
+        notes.push("one or more Pools were omitted after label selection failed".to_string());
+    }
+    if let Some(note) = no_valid_label_note {
+        notes.push(note);
+    }
+    if limited {
+        notes.push("see each entry's fact_set for limits on reported Pool evidence".to_string());
+    }
+
     if summaries.is_empty() {
         EvidenceSection {
             source: EvidenceSource::OfflineDeviceScan,
             availability: EvidenceAvailability::Unavailable,
             source_count: 1,
             entries: summaries,
-            note: Some("Pool label selection failed; path and device-error details are redacted".into()),
+            note: Some(notes.join("; ")),
         }
-    } else if selection_failed {
+    } else if !notes.is_empty() {
         EvidenceSection::limited(
             EvidenceSource::OfflineDeviceScan,
             summaries,
-            "one or more Pools were omitted after label selection failed; see each remaining entry's fact_set",
-        )
-    } else if limited {
-        EvidenceSection::limited(
-            EvidenceSource::OfflineDeviceScan,
-            summaries,
-            "one or more Pools lack an agreeing exported label state or a located committed root; see each entry's fact_set",
+            notes.join("; "),
         )
     } else {
         EvidenceSection::available(EvidenceSource::OfflineDeviceScan, summaries)

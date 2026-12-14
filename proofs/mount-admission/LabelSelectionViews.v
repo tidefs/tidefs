@@ -119,6 +119,20 @@ End DiagnosticPoolFailures.
 
 Print Assumptions failed_selection_preserves_sibling_evidence.
 
+(* An omitted input is not evidence about a named Pool, but it does make
+   the aggregate report incomplete even when every reported Pool succeeds. *)
+Definition diagnostic_scan_available pools_available omitted :=
+  andb pools_available (Nat.eqb omitted 0).
+
+Theorem available_diagnostic_scan_has_no_omitted_input pools_available omitted :
+  diagnostic_scan_available pools_available omitted = true -> omitted = 0.
+Proof.
+  unfold diagnostic_scan_available. rewrite Bool.andb_true_iff.
+  intros [_ Complete]. now apply Nat.eqb_eq in Complete.
+Qed.
+
+Print Assumptions available_diagnostic_scan_has_no_omitted_input.
+
 (* Assembly uses one name only if every selected member of the Pool agrees.
    Selection of the copies precedes this check. *)
 Section AssemblyName.
