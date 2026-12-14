@@ -14566,10 +14566,17 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
-**Taken — snajpagent a013, release unwritten reservations when punching past EOF.**
-Check the Linux FUSE hole-punch operation against ext4. Release only the
-requested reservations, preserve file size and bytes outside the range, and
-verify the accounting survives a cold reopen. Ordinary EOF growth is unchanged.
+**Linux FUSE hole punch releases unwritten reservations past EOF.**
+Before the fix, a punch succeeded but left all 64 reported 512-byte blocks
+charged; it should have left 48. On Linux `6.8.0-147-generic`, the
+[matched FUSE fixture](../validation/fuse-zero-range-growth/) verified
+exact block counts, unchanged EOF, and preserved bytes on an empty file
+and on a nonempty file with a punch crossing EOF. Repeating the punch did
+not release adjacent reservations. A member read error preserved both the
+bytes and the reservations; the error and a successful retry were each
+checked after clean reopen. Linux tmpfs agreed with the successful punch;
+the ext4 control on this host also retained the blocks in the past-EOF case.
+This does not qualify interrupted sync, hard power loss, or other carriers.
 
 **Installed — FUSE ZERO_RANGE with KEEP_SIZE reserves past EOF.**
 The installed `tidefs/tidefs@5a30527c4` control reported success for an
