@@ -5888,6 +5888,11 @@ record. Snapshot creation now refuses without leaving a claim or writing
 to the member. A clean retry created the 8 MiB volume snapshot, and the
 ordinary snapshot lifecycle and mirror rollback checks still passed.
 
+**Taken — snajpagent 841f, offline filesystem snapshot metadata setup before claim.**
+Apply the same ordering to the shared filesystem hold, bookmark, and prune
+path. Check refusal and retry through the real hold command, separate from
+prune report delivery.
+
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
 With the same admitted roster and claim through export, duplicate creation,
