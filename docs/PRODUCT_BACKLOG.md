@@ -21675,9 +21675,10 @@ Leave mixed grouping unimplemented for this workload. Test the
 [compact checkpoint prototype](design/foreground-storage-redesign.md#compact-selected-edits-into-a-bounded-checkpoint)
 against the two-barrier control. Disposable file-image recovery and
 Linux import custody passed, including refusal while an abandoned
-whole write still held the old claim. The read-only Linux mounts shared
-one READ service across Pools and recovered exact bytes after service
-loss. The private writable mount passed aligned single-grain writes,
+whole write still held the old claim. The read-only Linux mounts filled
+the shared host READ budget across Pools. A release on one Pool let
+the other retry, and reopen recovered exact bytes after service loss.
+The private writable mount passed aligned single-grain writes,
 three checkpoint folds, selector process cuts, and a lost WRITE
 completion. The private mount also passed whole two-grain WRITE and
 recovery through a checkpoint switch. Single-client compact writes,

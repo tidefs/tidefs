@@ -2744,6 +2744,15 @@ returned `EAGAIN` at a cap of one. Another Pool's read completed at
 both caps. Removing the host's per-Pool check made the cap-one test
 fail. There is no per-mount data executor.
 
+The Linux saturation test held all three READ worker slots across two
+separately mounted Pools, each capped at two. A fourth `pread` on the
+Pool below its own limit returned `EAGAIN` before entering a worker.
+Releasing a read on the other Pool let the retry complete. The test
+then reversed the roles. Both member images stayed byte-identical.
+Adding a fourth host worker admitted the fourth read and failed the
+three-slot test. This checks shared capacity, not scheduling fairness
+or throughput. The ordinary service's admission code did not change.
+
 The mounted test recovered exact bytes from a selected delta and
 verified that neither image changed during clean reads. Corrupting a
 live grain caused `EIO` on read. Cold import refused damaged live data,
@@ -2940,6 +2949,8 @@ do not qualify power-loss behavior or a product runtime.
 | Mixed runs, idle controls, and fault and proof manifest | `d3199c574f3ebb470db970cd58675413c2352bd4960c5a646f39337956134076` |
 | Mixed owner and publisher trace runner | `6e4a2408f64aef3b05f3f61a26b7af0e603ce0dd` |
 | Paired traced and untraced runs, build and regression manifest | `eeae93cf8b68f47c337c8bf2803e8f7c03c5b816dce979bc1305221b6d135bf9` |
+| Compact mounted READ saturation harness | `af8d5b7942fc9c8987d2ffeedbabb27661bb900a` |
+| Mounted Linux capacity control, regressions, and Rocq evidence manifest | `b58a6d8f8e5d4e252efc8c6917ef12ebe9fbe5ead5defac281f611e8bcc6efc8` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
