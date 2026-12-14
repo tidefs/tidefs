@@ -716,6 +716,40 @@ stale attachment instance: 128 MiB per image in the recursive XFS cases,
 | Direct XFS cold console | `5239a957220d578ef70edd4a344212d9d0158284ac6b92a6a8355af297864af7` |
 | XFS-hosted loop cold console | `c76fbf1e4375045699c58fea2b5ab6d13c553c2ca1256845dbe625b84455ea86` |
 
+## Refuse an unverified loop host filesystem
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL f2fs-loop-backing`.
+The runner needs the matching F2FS modules and `mkfs.f2fs` (or `MKFS_F2FS`
+pointing to the extracted tool). It mounts ext4 on a loop image stored
+on F2FS. The primary F2FS device is independent, but the serving ublk
+attachment is a second member. Stock `tidefs/tidefs@50e81ba4e` mounted the
+candidate and timed out during configure with an unknown result.
+
+`tidefs/tidefs@e9273634d` no longer treats the image's `st_dev` as a
+complete roster. For regular loop images, the held-file probe requires
+an ext4 or XFS host whose extra devices it can check. The separate
+Btrfs check for a direct backing directory is unchanged. The fallback
+rule in `VolumeHandleRetirement.v` checks the accepted filesystem kinds;
+it assumes the held descriptor reports the mounted filesystem correctly.
+
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@1eeaca6c1` refused the loop
+and its bind alias before selecting a directory. The original descriptor
+then moved a pack to independent storage and synced a new write. After
+a VM kill, a separate boot recovered the full 128 MiB live image and
+128 MiB snapshot and refused the stale attachment instance. Seven
+placement or refusal controls recovered both 64 MiB images, except the
+recursive XFS control, which recovered two 128 MiB images. The first
+attempt at that XFS control returned owner busy on the bind alias; a
+fresh run with the same binary and fixture passed. The test does not
+establish performance or support for F2FS pack backing.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `61a7a5243068a52dc540d79b38b4e78c5a32555a52be5b0c3942bd47588c73b0` |
+| Integration release CLI | `18190af949354314caaa68779350b21365fe2b97c4521ca7e5f6c0b44782a076` |
+| F2FS-loop write console | `6ced230d8a0429eb7841a098dca8b58cd7d8628b41b3f74ab3757bb7ba64e514` |
+| F2FS-loop cold console | `fb58b13d9c9669cc9723e71e3e227d1b8beb325b7fdf03a8c59cf924abf69cb3` |
+
 ## Refuse an unidentified loop source
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`

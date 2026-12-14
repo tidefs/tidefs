@@ -2238,10 +2238,12 @@ refused ext4 on a loop whose backing file lived on the serving disk.
 Independent loop backing accepted pack placement on the original
 descriptor, and a cold boot matched both complete images.
 
-**Taken — session 926a, verify the host filesystem of a live pack loop.**
-Try a regular loop image on a filesystem with an unobserved member.
-Refuse backing whose full block roster is not known before the live
-owner handles pack writes; keep verified ext4 and XFS hosts working.
+**Live ublk pack admission refuses loop hosts with an unverified roster.**
+The [real ublk test](../validation/pack-power/README.md#refuse-an-unverified-loop-host-filesystem)
+refused an ext4 loop whose image sat on multi-device F2FS. Independent
+ext4 and XFS hosts still accepted placement. The original descriptor
+synced a new write, and a separate boot recovered the full live and
+snapshot images.
 
 **Live ublk pack admission follows the external XFS log.**
 The [real ublk test](../validation/pack-power/README.md#refuse-an-xfs-log-on-the-serving-attachment)
