@@ -252,6 +252,7 @@ impl ExactChunkSource {
                 admit_signed_rows, |grant, key, metadata| {
                     read(grant, key, metadata).map(|(bytes, receipt)| (bytes, receipt.generation))
                 },
+                |_| Ok(()),
             )?;
             // Mount recovery finds these in the selected graph even when
             // the separate orphan index has no record.
@@ -896,7 +897,8 @@ impl Validated {
             Ok((bytes, receipt))
         };
         let state = signed_graph::read_graph(staged.reference(), auth, grant, admit_signed_rows,
-            |grant, key, metadata| read(grant, key, metadata).map(|(bytes, receipt)| (bytes, receipt.generation)))?;
+            |grant, key, metadata| read(grant, key, metadata).map(|(bytes, receipt)| (bytes, receipt.generation)),
+            |_| Ok(()))?;
         Ok(Self {
             captured,
             staged,

@@ -5915,7 +5915,7 @@ pub(crate) fn inspect_ingest_signed_graphs(pool: Pool, key: RootAuthenticationKe
             // reader precharges every other framed pair.
             signed_graph::read_graph(root, key, &mut reads, |_, _, _| Ok(()), |reads, key, _| {
                 Ok(reads.read(key)?)
-            })?;
+            }, |_| Ok(()))?;
         }
         Ok(())
     })

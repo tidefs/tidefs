@@ -4,6 +4,17 @@ use super::*;
 use crate::content::{decode_content_layout, try_validate_chunk_bytes_with_get, validate_content_layout};
 use tidefs_pool_runtime::DatasetRootRef;
 
+/// A chunk already accepted by the signed layout, with its borrowed frame.
+/// The exact read source, not this row, authenticates the raw birth.
+#[cfg_attr(not(test), allow(dead_code))] // No coverage consumer until unchanged state is also checked.
+pub(super) struct CheckedChunk<'a> {
+    pub inode: InodeId,
+    pub offset: u64,
+    pub len: u64,
+    pub key: ObjectKey,
+    pub frame: &'a [u8],
+}
+
 fn refuse(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
 }
@@ -17,6 +28,7 @@ pub(super) fn read_graph<S>(
     ledger: &mut S,
     admit_rows: impl FnOnce(&S, u64, u64) -> Result<()>,
     mut read: impl FnMut(&mut S, ObjectKey, bool) -> Result<(Vec<u8>, u64)>,
+    observe: impl FnMut(CheckedChunk<'_>) -> Result<()>,
 ) -> Result<FileSystemState> {
     let (bytes, _) = read(ledger, reference.object_key, true)?;
     let root = decode_root_commit(&bytes)?;
@@ -39,13 +51,14 @@ pub(super) fn read_graph<S>(
         })?;
     let superblock = decode_candidate_superblock(&root, &superblock_bytes)?;
     let mut state = validate_graph(
-        &root, (&superblock, &superblock_bytes), &manifest, keyspace, ledger, admit_rows, read,
+        &root, (&superblock, &superblock_bytes), &manifest, keyspace, ledger, admit_rows, read, observe,
     )?;
     state.set_inode_authority_dataset_id(*reference.dataset_id.as_bytes());
     Ok(state)
 }
 
 // Also used when the caller already read and authenticated the envelope.
+#[allow(clippy::too_many_arguments)] // The caller supplies admission, read and observation operations.
 pub(super) fn validate_graph<S>(
     root: &RootCommitRecord,
     superblock: (&SuperblockRecord, &[u8]),
@@ -54,6 +67,7 @@ pub(super) fn validate_graph<S>(
     ledger: &mut S,
     admit_rows: impl FnOnce(&S, u64, u64) -> Result<()>,
     mut read: impl FnMut(&mut S, ObjectKey, bool) -> Result<(Vec<u8>, u64)>,
+    mut observe: impl FnMut(CheckedChunk<'_>) -> Result<()>,
 ) -> Result<FileSystemState> {
     let (superblock, superblock_bytes) = superblock;
     // The envelope already read the superblock. The source supplies
@@ -107,7 +121,7 @@ pub(super) fn validate_graph<S>(
         &materialized,
         manifest,
         superblock_bytes,
-        |inode| content_rows(inode, keyspace, &signed, |key| read(ledger, key, false)),
+        |inode| content_rows(inode, keyspace, &signed, |key| read(ledger, key, false), &mut observe),
         keyspace,
     )?;
     Ok(materialized.state)
@@ -118,6 +132,7 @@ fn content_rows(
     keyspace: FilesystemObjectKeyspace,
     signed: &BTreeMap<ObjectKey, &TransactionManifestEntry>,
     mut read: impl FnMut(ObjectKey) -> Result<(Vec<u8>, u64)>,
+    observe: &mut impl FnMut(CheckedChunk<'_>) -> Result<()>,
 ) -> Result<Vec<TransactionManifestEntry>> {
     use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
     if inode.size == 0 {
@@ -153,6 +168,11 @@ fn content_rows(
             {
                 return Err(refuse("rebake chunk disagrees with signed layout"));
             }
+            let offset = chunk.chunk_index.checked_mul(u64::from(layout.chunk_size))
+                .ok_or_else(|| refuse("signed chunk offset overflows"))?;
+            observe(CheckedChunk {
+                inode: inode.inode_id, offset, len: u64::from(chunk.len), key, frame: &bytes,
+            })?;
             rows.push(row.clone());
         }
     }

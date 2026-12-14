@@ -443,6 +443,10 @@ Example signed_equal_length_substitution_refuses :
   checked Installed true true true 1 1 [Chunk 0 4 2] [Chunk 0 4 3] = false.
 Proof. reflexivity. Qed.
 
+Example matching_chunks_do_not_authorize_unrelated_changes :
+  checked Installed true false true 1 1 [Chunk 0 4 2] [Chunk 0 4 2] = false.
+Proof. reflexivity. Qed.
+
 (* This inspection returns a graph verdict only, not a coverage or
    selection decision. The raw boundary admits only an installed pair. *)
 Definition inspect_graphs landing (predecessor_ok successor_ok : bool) : option bool :=
