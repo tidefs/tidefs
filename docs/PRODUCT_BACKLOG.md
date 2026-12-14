@@ -3579,6 +3579,13 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 065d, require clean FUSE drain before local startup export.**
+When the ordinary managed-root owner fails to publish after mounting,
+verify that registered FUSE carriers and the mounted filesystem closed
+cleanly before exporting labels or releasing the claim. Cover the failure
+and clean unwind in the real Linux owner. This does not change clustered
+lease handling or normal export admission.
+
 **Taken — snajpagent 1c37, distinguish a nested `root` leaf from the live Pool root.**
 Use the full catalog path to reserve `root` on live filesystem and volume
 creation. Check mounted creation, exact root refusal, and cold reopen on Linux.
