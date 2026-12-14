@@ -5356,10 +5356,30 @@ impl Pool {
             let size = file.seek(SeekFrom::End(0)).map_err(|source| StoreError::Io {
                 operation: "size retained ingest member", path: member.path.clone(), source,
             })?;
-            let copies = read_open_pool_label_copies(file, size);
             let label = &selected_label_bytes[&member.path];
-            if !matches!(copies.as_slice(), [left, right] if &left.bytes == label && &right.bytes == label) {
-                return Err(StoreError::InvalidOptions { reason: "ingest startup requires both exact admitted labels" });
+            // This mode admits one roster member and no lifecycle record.
+            // The rest of each label region is not discovery authority.
+            const LABEL_LEN: usize = pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
+                + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
+                + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE
+                + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE;
+            let mismatch = || StoreError::InvalidOptions { reason: "ingest startup requires both exact admitted labels" };
+            let expected = label.get(..LABEL_LEN).ok_or_else(mismatch)?;
+            let decoded = pool_label::decode_label(expected).map_err(|_| mismatch())?;
+            if decoded.device_count != 1 || decoded.features_compat & features::POOL_LIFECYCLE_V1 != 0
+                || !matches!(pool_label::decode_topology_roster_v1(expected), Ok(Some(roster)) if roster.len() == 1)
+                || size < 2 * pool_label::POOL_LABEL_SIZE as u64
+            {
+                return Err(mismatch());
+            }
+            let mut observed = [0; LABEL_LEN];
+            for offset in [0, size - pool_label::POOL_LABEL_SIZE as u64] {
+                file.read_exact_at(&mut observed, offset).map_err(|source| StoreError::Io {
+                    operation: "read retained ingest label", path: member.path.clone(), source,
+                })?;
+                if observed != expected {
+                    return Err(mismatch());
+                }
             }
         }
         let mut properties = properties;

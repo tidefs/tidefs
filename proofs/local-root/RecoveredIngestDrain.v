@@ -332,6 +332,37 @@ Proof. intros ->. destruct first_copy, keep; reflexivity. Qed.
 
 Print Assumptions rewriting_either_guarded_copy_preserves_refusal.
 
+(* The surrounding label regions can also carry independent records. For
+   the admitted singleton with no lifecycle extension, the encoded label,
+   layout and one-member roster are the complete discovery authority. *)
+Module SingletonLabelReadback.
+Record region := Region { authority : list nat; unrelated : list nat }.
+
+Definition matches_admitted (admitted : list nat) copy :=
+  if list_eq_dec Nat.eq_dec (authority copy) admitted then true else false.
+
+Definition both_exact admitted primary backup :=
+  matches_admitted admitted primary && matches_admitted admitted backup.
+
+Theorem both_copy_authorities_must_match admitted primary backup :
+  both_exact admitted primary backup = true ->
+  authority primary = admitted /\ authority backup = admitted.
+Proof.
+  unfold both_exact, matches_admitted.
+  destruct (list_eq_dec Nat.eq_dec (authority primary) admitted),
+           (list_eq_dec Nat.eq_dec (authority backup) admitted);
+    simpl; intuition discriminate.
+Qed.
+
+Theorem other_region_bytes_do_not_select_a_label admitted primary backup a b :
+  both_exact admitted (Region (authority primary) a) (Region (authority backup) b) =
+  both_exact admitted primary backup.
+Proof. reflexivity. Qed.
+
+Print Assumptions both_copy_authorities_must_match.
+Print Assumptions other_region_bytes_do_not_select_a_label.
+End SingletonLabelReadback.
+
 (* Exact identities stand for authenticated references, not generations
    taken alone. The protected projection binds the dataset root, coverage,
    roster and policy that an unrelated edit must leave unchanged. *)
