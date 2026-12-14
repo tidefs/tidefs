@@ -353,7 +353,9 @@ impl<FS: Filesystem> Session<FS> {
                 // The existing device read reports unmount or carrier abort.
                 return Ok(SessionWork::Receive);
             }
-            if fds[1].revents & terminal != 0 {
+            // The producer may close after sending its final packet. Give
+            // collection the readable packet before treating HUP as loss.
+            if fds[1].revents & terminal != 0 && fds[1].revents & libc::POLLIN == 0 {
                 return Ok(SessionWork::CompletionLost);
             }
             match (fds[0].revents & libc::POLLIN != 0, fds[1].revents & libc::POLLIN != 0) {

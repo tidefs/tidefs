@@ -15,6 +15,76 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 
+use tidefs_local_object_store::pool::checkpoint_service_probe::{InFlight, Reservation};
+
+mod host_service;
+
+enum Provider {
+    Local {
+        submit: Option<SyncSender<SharedCheckpointSync>>,
+        wake: UnixStream,
+        results: Mutex<Receiver<SharedCheckpointSyncResult>>,
+    },
+    Host {
+        reservation: Option<Reservation>,
+        in_flight: Option<InFlight>,
+        held: bool,
+    },
+}
+
+impl Provider {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Local { submit, .. } => submit.is_some(),
+            Self::Host { reservation, .. } => reservation.is_some(),
+        }
+    }
+
+    fn submit(&mut self, job: SharedCheckpointSync) -> io::Result<()> {
+        match self {
+            Self::Local { submit, .. } => submit.take().unwrap().try_send(job).map_err(io::Error::other),
+            Self::Host { reservation, in_flight, held } => {
+                *in_flight = Some(reservation.take().unwrap().submit(job, *held)?);
+                Ok(())
+            }
+        }
+    }
+
+    fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
+        match self {
+            Self::Local { wake, .. } => Some(wake.as_fd()),
+            Self::Host { in_flight, .. } => in_flight.as_ref().map(InFlight::completion_fd),
+        }
+    }
+
+    fn collect(&mut self) -> io::Result<SharedCheckpointSyncResult> {
+        match self {
+            Self::Local { wake, results, .. } => {
+                wake.read_exact(&mut [0])?;
+                results.get_mut().unwrap().try_recv().map_err(io::Error::other)
+            }
+            Self::Host { in_flight, .. } => {
+                let result = in_flight.as_mut().expect("only a submitted job can wake").collect()?;
+                in_flight.take();
+                Ok(result)
+            }
+        }
+    }
+
+    // Called only during teardown after replies have been failed. A lost
+    // outcome socket cannot stop a worker from holding the exact member.
+    fn drain(&mut self) {
+        match self {
+            Self::Local { results, .. } => { let _terminal = results.get_mut().unwrap().recv(); }
+            Self::Host { in_flight, .. } => {
+                if let Some(job) = in_flight {
+                    job.wait_terminal().expect("trusted host probe closes custody after dropping member");
+                }
+            }
+        }
+    }
+}
+
 struct Turn {
     pending: Pending,
     dirty: FileSyncDirtyBoundary,
@@ -37,16 +107,14 @@ pub(super) struct Probe {
     inode: InodeId,
     peer: InodeId,
     admitted_signal: SyncSender<fuser::AbortHandle>,
-    submit: Option<SyncSender<SharedCheckpointSync>>,
-    wake: UnixStream,
-    results: Mutex<Receiver<SharedCheckpointSyncResult>>,
+    provider: Provider,
     turn: Option<Turn>,
     lost: bool,
 }
 
 impl Probe {
     pub(super) fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
-        (self.turn.is_some() && !self.lost).then(|| self.wake.as_fd())
+        (self.turn.is_some() && !self.lost).then(|| self.provider.completion_fd()).flatten()
     }
 
     pub(super) fn admit(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
@@ -67,7 +135,7 @@ impl Probe {
     }
 
     pub(super) fn armed(&self, ino: u64, datasync: bool) -> bool {
-        !datasync && self.inode.get() == ino && self.submit.is_some()
+        !datasync && self.inode.get() == ino && self.provider.ready()
     }
 
     pub(super) fn begin(
@@ -78,7 +146,6 @@ impl Probe {
         fh: u64,
         reply: ReplyEmpty,
     ) {
-        let submit = self.submit.take().unwrap();
         let handle = match adapter.resolve_file_handle(ino, fh, 0) {
             Ok(handle) => handle,
             Err(errno) => return reply.reply_errno(errno),
@@ -109,9 +176,8 @@ impl Probe {
             reply: Some(reply),
             successor: None,
         });
-        if submit.try_send(job).is_err() {
-            // No other job occupies this single-slot input. If its consumer
-            // is gone no syscall can have started; keep the staged owner fenced.
+        if let Err(error) = self.provider.submit(job) {
+            eprintln!("checkpoint job submission failed: {error}");
             self.lose_source();
         }
     }
@@ -250,13 +316,7 @@ impl Probe {
     }
 
     pub(super) fn collect(&mut self, adapter: &FuseVfsAdapter) -> io::Result<()> {
-        self.wake.read_exact(&mut [0])?;
-        let completion = self
-            .results
-            .get_mut()
-            .unwrap()
-            .try_recv()
-            .map_err(io::Error::other)?;
+        let completion = self.provider.collect()?;
         let Turn {
             pending,
             dirty,
@@ -306,9 +366,7 @@ impl Probe {
         if self.turn.is_none() {
             return Ok(());
         }
-        // Teardown, never dispatch: the test service drops its sender only
-        // after dropping the job or observing the syscall's terminal result.
-        let _terminal = self.results.get_mut().unwrap().recv();
+        self.provider.drain();
         self.turn.take();
         Err(libc::EIO)
     }
@@ -391,9 +449,7 @@ fn native_fsync_collects_with_a_disjoint_write_held_for_the_next_checkpoint() {
         inode: first,
         peer: peer_ino,
         admitted_signal,
-        submit: Some(submit),
-        wake,
-        results: Mutex::new(results),
+        provider: Provider::Local { submit: Some(submit), wake, results: Mutex::new(results) },
         turn: None,
         lost: false,
     });
