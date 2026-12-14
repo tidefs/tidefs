@@ -45561,6 +45561,11 @@ payloads between two receipt observations and then rechecks the exact births
 and live inode under the Pool owner. A refused plan uses guarded admission.
 The write buffer and ordered publication path are unchanged.
 
+**Taken — detach standalone mirror reads across a leaf boundary beside a hole (snajpagent).**
+Reuse the one-allocation verifier when the checked leaves supply exactly
+one plain span. On Linux, hold its receipt with data on either side of
+the boundary. Keep two-allocation, packed and mounted reads guarded.
+
 **A standalone mirror read of one plain allocation can include adjacent holes.**
 On Linux, a sibling write synced during the held allocation receipt read;
 the baseline waited. A damaged peer receipt still returned the exact
