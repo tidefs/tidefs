@@ -235,6 +235,14 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         count_guarded_map_root(fd, buf, result, offset);
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+        if (!strcmp(manifest, "idle-envelope")) {
+            const char *bytes = buf;
+            size_t start = result >= 104 && !memcmp(bytes + 96, "VLFSPLAN", 8) ? 96 : 0;
+            if (result >= (ssize_t)(start + 8) && !memcmp(bytes + start, "VLFSPLAN", 8)
+                && gettid() == getpid() && member && arm && !access(arm, F_OK) && exact_member(fd, member)
+                && stall_member(fd, 0)) _exit(196);
+            return result;
+        }
         if (!strcmp(manifest, "shrink-tail")) {
             const char *bytes = buf;
             size_t start = result >= 104 && !memcmp(bytes + 96, "VFSCHNK1", 8) ? 96 : 0;

@@ -768,6 +768,27 @@ view without delaying the quiet sibling. All four runs recovered exact
 state after export and reopen. This checks an enforced residency limit
 and a concurrency boundary, not comparative latency or process RSS.
 
+## Let singleton idle reclaim read its inline envelope without the owner
+
+`idle-reclaim.py` unlinks a synced root file, then holds the idle worker's
+real `VLFSPLAN` read. `disjoint` syncs a child file during the hold. `stale`
+syncs the root instead, so the detached cursor must be discarded and
+replanned. Use `--expect-wait` on the baseline and `--require-overlap` on
+the candidate. Both rows require a later raw retirement record, clean
+export, an absent deleted file, and exact surviving bytes after read-only
+reopen.
+
+Run each row as root in a fresh private mount namespace with a new
+`/run` tmpfs. For example:
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+  mkdir /run/tidefs
+  exec python3 validation/local-read-progress/idle-reclaim.py "$@"
+' sh TIDEFSCTL /var/tmp disjoint --require-overlap
+```
+
 ## Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:
