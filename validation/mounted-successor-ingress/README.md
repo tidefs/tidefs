@@ -512,3 +512,39 @@ predecessor bytes. This fixture does not route the ordinary daemon.
 The trial copies only the already bounded checkpoint inputs. This is not a
 performance result. The request path still needs an owned Store submission
 and completion; the ordinary FUSE daemon still waits inline.
+
+## Keep the Pool with the owner during member sync
+
+The shared singleton checkpoint can stage its dependencies, root, and
+witness before starting the member `fdatasync`. The worker gets only an
+admitted descriptor and a one-shot identity. The owner keeps the staged
+bytes and debit. It rejects a result from another Pool without releasing
+the pending turn, then verifies the exact prefix and witness before
+selection. Fourteen focused store tests passed, including a real
+read-only reopen before selection and refusal of an intervening sync or
+write through the original Pool.
+
+In the private Linux FUSE fixture, the owner started the checkpoint and
+held only the worker before the syscall. An independent read-only reopen
+saw both predecessor files. The receiver admitted a later kernel WRITE
+into its precharged slot before the worker was released. The Pool and
+its mutable Store did not move to the worker.
+
+| Ending | Exact result |
+| --- | --- |
+| Member sync succeeds | The first `fsync` completes. The later write needs its own `fsync`. Reopen sees both new files. |
+| Inject `EIO` before the member syscall | Both requests fail. Reopen sees both predecessors. |
+| Kernel interrupts the admitted WRITE | WRITE returns `EINTR`. The first `fsync` still completes. Reopen sees the new earlier file and the old later file. |
+
+Each ending passed three times on fresh members. The fixture joins its
+worker outside FUSE dispatch. It does not exercise completion collection
+in the ordinary daemon, a host-wide queue, or a worker lost during an
+issued syscall. It establishes no performance result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `6d58ac0598058aa3590961cc852c3c2980b4f85f` |
+| Linux store executable | `0df03c545403b3d88a561172392b7c1cb80355a97cf6f8877f114e18682d4ba3` |
+| Focused store tests | `7ab89f716d3598439c39cf75097d66cd1661bb15a89875df51503e950d272c78` |
+| Mounted fixture executable | `2bd74263c6bb934726b34f3889d23d860c3e2b58e166ad145310f255648d928e` |
+| Nine mounted runs | `5c272bb4e205a6b19f2aa2a37bd3f46711dab102370d67b148c1eb6fd3bf5018` |

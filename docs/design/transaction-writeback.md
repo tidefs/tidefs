@@ -258,6 +258,14 @@ staged debit still in it fences the writer instead. The native receiver
 can use this lifetime once the Store has a separate submit and collect
 boundary; holding an owned checkpoint does not itself split that call.
 
+The [split singleton trial](../../validation/mounted-successor-ingress/README.md#keep-the-pool-with-the-owner-during-member-sync)
+puts that submit and collect boundary in the Store. The Pool keeps the
+staged prefix, its debit, and the authority to select; the worker runs
+only the member sync. The private FUSE fixture admitted one disjoint
+write during the wait. The native adapter still needs to retain the turn
+and reply, collect via its completion descriptor, and leave the same
+Pool fenced on transport loss until the job is terminal.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
