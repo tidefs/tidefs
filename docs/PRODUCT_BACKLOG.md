@@ -5536,9 +5536,10 @@ writes for either a missing volume or a filesystem target after the fix.
 The same test grew a valid volume from 8 to 16 MiB and read the committed
 capacity on an exported reopen. Mounted resize and tail protection are unchanged.
 
-**Taken — snajpagent bb61, refuse offline volume resize before taking the claim when metadata setup fails.**
-Preserve the requested error format and leave the exported members and claim
-unchanged. Verify that the same volume can grow on retry.
+**Offline volume resize refuses metadata setup failure before taking the claim.**
+It reports the error in the requested format. Linux tests confirmed that both
+mirror members stayed unchanged, no claim file remained, and a retry grew the
+same volume from 8 to 16 MiB and left the Pool exported.
 
 **Ordinary volume growth verifies the map entry node before publishing.**
 On Linux, the old offline CLI reported success at 8 MiB while retaining an
