@@ -49811,10 +49811,12 @@ holder route and voter error tracing, all 64 handles passed and no
 directory observation failed. Capture a failing case with a trace before
 changing the retry policy; no product behavior changed in this check.
 
-**Taken — session 6952, fresh clustered FUSE directory capture at leader loss.**
-Cut leadership after the kernel sends `OPENDIR`, separately from root
-attributes and listing a retained capture. Verify fresh names with a
-majority and refusal with one voter. Keep sync-only handles unchanged.
+**Fresh clustered FUSE directory capture after leader loss.** The
+[mounted test](../validation/clustered-filesystem/README.md#open-a-new-directory-handle-during-a-leader-election)
+cuts the leader after the kernel sends `OPENDIR`. Both prior first
+calls returned `EIO`. With the bounded recheck, all three first calls
+captured the expected names. A lone voter still refuses, and a
+sync-only handle still cannot list names.
 
 **Clustered FUSE retained directory after leader loss.** The mounted
 `READDIR` barrier can now wait for a new leader after a connection

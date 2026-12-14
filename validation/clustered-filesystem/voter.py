@@ -209,6 +209,8 @@ def main():
                           help='stat a retained file descriptor immediately after leader loss')
     election.add_argument('--open-election', choices=('majority', 'minority'),
                           help='stop voters after the kernel sends a non-truncating OPEN')
+    election.add_argument('--opendir-election', choices=('majority', 'minority'),
+                          help='stop voters after the kernel sends OPENDIR')
     election.add_argument('--lookup-election', choices=('present', 'absent'),
                           help='look up a name immediately after leader loss')
     election.add_argument('--directory-election', action='store_true',
@@ -350,11 +352,12 @@ def main():
                 or args.mount_refused or interruptions > 1):
             p.error('each interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
-    if args.open_election and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
-                               or args.cold_takeover or args.reclaim_follower or args.exhaust_overwrite
-                               or args.reply_cut or args.observe_stream or args.shared_directories
-                               or args.mount_refused or waiter):
-        p.error('--open-election needs its own --mounted scenario')
+    open_cut = args.open_election or args.opendir_election
+    if open_cut and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
+                     or args.cold_takeover or args.reclaim_follower or args.exhaust_overwrite
+                     or args.reply_cut or args.observe_stream or args.shared_directories
+                     or args.mount_refused or waiter):
+        p.error('--open-election and --opendir-election each need their own --mounted scenario')
     if args.stat_election and not (args.mounted and args.resize):
         p.error('--stat-election requires --mounted --resize')
     size_election = resize_election or args.stat_election
@@ -1454,7 +1457,7 @@ def main():
                   lost, recall if args.virtiofs_recall else None, retry)
             return
         env = None
-        if args.open_election:
+        if open_cut:
             arm = args.work / 'open-arm'
             held = args.work / 'open-held'
             resume = args.work / 'open-resume'
@@ -1463,6 +1466,8 @@ def main():
                     Path(__file__).with_name('fuse_open_gate.c'), '-o', shim, '-ldl'], check=True)
             env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_TEST_FUSE_OPEN_ARM=str(arm),
                        TIDEFS_TEST_FUSE_OPEN_HELD=str(held), TIDEFS_TEST_FUSE_OPEN_RESUME=str(resume))
+            if args.opendir_election:
+                env['TIDEFS_TEST_FUSE_OPENDIR'] = '1'
         mount, client, log = start_mount(1, env=env)
         mounted.append((mount, client, log))
         def mirrored_generation(slot):
@@ -1470,36 +1475,45 @@ def main():
             return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
                         if s == copy), default=0)
 
-        if args.open_election:
-            path = mount / 'source'
+        if open_cut:
+            is_dir = args.opendir_election is not None
+            opcode = 'OPENDIR' if is_dir else 'OPEN'
+            path = mount if is_dir else mount / 'source'
+            flags = os.O_RDONLY | (os.O_DIRECTORY if is_dir else 0)
             before = path.stat()
+
+            def check_contents(fd):
+                if is_dir:
+                    require(retained_names(fd) == ['source'], 'OPENDIR captured the wrong names')
+                else:
+                    require(os.pread(fd, len(DATA) + 1, 0) == DATA, 'OPEN returned the wrong bytes')
+
             arm.touch()
             with ThreadPoolExecutor(max_workers=1) as pool:
-                opening = pool.submit(os.open, path, os.O_RDONLY)
+                opening = pool.submit(os.open, path, flags)
                 try:
                     wait_for(lambda: held.exists() and held.stat().st_size != 0,
-                             'kernel OPEN did not reach the gate', seconds=5, interval=.005)
+                             f'kernel {opcode} did not reach the gate', seconds=5, interval=.005)
                     require(int(held.read_text()) == before.st_ino, 'gate captured the wrong inode')
                     leader, term = current_leader()
                     with trace_election(leader, term) as (pair, _):
-                        if args.open_election == 'minority':
+                        if open_cut == 'minority':
                             kill(pair[1])
                         started = time.monotonic()
                         resume.touch()
-                        if args.open_election == 'minority':
-                            fail_with(errno.EIO, opening.result, 'single voter opened a file')
-                            print(f'minority OPEN refused after {time.monotonic() - started:.3f}s', flush=True)
+                        if open_cut == 'minority':
+                            fail_with(errno.EIO, opening.result, f'single voter confirmed {opcode}')
+                            print(f'minority {opcode} refused after {time.monotonic() - started:.3f}s', flush=True)
                         else:
                             try:
                                 fd = opening.result()
                             except OSError as exc:
-                                print(f'first OPEN failed after {time.monotonic() - started:.3f}s: {exc}', flush=True)
+                                print(f'first {opcode} failed after {time.monotonic() - started:.3f}s: {exc}', flush=True)
                                 raise
-                            print(f'first OPEN succeeded after {time.monotonic() - started:.3f}s', flush=True)
+                            print(f'first {opcode} succeeded after {time.monotonic() - started:.3f}s', flush=True)
                             stack.callback(os.close, fd)
                             wait_for(lambda: ready(term, pair), 'surviving voters did not commit a new term')
-                            require(os.pread(fd, len(DATA) + 1, 0) == DATA,
-                                    'OPEN did not read the surviving pair\'s bytes')
+                            check_contents(fd)
                 finally:
                     if held.exists():
                         resume.touch(exist_ok=True)
@@ -1507,18 +1521,18 @@ def main():
                 if slot not in running:
                     start('open-rejoin', slot)
             wait_for(lambda: ready(0) and common_leader([boundary(s) for s in SLOTS]) is not None,
-                     'voters did not recover after OPEN')
-            if args.open_election == 'minority':
-                fd = os.open(path, os.O_RDONLY)
+                     f'voters did not recover after {opcode}')
+            if open_cut == 'minority':
+                fd = os.open(path, flags)
                 stack.callback(os.close, fd)
-            require(os.fstat(fd).st_ino == before.st_ino and os.pread(fd, len(DATA) + 1, 0) == DATA,
-                    'OPEN returned the wrong inode or bytes')
+            require(os.fstat(fd).st_ino == before.st_ino, f'{opcode} returned the wrong inode')
+            check_contents(fd)
             os.fsync(fd)
             stack.close()
             sp.run(['umount', mount], timeout=10, check=True)
-            require(client.wait(timeout=15) == 0, f'writer did not return after OPEN: {log.read_text()}')
+            require(client.wait(timeout=15) == 0, f'writer did not return after {opcode}: {log.read_text()}')
             require(all(not filesystem_decisions(journal(s), committed_only=True) for s in SLOTS),
-                    'a non-truncating OPEN changed the edit history')
+                    f'{opcode} changed the edit history')
             return
 
         if args.cold_takeover:

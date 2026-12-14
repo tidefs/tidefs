@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-/* Hold a real kernel OPEN between receive and dispatch in the test holder. */
+/* Hold a kernel OPEN or OPENDIR between receive and dispatch in the test holder. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <linux/fuse.h>
@@ -21,7 +21,8 @@ ssize_t read(int fd, void *buf, size_t count)
     if (n < (ssize_t)sizeof(header) || !arm || access(arm, F_OK) != 0)
         return n;
     memcpy(&header, buf, sizeof(header));
-    if (header.opcode != FUSE_OPEN || header.len != (size_t)n ||
+    unsigned opcode = getenv("TIDEFS_TEST_FUSE_OPENDIR") ? FUSE_OPENDIR : FUSE_OPEN;
+    if (header.opcode != opcode || header.len != (size_t)n ||
         fstat(fd, &stream) || stat("/dev/fuse", &device) ||
         !S_ISCHR(stream.st_mode) || stream.st_rdev != device.st_rdev || unlink(arm))
         return n;

@@ -1510,6 +1510,29 @@ reply controls passed. Shared captures passed with both builds; each
 build also had a trial fail while opening additional handles, before
 the retained listing check. These trials do not establish a timing bound.
 
+### Open a new directory handle during a leader election
+
+Run `--mounted --opendir-election majority`. The test holder pauses on
+the kernel's `OPENDIR` request after the root permission check. Stop
+the current leader and release the request. The first open must succeed,
+and a listing on that same descriptor must return the expected names
+while only the surviving pair is up. With `--opendir-election minority`,
+the first open must return `EIO` and a new open must work after quorum
+returns. Both cases check grant return and an empty edit history.
+
+Before the change, both majority trials returned `EIO` in 10–15 ms.
+With the [bounded wait](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#capture-a-directory-after-leader-loss),
+all three first opens succeeded in 1.770–1.785 seconds on one Linux VM.
+A lone voter still refused. These trials do not establish a timing
+bound or explain the earlier intermittent failure in the 64-handle test.
+
+Retained listing and the 64-handle limit checks passed. In one lost
+`O_TRUNC` reply control, directory sync recovered the edit, but the
+later cold read returned `EIO`. The journals still agreed on the last
+commit at cleanup and recorded newer uncommitted votes. Two baseline
+controls and one repeat with the change passed end to end. Another
+repeat timed out in the initial election check, before the mount.
+
 ### Stat an open file during a leader election
 
 Run `--mounted --resize --stat-election`. Resize the file on the original
