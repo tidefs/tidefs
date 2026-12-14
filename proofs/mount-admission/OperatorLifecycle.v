@@ -269,6 +269,18 @@ Proof. destruct same_instance, writer_ready, verified; simpl; intuition congruen
 
 Print Assumptions live_block_snapshot_observation_is_read_only_and_exact.
 
+(* Request emission is downstream of admission and peer verification. A
+   full connection queue must keep the request from reaching the owner. *)
+Definition live_block_job_request_admitted connected same_peer :=
+  connected && same_peer.
+
+Theorem live_block_job_no_request_without_admitted_peer connected same_peer :
+  live_block_job_request_admitted connected same_peer = true ->
+  connected = true /\ same_peer = true.
+Proof. apply andb_true_iff. Qed.
+
+Print Assumptions live_block_job_no_request_without_admitted_peer.
+
 (* A dataset property edit can succeed without its human receipt reaching
    stdout. Fallback retains the subject and action, not the assigned value. *)
 Definition live_dataset_set_text_delivery {Subject Value : Type}

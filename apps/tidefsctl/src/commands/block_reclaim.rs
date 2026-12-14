@@ -98,6 +98,21 @@ impl SocketName {
         SocketAddr::from_pathname(&path)?;
         Ok(Self { path, parent: dir })
     }
+
+    fn connect(&self) -> io::Result<UnixStream> {
+        // A blocking AF_UNIX connect can wait indefinitely before any of the
+        // exchange deadlines apply. Do not send or retry when admission fails.
+        let stream = super::super::live_owner::try_connect_owner_socket(&self.path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    io::Error::new(error.kind(), "block job socket queue is full; no request sent")
+                } else {
+                    error
+                }
+            })?;
+        peer(&stream)?;
+        Ok(stream)
+    }
 }
 fn directory_entry(dir: &fs::File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
@@ -411,8 +426,7 @@ pub(super) fn client(args: Args) -> io::Result<()> {
         ));
     }
     let socket = SocketName::open(&args.socket)?;
-    let mut s = UnixStream::connect(&socket.path)?;
-    peer(&s)?;
+    let mut s = socket.connect()?;
     let mut q = [0; REQUEST];
     q[..8].copy_from_slice(MAGIC);
     q[8] = code;

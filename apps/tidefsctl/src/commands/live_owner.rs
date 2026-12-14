@@ -1377,7 +1377,7 @@ fn launched_owner_read_only_at(
 }
 
 #[cfg(target_os = "linux")]
-fn try_connect_owner_socket(path: &Path) -> io::Result<UnixStream> {
+pub(super) fn try_connect_owner_socket(path: &Path) -> io::Result<UnixStream> {
     use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
     use rustix::net::{connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 

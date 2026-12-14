@@ -74,8 +74,7 @@ fn send_request(
     snapshot: [u8; 16],
 ) -> io::Result<UnixStream> {
     let socket = SocketName::open(path)?;
-    let mut s = UnixStream::connect(&socket.path)?;
-    peer(&s)?;
+    let mut s = socket.connect()?;
     let mut q = [0; REQUEST_SIZE];
     q[..8].copy_from_slice(magic);
     q[8..24].copy_from_slice(&instance);
