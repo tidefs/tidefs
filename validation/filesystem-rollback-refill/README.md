@@ -159,3 +159,38 @@ after unlink and 108 MiB after rollback. Neither arm had any of the original
 receipts after refill. Log SHA-256: `406b16c2b094d89ddff969e9315b7523f94f1571603810a7361e8b28ee3562af`
 (partial drain before refill) and `febbec3564a473213f274645e90cf263936b30a158d5a2115361d64305e6e892`
 (complete drain before refill).
+
+## Named filesystem on a complete mirror
+
+The named mirror comparison used two 128 MiB raw members, the same
+16 MiB file and witnesses, and Linux 6.8.0-147-generic x86-64. The parent
+build (`tidefs@5723cba13`) and the same source with child idle rotation
+(`tidefs@415d63a2c`) each synced 105,906,176 bytes (101 MiB) in every arm.
+Both witnesses stayed exact and the retained snapshot passed scrub.
+
+Each of the file's 129 original receipts named two targets. The table shows
+how many remained after each clean export and read-only inspection. The
+keep arms retained all 129 throughout.
+
+| Cut | Parent unlink | Parent rollback | Child idle unlink | Child idle rollback |
+| --- | ---: | ---: | ---: | ---: |
+| After the action | 129 | 129 | 129 | 129 |
+| After 3 seconds idle | 129 | 129 | 113 | 113 |
+| After another 12 seconds idle | 129 | 129 | 53 | 36 |
+| After another 35 seconds idle, before refill | 129 | 129 | 0 | 0 |
+| After refill and export | 0 | 0 | 0 | 0 |
+
+With child idle rotation, the selected queue no longer named any of the
+129 keys before refill, and the primary member had no live slots for their
+payloads or receipts. Without rotation, the receipts disappeared by the
+post-refill inspection, but those queue entries were still present.
+
+Unlike the singleton, the mirror showed no refill gain even when the
+original receipts disappeared before refill. The absence of receipts and
+live primary slots does not show whether physical ranges on both members
+can be reused, or why this workload reached `ENOSPC`.
+
+| Build | Log SHA-256 |
+| --- | --- |
+| Parent | `b259410a61a1c08252d8037933a0012ab5b49c34553af6ced3115503192bd1de` |
+| Child idle enabled | `60f699dc7937db273f25331d6a691ea792200bc1f59ae4a8c2c8c5e2e14e74f6` |

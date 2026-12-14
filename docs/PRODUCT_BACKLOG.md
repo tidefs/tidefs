@@ -40932,10 +40932,14 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
-**Taken — session e384, measure named mirror refill after child rollback.**
-Trace the original 16 MiB file through idle reclaim on a complete mirror,
-then refill from the parent. Compare with unlink and keep without inferring
-physical reuse from receipt omission alone.
+**Named mirror rollback retired receipts before refill but did not increase usable space.**
+On Linux, child idle reclaim retired all 129 original two-target receipts
+and cleared their queue entries before refill. Keeping, unlinking, or
+rolling back the file still left room for 101 MiB of synced parent writes
+in all six arms, with and without child idle rotation. Both witnesses and
+the retained snapshot verified. The [mirror receipt cuts](../validation/filesystem-rollback-refill/README.md#named-filesystem-on-a-complete-mirror)
+separate queue completion from physical reuse; they do not identify the
+mirror allocator limit.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
