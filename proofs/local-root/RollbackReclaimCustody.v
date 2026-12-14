@@ -47,3 +47,12 @@ Proof.
   intro Held. apply names_exact in Held.
   unfold releasable. rewrite Held. apply andb_false_r.
 Qed.
+
+(* The complete mirror publisher funds the same dependencies on both legs.
+   This is an admission model, not a proof of member receipt recovery. *)
+Definition mirror_payload_funded fits left right := fits && left && right.
+
+Theorem mirror_without_either_leg_cannot_install_payload_queue selected fits leg queue old next :
+  select_queue selected (mirror_payload_funded fits false leg) queue old next = queue /\
+  select_queue selected (mirror_payload_funded fits leg false) queue old next = queue.
+Proof. destruct selected, fits, leg; split; reflexivity. Qed.

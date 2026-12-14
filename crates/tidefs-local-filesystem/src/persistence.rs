@@ -473,6 +473,7 @@ struct CombinedFilesystemCheckpoint {
     unwritten_bytes: u64,
     entries: Vec<(ObjectKey, Vec<u8>)>,
     candidate: BPlusTreeReclaimQueue,
+    mirrored_rollback: bool,
 }
 
 impl CombinedFilesystemCheckpoint {
@@ -501,7 +502,11 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+        if self.mirrored_rollback {
+            // Price and seal the root, queue and transaction on both legs.
+            // The singleton's split fallback is not mirror authority.
+            runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
+        } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
             runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
         }
         *queue = self.candidate;
@@ -715,13 +720,19 @@ fn stage_filesystem_checkpoint<'q>(
     }
     // A verified, unchanged snapshot is inherited by the Pool root. Only
     // a snapshot installation or rewrite needs the multi-root path.
-    let try_combined = !protect_snapshot_append
-        && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
+    let unchanged_root_roster = source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && expected_snapshot_predecessors.is_empty()
         && snapshot_roots.is_empty()
-        && mounted_reclaim_queue.is_some()
+        && mounted_reclaim_queue.is_some();
+    let try_combined = !protect_snapshot_append
+        && unchanged_root_roster
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
+    let try_mirrored_rollback = purpose == CheckpointPurpose::SnapshotRollback
+        && unchanged_root_roster
+        && runtime.pool().has_complete_raw_protection_mirror()
+        && crate::canonical_reclaim_evidence_enabled(runtime.pool())
+        && runtime.can_protect_coupled_raw_root();
     #[cfg(all(test, target_os = "linux"))]
     if capture_combined && !try_combined {
         return Err(FileSystemError::Unsupported {
@@ -729,7 +740,7 @@ fn stage_filesystem_checkpoint<'q>(
             reason: "not a combined filesystem checkpoint",
         });
     }
-    if protect_snapshot_append || try_combined {
+    if protect_snapshot_append || try_combined || try_mirrored_rollback {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
             FilesystemCommitBoundary::TransactionObjectsWritten,
@@ -779,7 +790,7 @@ fn stage_filesystem_checkpoint<'q>(
             }
         };
         let mut queue = queue.lock().unwrap();
-        if try_combined {
+        if try_combined || try_mirrored_rollback {
             // Bound the tentative queue copy and encoding separately from
             // Pool append credit. The predecessor queue remains untouched
             // unless the new checkpoint was selected.
@@ -788,30 +799,37 @@ fn stage_filesystem_checkpoint<'q>(
             if queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
-                if purpose == CheckpointPurpose::SnapshotRollback {
+                let with_payload = if purpose == CheckpointPurpose::SnapshotRollback {
                     // Rollback replaces payload without going through unlink or
                     // overwrite. Use only old payload keys absent from the successor.
                     let room = NEW_ENTRIES - obsolete.len();
-                    if let Some(with_payload) = rollback_payload_queue(
-                        &candidate, prior.manifest.manifest(), &successor_manifest, room, QUEUE_BYTES,
-                    ) {
-                        candidate = with_payload;
-                    }
-                }
-                let checkpoint = CombinedFilesystemCheckpoint {
-                    publication: FilesystemStatePublication {
-                        root: signed,
-                        inode_writes: writes.inodes,
-                        directory_write_ids: writes.directories,
-                        extent_map_write_ids: writes.extent_maps,
-                        sealed_metadata,
-                    },
-                    unwritten_bytes: updates[0].unwritten_bytes,
-                    root_bytes: bytes,
-                    entries,
-                    candidate,
+                    rollback_payload_queue(
+                        &candidate,
+                        prior.manifest.manifest(),
+                        &successor_manifest,
+                        room,
+                        QUEUE_BYTES,
+                    )
+                } else {
+                    None
                 };
-                return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue, keyspace });
+                if try_combined || with_payload.is_some() {
+                    let checkpoint = CombinedFilesystemCheckpoint {
+                        publication: FilesystemStatePublication {
+                            root: signed,
+                            inode_writes: writes.inodes,
+                            directory_write_ids: writes.directories,
+                            extent_map_write_ids: writes.extent_maps,
+                            sealed_metadata,
+                        },
+                        unwritten_bytes: updates[0].unwritten_bytes,
+                        root_bytes: bytes,
+                        entries,
+                        candidate: with_payload.unwrap_or(candidate),
+                        mirrored_rollback: try_mirrored_rollback,
+                    };
+                    return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue, keyspace });
+                }
             }
             #[cfg(all(test, target_os = "linux"))]
             if capture_combined {
@@ -820,7 +838,8 @@ fn stage_filesystem_checkpoint<'q>(
                     reason: "combined filesystem queue exceeds the staging bound",
                 });
             }
-            // Oversized queue candidates retain the existing unbounded path.
+            // No bounded candidate to couple. Keep the existing metadata
+            // path without adding partial rollback payload debt.
             runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
         }
         enqueue(&mut queue);
@@ -2076,6 +2095,7 @@ mod prior_manifest_tests {
                 unwritten_bytes: state.space_accounting.counters().reserved_bytes,
                 entries,
                 candidate,
+                mirrored_rollback: false,
             }
         };
         let dirty = Arc::new(());
