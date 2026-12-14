@@ -37,11 +37,11 @@ def run(cli, scratch, mode):
     def ctl(*args):
         return sp.check_output([cli, *args], env=env, text=True, timeout=30)
 
-    def start(phase, fault_env=None):
+    def start(phase, fault_env=None, options=()):
         nonlocal owner
         with (row / f'{phase}.log').open('xb') as log:
             owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--exit-on-unmount',
-                              '--mountpoint', mount, '--devices', member], env=env | (fault_env or {}),
+                              '--mountpoint', mount, '--devices', member, *options], env=env | (fault_env or {}),
                              stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         until = time.monotonic() + 20
         while time.monotonic() < until and owner.poll() is None:
@@ -341,6 +341,54 @@ def run(cli, scratch, mode):
         return arm, hit, {'LD_PRELOAD': str(so), 'TIDEFS_TEST_ALLOCATE_ARM': str(arm),
                           'TIDEFS_TEST_ALLOCATE_HIT': str(hit)}
 
+    def partial_copy_atime():
+        failures = []
+        observations = {}
+        options = ('--options', 'strictatime')
+        start('partial-copy-atime', options=options)
+        # Keep the hole outside the materialized content chunk, not merely
+        # in zero bytes belonging to the chunk that holds the data.
+        eof = 3 * MIB
+        for label, offset, expected in (
+            ('data', PAGE, b'D' * PAGE), ('hole', 2 * MIB, bytes(PAGE)), ('eof', eof, b''),
+        ):
+            for noatime in (False, True):
+                name = f'{label}-{noatime}'
+                source, target = mount / name, mount / (name + '-target')
+                with source.open('x+b', buffering=0) as f:
+                    assert f.write(b'D' * (2 * PAGE)) == 2 * PAGE
+                    os.ftruncate(f.fileno(), eof)
+                    os.utime(f.fileno(), ns=(1_000_000_000, 1_000_000_000))
+                    os.fsync(f.fileno())
+                before = source.stat()
+                fd = os.open(source, os.O_RDONLY | (os.O_NOATIME if noatime else 0))
+                try:
+                    if label == 'hole':
+                        assert os.lseek(fd, offset, os.SEEK_HOLE) == offset
+                    with target.open('x+b', buffering=0) as dst:
+                        assert os.copy_file_range(fd, dst.fileno(), PAGE, offset, PAGE) == len(expected)
+                        assert os.pread(dst.fileno(), PAGE, PAGE) == expected
+                        if label == 'hole':
+                            assert os.fstat(dst.fileno()).st_blocks == 0
+                        os.fdatasync(dst.fileno())
+                    after = os.fstat(fd)
+                    assert (after.st_mtime_ns, after.st_ctime_ns) == (before.st_mtime_ns, before.st_ctime_ns), name
+                    advance = not noatime and bool(expected)
+                    os.fsync(fd)
+                    observations[source] = (name, before.st_atime_ns, advance, after.st_atime_ns)
+                finally:
+                    os.close(fd)
+        stop()
+        start('reopen-after-copy-atime', options=options)
+        for path, (name, before, advance, live) in observations.items():
+            reopened = path.stat().st_atime_ns
+            correct = reopened > before if advance else reopened == before
+            if not correct or reopened != live:
+                failures.append((name, before, live, reopened))
+        stop()
+        assert not failures, failures
+        print('partial data and hole copies honored source O_NOATIME; EOF copies left atime unchanged', flush=True)
+
     def partial_hole_copy():
         arm, hit, preload = tail_fault()
         fault_env = {'LD_PRELOAD': preload['LD_PRELOAD'], 'TIDEFS_TEST_HOLE_COPY_ARM': str(arm),
@@ -549,7 +597,8 @@ def run(cli, scratch, mode):
              'punch': punch_reservations, 'punch-eio': punch_fault,
              'shrink': shrink_reservations, 'same-size': same_size_truncate,
              'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
-             'hole-copy-eio': partial_hole_copy, 'unlinked-hole-copy': unlinked_hole_copy,
+             'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
+             'unlinked-hole-copy': unlinked_hole_copy,
              'unlinked-dest-hole-copy': lambda: unlinked_hole_copy(unlink_destination=True)}[mode]()
             return
         start('initial')
@@ -650,5 +699,7 @@ if __name__ == '__main__':
                       help='check a partial hole copy after unlink and source pathname reuse')
     mode.add_argument('--unlinked-dest-hole-copy', dest='mode', action='store_const', const='unlinked-dest-hole-copy',
                       help='check a partial hole copy after unlink and destination pathname reuse')
+    mode.add_argument('--partial-copy-atime', dest='mode', action='store_const', const='partial-copy-atime',
+                      help='check source timestamps on partial copies and EOF')
     args = parser.parse_args()
     run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
