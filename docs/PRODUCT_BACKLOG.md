@@ -35049,6 +35049,11 @@ property reads and volume removal on the fresh disposable `tank`.
 Compression values are existing write observations, not current occupancy
 or durable lifetime totals. No counters or persistent fields were added.
 
+**Taken — snajpagent 1c37, exact path defrag target admission.**
+Refuse named pipes and other non-target objects before issuing an ioctl, and
+use one held inode for pathname validation and the Linux defrag request.
+Keep recursive traversal and dataset-wide defrag unchanged.
+
 **Recursive path defrag reaches nested files on local Linux FUSE.**
 The command previously counted two extents for a tree with three distinct
 one-extent files. It now walks the selected directory tree, counts hard links
