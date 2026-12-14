@@ -604,6 +604,46 @@ fn offline_integrity_setup_failure_uses_the_requested_format() {
 }
 
 #[test]
+fn offline_pool_property_setup_refusals_use_the_requested_format() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, _, pool) = fixture(work.path(), false);
+    let blocked = work.path().join("blocked");
+    File::create(&blocked).unwrap();
+    let uuid = uuid_hex(&pool.uuid);
+    let expected_path = blocked.join("tidefs-offline-pools").join(&uuid);
+    let before = members.each_ref().map(|member| digest(member));
+
+    for (operation, json) in [("get", true), ("get", false), ("list-props", false)] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.env("TMPDIR", &blocked).args(["pool", operation, &pool.name]);
+        if operation == "get" {
+            cmd.arg("members.present");
+        }
+        if json {
+            cmd.arg("--json");
+        }
+        let output = cmd.arg("--devices").args(&members).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = if json {
+            assert!(output.stderr.is_empty(), "expected JSON refusal on stdout: {output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let error = report["error"].as_str().unwrap();
+            assert_eq!(report, serde_json::json!({"ok": false, "operation": operation, "error": error}));
+            error.to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let text = String::from_utf8(output.stderr).unwrap();
+            assert!(text.starts_with(&format!("tidefsctl pool {operation}: ")), "{text}");
+            text
+        };
+        assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+        assert!(error.contains(expected_path.to_str().unwrap()), "{error}");
+    }
+    assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
+    assert_eq!(members.each_ref().map(|member| digest(member)), before);
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_conflicting_selected_pool_names() {
     let work = tempfile::tempdir().unwrap();

@@ -5870,9 +5870,11 @@ These commands exited with status 1 and left the selected member unchanged.
 Text errors, the successful property report, and live-owner routing are
 unchanged.
 
-**Taken — snajpagent ba0690, preserve offline Pool property output on metadata setup failure.**
-Have `pool get --json` return the existing property refusal if temporary
-metadata setup fails, without opening the Store. Keep text and live routing.
+**Offline Pool property reads preserve the requested format on setup failure.**
+When temporary metadata cannot be prepared, `pool get --json` returns
+the existing JSON refusal on stdout. Text `get` and `list-props` keep their
+error on stderr. Linux checked that neither member bytes nor import claims
+changed. Live routing and successful property reports are unchanged.
 
 **Dataset commands refuse unused paths before contacting the owner.**
 On Linux, `volume create --devices` previously created a volume even with an
