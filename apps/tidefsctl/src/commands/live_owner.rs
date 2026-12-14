@@ -1286,6 +1286,18 @@ fn print_live_owner_response(
         println!("{value:#}");
         return Ok(exit_code);
     }
+    if route.json && matches!((route.command, route.operation), ("device", "offline" | "online")) {
+        if exit_code == 0 {
+            let value = parse_live_device_state_receipt(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live device state change must carry an error, not a receipt",
+            )));
+        }
+    }
     if exit_code == 0 {
         match (route.command, route.operation) {
             ("snapshot", "get") if route.json => {
@@ -1888,6 +1900,39 @@ fn parse_live_device_property_report(
         || value["name"].as_str().and_then(parse_hex_uuid).is_none()
     {
         return Err(malformed("live device property report is missing a resolved member GUID or has the wrong operation"));
+    }
+    Ok(value)
+}
+
+fn parse_live_device_state_receipt(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON device state receipt"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) {
+        return Err(malformed("live device state receipt did not confirm the requested Pool name and UUID"));
+    }
+    let expected_member = match route.args.0.get("device_guid") {
+        Some(LivePoolAdminArg::String(guid)) => parse_hex_uuid(guid),
+        _ => None,
+    };
+    if expected_member.is_none()
+        || value["device_guid"].as_str().and_then(parse_hex_uuid) != expected_member
+    {
+        return Err(malformed("live device state receipt did not confirm the requested member GUID"));
+    }
+    let state_matches = matches!(
+        (route.operation, value["operational_state"].as_str()),
+        ("offline", Some("Offline")) | ("online", Some("Online" | "Degraded"))
+    );
+    if value["status"].as_str() != Some("completed")
+        || value["operation"].as_str() != Some(route.operation) || !state_matches
+    {
+        return Err(malformed("live device state receipt did not confirm the requested transition"));
     }
     Ok(value)
 }

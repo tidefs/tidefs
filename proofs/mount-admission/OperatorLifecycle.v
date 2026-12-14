@@ -1069,6 +1069,23 @@ Qed.
 
 Print Assumptions live_device_property_report_requires_selected_pool_and_member.
 
+(* Administrative state receipts name the exact requested member, unlike a
+   property query whose selector may be a path. Identity is not completion. *)
+Definition live_device_state_receipt success expected reply member reported_member transition :=
+  lists_pool success expected reply && Nat.eqb member reported_member && transition.
+
+Theorem live_device_state_receipt_requires_exact_pool_member_and_transition
+    success expected reply member reported_member transition :
+  live_device_state_receipt success expected reply member reported_member transition = true ->
+  success = true /\ reply = Some expected /\ member = reported_member /\ transition = true.
+Proof.
+  unfold live_device_state_receipt. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[Pool Member] Transition].
+  apply pool_list_requires_matching_live_identity in Pool. tauto.
+Qed.
+
+Print Assumptions live_device_state_receipt_requires_exact_pool_member_and_transition.
+
 (* Row counts can both be zero; identity and both row arrays are still required. *)
 Definition live_snapshot_inventory expected reply (filesystem_rows volume_rows : bool) :=
   lists_pool true expected reply && filesystem_rows && volume_rows.

@@ -4429,8 +4429,10 @@ impl SharedPoolDatasetOwner {
             LivePoolAdminResponse::ok_machine_json(
                 json!({
                     "status": "completed",
+                    "pool_name": fs.store.pool().config().name,
+                    "pool_uuid": live_admin_hex_encode(&fs.store.pool().pool_guid()),
                     "operation": operation,
-                    "device_guid": guid_hex,
+                    "device_guid": live_admin_hex_encode(&result.device_guid),
                     "device_index": result.device_index,
                     "operational_state": state,
                     "pool_health": health,
