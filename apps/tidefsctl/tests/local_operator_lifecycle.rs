@@ -6596,6 +6596,59 @@ fn mounted_noatime_applies_explicit_atime_without_changing_mtime() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_readlink_updates_only_the_link_atime_when_admitted() {
+    use rustix::fs::{utimensat, AtFlags, Timespec, Timestamps, CWD};
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "readlink-atime");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&["--options", "strictatime"]);
+    let mount = pool.mount.clone();
+    let target = mount.join("target");
+    fs::write(&target, b"symlink referent").unwrap();
+    let times = Timestamps {
+        last_access: Timespec { tv_sec: 1_100_000_000, tv_nsec: 123 },
+        last_modification: Timespec { tv_sec: 1_100_000_002, tv_nsec: 456 },
+    };
+    for name in ["strict", "disabled", "readonly"] {
+        let link = mount.join(name);
+        symlink("target", &link).unwrap();
+        utimensat(CWD, &link, &times, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    }
+    let attrs = |path: &Path| {
+        let meta = fs::symlink_metadata(path).unwrap();
+        ((meta.atime(), meta.atime_nsec()), (meta.mtime(), meta.mtime_nsec()), (meta.ctime(), meta.ctime_nsec()))
+    };
+    let check = |name, advances| {
+        let link = mount.join(name);
+        let before = attrs(&link);
+        assert_eq!(before.0, (1_100_000_000, 123), "{name}");
+        let referent = attrs(&target);
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("target"));
+        let after = attrs(&link);
+        if advances {
+            assert!(after.0 > before.0, "{name}: readlink did not advance atime: {after:?}");
+        } else {
+            assert_eq!(after.0, before.0, "{name}: readlink changed atime");
+        }
+        assert_eq!((after.1, after.2), (before.1, before.2), "{name}");
+        assert_eq!(attrs(&target), referent, "{name}: readlink touched the referent");
+        after
+    };
+    let strict = check("strict", true);
+    pool.export();
+    pool.mount_again(&["--options", "noatime"]);
+    check("disabled", false);
+    pool.export();
+    pool.mount_again(&["--read-only", "--options", "strictatime"]);
+    check("readonly", false);
+    assert_eq!(attrs(&pool.mount.join("strict")), strict);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_read_atime_policies_preserve_explicit_atime() {
     for policy in ["relatime", "strictatime"] {
         check_mounted_explicit_atime(&["--options", policy], true);
