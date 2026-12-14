@@ -647,6 +647,39 @@ attachment instance. No format or foreground write policy changed.
 | Independent journal write console | `06b0b4711a92e56ead4d83e92c72ba7bcc7f95c54b06acb2bc66e7204a678bbb` |
 | Independent journal cold console | `a8ea69ae60995d44872ce646abec80556d6fb4a8882d9fbb27537bcffab5f6e7` |
 
+## Refuse a loop image with a recursive ext4 journal
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL ext4-loop-journal`.
+Mount ext4 on a loop backed by a file on a second ext4 filesystem. The
+outer filesystem's data device is independent, but its external journal
+is the serving ublk device. The earlier direct-journal fix did not see
+that indirect dependency: `tidefs/tidefs@b7ad2c34f` returned an unknown
+result after entering configure and timing out.
+
+`tidefs/tidefs@2a0bf9fe5` matches the held image's device and inode to the
+kernel loop binding before it queries the image's mounted ext4 journal.
+It charges both observed edges to the same walk and refuses missing or
+mismatched identities before configuration. `VolumeHandleRetirement.v`
+checks the observed-edge rule, closure and budget, not the kernel's
+reporting or the stability of the operator's mount and block graph.
+
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@33d194a4a` refused a bind
+substitution of a different image inode before selecting backing. After
+removing the substitution, it refused the real loop backing and its
+bind alias. It then configured independent backing, moved a pack, and
+synced a new write through the original descriptor. Direct recursive
+ext4, independent external-journal, ordinary ext4, independent loop, and
+Btrfs-loop refusal cases passed too. Separate cold boots after each VM
+kill matched the full 64 MiB live and saved images and refused the stale
+attachment instance. There is no foreground write or format change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `b08fe960089e11f0f9178857bc7d2a38355ae674ef7425b25d3136cf0361edd7` |
+| Integration release CLI | `de277ddd926622629ca8a98623c3e80e43496bf7e0a047f69540baa948d18dc4` |
+| Recursive loop write console | `078ebcdb25dfc97048c5bce14fb95fadf1aef641be2825c8db98dee9c71ecea6` |
+| Recursive loop cold console | `6ddfb007b959e004525dd1fe2aea17c30fef32a37b94197e3e91dbce3a29daa5` |
+
 ## Refuse an unidentified loop source
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`

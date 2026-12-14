@@ -2208,11 +2208,13 @@ refused ext4 on a loop whose backing file lived on the serving disk.
 Independent loop backing accepted pack placement on the original
 descriptor, and a cold boot matched both complete images.
 
-**Taken — session 926a, verify the mounted ext4 journal behind a loop pack.**
-Use the Linux ublk owner to reject a pack on an ext4 loop whose image
-lives on a separate filesystem but journals to the serving attachment.
-Check the held loop source, preserve independent loop backing, and
-verify the original descriptor and cold live and snapshot bytes.
+**Live ublk pack admission follows the ext4 journal behind a loop.**
+The [real ublk test](../validation/pack-power/README.md#refuse-a-loop-image-with-a-recursive-ext4-journal)
+refused a different inode at the reported image path, then refused the
+actual image because its filesystem journal depends on the serving
+attachment. Independent loop backing still accepted placement. A cold
+boot matched the full live and snapshot images after a synced write
+through the original descriptor.
 
 **Live ublk pack admission follows the mounted ext4 journal.**
 The [real ublk test](../validation/pack-power/README.md#refuse-an-ext4-journal-on-the-serving-ublk-disk)
