@@ -3949,6 +3949,11 @@ refusal without output under another claim, and retry after release. A wrong
 key and a missing snapshot also refused without output. Both member images
 stayed unchanged. Live routing and hold mutations are unchanged.
 
+**Taken — session e384, validate captured roots in offline hold reports.**
+Before a successful explicit-device `snapshot holds` report, check the
+retained catalog entries and typed roots it relies on. Keep live routing and
+hold mutation unchanged; qualified live holds are separate.
+
 **Offline snapshot hold changes require exclusive Pool ownership.** With
 explicit devices, `snapshot hold` and `snapshot release` authenticate the
 exported filesystem before writable recovery and keep the admitted members
