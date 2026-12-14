@@ -26730,6 +26730,7 @@ mod tests {
             let wire = pool.raw_primary_store().read_raw_plain_frame_once(birth.receipt).unwrap().unwrap();
             IngestDependencyIdentity {
                 pool: pool.pool_guid, member: birth.member, topology: birth.topology, key,
+                payload_len: birth.payload.payload_len,
                 payload_birth: birth.payload.sequence, receipt_birth: birth.receipt.sequence,
                 receipt_digest: digest32(&wire),
             }

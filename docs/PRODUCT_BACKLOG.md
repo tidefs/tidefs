@@ -20536,10 +20536,10 @@ On Linux file and loop members, the cold read uses only the selected
 typed envelope's workspace and dependency list. A production publisher,
 complete frozen-head membership, and a durable reservation remain open.
 
-**Taken — snajpagent: derive the inspected flat ingest dependency set.**
-Derive exact receipted dependencies from a bounded, gap-free mapping in
-the selected inspection envelope, rather than a second list. No serving
-publisher, hold, or acknowledgement is in scope.
+**Closed ingest Runtime derives dependencies from the inspected flat mapping.**
+It refuses an uncovered tail, an inflated extent, and conflicting births
+for one key. This verifies the selected fixture mapping, not its origin
+in a real stream. No serving publisher or reservation is enabled.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

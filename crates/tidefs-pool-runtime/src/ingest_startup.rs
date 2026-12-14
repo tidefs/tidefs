@@ -85,6 +85,8 @@ mod tests {
     use tidefs_local_object_store::pool::{AdmittedPoolMember, AdmittedPoolOpen, PoolProperties};
     use tidefs_local_object_store::pool_label::POOL_LABEL_SIZE;
 
+    type MappingRow = (ObjectKey, u64, u64, u64, [u8; 32]);
+
     #[test]
     fn closed_ingest_uses_only_the_selected_envelope() {
         let scratch = tempfile::tempdir().unwrap();
@@ -97,15 +99,23 @@ mod tests {
         } else {
             runtime(scratch.path())
         };
-        let key = ObjectKey::from_name(b"one exact drain dependency");
-        let (body, placement) = owner.pool.put_with_receipt(DeviceIoClass::Data, key, b"retained dependency").unwrap();
-        let location = owner.pool.raw_primary_store().list_keys_including_internal().into_iter()
-            .filter(|key| key.as_bytes().starts_with(b"TFSPRCPT"))
-            .filter_map(|key| owner.pool.raw_primary_store().location_of(key))
-            .find(|receipt| receipt.sequence == body.sequence + 1).unwrap();
-        let receipt_wire = owner.pool.raw_primary_store().get_at_location(location).unwrap();
-        let digest = *blake3::hash(&receipt_wire).as_bytes();
-        let member = placement.targets[0].device_guid;
+        let mut write_dependency = |name: &[u8], payload: &[u8]| -> (MappingRow, [u8; 16]) {
+            let key = ObjectKey::from_name(name);
+            let (body, placement) = owner.pool.put_with_receipt(DeviceIoClass::Data, key, payload).unwrap();
+            let store = owner.pool.raw_primary_store();
+            let location = store.list_keys_including_internal().into_iter()
+                .filter(|key| key.as_bytes().starts_with(b"TFSPRCPT"))
+                .filter_map(|key| store.location_of(key))
+                .find(|receipt| receipt.sequence == body.sequence + 1).unwrap();
+            let wire = store.get_at_location(location).unwrap();
+            ((key, body.len, body.sequence, location.sequence, *blake3::hash(&wire).as_bytes()),
+                placement.targets[0].device_guid)
+        };
+        let (first, member) = write_dependency(b"first", b"retained dependency");
+        let (second, _) = write_dependency(b"other", b"different tail");
+        // Encode in mapping order, deliberately not in Pool's key order.
+        let (first, second) = if first.0 > second.0 { (first, second) } else { (second, first) };
+        let head_bytes = first.1 + second.1;
         let pool_id = owner.pool.pool_guid();
         let topology = owner.pool.placement_epoch();
         let config = owner.pool.config().clone();
@@ -173,7 +183,7 @@ mod tests {
             }
             digest.finalize()
         };
-        let mut publish = |wrong_birth: bool, wrong_digest: bool, range: u64| {
+        let mut publish = |wrong_birth: bool, range: u64, head_bytes: u64, rows: &[MappingRow]| {
             let next = owner.pool.raw_member_next_records()[&member];
             let mut encoded = INSPECTION_MAGIC.to_vec();
             encoded.extend_from_slice(&pool_id);
@@ -181,26 +191,38 @@ mod tests {
             for value in [topology, composition.generation, next - u64::from(wrong_birth), next + 1, range, range + 4096] {
                 encoded.extend_from_slice(&value.to_le_bytes());
             }
-            encoded.extend_from_slice(&1_u16.to_le_bytes());
+            encoded.extend_from_slice(&head_bytes.to_le_bytes());
+            encoded.extend_from_slice(&(rows.len() as u16).to_le_bytes());
             encoded.extend_from_slice(&(inner.len() as u32).to_le_bytes());
-            encoded.extend_from_slice(key.as_bytes());
-            encoded.extend_from_slice(&body.sequence.to_le_bytes());
-            encoded.extend_from_slice(&location.sequence.to_le_bytes());
-            let mut digest = digest;
-            digest[0] ^= u8::from(wrong_digest);
-            encoded.extend_from_slice(&digest);
+            for &(key, len, birth, receipt_birth, digest) in rows {
+                encoded.extend_from_slice(key.as_bytes());
+                for value in [len, birth, receipt_birth] {
+                    encoded.extend_from_slice(&value.to_le_bytes());
+                }
+                encoded.extend_from_slice(&digest);
+            }
             encoded.extend_from_slice(&inner);
             let root = owner.pool.put(DeviceIoClass::Data, canonical, &encoded).unwrap();
             assert_eq!(root.sequence, next);
             owner.pool.sync_all().unwrap();
         };
-        for (birth, digest, range, error) in [
-            (true, false, excluded, Some("invalid closed ingest inspection envelope")),
-            (false, true, excluded, Some("exact receipted dependency")),
-            (false, false, appendable, Some("excluded from a settled raw checkpoint")),
-            (false, false, excluded, None),
+        let bad_envelope = Some("invalid closed ingest inspection envelope");
+        let bad_dependency = Some("exact receipted dependency");
+        let mut bad_receipt = second;
+        bad_receipt.4[0] ^= 1;
+        let inflated_first = (first.0, head_bytes, first.2, first.3, first.4);
+        let conflicting_first = (first.0, first.1, first.2 + 1, first.3, first.4);
+        for (birth, range, width, rows, error) in [
+            (true, excluded, head_bytes, &[first, second][..], bad_envelope),
+            (false, excluded, head_bytes, &[first, bad_receipt], bad_dependency),
+            (false, appendable, head_bytes, &[first, second], Some("excluded from a settled raw checkpoint")),
+            (false, excluded, head_bytes, &[first], bad_envelope),
+            (false, excluded, head_bytes, &[inflated_first], bad_dependency),
+            (false, excluded, 2 * first.1, &[first, conflicting_first], bad_envelope),
+            (false, excluded, 2 * first.1, &[first, first], None),
+            (false, excluded, head_bytes, &[first, second], None),
         ] {
-            publish(birth, digest, range);
+            publish(birth, range, width, rows);
             let before = image();
             let opened = crate::PoolRuntime::open(inspect());
             if let Some(reason) = error {

@@ -784,8 +784,16 @@ The Linux file and loop-device tests accepted exact selected evidence
 and refused an incorrect enclosing birth, dependency receipt digest,
 or appendable workspace. Ordinary Runtime open refused the envelope.
 Closed inspection did not change the image. This verifies the encoded
-list; no publisher yet proves that the list covers the frozen head. The
-envelope also does not reserve the range or authorize a write.
+list. The fixture envelope now replaces that list with a flat mapping of
+the frozen byte interval. Each row names one whole receipted object; its
+logical offset is the end of the previous row. The reader checks the
+sum against the declared end and verifies each object's exact length
+against the retained index. It derives the verification batch from the
+rows, checking an identical repeated object once and refusing conflicting
+identities for one key. This avoids a second closure list and a second
+set of reads. It covers the selected flat mapping only: no publisher yet
+ties that mapping to the real stream or its terminal head. The envelope
+does not reserve the range or authorize a write.
 
 The assigned workspace is different: its addresses are part of the
 contract, not a lookup result. Moving a dependency does not move the
