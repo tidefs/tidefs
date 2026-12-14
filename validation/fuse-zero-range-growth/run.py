@@ -114,6 +114,54 @@ def run(cli, scratch, mode):
         print('punch released exact reservations at and past EOF; size, bytes, and remaining blocks survived reopen',
               flush=True)
 
+    def shrink_reservations():
+        path = mount / 'target'
+        data = TAIL_WITNESS + hashlib.shake_256(b'committed shrink prefix').digest(2 * PAGE - len(TAIL_WITNESS))
+        arm, hit, fault_env = tail_fault()
+        start('initial')
+        with path.open('xb', buffering=0) as f:
+            assert f.write(data) == len(data)
+            os.fsync(f.fileno())
+            assert fallocate(f.fileno(), KEEP_SIZE, 4 * PAGE, 6 * PAGE) == 0, ctypes.get_errno()
+            os.fdatasync(f.fileno())
+        sync_dir()
+        stop()
+
+        def verify(contents, blocks):
+            st = path.stat()
+            assert (st.st_size, st.st_blocks) == (len(contents), blocks), (st.st_size, st.st_blocks, blocks)
+            assert path.read_bytes() == contents
+
+        start('fault', fault_env)
+        with path.open('r+b', buffering=0) as f:
+            arm.touch()
+            try:
+                try:
+                    os.ftruncate(f.fileno(), PAGE)
+                except OSError as error:
+                    assert error.errno == errno.EIO and hit.exists(), error
+                else:
+                    raise AssertionError('shrink accepted an unreadable predecessor')
+            finally:
+                arm.unlink()
+            verify(data, 64)
+            os.fdatasync(f.fileno())
+        stop()
+        start('shrink')
+        verify(data, 64)
+        with path.open('r+b', buffering=0) as f:
+            os.ftruncate(f.fileno(), PAGE)
+            verify(data[:PAGE], 8)
+            os.fdatasync(f.fileno())
+        stop()
+        start('reopen-after-shrink')
+        verify(data[:PAGE], 8)
+        os.truncate(path, 8 * PAGE)
+        verify(data[:PAGE].ljust(8 * PAGE, b'\x00'), 8)
+        stop()
+        print('failed shrink preserved charges; retry released the suffix, and regrowth preserved only the prefix',
+              flush=True)
+
     def tail_fault():
         so, arm, hit = (row / key for key in ('fail-tail.so', 'arm', 'hit'))
         sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-o',
@@ -219,7 +267,8 @@ def run(cli, scratch, mode):
     try:
         ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
         if mode is not None:
-            {'allocate-eio': allocate_fault, 'punch': punch_reservations, 'punch-eio': punch_fault}[mode]()
+            {'allocate-eio': allocate_fault, 'punch': punch_reservations, 'punch-eio': punch_fault,
+             'shrink': shrink_reservations}[mode]()
             return
         start('initial')
         cases = ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap')
@@ -303,5 +352,7 @@ if __name__ == '__main__':
                       help='check unwritten reservation release past EOF')
     mode.add_argument('--punch-eio', dest='mode', action='store_const', const='punch-eio',
                       help='check that a failed crossing punch preserves bytes and reservations')
+    mode.add_argument('--shrink', dest='mode', action='store_const', const='shrink',
+                      help='check unwritten reservation release on a mounted shrink')
     args = parser.parse_args()
     run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)

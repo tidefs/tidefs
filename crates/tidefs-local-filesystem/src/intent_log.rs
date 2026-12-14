@@ -6472,8 +6472,15 @@ mod tests {
 
     #[test]
     fn pool_metadata_setattr_replay_adopts_receipted_truncate_idempotently() {
-        let (mut fs, dir, inode_id, committed_state, committed_base) =
+        let (mut fs, dir, inode_id, _, _) =
             pool_metadata_replay_fixture("receipted-truncate");
+        fs.reserve_unwritten("/f", 4096, 4096).expect("reserve past EOF");
+        fs.commit().expect("commit replay predecessor reservation");
+        let committed_state = fs.state.clone();
+        let committed_base = IntentLogRootAnchor::from_committed_root_summary(
+            &fs.selected_current_root_summary().expect("select reserved predecessor"),
+        );
+        assert_eq!(crate::committed_extent_usage(&committed_state).unwrap(), Some((8, 4096)));
         let truncated = fs.truncate_file("/f", 3).expect("publish truncate content");
         let mut updated = truncated.clone();
         updated.mode = S_IFREG | 0o600;
@@ -6499,6 +6506,8 @@ mod tests {
             assert_eq!(replayed, 1);
             assert_eq!(fs.state.inodes[&inode_id], updated);
             assert_eq!(fs.read_file("/f").expect("read truncated content"), b"abc");
+            assert_eq!(crate::committed_extent_usage(&fs.state).unwrap(), Some((3, 0)));
+            assert_eq!(fs.state.space_accounting.counters().reserved_bytes, 0);
         }
         assert!(fs.state.dirty_content.contains(&inode_id));
 

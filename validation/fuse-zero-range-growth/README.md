@@ -31,3 +31,9 @@ It uses the same interposer as `--allocate-eio`. The failed syscall must
 leave the bytes and reservations intact both immediately and after clean
 reopen. The retry must release the requested blocks and survive another
 reopen. These checks do not cover interrupted sync or power loss.
+
+Use `--shrink` to check a file with a `KEEP_SIZE` reservation past EOF.
+A member read error must preserve the original bytes and allocation.
+The successful retry must release the entire allocated suffix. After
+reopen, growing the file again must read zeros beyond the retained prefix
+without restoring the old reservation. This arm uses the same interposer.
