@@ -7422,6 +7422,11 @@ does not identify the cause of the uncut signed restart failure.
 | Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
 | Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
+**Taken — session nine, reader source-name preflight.**
+Check whether a wrong frame-source name can acquire a reader grant and expose
+a Linux device before TLS rejects the peer. Refuse it before local or quorum
+admission while preserving the configured holder pair and corrected retry.
+
 **Fixed — a client-only frame-source certificate cannot start the source.**
 In the [installed test](../validation/clustered-ublk-cut/README.md#client-only-certificate-in-the-frame-source-route),
 the prior CLI accepted a signed recovery-only leaf and quorum reported its
