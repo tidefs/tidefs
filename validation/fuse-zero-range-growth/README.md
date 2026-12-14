@@ -68,6 +68,10 @@ or both, and checks that an omitted ID is unchanged.
 and off. Setting the existing atime or mtime advances only ctime; omitting both
 timestamps changes nothing.
 
+Use `--current-append-flag` to check positioned writes after setting, clearing,
+and setting `O_APPEND` again on one descriptor. The test checks exact placement
+with writeback on and off, and verifies the bytes after clean reopen.
+
 Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
 interposer refuses the zeroed replacement, and the fixture checks that the
 destination keeps its original size, bytes, and reservations. A successful

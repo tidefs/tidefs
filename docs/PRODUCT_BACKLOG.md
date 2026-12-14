@@ -16151,10 +16151,14 @@ Linux checks preserved valid descriptor and pathname truncation, directory
 timestamp updates, and exact file bytes after an owner kill and reopen.
 Metadata-only handle resolution was not changed.
 
-**Taken — snajpagent a013, current `O_APPEND` on local Linux FUSE writes.**
-Compare explicit-offset writes before and after toggling `O_APPEND` on the
-same descriptor. Preserve atomic append placement and absolute kernel
-writeback offsets. Clustered and guest append policy are separate.
+**Local Linux FUSE writes honor the current `O_APPEND` flag.**
+The [mounted regression](../validation/fuse-zero-range-growth/) matched
+ext4 on Linux `6.8.0-147-generic`: after `F_SETFL` cleared append, `pwrite`
+overwrote the requested byte instead of extending EOF. Setting append again
+wrote at EOF. The exact bytes survived clean reopen with writeback on and
+off. Uncached writes use the live handle and keep the engine's atomic EOF
+selection; cached writeback still uses the kernel's absolute offset. This
+check does not qualify guest or clustered append, or power-loss recovery.
 
 **Open — Linux FUSE can omit the ctime update for `chown(-1, -1)`.**
 On Linux `6.8.0-147-generic`, ext4 advanced ctime for path and descriptor
