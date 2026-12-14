@@ -39561,6 +39561,10 @@ read-only inspection confirmed that the orphan and its live allocation charge
 were absent, the linked file had its captured bytes, and the saved snapshot
 still selected its exact root. This does not reclaim snapshot-owned payloads.
 
+**Taken — session e384, retire obsolete orphan markers during live filesystem rollback.**
+On a Linux mirror, keep a file descriptor open across unlink and rollback,
+then inspect the selected root and its marker receipt without writable recovery.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
