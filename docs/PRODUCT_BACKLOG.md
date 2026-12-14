@@ -6457,10 +6457,13 @@ Refusal made no member writes. Restoring the page let deletion proceed, and
 the sibling kept its identity. The check reads one page at a time; it does
 not change legacy queues or return space to the Pool.
 
-**Taken — session e384, refuse detached filesystem destroy with a current orphan receipt.**
-Check the mirrored case where the primary has no marker payload but the
-Pool still selects an orphan receipt. Prove refusal before member writes,
-then retry after ordinary receipt cleanup. Physical reclaim is separate.
+**Detached filesystem destroy checks replicated orphan markers across the Pool.**
+On Linux, `--force` no longer destroys a detached filesystem when the
+primary has lost its orphan marker payload but the mirror still selects
+the receipt. Refusal left both member images and both filesystem roots
+unchanged. After ordinary Pool deletion cleared the marker, the retry
+removed the victim and preserved its sibling. This does not reclaim the
+destroyed filesystem's payload space.
 
 **Taken — session e384, recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
