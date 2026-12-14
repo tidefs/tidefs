@@ -264,3 +264,9 @@ peer and ticket to the owner record on the guest monotonic clock.
 gate, another Pool's narrow write completes, and a rejected pair
 has no worker timestamps. Worker execution includes reopening and
 checking the member, copying and hashing input, and placing the body.
+
+`compare.py --compare-compact pair-read` compares the default two
+scratch reads with an opt-in single read per WRITE pair. Use
+`pair-read-phase` with `--compact-trace` to compare worker execution
+and use single-grain requests as a diagnostic control. Both arms
+verify both destinations and digests before either member write.
