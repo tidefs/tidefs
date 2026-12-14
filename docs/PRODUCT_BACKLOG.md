@@ -3581,10 +3581,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve live block attach completion on stdout failure.**
-Check the foreground client's exact volume close confirmation. Keep that
-confirmation on stderr if stdout fails. Leave the standalone owner and the
-server's ublk lifetimes unchanged.
+**Live attach reports the confirmed stop when stdout fails.**
+After the selected volume closes, the live `volume attach` and `block attach`
+clients check the owner's confirmation. If stdout fails, the client exits
+with an error and reports the confirmed stop on stderr. Linux ublk QA
+verified both commands, unchanged normal output, and exact data after
+reattaching. Standalone attach and server-side stop behavior are unchanged.
 
 **Named volume detach reports completed close when stdout fails.**
 The CLI checks that the owner confirmed the requested volume. If stdout
