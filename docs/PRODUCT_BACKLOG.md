@@ -31831,6 +31831,11 @@ deadline. The [window comparison](../validation/clustered-ublk-cut/README.md#mea
 is a baseline, not a performance pass. It did not change the runtime or
 qualify a cluster RAM limit.
 
+**Taken — snajpagent cache goal: port the exact managed-reader RAM cap to current voters.**
+Use an explicit new enrollment and reserve host capacity before requesting
+cluster RAM. Check cross-node contention, voter replay, and unchanged
+legacy behavior before any promotion.
+
 **Not qualified — ordered peer RAM against kernel RBD.** Three fresh
 Linux ublk runs with one cluster RAM slot preserved exact reads, avoided
 peer payload on warm hits, and refused reads in minority. Against Ceph
