@@ -283,6 +283,14 @@ serve unrelated writers while it drains.
    hold returns an error before any write. The ordinary volume probe,
    a caller-supplied byte count, and a second path-based open are not
    sources of recovery authority.
+
+   Closed startup now carries the payload birth, receipt birth, and
+   selector's receipt digest from the same raw read that supplies the
+   composition bytes to Runtime. An unselected append does not replace
+   this identity, even when its payload bytes are identical. The closed
+   identity is a distinct in-memory type, not a serving selection or the
+   durable hold descriptor. A future hold must still bind the exact
+   dependencies and workspace under custody.
 3. **Run only the named completion or retirement.** Use the restored
    finishing reservation for the assigned operation. Do not return a
    writable `Pool`, expose unrestricted mutable Store access, or enable

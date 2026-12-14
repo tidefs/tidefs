@@ -11374,6 +11374,8 @@ mod tests {
             [(member.clone(), AdmittedPoolMember { file, selected_label: label })].into(),
         ).unwrap()).unwrap();
         assert_eq!(closed.generation(), selected_generation);
+        assert_eq!(closed.ingest_startup_root_identity(), Some(closed.pool.read_ingest_startup_root().unwrap().1));
+        assert!(closed.raw_canonical_selection.is_none());
         assert_eq!(closed.pending_volume_reclaim_objects(), candidates.len() as u64);
         assert_eq!(closed.pool.raw_member_next_records(), frontier);
         let read_only = PoolRuntime::open(Pool::open_read_only_existing(

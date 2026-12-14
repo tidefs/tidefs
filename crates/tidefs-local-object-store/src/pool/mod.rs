@@ -26576,9 +26576,19 @@ mod tests {
         pool.put(IoClass::Data, released, b"released").unwrap();
         pool.put(IoClass::Data, guard, b"exact guard bytes").unwrap();
         pool.sync_all().unwrap();
+        #[cfg(target_os = "linux")]
+        let selected = pool.raw_canonical_selection().unwrap();
         pool.fail_post_deletion_publication_cleanup_once = true;
         assert!(pool.delete(IoClass::Data, released).unwrap());
         let handoff = *pool.pending_deletions.keys().next().unwrap();
+        #[cfg(target_os = "linux")]
+        let shadow = {
+            pool.raw_primary_store_mut().put(root, b"selected startup composition").unwrap();
+            pool.sync_all().unwrap();
+            let shadow = pool.raw_primary_store().location_of(root).unwrap();
+            assert!(shadow.sequence > selected.records.receipt.sequence);
+            shadow
+        };
         let before = frontier(&pool);
         drop(pool);
 
@@ -26614,9 +26624,12 @@ mod tests {
             crate::store::BLOCK_STORE_OPEN_SCANS.with(|count| count.set(0));
             let mut closed = startup().unwrap();
             assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.with(std::cell::Cell::get), 1);
-            let (root_bytes, pending) = closed.read_canonical_root_for_open().unwrap();
-            assert_eq!(root_bytes.as_deref(), Some(&b"selected startup composition"[..]));
-            assert!(pending.is_none() && closed.is_read_only());
+            let (root_bytes, identity) = closed.read_ingest_startup_root().unwrap();
+            assert_eq!(&root_bytes, b"selected startup composition");
+            assert_eq!(closed.raw_primary_store().location_of(root), Some(shadow));
+            assert_eq!(identity.records, selected.records);
+            assert_eq!(identity.selection_digest, selected.selection_digest);
+            assert!(closed.is_read_only());
             assert!(!closed.raw_store_mutation_allowed.allows_mutation());
             assert_eq!(frontier(&closed), before);
             let inspection = inspect();
