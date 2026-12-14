@@ -28485,9 +28485,17 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, read the header and tail of an admitted chunk together.**
-Try one bounded positioned transfer for a detached Linux payload frame.
-Keep the checked current wire format, exact receipts, and split-read fallback.
+**Keep the split reader for pinned chunk payloads.**
+The Linux trial read the indexed header and tail in one transfer, then
+moved the verified payload to the front of the buffer. Against
+`tidefs/tidefs@20407fd23`, 64 exact 256 KiB worker requests took 512 → 384
+read syscalls. The mounted short-transfer fallback and eight focused tests
+passed. But in a TideFS-only repeat on the same sparse member, medians
+across twelve 512-round batches per build fell from 354 to 295 paired
+reads/s and large-read p95 rose from 2.84 to 3.40 ms. Both builds deferred
+all 6,144 direct reads and hit the owner for the buffered reads. The ranges
+overlapped and the run did not isolate the cost of the move. Keep the
+current path rather than merge for syscall count alone.
 
 **Pinned direct-read workers retain one small verified manifest per view.**
 The worker checks the indexed manifest and receipt on each reuse. The
