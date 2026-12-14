@@ -404,6 +404,22 @@ Check flat maps and a two-path edit in a five-level map, plus a short peer
 read and selector faults. A shorter lock hold alone does not establish a
 throughput gain.
 
+### Standalone FLUSH: do not join an unfinished pack
+
+The ready slot bounds one leader and one follower. At owner admission
+an offered follower may publish with the leader after the existing live
+checks. A follower still packing is not a dependency: the leader can
+publish serially from the current root without waiting for it. Keep the
+slot charged until that private pack ends, even if the leader finishes
+first, so repeated arrivals cannot accumulate speculative work. The
+follower then takes the ordinary serial path, retaining its original
+export, dirty state and reply. A member sync or uncertain publication
+still fences or delays any request that depends on it. Two serial
+publications cost an extra barrier compared with a ready pair; do not
+pay it once the follower has offered. The Linux probe must hold only the
+follower pack after releasing the prior member sync, prove the leader
+selects and replies before release, and check every volume after reopen.
+
 ## Matched performance judgment
 
 | Compare against | What its sources establish | What TideFS must match before claiming a win |
