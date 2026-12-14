@@ -827,6 +827,23 @@ Proof. reflexivity. Qed.
 
 Print Assumptions busy_name_only_lookup_never_selects_sibling.
 
+(* Optional name-only preflight permits its no-owner diagnostic only on
+   absence. A full queue is a separate refusal, not an offline transition. *)
+Inductive named_owner_preflight := NoOwnerEvidence | RefuseBusyOwner | ContinueOwnerLookup.
+
+Definition named_owner_preflight_for observation :=
+  match observation with
+  | InventoryAbsent => NoOwnerEvidence
+  | InventoryBusy => RefuseBusyOwner
+  | InventoryConnected => ContinueOwnerLookup
+  end.
+
+Theorem busy_named_owner_preflight_refuses_without_fallback :
+  named_owner_preflight_for InventoryBusy = RefuseBusyOwner.
+Proof. reflexivity. Qed.
+
+Print Assumptions busy_named_owner_preflight_refuses_without_fallback.
+
 (* An exact busy owner stops the command rather than entering the absent
    path. Dispatch must check again because the queue may fill after preflight. *)
 Inductive exact_owner_route := ExactOwnerRefuse | ExactOwnerSend | ExactOwnerCheckOffline.

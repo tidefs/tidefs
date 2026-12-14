@@ -156,7 +156,7 @@ pub(crate) fn route_if_owner_exists_with_format_and_args(
     args: LivePoolAdminArgs,
 ) {
     let root = pool_runtime_root();
-    if owner_interface_reachable_by_pool_at(&root, pool) {
+    if named_owner_reachable_or_exit(&root, command, operation, pool, json) {
         route_unique_reachable_owner_with_format_and_args(command, operation, pool, json, args);
     }
     if owner_record_cached_by_pool_at(&root, pool) {
@@ -366,7 +366,7 @@ pub(crate) fn live_admin_optional_u64(value: Option<u64>) -> LivePoolAdminArg {
 
 #[cfg(feature = "cluster")]
 pub(crate) fn refuse_unavailable_cluster_status(pool: &str, json: bool) -> ! {
-    if !owner_interface_reachable_by_pool_at(&pool_runtime_root(), pool) {
+    if !named_owner_reachable_or_exit(&pool_runtime_root(), "cluster", "status", pool, json) {
         refuse_no_live_status_evidence("cluster", "status", pool, json);
     }
     // Reachability is not evidence that the protocol supports cluster status.
@@ -392,7 +392,7 @@ pub(crate) fn refuse_unavailable_cluster_status(pool: &str, json: bool) -> ! {
 
 pub(crate) fn route_unique_device_status(pool: &str, json: bool) -> ! {
     // Keep the source-classified no-owner diagnostic for device status.
-    if !owner_interface_reachable_by_pool_at(&pool_runtime_root(), pool) {
+    if !named_owner_reachable_or_exit(&pool_runtime_root(), "device", "status", pool, json) {
         refuse_no_live_status_evidence("device", "status", pool, json);
     }
     route_unique_reachable_owner_with_format_and_args(
@@ -1974,7 +1974,7 @@ fn find_live_owner_manifest_at(
     let mut exact_mismatch: Option<String> = None;
     let reachable = |manifest: &serde_json::Value| {
         if route.pool_uuid.is_some() {
-            probe_exact_owner_interface(manifest)
+            probe_owner_interface(manifest)
         } else {
             Ok(manifest_has_reachable_interface(manifest))
         }
@@ -2169,7 +2169,7 @@ fn owner_interface_reachable_by_uuid_at(
     if !manifest_uuid_matches(&manifest, uuid) {
         return Ok(false);
     }
-    probe_exact_owner_interface(&manifest)
+    probe_owner_interface(&manifest)
 }
 
 fn owner_interface_reachable_by_pool_uuid_at(
@@ -2204,7 +2204,7 @@ fn owner_interface_reachable_by_pool_uuid_at(
             .get("pool_uuid")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|manifest_uuid| manifest_uuid.eq_ignore_ascii_case(&expected_uuid));
-        if name_matches && uuid_matches && probe_exact_owner_interface(&manifest)? {
+        if name_matches && uuid_matches && probe_owner_interface(&manifest)? {
             return Ok(true);
         }
     }
@@ -2288,11 +2288,35 @@ fn owner_record_cached_for_uuid_at(root: &Path, pool: &str, uuid: &[u8; 16]) -> 
     false
 }
 
-fn owner_interface_reachable_by_pool_at(root: &Path, pool: &str) -> bool {
+fn named_owner_reachable_or_exit(
+    root: &Path,
+    command: &str,
+    operation: &str,
+    pool: &str,
+    json: bool,
+) -> bool {
+    owner_interface_reachable_by_pool_at(root, pool).unwrap_or_else(|error| {
+        exit_unavailable(
+            LivePoolRoute {
+                command,
+                operation,
+                pool,
+                pool_uuid: None,
+                json,
+                args: LivePoolAdminArgs::default(),
+            },
+            &request_error_message(error),
+        )
+    })
+}
+
+fn owner_interface_reachable_by_pool_at(
+    root: &Path,
+    pool: &str,
+) -> Result<bool, LiveOwnerRequestError> {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return false,
+        Err(_) => return Ok(false),
     };
     for entry in entries {
         let entry = match entry {
@@ -2308,16 +2332,11 @@ fn owner_interface_reachable_by_pool_at(root: &Path, pool: &str) -> bool {
         let Ok(manifest) = read_manifest(&path) else {
             continue;
         };
-        if manifest
-            .get("pool_name")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|name| name == pool)
-            && manifest_has_reachable_interface(&manifest)
-        {
-            return true;
+        if manifest_pool_name(&manifest) == Some(pool) && probe_owner_interface(&manifest)? {
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -2539,7 +2558,7 @@ fn owner_queue_full(socket: &Path) -> LiveOwnerRequestError {
     ))
 }
 
-fn probe_exact_owner_interface(manifest: &serde_json::Value) -> Result<bool, LiveOwnerRequestError> {
+fn probe_owner_interface(manifest: &serde_json::Value) -> Result<bool, LiveOwnerRequestError> {
     if manifest_owner_kind(manifest) == Some("kernel") {
         return Ok(manifest_has_reachable_interface(manifest));
     }
@@ -4146,8 +4165,8 @@ mod tests {
         )
         .unwrap();
 
-        assert!(owner_interface_reachable_by_pool_at(dir.path(), "tank"));
-        assert!(!owner_interface_reachable_by_pool_at(dir.path(), "other"));
+        assert!(owner_interface_reachable_by_pool_at(dir.path(), "tank").unwrap());
+        assert!(!owner_interface_reachable_by_pool_at(dir.path(), "other").unwrap());
         assert!(owner_interface_reachable_by_pool_uuid_at(
             dir.path(),
             "tank",
@@ -4274,7 +4293,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing");
 
-        assert!(!owner_interface_reachable_by_pool_at(&missing, "tank"));
+        assert!(!owner_interface_reachable_by_pool_at(&missing, "tank").unwrap());
         assert!(!owner_interface_reachable_by_uuid_at(&missing, &[0x11; 16]).unwrap());
         assert_eq!(
             owner_interface_reachable_by_pool_backing_dir_at(
