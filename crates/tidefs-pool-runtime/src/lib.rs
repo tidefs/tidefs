@@ -2338,6 +2338,9 @@ impl PoolRuntime {
                 "pending metadata must publish before dataset creation",
             ));
         }
+        if dataset_type != DatasetType::Snapshot {
+            self.root.catalog.check_creation_parent(path)?;
+        }
         let kind = DatasetRootKind::from_dataset_type(dataset_type);
         let reference = make_dataset_root_ref(id, kind, semantic_generation, semantic_root);
         let mut next = self.root.clone();
@@ -2980,16 +2983,7 @@ impl PoolRuntime {
             ));
         }
 
-        let parent = if let Some((parent, _)) = clone_path.rsplit_once('/') {
-            match self.root.catalog.dataset_type(parent) {
-                Ok(DatasetType::Filesystem) => Some(self.root.catalog.lookup(parent)?),
-                Ok(_) => return Err(CatalogError::ParentNotFilesystem.into()),
-                Err(CatalogError::NotFound) => return Err(CatalogError::ParentNotFound.into()),
-                Err(error) => return Err(error.into()),
-            }
-        } else {
-            None
-        };
+        let parent = self.root.catalog.check_creation_parent(clone_path)?;
 
         let (snapshot_id, snapshot_reference, snapshot_root) =
             self.open_volume_snapshot(snapshot_path)?;
@@ -13078,6 +13072,62 @@ mod tests {
                 "snapshot source root cannot itself be a snapshot"
             ))
         ));
+    }
+
+    #[test]
+    fn creation_parent_rechecks_original_bytes_even_with_the_same_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "source", 46);
+        let snapshot = owner.create_volume_snapshot("source@base").unwrap();
+        let id = DatasetId::from_bytes([47; 16]);
+        owner.create_dataset_with_root(
+            "parent", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+            SyncGuarantee::Local, 1, b"filesystem-root",
+        ).unwrap();
+        let target = "parent/copy";
+        let admitted = owner.check_volume_clone_creation(target, &snapshot.path).unwrap();
+
+        // Simulate an older writer selecting a property edit. Only the
+        // catalog bytes change, not the snapshot or parent root reference.
+        let mut next = owner.root.clone();
+        let catalog = Arc::make_mut(&mut next.catalog);
+        catalog.destroy("parent").unwrap();
+        catalog.create(
+            "parent", id, DatasetType::Filesystem, next.generation,
+            b"layout.placement=single\n".to_vec(), DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        next.generation += 1;
+        owner.publish_administrative_root(next).unwrap();
+        let mut owner = reopen(owner);
+        let mut held = owner.open_volume("source").unwrap();
+        held.write_blocks(&owner, 0, &[0x5a; 4096]).unwrap();
+        let generation = owner.generation();
+        let capacity = owner.physical_capacity().unwrap();
+        assert!(matches!(
+            owner.check_volume_clone_creation(target, &snapshot.path),
+            Err(PoolRuntimeError::UnsupportedDatasetProperties(_))
+        ));
+        assert!(matches!(
+            owner.create_admitted_volume_clone(target, &snapshot.path, admitted),
+            Err(PoolRuntimeError::UnsupportedDatasetProperties(_))
+        ));
+        for kind in [DatasetType::Filesystem, DatasetType::Volume] {
+            assert!(matches!(
+                owner.create_dataset_with_root(
+                    target, DatasetId::from_bytes([48; 16]), kind, Vec::new(),
+                    DatasetFlags::NONE, SyncGuarantee::Local, 1, b"unpublished",
+                ),
+                Err(PoolRuntimeError::UnsupportedDatasetProperties(_))
+            ));
+        }
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.physical_capacity().unwrap(), capacity);
+        assert!(!owner.dataset_catalog().contains(target));
+        held.flush(&mut owner).unwrap();
+        let owner = reopen(owner);
+        assert!(!owner.dataset_catalog().contains(target));
+        assert_eq!(owner.open_volume("source").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x5a; 4096]);
     }
 
     #[test]

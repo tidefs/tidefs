@@ -1218,15 +1218,14 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
-     **Taken — session six:** refuse unbound placement on the destination
-     parent of filesystem and volume creates and volume clones through the
-     Pool owner, live CLI and offline preflight. Apply the
-     [read-only catalog rule](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refuse-before-borrowing-a-mutable-catalog)
-     to the original parent row, including `root` for a bare child when
-     present. Recheck after recovery, before writing dependencies.
+     **Create and clone now [check the destination parent](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refuse-before-borrowing-a-mutable-catalog).**
+     A bare child checks `root` when present. A nested child always needs
+     its actual filesystem parent. In the [Linux retest](../validation/local-dataset-identity/README.md#clone-admission-under-a-parent-with-placement-text),
+     all 24 live and offline requests under parents with placement text
+     refused without changing either member. All 12 clean controls worked.
      **Create checks the [original fields](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)**
      before either engine prepares metadata. Direct runtime creates use
-     the same check. This does not yet check the destination parent.
+     the same check.
      The [owner check](../validation/local-dataset-identity/README.md#check-placement-at-the-owner)
      now refuses all 20 unsupported creates, accepts all four omissions
      and preserves the held writes through immediate flush and reopen.
@@ -1240,13 +1239,10 @@ evidence that it used combined file preparation.
      member. All eight clean controls published. Keep this refusal when
      typed policy changes ship. Do not report stored text as protection.
      [Bind clone admission to the destination parent's placement decision](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-a-clone-to-the-destination-parents-placement-decision).
-     On `905054798`, retained and fresh admissions both accepted the same
-     parent ID after placement text appeared. Live and offline creation
-     published all eight affected CLI clones; subsequent ublk writes
-     followed the Pool width. Before cutover refuse a reserved field on
-     the selected parent without writing dependencies. Keep the clean
-     sibling usable. At cutover recheck the authenticated parent policy
-     revision alongside its ID, then verify clone payload receipts on reopen.
+     The owner now refuses retained and fresh admissions if placement
+     text appears on the same parent ID. At cutover recheck the authenticated
+     parent policy revision alongside its ID, then verify clone payload
+     receipts on reopen.
      **Check the payload after import.** On `67ef41f22` [mounted writes](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
      followed the Pool width in all 12 datasets, including both conflicting
      settings. At cutover keep the roster fixed and exchange the file and

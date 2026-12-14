@@ -231,6 +231,58 @@ Print Assumptions scan_exact.
 Print Assumptions map_cannot_recover_intent.
 End PlacementIntent.
 
+Module DestinationParent.
+Import PlacementIntent.
+
+(* Before policy bindings exist, a bare name has no namespace parent.
+   It still inspects the reserved root row if present. A failed lookup
+   is distinct from verified absence. A nested name always needs a row. *)
+Inductive row := Absent | Invalid | Active (id : nat) (fields : list field).
+Inductive result := Reject | Top | Nested (id : nat).
+Definition check (nested : bool) (selected : row) :=
+  match selected with
+  | Absent => if nested then Reject else Top
+  | Invalid => Reject
+  | Active id fields =>
+      if allow_unbound_create fields then (if nested then Nested id else Top)
+      else Reject
+  end.
+
+Definition eligible (nested : bool) (selected : row) :=
+  match selected with
+  | Absent => nested = false
+  | Invalid => False
+  | Active _ fields => fold_left step fields Omitted = Omitted
+  end.
+
+Theorem check_exact nested selected :
+  check nested selected <> Reject <-> eligible nested selected.
+Proof.
+  destruct selected as [| |id fields]; cbn [check eligible].
+  - destruct nested; intuition discriminate.
+  - intuition.
+  - rewrite <- only_omission. destruct nested, (allow_unbound_create fields);
+      intuition discriminate.
+Qed.
+
+(* Namespace equality alone is insufficient: require success twice. *)
+Theorem recheck nested first last :
+  (check nested first <> Reject /\ check nested first = check nested last) <->
+  (eligible nested first /\ eligible nested last /\
+    (if nested then match first, last with
+                    | Active i _, Active j _ => i = j
+                    | _, _ => False end else True)).
+Proof.
+  rewrite <- !check_exact.
+  destruct nested, first, last; cbn [check];
+    repeat match goal with
+    | |- context [allow_unbound_create ?xs] => destruct (allow_unbound_create xs)
+    end; intuition congruence.
+Qed.
+Print Assumptions check_exact.
+Print Assumptions recheck.
+End DestinationParent.
+
 Module RootPlacement.
 Import ListNotations.
 

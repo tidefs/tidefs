@@ -392,3 +392,27 @@ inheritance query returned none. Typed root receipts named the Pool width.
 The byte search did not verify selected payload receipts or loss tolerance.
 The required refusal and typed cutover are specified in
 [Bind a clone to the destination parent's placement decision](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-a-clone-to-the-destination-parents-placement-decision).
+
+**Retest with the common parent check.** Use the old library only to seed
+and inspect the five objects above. With the new CLI, repeat both widths
+and both live and offline routes. Under `one`, `two`, then `clean`, run:
+
+```sh
+tidefsctl snapshot clone create "$pool/$parent/clone" "$pool/src@base"
+tidefsctl filesystem create "$pool/$parent/file" --no-mount
+tidefsctl volume create "$pool/$parent/vol" --size 8MiB
+```
+
+Append `--devices` and both paths offline. On Linux all 24 calls under
+`one` and `two` exited 1 naming unsupported `layout.placement`. SHA-256
+of each member matched before and after each refusal. All 12 calls under
+`clean` succeeded. Each Pool advanced from generation 10 to 13.
+
+Through ublk, check the entire 8 MiB clone before and after syncing the
+second page as above, this time using `measure:clean/clone`. Export and
+reimport. At generation 14 all four runs returned the exact clone and
+source bytes, including `A` versus `B` on the first page. The five original
+IDs, typed roots and root receipts still matched. The Pool runtime test
+`creation_parent_rechecks_original_bytes_even_with_the_same_identity`
+also exercises a retained admission, immediate flush and reopen. These
+checks establish refusal, not dataset-specific mirroring.

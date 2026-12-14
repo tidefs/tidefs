@@ -849,6 +849,10 @@ fn publish_initial_filesystem(
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<tidefs_pool_runtime::DatasetRootRef> {
     let properties = tidefs_pool_runtime::DatasetCreateProperties::check(properties)?;
+    runtime
+        .dataset_catalog()
+        .check_creation_parent(path)
+        .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
     let (signed, metadata) = stage_initial_filesystem_transaction(
         runtime.pool(),
         state,

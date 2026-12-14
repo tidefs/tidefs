@@ -1793,13 +1793,15 @@ impl VfsLocalFileSystem {
             format!("{parent}/{name}")
         };
         let mut fs = self.fs.borrow_mut();
-        if fs.dataset_catalog().dataset_type(parent).ok() != Some(DatasetType::Filesystem) {
-            return live_admin_error(
-                1,
-                format!(
-                    "{object_label} create: parent object '{parent}' is not a filesystem in the catalog"
-                ),
-            );
+        if let Err(error) = fs.dataset_catalog().check_creation_parent(&full_path) {
+            use tidefs_dataset_lifecycle::CatalogError;
+            let reason = match error {
+                CatalogError::ParentNotFound | CatalogError::ParentNotFilesystem => {
+                    format!("parent object '{parent}' is not a filesystem in the catalog")
+                }
+                other => other.to_string(),
+            };
+            return live_admin_error(1, format!("{object_label} create: {reason}"));
         }
         if fs.dataset_catalog().contains(&full_path) {
             return live_admin_error(

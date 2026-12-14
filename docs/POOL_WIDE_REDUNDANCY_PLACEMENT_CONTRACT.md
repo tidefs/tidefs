@@ -277,8 +277,8 @@ does the same before encoding a volume root or accepting a caller's
 typed root. `create_dataset_with_initial_metadata` takes only
 `DatasetCreateProperties`, which owns the checked bytes. The scan shares
 the property decoder's field boundaries and uses constant extra space.
-It does not read the [destination parent](#refuse-before-borrowing-a-mutable-catalog)
-or protect edits. A checked request is not a policy binding.
+The [destination parent](#refuse-before-borrowing-a-mutable-catalog) check
+reads the selected catalog separately. A checked request is not a policy binding.
 
 Scan once before map insertion, inheritance or reserialization. Keep the
 request size and field limits. Split on the first `=` so `replicated=2`
@@ -389,12 +389,21 @@ Check only rows the decision uses. Never treat a failed lookup as omission.
 | Edit | Target row, before decoding | Requested keys including clears, and the proposed serialized row |
 | Clone volume | Destination parent, not the snapshot as a policy source | No local override. Keep the independent snapshot and lineage checks. |
 
-Before cutover, scan `root` for a bare child if the row exists. A verified
-catalog with no such row, or a verified fresh Pool, permits the existing
-top-level operation without a parent row to scan. An unreadable catalog
-does not. Never apply this exception to a nested name. At cutover require
-the [root binding](#place-a-volume-before-the-first-filesystem) even in
-an empty Pool. Reuse the checked decision only within that borrow.
+[`DatasetCatalog::check_creation_parent`](../crates/tidefs-dataset-catalog/src/lib.rs)
+derives the parent from the full destination path. A bare child checks
+`root` when present but has no namespace parent ID. Only a verified catalog
+without `root` or a verified fresh Pool permits a bare child without this
+lookup succeeding. A nested child always needs its own parent. Each row
+checked must be an active filesystem with no placement field. The owner
+also checks new filesystems and volumes in staged catalogs against both
+the selected and proposed parents. Snapshots keep their source lineage.
+
+[`DestinationParent.recheck`](../proofs/local-root/NamedDatasetIdentity.v)
+proves that checking twice and comparing the successful results requires
+two eligible selections and, for nested names, the same parent ID. It
+assumes correct lookup and field classification. At cutover require the
+[root binding](#place-a-volume-before-the-first-filesystem) even in an
+empty Pool. Reuse the checked decision only within that borrow.
 An offline reopen or a released borrow requires another check, including
 the identities on which admission depended. Do not copy the catalog to
 reject a request. The scan costs one pass over the bounded input bytes,
@@ -424,12 +433,12 @@ added unsupported text to two parents. Both live and offline clone creation
 succeeded. With `replicated=2` on the parent and `single` on the Pool,
 the new ublk page appeared on only one member image.
 
-In [PoolRuntime::prepare_volume_clone](../crates/tidefs-pool-runtime/src/lib.rs),
-use the ordinary create decision for the destination. Before typed placement
-ships, [check the original row when present](#refuse-before-borrowing-a-mutable-catalog).
-Refuse any reserved field, even one that agrees with the Pool. Check at
-read-only admission and again after writable recovery, before writing dependencies.
-The live owner makes the same check in its single catalog transaction.
+[PoolRuntime::prepare_volume_clone](../crates/tidefs-pool-runtime/src/lib.rs)
+now checks the [original destination parent row](#refuse-before-borrowing-a-mutable-catalog)
+before reading the snapshot map. Any reserved field stops the clone, even
+one that agrees with the Pool. Offline creation checks at read-only admission
+and again after writable recovery. The live owner checks in its single
+catalog transaction.
 
 At cutover, retain the [placement source](#place-a-volume-before-the-first-filesystem)
 ID and revision alongside the namespace parent check and exact snapshot

@@ -1420,18 +1420,15 @@ fn require_create_admission(
     path: &str,
     parent: &str,
 ) -> Result<Option<DatasetId>, String> {
-    let parent_id = if path.contains('/') {
-        match catalog.dataset_type(parent) {
-            Ok(DatasetType::Filesystem) => Some(catalog.lookup(parent).map_err(|error| error.to_string())?),
-            Ok(_) => return Err(format!("parent object '{parent}' is not a filesystem in the catalog")),
-            Err(CatalogError::NotFound) => {
-                return Err(format!("parent object '{parent}' does not exist in the catalog"));
-            }
-            Err(error) => return Err(format!("cannot inspect parent object '{parent}': {error}")),
+    let parent_id = catalog.check_creation_parent(path).map_err(|error| match error {
+        CatalogError::ParentNotFilesystem => {
+            format!("parent object '{parent}' is not a filesystem in the catalog")
         }
-    } else {
-        None
-    };
+        CatalogError::ParentNotFound => {
+            format!("parent object '{parent}' does not exist in the catalog")
+        }
+        _ => format!("cannot inspect parent object '{parent}': {error}"),
+    })?;
     if catalog.contains(path) {
         return Err(format!("object '{path}' already exists in the catalog"));
     }

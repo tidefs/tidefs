@@ -439,7 +439,7 @@ pub enum CatalogError {
     InvalidPath,
     /// The parent dataset was not found.
     ParentNotFound,
-    /// The rename destination parent is not a filesystem.
+    /// The destination parent is not a filesystem.
     ParentNotFilesystem,
     /// The dataset has children and cannot be destroyed.
     HasChildren,
@@ -812,7 +812,7 @@ impl DatasetCatalog {
             .map(|(_, row)| (row.dataset_id, row.properties.as_slice()))
             .collect();
         previous.sort_unstable_by_key(|row| row.0);
-        for (_, row) in self.tree.range_scan(..) {
+        for (path, row) in self.tree.range_scan(..) {
             if let Ok(index) = previous.binary_search_by_key(&row.dataset_id, |r| r.0) {
                 let old = previous[index].1;
                 if old == row.properties {
@@ -820,6 +820,12 @@ impl DatasetCatalog {
                 }
                 PropertySet::check_unbound_placement(old)
                     .map_err(CatalogError::UnsupportedProperties)?;
+            } else if row.dataset_type != DatasetType::Snapshot {
+                // A staged create must not sidestep the selected parent's
+                // decision by replacing or moving it in the same transaction.
+                if selected.check_creation_parent(path)? != self.check_creation_parent(path)? {
+                    return Err(CatalogError::InvalidStateTransition);
+                }
             }
             PropertySet::check_unbound_placement(&row.properties)
                 .map_err(CatalogError::UnsupportedProperties)?;
@@ -861,6 +867,32 @@ impl DatasetCatalog {
     // ------------------------------------------------------------------
     // Create
     // ------------------------------------------------------------------
+
+    /// Check the destination of a new filesystem, volume or volume clone.
+    /// A bare name has no namespace parent, but must still check any root
+    /// row. Only a bare name works before the first root filesystem exists.
+    pub fn check_creation_parent(&self, path: &str) -> Result<Option<DatasetId>, CatalogError> {
+        validate_path(path)?;
+        let parent = parent_path(path);
+        let nested = parent.is_some();
+        let source = parent.unwrap_or_else(|| "root".to_string());
+        let Some(row) = self.tree.get(&source) else {
+            return if nested {
+                Err(CatalogError::ParentNotFound)
+            } else {
+                Ok(None)
+            };
+        };
+        if row.dataset_type != DatasetType::Filesystem {
+            return Err(CatalogError::ParentNotFilesystem);
+        }
+        if row.lifecycle_state != LifecycleState::Active {
+            return Err(CatalogError::InvalidStateTransition);
+        }
+        PropertySet::check_unbound_placement(&row.properties)
+            .map_err(CatalogError::UnsupportedProperties)?;
+        Ok(nested.then_some(row.dataset_id))
+    }
 
     /// Add a new dataset to the catalog.
     ///
@@ -3398,6 +3430,39 @@ mod tests {
             cat.rename("pool/a", "pool/a"),
             Err(CatalogError::AlreadyExists)
         );
+    }
+
+    #[test]
+    fn creation_parent_distinguishes_absence_from_an_unusable_root() {
+        let mut selected = DatasetCatalog::new();
+        assert_eq!(selected.check_creation_parent("top"), Ok(None));
+        assert_eq!(
+            selected.check_creation_parent("root/explicit"),
+            Err(CatalogError::ParentNotFound)
+        );
+        let add = |cat: &mut DatasetCatalog, path, id, kind, props| {
+            cat.create(path, did(id), kind, 1, props, DatasetFlags::NONE, SyncGuarantee::Local)
+                .unwrap();
+        };
+        add(&mut selected, "ok", 1, DatasetType::Filesystem, vec![]);
+        add(&mut selected, "disk", 2, DatasetType::Volume, vec![]);
+        add(&mut selected, "root", 3, DatasetType::Filesystem, b"layout.placement\n".to_vec());
+        assert_eq!(selected.check_creation_parent("ok/v"), Ok(Some(did(1))));
+        assert_eq!(selected.check_creation_parent("disk/v"), Err(CatalogError::ParentNotFilesystem));
+        for path in ["top", "root/explicit"] {
+            assert!(matches!(
+                selected.check_creation_parent(path),
+                Err(CatalogError::UnsupportedProperties(_))
+            ));
+            let mut staged = selected.clone();
+            add(&mut staged, path, 4, DatasetType::Volume, vec![]);
+            assert!(matches!(
+                staged.check_property_changes_from(&selected),
+                Err(CatalogError::UnsupportedProperties(_))
+            ));
+        }
+        selected.transition_to_destroying("ok").unwrap();
+        assert_eq!(selected.check_creation_parent("ok/v"), Err(CatalogError::InvalidStateTransition));
     }
 
     #[test]
