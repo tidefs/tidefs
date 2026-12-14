@@ -2409,6 +2409,9 @@ impl PoolRuntime {
         }
         if capacity_bytes < volume.root.geometry.capacity_bytes {
             check_volume_shrink_tail(&self.pool, &volume.root, capacity_bytes)?;
+        } else {
+            // Growth retains the old map even if it wraps it in a new level.
+            verify_volume_map_root(&self.pool, &volume.root)?;
         }
         Ok((geometry, volume))
     }

@@ -59,6 +59,25 @@ Theorem resize_requires_both_writable_views valid inspected recovered :
   inspected = false /\ recovered = false.
 Proof. destruct valid, inspected, recovered; simpl; intuition discriminate. Qed.
 
+(* Growth retains the old map, either directly or below a new entry node.
+   A sparse volume has no map to read. A referenced node must authenticate
+   in the read-only inspection and again in the recovered view. *)
+Definition verified_growth_map (node : option bool) :=
+  match node with None => true | Some valid => valid end.
+
+Theorem unreadable_map_refuses_growth_before_activation :
+  verified_growth_map (Some false) = false.
+Proof. reflexivity. Qed.
+
+Theorem unreadable_recovered_map_cannot_publish_growth
+    credit protected maps semantic root old new selected :
+  let resize := step credit protected maps semantic root
+                     (verified_growth_map (Some false)) selected in
+  appended resize = false /\ visible resize old new = old.
+Proof. unfold step. cbn. now rewrite andb_false_r. Qed.
+
+Print Assumptions unreadable_recovered_map_cannot_publish_growth.
+
 Lemma unfunded_resize_does_not_append credit protected maps semantic root ready selected :
   credit < protected + maps + semantic + root ->
   appended (step credit protected maps semantic root ready selected) = false.
