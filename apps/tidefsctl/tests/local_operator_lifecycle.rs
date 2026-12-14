@@ -13529,6 +13529,8 @@ fn live_snapshot_outputs_resolve_relative_paths_from_the_caller() {
 
 #[test]
 fn offline_snapshot_extract_reads_saved_bytes_without_mounting() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
 
@@ -13590,6 +13592,32 @@ fn offline_snapshot_extract_reads_saved_bytes_without_mounting() {
     refuse(extract(&target, "/file").arg("--output").arg(&pool.member).output().unwrap(),
         "requires a new output file");
     assert!(!claim.exists());
+
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    // Same observation scope, with a PID above Linux's pid_max.
+    let record = format!(
+        "{} 1 {} {} {}\n",
+        i32::MAX,
+        boot.trim(),
+        fs::metadata("/proc/self/ns/pid").unwrap().ino(),
+        fs::metadata("/proc/self/ns/time").unwrap().ino(),
+    );
+    let mut file = File::create_new(&claim).unwrap();
+    file.write_all(record.as_bytes()).unwrap();
+    let inode = file.metadata().unwrap().ino();
+    drop(file);
+
+    let stale = extract(&target, "/file").arg("--output").arg(&output_path).output().unwrap();
+    let retained = fs::read_to_string(&claim).ok();
+    let retained_inode = fs::metadata(&claim).ok().map(|metadata| metadata.ino());
+    if retained_inode == Some(inode) {
+        fs::remove_file(&claim).unwrap();
+    }
+    assert_eq!(retained.as_deref(), Some(record.as_str()), "{stale:?}");
+    assert_eq!(retained_inode, Some(inode), "{stale:?}");
+    refuse(stale, "retains a dead import owner's record");
+    assert_eq!(digest(), before);
+
     tidefs_pool_import::with_exported_pool_inspection(members, lock_dir, selected.pool_uuid, |_| {
         refuse(extract(&target, "/file").arg("--output").arg(&output_path).output().unwrap(),
             "offline Pool inspection refused");
