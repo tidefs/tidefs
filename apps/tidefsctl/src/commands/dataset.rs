@@ -2090,6 +2090,10 @@ fn edit_offline_dataset<A, T>(
     }
     match (edited, owner.export_offline()) {
         (result, Ok(())) => result,
+        (result, Err(error @ tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { .. })) => {
+            let edit = result.err().unwrap_or_else(|| format!("{operation} committed"));
+            Err(format!("{edit}; {error}; inspect the local import claim before re-importing the Pool"))
+        }
         (Ok(_), Err(error)) => Err(format!("{operation} committed but Pool export failed: {error}")),
         (Err(error), Err(export)) => Err(format!("{error}; Pool export also failed: {export}")),
     }

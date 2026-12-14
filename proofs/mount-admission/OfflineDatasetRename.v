@@ -69,3 +69,19 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 Print Assumptions failed_rename_receipt_keeps_committed_destination.
 Print Assumptions no_writer_for_snapshot_protected_volume.
 Print Assumptions destroy_requires_the_same_claimed_volume.
+
+(* The selected edit, the label export, and claim cleanup are distinct.
+   A failed release cannot make verified labels unverified or return success. *)
+Definition finish_offline_edit (committed exported released : bool) :=
+  (committed, exported, committed && exported && released).
+
+Theorem failed_edit_claim_release_preserves_commit_and_export :
+  finish_offline_edit true true false = (true, true, false).
+Proof. reflexivity. Qed.
+
+Theorem edit_refusal_with_failed_release_does_not_claim_commit :
+  finish_offline_edit false true false = (false, true, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_edit_claim_release_preserves_commit_and_export.
+Print Assumptions edit_refusal_with_failed_release_does_not_claim_commit.
