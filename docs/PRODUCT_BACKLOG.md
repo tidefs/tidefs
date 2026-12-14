@@ -14845,10 +14845,14 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
-**Taken — snajpagent a013, check reservations on explicit same-size truncation.**
-Compare the Linux FUSE result with ext4 for `ftruncate` and for `O_TRUNC`
-on an empty preallocated file. Preserve the file bytes and record the
-observed release behavior after reopen. Growth remains out of scope.
+**Explicit same-size truncation releases unwritten reservations past EOF.**
+The Linux FUSE baseline left 64 blocks charged after `ftruncate` at the
+existing 8 KiB EOF. The patched count fell to 16, matching ext4 on Linux
+`6.8.0-147-generic`. Path truncation and `O_TRUNC` on an empty preallocated
+file also matched ext4. The [FUSE fixture](../validation/fuse-zero-range-growth/)
+verified exact payloads, including an earlier overwrite, after `fdatasync`,
+owner `SIGKILL`, and reopen. A separate growth kept its reservations. This
+checks process loss, not an interrupted sync or physical power loss.
 
 **Linux FUSE shrink releases the allocated suffix, including past the old EOF.**
 After an 8 KiB file with a `KEEP_SIZE` reservation shrank to 4 KiB, the
