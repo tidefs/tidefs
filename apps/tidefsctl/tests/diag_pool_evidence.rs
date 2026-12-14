@@ -714,9 +714,54 @@ fn ordinary_exported_diag_reports_only_a_checked_composition() {
         fs::remove_file(&claim_path).unwrap();
     }
 
+    // Keep valid label checksums while testing a bad layout checksum and a
+    // root extent outside an intact layout's system area.
+    use tidefs_local_object_store::device_layout::{
+        decode_device_layout_v1, DEVICE_LAYOUT_V1_CRC32C_OFFSET,
+    };
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions,
+        seal_label_with_all_extensions,
+    };
+    let file = File::options().read(true).write(true).open(&member).unwrap();
+    let tail = file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64;
+    let original = [0, tail].map(|offset| {
+        let mut wire = vec![0; POOL_LABEL_SIZE];
+        file.read_exact_at(&mut wire, offset).unwrap();
+        wire
+    });
+    for bad_checksum in [true, false] {
+        for (offset, original) in [0, tail].into_iter().zip(&original) {
+            let mut label = decode_label(original).unwrap();
+            let mut layout = decode_device_layout_v1_bytes(original).unwrap().unwrap();
+            let roster = decode_topology_roster_v1(original).unwrap().map(|roster| {
+                (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
+            });
+            let lifecycle = decode_pool_lifecycle_v1(original).unwrap();
+            if bad_checksum {
+                layout[DEVICE_LAYOUT_V1_CRC32C_OFFSET] ^= 1;
+            } else {
+                let layout = decode_device_layout_v1(&layout).unwrap();
+                label.system_area_pointer = layout.system_area_offset + layout.system_area_len;
+            }
+            let label = seal_label_with_all_extensions(label, Some(&layout), roster.as_deref(), lifecycle).unwrap();
+            let mut wire = original.clone();
+            encode_label_with_all_extensions(&label, Some(&layout), roster.as_deref(), lifecycle, &mut wire).unwrap();
+            file.write_all_at(&wire, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+        inspect("limited", "exported-label-only-invalid-device-layout", None, false);
+        assert!(!claim_path.exists());
+    }
+    for (offset, original) in [0, tail].into_iter().zip(&original) {
+        file.write_all_at(original, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+    inspect("available", "exported-offline-selected-composition", Some(generation), false);
+
     // Break the checksum on all three selector copies of this private image;
     // its labels and bootstrap root remain intact.
-    let file = File::options().read(true).write(true).open(&member).unwrap();
     for offset in [282_624, 286_720, 290_816] {
         let mut bytes = [0; 80];
         file.read_exact_at(&mut bytes, offset).unwrap();

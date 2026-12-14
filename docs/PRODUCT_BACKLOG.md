@@ -3798,9 +3798,12 @@ an inspection claim. Linux checks covered both member orders, with and
 without an existing import record. Member bytes and the record stayed
 unchanged. This is label evidence only; diagnostics do not repair the Pool.
 
-**Taken — snajpagent ba0690, report invalid selected Store layouts in offline diagnostics.**
-Check the selected layout and its root extent before taking a diagnostic
-inspection claim. Keep the report label-only and redact paths.
+**Offline diagnostics identify invalid selected Store layouts.** A wrong
+layout checksum or a root extent outside the selected layout's system area
+now gives `exported-label-only-invalid-device-layout` before an inspection
+claim. Linux checks preserved the member bytes and restored the same selected
+composition after restoring the labels. Paths stay redacted. A successful
+layout check alone does not establish Store integrity or import authority.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
