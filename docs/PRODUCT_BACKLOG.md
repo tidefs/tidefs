@@ -11820,10 +11820,30 @@ module and passed all four vacant/replacement and empty/filled rename
 cases. Read-only reopened the exact predecessor; damaged prepares refused
 unchanged; intact prepares recovered to the exact native and FUSE successor.
 The candidate shows lower stack use at the recovery call site, not a
-measured high-water mark or proof of the original fault's cause. Repeat
-M3 and then M4 on a fresh signed install before claiming either gate.
+measured high-water mark or proof of the original fault's cause.
 Guest b851 `m3-mount-stack-current-replay.tBAkTU` evidence manifest SHA-256:
 `d88ea18697869d756cc508d5f729642f0fe89fe003b661bd8bf1f296ca6ba53b`.
+
+The QA-signed `tidefs/tidefs@b8d0189b0` package installed into an empty,
+disconnected Nix store. On that same package, M2 VM recovery and circuit
+correspondence passed, including both mirror rebuild rows. M3 passed
+owner loss, native block and all 506 native VFS boots. The previously
+faulting writable mount sealed the intact prepare; cold native and FUSE
+readback matched. M4 passed all seven virtiofs/vhost-user-blk rows,
+including guest reset, in-flight loss and block barrier/selector failures.
+These are local VM and proof results, not physical power-cut, clustered,
+performance or FPGA acceptance.
+
+Guest b851 package `m3-stack-signed-build.461yL5`, transfer SHA-256
+`ab1179611dd2f47f1e2dd00553188aa7792c99e0e8f610103ae203d6a7c6bd92`.
+Evidence manifests (SHA-256):
+
+- M2 `m3-stack-signed-m2-retry.wbbcjr`:
+  `841b641e7ac013b8c9ca3eef64b51c9c69b348ff3cd6a5db39d5043dadadf34a`.
+- M3 `m3-stack-signed-m3.mVHK0L`:
+  `e389615f2b16fa14edd123b5a8f218c6758907055c9ba3fae44143b9a61116e3`.
+- M4 `m3-stack-signed-m4.2nUOT0`:
+  `47e37bac193d30894bbbdc3701653c5dba9df67a5732960559cf1736ce851263`.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
