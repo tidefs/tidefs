@@ -2793,8 +2793,9 @@ of that block must return `EIO` without changing the destination. The runner
 matches the voter-side quorum refusal to the holder-side read error by slot,
 round, and byte offset. Only the reachable voter can receive the following
 write attempts. The writer's direct 4 KiB `pwrite` must return `EIO` without
-a subsequent flush. The faulted
-writer must retire the local device and socket without returning its grant.
+a subsequent guest flush. The faulted writer must retire the local device
+and socket without returning its grant. The terminal `attach-writer` error
+must report why the backend refused the final shutdown flush.
 After all three voter kernels restart with connectivity restored, the new
 majority must refuse a distinct writer as busy without creating a device.
 This verifies the fence; it does not recover the faulted writer or prove

@@ -1192,6 +1192,11 @@ def minority_write(lab, votes, leader, elected):
     lab.wait('distinct writer refused by majority', lambda: 5 not in lab.vm, 90, holders=(5,))
     require(lab.has(5, 'CUT-WRITER-BUSY') and len(lab.boot_ids) == lab.opts.guests + 3,
             'reopened majority did not retain the old writer grant')
+    prefix = 'tidefsctl block attach-writer:'
+    errors = [line for line in lab.lines[4] if line.startswith(prefix)]
+    require(any('final writable backend flush did not complete' in line and
+                'unsettled or failed block write' in line for line in errors),
+            f'writer terminal error lost the final flush cause: {errors}')
     print('PASS: direct minority write refused; restarted majority retained the old grant', flush=True)
 
 

@@ -7832,10 +7832,20 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, preserve the final ublk backend flush failure.**
-After a refused minority write, the terminal attach error drops the backend's
-unsettled-write reason. Preserve it in the ublk close report without changing
-the refusal, device retirement, or the writer grant.
+**Fixed — the terminal ublk close error retains the final flush failure.**
+The [installed Linux minority-write check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff)
+now requires the attach error itself to report the unsettled write, not just
+an earlier progress line. The old CLI omitted the cause. The candidate
+reported it, retired the local device and socket, and left the grant in
+place. The restarted majority refused a competing writer. The full-stderr
+read refusal and healthy writer handoff still passed. The Rocq suite checked
+that reporting a failed flush cannot release the writer pin.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `8f18cfae29266538e5196afc92c93294803c66a43042205e43f52bc1c8383cb2` |
+| Old CLI refusal trace | `d6d0a20e1940f3ffd87a87d05fcce8064139ad40d4742c90c5339592e1dcd200` |
+| Candidate Linux console and switch archive | `fff96eee0279b051f6ee192239ab3eb8971714bbe58ebefcedd79ed5a0b91bdf` |
 
 **Fixed — a full writer-read trace pipe no longer delays Linux `EIO`.**
 In the [installed Linux check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
