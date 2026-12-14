@@ -15538,16 +15538,7 @@ impl PoolDatasetOwner {
                 // fdatasync must select the changed allocation map too.
                 self.mark_inode_content_dirty(inode_id);
             }
-            let mut updated = record;
-            let now = crate::types::current_posix_time_ns();
-            updated.posix_time.mtime_ns = now;
-            updated.posix_time.ctime_ns = now.max(updated.posix_time.ctime_ns.saturating_add(1));
-            updated.metadata_version = self.bump_generation();
-            Self::advance_subtree_revision(&mut updated);
-            self.mark_inode_metadata_dirty(inode_id);
-            Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, updated.clone());
-            self.filesystem.inode_cache.borrow_mut().invalidate(inode_id);
-            return self.commit_mutation(updated);
+            return self.commit_truncate_metadata(record);
         }
         // The path and inode entrypoints must both isolate zero truncates:
         // even an empty rewrite can fail before root selection. Drain only
@@ -15601,6 +15592,7 @@ impl PoolDatasetOwner {
             pending_record.size = size;
             pending_record.data_version = tick;
             pending_record.metadata_version = tick;
+            Self::set_truncate_times(&mut pending_record);
             Self::advance_subtree_revision(&mut pending_record);
             self.mark_inode_metadata_dirty(inode_id);
             Arc::make_mut(&mut self.filesystem.state.inodes)
@@ -15617,12 +15609,13 @@ impl PoolDatasetOwner {
                 .or_insert_with(|| WriteBuffer::new(write_buffer_config));
             self.commit_mutation(pending_record)?
         } else if record.size == size {
+            self.ensure_inode_loaded_for_write(inode_id)?;
             if size < old_size && self.discard_truncated_extents(inode_id, size, false)? {
                 self.mark_inode_content_dirty(inode_id);
-                self.commit_mutation(record)?
             } else {
-                record
+                self.begin_mutation("truncate file to the committed size")?;
             }
+            self.commit_truncate_metadata(record)?
         } else {
             self.rewrite_content_size(inode_id, record, size, retained, None)?
         };
@@ -15644,6 +15637,25 @@ impl PoolDatasetOwner {
         });
         Ok(result)
     }
+
+    fn set_truncate_times(record: &mut InodeRecord) {
+        let now = crate::types::current_posix_time_ns();
+        record.posix_time.mtime_ns = now;
+        record.posix_time.ctime_ns = now.max(record.posix_time.ctime_ns.saturating_add(1));
+    }
+
+    // The caller has admitted the extent edit. Keep the existing content birth.
+    fn commit_truncate_metadata(&mut self, mut record: InodeRecord) -> Result<InodeRecord> {
+        let inode = record.inode_id;
+        Self::set_truncate_times(&mut record);
+        record.metadata_version = self.bump_generation();
+        Self::advance_subtree_revision(&mut record);
+        self.mark_inode_metadata_dirty(inode);
+        Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode, record.clone());
+        self.filesystem.inode_cache.borrow_mut().invalidate(inode);
+        self.commit_mutation(record)
+    }
+
     fn discard_truncated_extents(
         &mut self, inode_id: InodeId, size: u64, truncates_committed_record: bool,
     ) -> Result<bool> {
@@ -18384,6 +18396,9 @@ impl PoolDatasetOwner {
         record.size = new_size;
         record.data_version = tick;
         record.metadata_version = tick;
+        if reservation.is_none() {
+            Self::set_truncate_times(&mut record);
+        }
         Self::advance_subtree_revision(&mut record);
         let staged = if old_record.size != 0
             && new_size == 0

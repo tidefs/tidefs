@@ -705,7 +705,7 @@ impl VfsLocalFileSystem {
         }
     }
 
-    fn metadata_setattr_is_noop(attr: &SetAttr, size_changed: bool) -> bool {
+    fn metadata_setattr_is_noop(attr: &SetAttr) -> bool {
         const METADATA_SETATTR_BITS: u32 = FATTR_MODE
             | FATTR_UID
             | FATTR_GID
@@ -714,16 +714,15 @@ impl VfsLocalFileSystem {
             | FATTR_CTIME
             | FATTR_ATIME_NOW
             | FATTR_MTIME_NOW;
-        attr.valid & METADATA_SETATTR_BITS == 0 && !size_changed
+        attr.valid & METADATA_SETATTR_BITS == 0
     }
 
     fn apply_metadata_setattr_to_inode(
         fs: &mut PoolDatasetOwner,
         inode_id: InodeId,
         attr: &SetAttr,
-        size_changed: bool,
     ) -> std::result::Result<(), Errno> {
-        if Self::metadata_setattr_is_noop(attr, size_changed) {
+        if Self::metadata_setattr_is_noop(attr) {
             return Ok(());
         }
 
@@ -736,7 +735,7 @@ impl VfsLocalFileSystem {
 
         let now_ns = crate::types::current_posix_time_ns();
         let mut changed = false;
-        let mut should_bump_ctime = size_changed;
+        let mut should_bump_ctime = false;
 
         if attr.valid & FATTR_MODE != 0 {
             let mode = (updated.mode & S_IFMT) | (attr.mode & !S_IFMT);
@@ -7438,17 +7437,10 @@ impl VfsEngine for VfsLocalFileSystem {
         }
 
         if attr.valid & FATTR_SIZE != 0 {
-            // Use effective size accounting for buffered writes so the
-            // size comparison is correct when truncate follows a buffered
-            // write that extended the file but hasn't been flushed yet.
-            let logical_size = fs.effective_file_size(inode);
-            let size_changed = attr.size != logical_size;
             fs.truncate_file_by_inode_with_manifest(inode, attr.size, retained.as_mut())
                 .map_err(|e| map_errno(&e))?;
-            Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr, size_changed)?;
-        } else {
-            Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr, false)?;
         }
+        Self::apply_metadata_setattr_to_inode(&mut fs, inode, attr)?;
 
         drop(fs);
         self.getattr_by_ino(inode.get())
@@ -8006,7 +7998,7 @@ impl VfsEngine for VfsLocalFileSystem {
         attr_update.gid = child_gid;
         let attr = {
             let mut fs = self.fs.borrow_mut();
-            Self::apply_metadata_setattr_to_inode(&mut fs, record.inode_id, &attr_update, false)?;
+            Self::apply_metadata_setattr_to_inode(&mut fs, record.inode_id, &attr_update)?;
             fs.inode(record.inode_id)
                 .map(|record| fs.inode_attr(&record))
                 .map_err(|e| map_errno(&e))?

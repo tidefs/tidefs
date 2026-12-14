@@ -117,3 +117,31 @@ Proof. reflexivity. Qed.
 
 Print Assumptions same_eof_truncate_updates_mutation_times.
 Print Assumptions unselected_same_eof_truncate_preserves_inode.
+
+(* A changing EOF and its default mutation times are selected together.
+   An explicit metadata value, when supplied, takes precedence. *)
+Definition truncate_resize selected (old : nat * same_eof_inode) size birth now
+    (explicit_mtime explicit_ctime : option nat) :=
+  if selected : bool then
+    (size, SameEOF birth (atime (snd old))
+      (match explicit_mtime with Some t => t | None => now end)
+      (match explicit_ctime with Some t => t | None => Nat.max now (S (ctime (snd old))) end))
+  else old.
+
+Lemma resize_selects_eof_and_mutation_times old size birth now :
+  truncate_resize true old size birth now None None =
+    (size, SameEOF birth (atime (snd old)) now (Nat.max now (S (ctime (snd old))))).
+Proof. reflexivity. Qed.
+
+Lemma resize_preserves_explicit_times old size birth now m c :
+  truncate_resize true old size birth now (Some m) (Some c) =
+    (size, SameEOF birth (atime (snd old)) m c).
+Proof. reflexivity. Qed.
+
+Lemma refused_resize_preserves_eof_and_times old size birth now m c :
+  truncate_resize false old size birth now m c = old.
+Proof. reflexivity. Qed.
+
+Print Assumptions resize_selects_eof_and_mutation_times.
+Print Assumptions resize_preserves_explicit_times.
+Print Assumptions refused_resize_preserves_eof_and_times.
