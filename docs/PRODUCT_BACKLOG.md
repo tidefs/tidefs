@@ -6468,6 +6468,10 @@ Each connected exchange has one deadline. Partial replies cannot extend it,
 and a timeout reports an error without status facts. Offline status and other
 direct operations are unchanged.
 
+**Taken — snajpagent deeb, report stdout failures on direct live status replies.**
+Check the JSON write and flush after a userspace owner answers direct Pool
+or device status. Keep text, offline routes, and aggregate output unchanged.
+
 **Aggregate live inventory JSON reports stdout errors without panicking.**
 Pool list, aggregate Pool status, and dataset list check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the output failure and
