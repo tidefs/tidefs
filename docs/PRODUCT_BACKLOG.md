@@ -38321,12 +38321,21 @@ more tightly helps only if admission leaves the gained space usable for
 the next turn. Comparative evidence:
 `f0376a1f935fde376555f05fd11bc673251e6919c99ecae9ecdf06d0b02a41c3`.
 
-**Taken — session three, keep indexed Pool reads on current record framing.**
-After the raw Store has admitted a Pool member, reject an indexed record
-whose observed header would bypass the current production-integrity
-trailer. Test a valid older frame substituted after mounted admission on
-a disposable member; verify the exact restored file and unchanged guard.
-Do not change non-Pool readers, native I/O, or the on-media layout.
+**Landed — require current framing on indexed raw Pool reads.**
+Positioned userspace Pool reads now require V3 just as replay does. The
+unbound reader and on-media layout are unchanged. In the [Linux FUSE
+fixture](../validation/raw-record-format-binding/README.md), the
+`85a5938f7` control served exact file bytes from a valid V2 frame
+substituted after Pool admission. The corrected build `1a254fc83` returned
+`EIO` without bytes in both Strict and Writeback on disposable 64 MiB
+loop members. The unrelated guard stayed exact; restoring the header
+and footer restored both files and the original whole-member hash.
+The focused regression failed without the fix and passed with it.
+[The Rocq model](../proofs/local-root/SharedRawRecordDigestPrefix.v)
+checks the framing decision, not the Rust decoding or Linux I/O. This
+result does not qualify ublk, native mounts, power loss, or performance.
+Candidate CLI SHA-256:
+`db2a68538dcd26590a4a7a47fd9b1a8b31535399bc1dae1d0783aaa606991b94`.
 
 **Landed — refuse nonzero bytes throughout the ordinary trailer suffix.**
 Userspace now rejects bytes 80–83 when nonzero, as native admission
