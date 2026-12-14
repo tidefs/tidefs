@@ -1534,6 +1534,7 @@ impl BackgroundService for MountedBackgroundScrubService {
 struct MountedIdleReclaim {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
     next_tick: std::time::Instant,
+    after: Option<[u8; 16]>,
 }
 
 impl BackgroundService for MountedIdleReclaim {
@@ -1550,7 +1551,7 @@ impl BackgroundService for MountedIdleReclaim {
             && self
                 .owner
                 .try_borrow_mut()
-                .is_some_and(|owner| owner.has_idle_reclaim_work())
+                .is_some_and(|owner| owner.has_pool_idle_reclaim_work())
     }
 
     fn tick(&mut self, budget: &ServiceBudget) -> Result<TickReport, ServiceError> {
@@ -1565,7 +1566,8 @@ impl BackgroundService for MountedIdleReclaim {
             budget.max_items.min(16)
         };
         let slice = owner
-            .idle_reclaim_slice(
+            .idle_reclaim_pool_slice(
+                &mut self.after,
                 limit as usize,
                 if budget.max_items == 0 {
                     256
@@ -1600,7 +1602,7 @@ impl BackgroundService for MountedIdleReclaim {
                 drained + u64::from(slice.checkpoint_bytes != 0)
             },
             bytes_consumed: slice.checkpoint_bytes,
-            has_more: owner.has_idle_reclaim_work(),
+            has_more: owner.has_pool_idle_reclaim_work(),
         })
     }
 }
@@ -2158,6 +2160,7 @@ fn prepare_mount(
             adapter.register_background_service(Box::new(MountedIdleReclaim {
                 owner: shared_pool_owner.clone(),
                 next_tick: std::time::Instant::now(),
+                after: None,
             }));
         }
     }

@@ -2836,6 +2836,72 @@ impl DerefMut for SharedPoolOwnerGuard<'_> {
 }
 
 impl SharedPoolOwnerGuard<'_> {
+    /// The daemon polls at its existing cadence even when the primary is
+    /// clean. Do not scan or lock every attached queue to decide whether to
+    /// poll: the next turn inspects at most one attachment.
+    pub fn has_pool_idle_reclaim_work(&self) -> bool {
+        self.owner.has_idle_reclaim_work() || self.poll_attached_idle_reclaim()
+    }
+
+    fn poll_attached_idle_reclaim(&self) -> bool {
+        self.owner.idle_reclaim
+            && !self.owner.parked_filesystems.is_empty()
+            && self.owner.store.pool().has_single_raw_checkpoint_inventory()
+    }
+
+    /// Run one existing maintenance slice through the scheduler's primary
+    /// handle. Resume by stable dataset ID, not by holding a child handle
+    /// across ticks. An unmounted child cannot be selected on the next tick.
+    pub fn idle_reclaim_pool_slice(
+        &mut self,
+        after: &mut Option<[u8; 16]>,
+        max_items: usize,
+        max_checks: usize,
+        max_check_time: Duration,
+    ) -> Result<IdleReclaimSlice> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let primary = self.owner.mounted_dataset_id();
+        if !self.poll_attached_idle_reclaim() {
+            *after = None;
+            return self.idle_reclaim_slice(max_items, max_checks, max_check_time);
+        }
+        let next = match *after {
+            None => None,
+            Some(id) if id == primary => self.owner.parked_filesystems.first_key_value(),
+            Some(id) => self
+                .owner
+                .parked_filesystems
+                .range((Excluded(id), Unbounded))
+                .next(),
+        }
+        .map(|(id, _)| *id)
+        .unwrap_or(primary);
+        *after = Some(next);
+        if next == primary {
+            return self.idle_reclaim_slice(max_items, max_checks, max_check_time);
+        }
+
+        self.owner.owner.select_attached_filesystem(next);
+        let enabled = self.owner.filesystem.recovery_policy.allows_any_mutation()
+            && self.owner.reclaim_queue_depth() != 0
+            && self
+                .owner
+                .mounted_access_readonly()
+                .is_ok_and(|read_only| !read_only)
+            && self
+                .owner
+                .ensure_mutation_allowed("reclaim attached filesystem")
+                .is_ok();
+        let result = if enabled {
+            self.idle_reclaim_slice(max_items, max_checks, max_check_time)
+        } else {
+            Ok(IdleReclaimSlice::default())
+        };
+        self.owner.owner.select_attached_filesystem(primary);
+        result
+    }
+
     /// Project the same counters as FUSE statfs with the owner already held.
     pub fn status_statfs(
         &mut self,
