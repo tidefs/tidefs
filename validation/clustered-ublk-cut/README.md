@@ -2668,3 +2668,30 @@ an exact witness before any cache route. This experiment bounds one
 attachment's cache file. It does not qualify aggregate device or cluster
 limits, physical NVMe, cache reuse after reattach, or performance against
 kernel RBD. The runtime has not been merged.
+
+## Verify project and group quotas for the device tier
+
+Use `experiment/clustered-peer-disk-quota` at `tidefs/tidefs@8b0c14f93`
+with the same two-block warm-minority setup as the previous experiment.
+For modular quota support, pass `--tier-quota-modules PATH` containing
+matching uncompressed `quota_tree.ko` and `quota_v2.ko`. The fixture
+formats a separate virtio-blk device with ext4 project and group quotas.
+The tested Linux kernel was `7.0.0-44-generic`; the optimized CLI SHA-256
+was `a6b2f3ee6b466bc382351a2c63cb5a663d6ad59c6e33c07457473f9c48b83938`.
+
+| `--peer-disk` arm | Result | Summary log SHA-256 |
+| --- | --- | --- |
+| `isolated` | A neighboring project is full. The reader reserves its 64 KiB; the two projects end at 72 KiB each under the shared 144 KiB hard group limit. | `58edc15b70810c16532e7b909902014fcf87d68e137f692fa99d070d0a579668` |
+| `group-full` | The other project fills the shared 80 KiB group. Ext4 refuses the reader's allocation despite project headroom. | `4ca8016ea4f71a476a40e300217db3a5a3ac87977f012cd9c066066a5f471733` |
+| `project-full` | Ext4 refuses the allocation when the reader's project is full even though the group has room. | `4cc40fc0e4d4e9443eed3597e1eb8eb08775d461205f30adf0b8414b339983b4` |
+| `wrong-owner` | A marker for another Pool bypasses disk without changing either charge. | `4e485b527244c90c45a0d19de46b9e1f8a322281093066f6fa276b35a2be683b` |
+| `disk` | RAM hits perform no device I/O; verified disk hits skip RXE, and corrupted disk frames fall back to RXE. | `a3617b888f39322d291a2467658379168787961a52bea9233a0a4794c29c431e` |
+
+Refused allocations leave quota usage unchanged; the reader still serves
+exact bytes through the original peer route. Every arm requires fresh
+voter responses and checks Linux `EIO` without publishing bytes after
+quorum loss. The neighboring project's pressure comes from a fixture
+file, not a second clustered attachment. The live-pack Rocq audit and
+the local `quota-owner` and `layered` ublk regressions also passed.
+This test does not qualify live quota reconfiguration, physical NVMe,
+limits across filesystems or nodes, or performance against kernel RBD.

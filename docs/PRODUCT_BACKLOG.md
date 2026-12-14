@@ -28655,10 +28655,14 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
-**Taken — Pool cache delivery: bind managed reader disk admission to existing Linux quotas.**
-Use the exact Pool and dataset of the authenticated grant, verify the
-installed project and shared group limits, and test kernel refusal
-without changing the serving grant. Keep the prototype off master.
+**Experimental — charge managed reader disk to project and group quotas.**
+The [clustered ublk trial](../validation/clustered-ublk-cut/README.md#verify-project-and-group-quotas-for-the-device-tier)
+used the authenticated grant's Pool and dataset to check the existing
+quota owner marker. A full neighboring project did not consume the
+reader's project allowance. A full reader project or shared group caused
+kernel `EDQUOT`; exact reads continued over RXE and still refused in
+minority. Runtime remains at `tidefs/tidefs@8b0c14f93`. This validates
+one quota filesystem, not cross-device or cluster-wide disk limits.
 
 **Experimental — device-backed tier between managed RAM and peer fetch.**
 The [clustered ublk trial](../validation/clustered-ublk-cut/README.md#verify-the-disposable-device-tier-after-a-ram-miss)
