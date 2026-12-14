@@ -22352,6 +22352,10 @@ receipted chunk births with the frozen stream under one read budget.
 The first carrier is a direct reuse into one empty file. This is not yet
 wired to the closed filesystem path.
 
+**Taken — snajpagent: separate the bounded signed filesystem graph walk.**
+Keep the existing raw signed rebake carrier and its read grants intact
+while separating verification from signing, worker and publication custody.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
