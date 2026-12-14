@@ -3815,9 +3815,11 @@ claim. Linux checks preserved the member bytes and restored the same selected
 composition after restoring the labels. Paths stay redacted. A successful
 layout check alone does not establish Store integrity or import authority.
 
-**Taken — snajpagent ba0690, report disagreeing Store label TXGs in offline diagnostics.**
-Distinguish a split commit-group publication before taking an inspection
-claim. Keep segment-format root selection and ordinary import unchanged.
+**Offline diagnostics identify disagreeing Store label TXGs.** `diag --devices`
+reports `exported-label-only-conflicting-commit-groups` before trying to take an
+inspection claim. Linux checks covered both member orders and preserved the
+member bytes and any existing import record. Segment-format root selection
+and ordinary import are unchanged. Diagnostics do not reconcile the labels.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

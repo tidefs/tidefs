@@ -457,7 +457,7 @@ fn conflicting_topology_does_not_hide_another_pools_evidence() {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
-fn incomplete_exported_store_roster_is_reported_before_inspection() {
+fn exported_store_roster_limits_are_reported_before_inspection() {
     let temp = tempfile::tempdir().unwrap();
     let members = [temp.path().join("mirror-a"), temp.path().join("mirror-b")];
     for member in &members {
@@ -514,48 +514,58 @@ fn incomplete_exported_store_roster_is_reported_before_inspection() {
         (file, decode_label(&wire).unwrap(), layout)
     });
     let roster = labels.each_ref().map(|(_, label, _)| label.device_guid);
-    // Model an interrupted lifecycle publication, keeping both redundant
-    // copies on each member consistent and preserving the common roster.
-    for (index, (file, label, layout)) in labels.into_iter().enumerate() {
-        let record = PoolLifecycleRecordV1::new(
-            index as u64 + 1, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
-        ).unwrap();
-        let capacity = label.device_capacity_bytes;
-        let label = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), Some(record)).unwrap();
-        let mut wire = vec![0; POOL_LABEL_SIZE];
-        encode_label_with_all_extensions(&label, Some(&layout), Some(&roster), Some(record), &mut wire).unwrap();
-        for offset in [0, capacity - POOL_LABEL_SIZE as u64] {
-            file.write_all_at(&wire, offset).unwrap();
-        }
-        file.sync_all().unwrap();
-    }
-    let split = members.each_ref().map(digest);
     let created: Value = serde_json::from_slice(&create.stdout).unwrap();
     let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
     let existing_record = "unreadable import record\n";
-    for claim_present in [false, true] {
-        if claim_present {
-            fs::write(&claim, existing_record).unwrap();
+    // Keep the roster and each member's redundant labels consistent, but
+    // leave one field from an interrupted publication out of sync.
+    for (split_txg, fact_set) in [
+        (true, "exported-label-only-conflicting-commit-groups"),
+        (false, "exported-label-only-conflicting-lifecycle"),
+    ] {
+        for (index, (file, label, layout)) in labels.iter().enumerate() {
+            let mut label = label.clone();
+            if split_txg && index == 1 {
+                label.commit_group += 1;
+            }
+            let sequence = if split_txg { 1 } else { index as u64 + 1 };
+            let record = PoolLifecycleRecordV1::new(
+                sequence, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
+            ).unwrap();
+            let capacity = label.device_capacity_bytes;
+            let label = seal_label_with_all_extensions(label, Some(layout), Some(&roster), Some(record)).unwrap();
+            let mut wire = vec![0; POOL_LABEL_SIZE];
+            encode_label_with_all_extensions(&label, Some(layout), Some(&roster), Some(record), &mut wire).unwrap();
+            for offset in [0, capacity - POOL_LABEL_SIZE as u64] {
+                file.write_all_at(&wire, offset).unwrap();
+            }
+            file.sync_all().unwrap();
         }
-        for paths in [both, [both[1], both[0]]] {
-            let report = diag(&paths);
-            let entry = &report["entries"][0];
-            assert_eq!(report["availability"], "limited", "{report}");
-            assert_eq!(entry["fact_set"], "exported-label-only-conflicting-lifecycle", "{report}");
-            assert_eq!(entry["state"], "EXPORTED");
-            assert_eq!(entry["committed_root_count"], 0);
-            assert!(entry["selected_composition_generation"].is_null());
-            assert!(!report.to_string().contains("mirror-a"));
-            assert!(!report.to_string().contains("mirror-b"));
+        let split = members.each_ref().map(digest);
+        for claim_present in [false, true] {
+            if claim_present {
+                fs::write(&claim, existing_record).unwrap();
+            }
+            for paths in [both, [both[1], both[0]]] {
+                let report = diag(&paths);
+                let entry = &report["entries"][0];
+                assert_eq!(report["availability"], "limited", "{report}");
+                assert_eq!(entry["fact_set"], fact_set, "{report}");
+                assert_eq!(entry["state"], "EXPORTED");
+                assert_eq!(entry["committed_root_count"], 0);
+                assert!(entry["selected_composition_generation"].is_null());
+                assert!(!report.to_string().contains("mirror-a"));
+                assert!(!report.to_string().contains("mirror-b"));
+            }
+            if claim_present {
+                assert_eq!(fs::read_to_string(&claim).unwrap(), existing_record);
+                fs::remove_file(&claim).unwrap();
+            } else {
+                assert!(!claim.exists());
+            }
         }
-        if claim_present {
-            assert_eq!(fs::read_to_string(&claim).unwrap(), existing_record);
-            fs::remove_file(&claim).unwrap();
-        } else {
-            assert!(!claim.exists());
-        }
+        assert_eq!(members.each_ref().map(digest), split);
     }
-    assert_eq!(members.each_ref().map(digest), split);
 }
 
 #[cfg(target_os = "linux")]
