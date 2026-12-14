@@ -2007,6 +2007,31 @@ Qed.
 
 Print Assumptions live_import_reuse_requires_requested_modes.
 
+(* A finished FUSE thread is still owned until its carrier is removed and
+   its close result is known. A failed close also prevents headless reuse. *)
+Definition local_headless_reuse registered close_failed :=
+  negb registered && negb close_failed.
+
+Theorem headless_reuse_requires_absent_carriers_and_clean_close registered close_failed :
+  local_headless_reuse registered close_failed = true <->
+  registered = false /\ close_failed = false.
+Proof. unfold local_headless_reuse. now rewrite andb_true_iff, !negb_true_iff. Qed.
+
+Print Assumptions headless_reuse_requires_absent_carriers_and_clean_close.
+
+(* The consumer checks the operation on a retryable registry refusal. *)
+Definition registry_busy_reply (requested_operation : nat) := (requested_operation, false).
+
+Definition registry_busy_accepted requested (reply : nat * bool) :=
+  Nat.eqb requested (fst reply) && negb (snd reply).
+
+Theorem busy_registry_reply_accepted_only_for_its_operation requested observed :
+  registry_busy_accepted requested (registry_busy_reply observed) = true <->
+  requested = observed.
+Proof. unfold registry_busy_accepted, registry_busy_reply. cbn. now rewrite andb_true_r, Nat.eqb_eq. Qed.
+
+Print Assumptions busy_registry_reply_accepted_only_for_its_operation.
+
 (* An omitted mountpoint imposes no extra constraint. An explicit one
    must resolve in the caller's view and match the path in the receipt. *)
 Definition live_import_mountpoint_matches (requested : bool) (resolved reported : option nat) :=

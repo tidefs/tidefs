@@ -1981,13 +1981,24 @@ fn dispatch_request(
                     let status = request.command == LivePoolAdminCommand::PoolStatus;
                     if status {
                         cache_report = mounts.cache_report(admin);
-                    } else if request.command == LivePoolAdminCommand::PoolDestroy
-                        || matches!(request.args.0.get("no_mount"), Some(LivePoolAdminArg::Bool(true)))
-                    {
+                    } else if request.command == LivePoolAdminCommand::PoolDestroy {
                         // The reported mountpoint describes the root only.
                         // A child can keep a filesystem carrier active without it.
                         has_filesystem_mount = mounts.primary_mount.is_some()
                             || mounts.mounts.iter().any(|mount| !mount.session.guard.is_finished());
+                    } else if matches!(pool_import_request_args(&request.args), Ok((_, true, None))) {
+                        if let Err(error) = mounts.close_result() {
+                            return LivePoolAdminResponse::error(1, format!(
+                                "import --no-mount requires a clean filesystem close: {error}"
+                            ));
+                        }
+                        if mounts.primary_mount.is_none() && !mounts.mounts.is_empty()
+                            && mounts.mounts.iter().all(|mount| mount.session.guard.is_finished())
+                        {
+                            return LivePoolAdminResponse::error(1,
+                                "a filesystem carrier has not closed; run filesystem umount before retrying import --no-mount");
+                        }
+                        has_filesystem_mount = mounts.primary_mount.is_some() || !mounts.mounts.is_empty();
                     }
                     // Report only a visible path. An owner with a hidden
                     // carrier can still have mounted filesystems.
@@ -2014,6 +2025,11 @@ fn dispatch_request(
                 }
                 Err(_) if request.command == LivePoolAdminCommand::PoolDestroy => {
                     return pool_destroy_refused(&request, manifest, None);
+                }
+                Err(std::sync::TryLockError::WouldBlock)
+                    if request.command == LivePoolAdminCommand::PoolImport =>
+                {
+                    return live_admin_typed_error(LivePoolAdminError::owner_busy("pool", "import"));
                 }
                 Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
                 Err(std::sync::TryLockError::Poisoned(_)) => {
