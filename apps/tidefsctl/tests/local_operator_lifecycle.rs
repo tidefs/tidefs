@@ -5448,7 +5448,7 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
     let before_refusal = state();
     let blocked = work.path().join("blocked");
     File::create_new(&blocked).unwrap();
-    assert_dataset_edit_metadata_refusal(|| destroy("victim"), "filesystem destroy", &blocked, &uuid);
+    assert_dataset_metadata_refusal(|| destroy("victim"), "filesystem destroy", &blocked, &uuid);
     assert_eq!(state(), before_refusal);
     assert_eq!(list(), before);
     let reply = json(&mut destroy("victim"));
@@ -5756,7 +5756,7 @@ fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
     let before_modified = modified();
     let blocked = work.path().join("blocked");
     File::create_new(&blocked).unwrap();
-    assert_dataset_edit_metadata_refusal(|| destroy("victim"), "volume destroy", &blocked, &uuid);
+    assert_dataset_metadata_refusal(|| destroy("victim"), "volume destroy", &blocked, &uuid);
     assert_eq!(digest(), before);
     assert_eq!(modified(), before_modified);
     assert_eq!(json(ctl().args(["volume", "get", &qualified("victim"), "space.capacity", "--devices"])
@@ -11316,12 +11316,14 @@ fn list_props_selects_root_and_nested_filesystem_live_and_offline() {
 fn offline_filesystem_properties_use_the_selected_named_root() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "named-properties");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let target = format!("{}/selected", pool.name);
     let sibling = format!("{}/sibling", pool.name);
     let offline = |args: &[&str]| {
         let mut command = ctl();
-        command.args(args).arg("--devices").arg(&pool.member);
+        command.args(args).arg("--devices").arg(&pool.member).env("TMPDIR", work.path());
         command
     };
     json(&mut offline(&[
@@ -11342,6 +11344,10 @@ fn offline_filesystem_properties_use_the_selected_named_root() {
             .finalize()
     };
     let before = digest();
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
+    assert_dataset_metadata_refusal(|| get(&target), "filesystem get", &blocked, &uuid);
+    assert_eq!(digest(), before);
     let row = json(&mut get(&target));
     assert_eq!(row["name"], "selected");
     assert_eq!(row["value"], true);
@@ -11416,7 +11422,7 @@ fn offline_filesystem_properties_use_the_selected_named_root() {
     assert_eq!(digest(), before);
 }
 
-fn assert_dataset_edit_metadata_refusal(
+fn assert_dataset_metadata_refusal(
     command: impl Fn() -> Command, surface: &str, blocked: &Path, pool_uuid: &str,
 ) {
     let claim = Path::new("/run/tidefs/import").join(pool_uuid);
@@ -11478,7 +11484,7 @@ fn offline_filesystem_set_updates_a_named_only_pool_without_bootstrapping_root()
     let before = digest();
     let blocked = work.path().join("blocked");
     File::create_new(&blocked).unwrap();
-    assert_dataset_edit_metadata_refusal(set, "filesystem set", &blocked, &uuid);
+    assert_dataset_metadata_refusal(set, "filesystem set", &blocked, &uuid);
     assert_eq!(digest(), before);
     assert_eq!(json(&mut get(&target))["value"], true);
     let members = std::slice::from_ref(&pool.member);
@@ -11570,6 +11576,8 @@ fn offline_filesystem_set_skips_only_unchanged_local_overrides() {
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_properties_need_no_filesystem_root() {
     let work = tempfile::tempdir().unwrap();
+    let blocked = work.path().join("blocked");
+    File::create_new(&blocked).unwrap();
     for mirrored in [false, true] {
         let pool = Pool::new(work.path(), if mirrored { "volume-props-mirror" } else { "volume-props" });
         let peer = work.path().join("volume-props-peer.img");
@@ -11580,12 +11588,14 @@ fn offline_volume_properties_need_no_filesystem_root() {
             members.push(&peer);
             create.arg(&peer).args(["--redundancy", "replicated=2"]);
         }
-        assert_eq!(json(create.arg("--no-mount"))["state"], "EXPORTED");
+        let pool_created = json(create.arg("--no-mount"));
+        assert_eq!(pool_created["state"], "EXPORTED");
+        let uuid = pool_created["pool_guid"].as_str().unwrap().replace('-', "");
         let name = format!("{}/data", pool.name);
         let missing = format!("{}/missing", pool.name);
         let offline = |args: &[&str]| {
             let mut command = ctl();
-            command.args(args).arg("--devices").args(&members);
+            command.args(args).arg("--devices").args(&members).env("TMPDIR", work.path());
             command
         };
         let created = json(&mut offline(&["volume", "create", &name, "--size", "8MiB"]));
@@ -11593,7 +11603,14 @@ fn offline_volume_properties_need_no_filesystem_root() {
             blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
         }).collect::<Vec<_>>();
         let before = digest();
-        let capacity = json(&mut offline(&["volume", "get", &name, "space.capacity"]));
+        let get_capacity = || {
+            let mut command = offline(&["volume", "get", &name, "space.capacity"]);
+            command.env_remove(KEY);
+            command
+        };
+        assert_dataset_metadata_refusal(get_capacity, "volume get", &blocked, &uuid);
+        assert_eq!(digest(), before);
+        let capacity = json(&mut get_capacity());
         assert_eq!(capacity["value"], 8 << 20);
         assert_eq!(capacity["source"], "offline-root");
         let block = json(offline(&["volume", "get", &name, "layout.blocksize"]).env_remove(KEY));
@@ -19158,7 +19175,7 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
         let entries = tidefs_pool_scan::scan_labels(&members).unwrap();
         let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
         let set = ["volume", "set", &name, "access.readonly=on"];
-        assert_dataset_edit_metadata_refusal(|| offline(&set), "volume set", &blocked, &uuid);
+        assert_dataset_metadata_refusal(|| offline(&set), "volume set", &blocked, &uuid);
         assert_eq!(member_state(), before);
         assert_eq!(property()["value"], false);
         tidefs_pool_import::with_exported_pool_inspection(
