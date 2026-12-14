@@ -5052,6 +5052,12 @@ QA, a change to the second selected root left both targets and the selected
 generation unchanged, even though the names still matched. Fresh admission
 deleted the expected snapshots. No-op, live, and scheduled pruning are unchanged.
 
+**Taken — snajpagent 841f, manual snapshot prune on named filesystems.**
+Apply the existing retention policy only to the filesystem named by
+`snapshot prune POOL/FILESYSTEM`: use its visible mounted engine on a live
+Pool or exact filesystem identity under the explicit exported member claim.
+Keep bare Pool targets root-only and leave scheduled pruning unchanged.
+
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
 fail. Linux syscall tracing now shows no member writes on missing and
