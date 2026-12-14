@@ -250,6 +250,42 @@ Theorem pure_learner_without_service_cannot_nominate :
   local_candidate_can_nominate Original None None = false.
 Proof. split; reflexivity. Qed.
 
+(* Raft can use an effective joint or successor entry before this
+   replica applies it. Admit a request from an eligible peer on that
+   basis only for the candidate named by the applied intent and by the
+   exact local service. Raft still decides whether to grant the vote. *)
+Definition can_receive_candidate_vote effective intent local identity sender : bool :=
+  match effective, intent with
+  | (Joint | Replaced), Some expected =>
+      local_service_checked (Some expected) local && identity && sender
+  | _, _ => false
+  end.
+
+Theorem candidate_vote_requires_roster_intent_and_service effective intent local identity sender :
+  can_receive_candidate_vote effective intent local identity sender = true ->
+  (effective = Joint \/ effective = Replaced) /\ identity = true /\ sender = true /\
+  exists expected, intent = Some expected /\ local = Some expected.
+Proof.
+  destruct effective, intent as [expected|], local as [configured|], identity, sender;
+    simpl; intros H; repeat rewrite andb_false_r in H; try discriminate;
+    repeat rewrite andb_true_r in H; apply Nat.eqb_eq in H; subst;
+    repeat split; try reflexivity; try (left; reflexivity); try (right; reflexivity);
+    exists configured; auto.
+Qed.
+
+Theorem pending_joint_allows_receiving_a_vote_request_not_campaign_or_service expected active answers :
+  can_receive_candidate_vote Joint (Some expected) (Some expected) true true = true /\
+  local_candidate_can_nominate Prepared (Some expected) (Some expected) = false /\
+  ~ can_serve (Selection Prepared active) Four answers.
+Proof.
+  unfold can_receive_candidate_vote, local_candidate_can_nominate, local_service_checked,
+    candidate_can_nominate, can_serve, old.
+  rewrite Nat.eqb_refl. simpl. intuition discriminate.
+Qed.
+
+Print Assumptions candidate_vote_requires_roster_intent_and_service.
+Print Assumptions pending_joint_allows_receiving_a_vote_request_not_campaign_or_service.
+
 (* The journal binding checks the leaf; reopening slot 4 also checks the
    address and name in its applied admission before starting Raft. *)
 Record consensus_identity := ConsensusIdentity { address : nat; name : nat; pin : nat }.

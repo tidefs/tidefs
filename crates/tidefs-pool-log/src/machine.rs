@@ -351,8 +351,20 @@ impl Machine {
         Ok(final_membership)
     }
 
-    pub(super) fn candidate_can_vote(&self) -> bool {
-        self.0.try_lock().is_ok_and(|s| s.voting != BlockVoting::Original)
+    pub(super) fn candidate_can_receive_vote(
+        &self, effective: &openraft::Membership<u64, LogNode>,
+        service: Option<&crate::write_rpc::LocalReplacementService>,
+    ) -> bool {
+        let Ok(s) = self.0.try_lock() else { return false };
+        let Some((_, plan)) = &s.replacement else { return false };
+        // Raft may already count this slot in an election even though it has
+        // only appended the joint entry. It needs a leader to learn commit.
+        matches!(block_replacement::voting_of(effective),
+            Some(BlockVoting::Joint(seat) | BlockVoting::Successor(seat)) if seat == plan.seat)
+            && matches!(effective.get_node(&block_learner::LEARNER),
+                Some(LogNode::Learner(candidate)) if Some(candidate) == s.learner_consensus()
+                    && plan.matches_candidate(candidate))
+            && service.is_some_and(|local| plan.matches_service(&local.original))
     }
 
     pub(super) fn published_replacement(&self) -> Option<(Nz, Replacement)> {

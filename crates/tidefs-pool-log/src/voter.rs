@@ -795,7 +795,6 @@ impl Voter {
     }
     fn admit_election(&self, from: u64, msg: &VoteRequest<Types>) -> io::Result<()> {
         if (from == block_learner::LEARNER && !self.applied.candidate_can_lead())
-            || (self.node == block_learner::LEARNER && !self.applied.candidate_can_vote())
             || self.applied.retired_voter(self.node)
             || self.applied.retired_voter(from)
         {
@@ -804,10 +803,16 @@ impl Voter {
         self.peer(from, msg.vote)?;
         if self.domain.canonical_volume() {
             let metrics = self.metrics();
+            let effective = metrics.membership_config.membership();
+            if self.node == block_learner::LEARNER
+                && !self.applied.candidate_can_receive_vote(effective, self.replacement_service.as_ref())
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             // A pristine original replica may receive the authenticated
             // genesis election before it receives the first log entry.
             if metrics.membership_config.log_id().is_some()
-                && !metrics.membership_config.membership().voter_ids().any(|id| id == from)
+                && !effective.voter_ids().any(|id| id == from)
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
