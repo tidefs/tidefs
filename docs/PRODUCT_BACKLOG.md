@@ -29083,6 +29083,11 @@ with two. Each guest had its own disk and quota policy. The decisions held
 through a voter kernel cut, and a fresh reader got disk after committed
 return. The fixture changed; the runtime did not.
 
+**Taken — Pool cache delivery: batch fresh clustered filesystem payload reads.**
+Try one bounded read for adjacent selected payloads, with both placements
+still verified in logical order and ordinary fallback. Compare installed
+FUSE reads on the same populated namespace; retain the full digest and quorum.
+
 **Verified experimentally — retain disk policy across voter replacement.**
 In the [Linux ublk replacement trial](../validation/clustered-ublk-cut/README.md#preserve-disk-admission-through-voter-replacement),
 the sole live disk reader blocked maintenance. After exact return and
