@@ -10915,6 +10915,63 @@ fn live_topology_edits_refuse_a_covered_direct_primary() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, mount permissions, and writable TideFS runtime directories"]
+fn live_topology_edits_refuse_a_direct_primary_after_a_failed_child_close() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "direct-topology-failed-close");
+    json(pool.create().arg("--no-mount"));
+    for dataset in ["primary", "child"] {
+        let target = format!("{}/{dataset}", pool.name);
+        json(ctl().args(["filesystem", "create", &target, "--devices"]).arg(&pool.member));
+    }
+    pool.mount_dataset_again(Some("primary"), &[], &[]);
+    let payload = pool.mount.join("file");
+    fs::write(&payload, b"direct primary data").unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    let child = work.path().join("child");
+    fs::create_dir(&child).unwrap();
+    let target = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "mount", &target]).arg(&child));
+    let owner = ready_pool_status(&pool.name);
+
+    let device = success(Command::new("findmnt")
+        .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+        .arg(&child).output().unwrap());
+    let (device, kind) = std::str::from_utf8(&device).unwrap().trim().split_once(' ').unwrap();
+    assert!(kind == "fuse" || kind.starts_with("fuse."));
+    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+    fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+    let close = ctl().args(["filesystem", "unmount", &target]).output().unwrap();
+    assert_eq!(close.status.code(), Some(1), "{close:?}");
+    let abort = std::io::Error::from_raw_os_error(libc::ECONNABORTED).to_string();
+    let close = String::from_utf8(close.stderr).unwrap();
+    assert!(close.contains("close filesystem 'child': FUSE carrier:") && close.contains(&abort), "{close}");
+
+    let absent = work.path().join("not-a-member.img");
+    let candidate = work.path().join("candidate.img");
+    for (operation, output) in [
+        ("device removal", ctl().args(["device", "remove", &pool.name]).arg(&absent).output().unwrap()),
+        ("device replacement", ctl().args(["device", "replace", &pool.name]).arg(&absent).arg(&candidate).output().unwrap()),
+        ("repair", ctl().args(["pool", "repair", &pool.name]).output().unwrap()),
+    ] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(&format!("{operation} requires all filesystems to close cleanly")),
+            "topology request bypassed the recorded child close failure: {error}");
+        assert!(error.contains(&abort), "{error}");
+    }
+    let after = ready_pool_status(&pool.name);
+    assert_eq!(after["pid"], owner["pid"], "{after}");
+    assert_eq!(after["members"], owner["members"], "{after}");
+    assert_eq!(fs::read(payload).unwrap(), b"direct primary data");
+    assert!(!candidate.exists());
+    let export = ctl().args(["pool", "export", &pool.name]).output().unwrap();
+    assert_eq!(export.status.code(), Some(1), "{export:?}");
+    assert!(String::from_utf8_lossy(&export.stderr).contains("Pool label export withheld"), "{export:?}");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_export_leaves_siblings_mounted_when_the_direct_primary_is_detached() {
     let work = tempfile::tempdir().unwrap();
