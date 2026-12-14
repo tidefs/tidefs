@@ -9502,6 +9502,47 @@ fn volume_clone_and_property_commands_use_full_dataset_names() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn path_defrag_reports_no_change_for_existing_unmergeable_files() {
+    use rustix::fs::{fallocate, FallocateFlags};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "path-defrag");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&["--options", "noatime"]);
+    let empty = pool.mount.join("empty");
+    File::create(&empty).unwrap().sync_all().unwrap();
+    let allocated = pool.mount.join("one-extent");
+    let file = File::create(&allocated).unwrap();
+    fallocate(&file, FallocateFlags::empty(), 0, 4096).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+
+    let defrag = |path: &Path| ctl().arg("defrag").arg(path).output().unwrap();
+    let check = |path: &Path, expected: u64| {
+        let out = defrag(path);
+        assert!(out.status.success(), "defrag {}: {out:?}", path.display());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("extents_before: {expected}\nextents_after: {expected}\nfragmentation_reduction: 0.00%\ninodes_defragmented: 0\n"),
+        );
+    };
+    check(&empty, 0);
+    check(&allocated, 1);
+    assert!(!defrag(&pool.mount.join("absent")).status.success());
+    assert_eq!(fs::read(&allocated).unwrap(), vec![0; 4096]);
+    pool.export();
+
+    pool.mount_again(&["--read-only"]);
+    let refused = defrag(&allocated);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(empty.is_file() && fs::metadata(&empty).unwrap().len() == 0);
+    assert_eq!(fs::read(&allocated).unwrap(), vec![0; 4096]);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     use std::os::unix::fs::FileExt;
 
