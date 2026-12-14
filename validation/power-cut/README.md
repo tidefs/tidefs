@@ -652,6 +652,18 @@ failure without a wrong acknowledgment or a change to the selected root.
 The diagnostic log SHA-256 is
 `7c1c4a5e98a24dab7a71e2106e8ec35471d0f0a27cd4e9a61ee57a55fd32923a`.
 
+The retry path in `tidefs/tidefs@abcb635bf` cleared the same incomplete
+prepares on fresh copies of the stopped images. Before retry, strict
+reads still refused a receiptless or one-member page. After retry, a
+separate read-only open verified the exact new queue index and both
+copies of the page under receipt 16,393, with the filesystem root
+unchanged. The peer-selector control still recovered under receipt
+12,295. The original signed images and the stopped copies kept their
+hashes. The candidate replay log SHA-256 is
+`38d639804da08c8b61db25aa1547e94c845acf21c8e79dab49aa74223731f917`.
+This does not qualify a second mounted power cut, the opposite member
+order, or funding from the first retirement.
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`

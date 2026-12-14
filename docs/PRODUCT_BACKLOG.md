@@ -994,13 +994,13 @@ evidence that it used combined file preparation.
      recreate the page. A cold replay of the captured disks verified the
      new page and unchanged filesystem root.
      A second process stop on copies of the signed disks preserved the
-     old queue. Retry succeeded after peer selection but refused after a
-     recreated payload reached only one member.
-     **Taken — session four, recurring mirror reclaim page:** make that
-     unpublished recreation retryable without weakening strict reads.
-     Verify the real mounted cuts in both member orders, preservation of
-     existing grants from the first retirement, and refusal of stale
-     retirement after the new page is released.
+     old queue. The typed publisher can now retry the exact page and index
+     after one member persisted part or all of the dependency append.
+     Ordinary strict reads still refuse incomplete copies.
+     **Taken — session four, recurring mirror reclaim page:** verify
+     mounted cuts in both member orders, fund the retry from the first
+     retirement, and verify that stale retirement cannot consume the new
+     birth after its subsequent release.
      This does not cover selected-debt layout, mapped singleton pages,
      or the early file-grant inventory turn.
 - **Share preparation without sharing replies.** Extend the existing
