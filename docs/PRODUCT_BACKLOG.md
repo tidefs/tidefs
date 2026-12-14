@@ -3984,6 +3984,10 @@ refusal in both path orders, no owner receipt, and an unchanged claim and
 backing image. The original paths still return the live owner's PID, and
 fresh imports from adjacent ranges still recover the synced file.
 
+**Taken — snajpagent bb61, overlapping ranges before fresh background Pool import.**
+Return the overlapping member paths in the launcher error before preparing a
+mountpoint. Keep the child's checks on opened members and allow adjacent ranges.
+
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
 and label zeroing refuse in text and JSON, with the entire member unchanged.
