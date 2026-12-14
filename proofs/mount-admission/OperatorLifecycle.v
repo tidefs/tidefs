@@ -703,6 +703,20 @@ Qed.
 
 Print Assumptions live_scrub_findings_require_matching_identity.
 
+(* Exit success alone is not a passing live filesystem integrity report. *)
+Definition live_integrity_evidence success expected reply passing_filesystem_check :=
+  lists_pool success expected reply && passing_filesystem_check.
+
+Theorem live_integrity_evidence_requires_exact_checked_pool success expected reply checked :
+  live_integrity_evidence success expected reply checked = true ->
+  success = true /\ reply = Some expected /\ checked = true.
+Proof.
+  unfold live_integrity_evidence. rewrite andb_true_iff. intros [Matches Checked].
+  apply pool_list_requires_matching_live_identity in Matches. tauto.
+Qed.
+
+Print Assumptions live_integrity_evidence_requires_exact_checked_pool.
+
 (* Reusing a live owner needs the exact identity and a receipt for reuse,
    not a status reply for the same Pool. Projection happens afterward. *)
 Definition live_pool_import_reuse success expected reply reuse_receipt :=

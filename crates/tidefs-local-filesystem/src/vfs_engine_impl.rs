@@ -4022,8 +4022,11 @@ impl SharedPoolDatasetOwner {
                 }),
             };
 
+            let checked_pool = fs.store.pool();
             let report = json!({
-                "pool": pool,
+                "pool": checked_pool.config().name,
+                "pool_name": checked_pool.config().name,
+                "pool_uuid": live_admin_hex_encode(&checked_pool.pool_guid()),
                 "pass": pass,
                 "state_source": "live-owner",
                 "scope": "filesystem-dataset",

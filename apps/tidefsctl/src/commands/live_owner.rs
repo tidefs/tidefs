@@ -1202,6 +1202,11 @@ fn print_live_owner_response(
                 print_live_export_receipt(&response.body, route)?;
                 return Ok(exit_code);
             }
+            ("pool", "integrity-check") if route.json => {
+                let value = parse_live_integrity_report(&response.body, route)?;
+                println!("{value:#}");
+                return Ok(exit_code);
+            }
             _ => {}
         }
     }
@@ -1628,6 +1633,27 @@ fn print_live_owner_status_classification(route: &LivePoolRoute<'_>) {
     for line in live_owner_status_human_lines(route) {
         println!("{line}");
     }
+}
+
+fn parse_live_integrity_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON Pool integrity report"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live integrity report did not confirm the requested Pool name and UUID"));
+    }
+    if value["pass"].as_bool() != Some(true)
+        || value["scope"].as_str() != Some("filesystem-dataset")
+        || value["state_source"].as_str() != Some("live-owner")
+    {
+        return Err(malformed("live integrity report did not confirm a passing live filesystem check"));
+    }
+    Ok(value)
 }
 
 fn print_live_import_receipt(
