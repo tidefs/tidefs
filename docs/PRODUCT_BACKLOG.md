@@ -4498,6 +4498,11 @@ checked path refused and left the count at zero. After restoring the root,
 the next hold succeeded and survived export. Release and offline mutations
 are unchanged.
 
+**Taken — snajpagent 326b, captured-root admission for live snapshot release.**
+Refuse operator release before changing the hold count when the selected
+snapshot's captured root is unreadable. Keep offline edits and internal
+export cleanup unchanged.
+
 **Offline hold placement already refuses a damaged captured root.** The
 Linux explicit-device command refused without changing member bytes or
 modification time. Restoring the original byte let the same command increment
