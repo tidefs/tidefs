@@ -301,3 +301,25 @@ and both mounted replies. It also checks the singleton route, errors at
 both barriers, interrupted selection, corruption and checkpoint reuse.
 The gated fixture establishes group semantics, not group frequency or
 throughput under ordinary scheduling.
+
+On `experiment/arena-checkpoint-group`, run
+`compare.py --compare-compact group-matched` after the mounted cuts pass. Use the same binary for the
+unhinted compact and grouped arms, and run OpenZFS standard on the same
+scratch device. This mode reports the existing two-client sync-after-each
+workload separately from `burst-sync`, which syncs after every eight
+writes per client and includes both final closes in elapsed time. Each
+client waits for its own writes but does not wait for the other client
+between writes. The burst removes intervening sync calls; it does not
+force groups to form. Do not combine these modes in one throughput score.
+
+The private media command `census <member> <pool> <dev> <dataset>` reads
+its key from standard input. At a quiescent cut it verifies selector
+convergence and replays the selected metadata, including a partial delta
+chain. It does not claim ownership, repair media, or verify body bytes.
+The benchmark runs the census outside both timed windows, checks each
+inode's version advance against completed writes, and derives pair
+counts from the difference between writes and publications. The compact
+arms then reopen read-only and check the exact timed selection and live
+and retained bytes. The OpenZFS arm checks the live and retained contents
+after export and import. The device counters include all I/O on the
+scratch disk during the timed window, not just publisher calls.

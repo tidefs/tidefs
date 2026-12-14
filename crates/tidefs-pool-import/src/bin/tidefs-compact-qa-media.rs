@@ -23,7 +23,7 @@ fn main() -> Result<(), String> {
     use tidefs_canonical_frame::{overwrite_arena::Identity, DatasetId};
     use tidefs_pool_import::overwrite_arena::{
         compact_qa::{
-            create_fixture, create_inline_fixture, fold_inline_fixture, parse_id,
+            census, create_fixture, create_inline_fixture, fold_inline_fixture, parse_id,
             recover_inline_fixture, serve_lane, submit_inline_fixture,
         },
         host::Lane,
@@ -51,6 +51,13 @@ fn main() -> Result<(), String> {
             let key = read_key()?;
             create_fixture(Path::new(path), Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
                 DatasetId(parse_id(ds)?), &key, grains, delta, tree_seed_bytes).map_err(|e| e.to_string())?;
+        }
+        [cmd, path, pool, dev, ds] if cmd == "census" => {
+            let id = Identity { pool: parse_id(pool)?, member: parse_id(dev)? };
+            let dataset = DatasetId(parse_id(ds)?);
+            let [generation, grains, live, free, retired, pinned, alpha, beta] =
+                census(Path::new(path), id, dataset, &read_key()?).map_err(|e| e.to_string())?;
+            println!("{generation} {grains} {live} {free} {retired} {pinned} {alpha} {beta}");
         }
         [cmd, path, locks, pool, dev, ds] if matches!(cmd.as_str(), "inline-seed" | "inline-cold" | "inline-fold") => {
             let id = Identity { pool: parse_id(pool)?, member: parse_id(dev)? };
@@ -101,7 +108,7 @@ fn main() -> Result<(), String> {
             serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates, writeback)
                 .map_err(|e| e.to_string())?;
         }
-        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or <inline-seed|inline-cold|inline-fold> <path> <locks> <ids> or inline-submit <path> <locks> <ids> <position> <mapping> <byte> or <read|write> <sockets> <locks> <cap> [<gate> ...]".into()),
+        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or census <path> <ids> or <inline-seed|inline-cold|inline-fold> <path> <locks> <ids> or inline-submit <path> <locks> <ids> <position> <mapping> <byte> or <read|write> <sockets> <locks> <cap> [<gate> ...]".into()),
     }
     Ok(())
 }

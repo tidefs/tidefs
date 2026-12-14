@@ -38,6 +38,11 @@ HEADROOM = (GRANULES - 2 * len(FILES)) * GRAIN
 HEADROOM_TOLERANCE = 2 * GRAIN
 FILL_LIMIT = 40 << 20
 CAPACITY_GRIDS = (32, 64, 256)
+BURST_WRITES = 8
+COMPACT_TRACE_MODES = ("trace", "phase", "closure-phase", "fold-phase", "write-phase", "pair-read-phase",
+                       "admission-phase", "writeback-phase")
+COMPACT_MIXED_MODES = ("mixed", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase",
+                       "pair-read", "admission-phase", "writeback-phase", "writeback-matched", "group-matched")
 
 
 def command(*args, env=None, data=None):
@@ -72,8 +77,14 @@ def metrics(rows):
     return round(ordered[math.ceil(0.95 * len(ordered)) - 1] / 1e6, 5)
 
 
+def sync_after(workload, step):
+    return workload != "dirty-close" and (workload != "burst-sync" or (step + 1) % BURST_WRITES == 0)
+
+
 def timed(target, clients, workload="sync", warm=WARM, before_timing=None, sizes=None, direct=False, fold_tails=False):
     sizes = sizes if sizes is not None else (GRAIN,) * clients
+    if workload == "burst-sync" and (warm % BURST_WRITES or STEPS % BURST_WRITES):
+        raise ValueError("burst-sync requires full bursts in warmup and timing")
     first = []
     client_errors = []
     prepared = threading.Barrier(clients + 1, timeout=30)
@@ -82,8 +93,9 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None, sizes
     def write_loop(index):
         size = sizes[index]
         path = target / FILES[index]
-        keep_open = workload == "sync"
-        fd = os.open(path, os.O_RDWR | (os.O_DIRECT if direct else 0)) if keep_open else None
+        keep_open = workload in ("sync", "burst-sync")
+        flags = os.O_RDWR | (os.O_DIRECT if direct else 0)
+        fd = os.open(path, flags) if keep_open else None
         try:
             with mmap.mmap(-1, size) as buf:
                 rows = []
@@ -98,13 +110,14 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None, sizes
                     output = fd
                     try:
                         if not keep_open:
-                            output = os.open(path, os.O_RDWR)
+                            output = os.open(path, flags)
                         stage = "pwrite"
                         write_begin = time.monotonic_ns()
                         assert os.pwrite(output, buf, 0) == size
                         written = time.monotonic_ns()
                         stage = "fsync"
-                        if workload != "dirty-close":
+                        sync = sync_after(workload, step)
+                        if sync:
                             os.fsync(output)
                         synced = time.monotonic_ns()
                         stage = "close"
@@ -118,12 +131,17 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None, sizes
                         if not keep_open and output is not None:
                             os.close(output)
                     if step >= 0:
-                        rows.append((done - before, written - write_begin, 0 if workload == "dirty-close" else synced - written,
-                                     0 if keep_open else done - synced))
-                return rows, done
+                        rows.append((done - before, written - write_begin,
+                                     synced - written if sync else None,
+                                     None if keep_open else done - synced))
         finally:
             if keep_open:
+                close_begin = time.monotonic_ns()
                 os.close(fd)
+        if workload == "burst-sync":
+            done = time.monotonic_ns()
+            rows[-1] = (*rows[-1][:3], done - close_begin)
+        return rows, done
 
     def client(index):
         try:
@@ -156,8 +174,10 @@ def timed(target, clients, workload="sync", warm=WARM, before_timing=None, sizes
     seconds = (end - first[0]) / 1e9
     per_client = [metrics([row[0] for row in samples]) for samples, _ in results]
     return dict(client_p95_ms=per_client, seconds=round(seconds, 6), mib_s=round(STEPS * sum(sizes) / (1 << 20) / seconds, 5),
-                p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]), fsync_p95_ms=metrics(columns[2]),
-                close_p95_ms=metrics(columns[3]), writes=clients * STEPS,
+                p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]),
+                fsync_p95_ms=metrics([t for t in columns[2] if t is not None] or [0]),
+                close_p95_ms=metrics([t for t in columns[3] if t is not None] or [0]), writes=clients * STEPS,
+                fsyncs=sum(t is not None for t in columns[2]),
                 **({"fold_p95_ms": metrics(columns[0][7::8]),
                     "delta_p95_ms": metrics([t for i, t in enumerate(columns[0]) if i % 8 != 7])}
                    if fold_tails else {})), (first[0], end)
@@ -304,29 +324,32 @@ def publication_phases(path, window, count):
             for key, values in columns.items()}
 
 
-def compact_use(member, grains, overwritten):
-    # Audit the exact immutable checkpoint (timed windows begin/end after a
-    # complete fold). The mount independently authenticates it on reopen.
-    a, b, w = [pread(member, offset, FRAME) for offset in COPIES]
-    assert a == b == w and a[:8] == b"TIDERNG1"
-    generation, slot = word(a, 40), word(a, 48)
-    assert slot in (0, 11), slot
-    pack = bytearray()
-    for i in range(4):
-        page = pread(member, (1 << 20) + (slot + i) * FRAME, FRAME)
-        assert page[:8] == (b"TIDECPC1" if i == 0 else b"TIDECPP1")
-        assert word(page, 56) == slot + i and word(page, 80) == generation and word(page, 88) == grains
-        pack.extend(page[(128 + 224 if i == 0 else 128):128 + word(page, 96)])
-    assert len(pack) == 200 + grains * 32
-    allocations = list(struct.iter_unpack("<4Q", pack[200:]))
-    live = sum(row[0] != 0 and row[3] == 0 for row in allocations) * GRAIN
-    retired = sum(row[3] != 0 for row in allocations) * GRAIN
-    pinned = sum(row[3] != 0 and row[2] <= 1 < row[3] for row in allocations) * GRAIN
-    assert live == 3 * GRAIN and pinned == overwritten
-    free = grains * GRAIN - live - retired
-    return dict(generation=generation, capacity_bytes=grains * GRAIN, live_bytes=live, free_bytes=free,
-                retired_bytes=retired, retained_retirement_bytes=pinned,
-                effective_headroom=free + retired - pinned)
+def compact_use(media, member, ids, grains, overwritten):
+    values = command(media, "census", member, *ids, data=KEY).split()
+    generation, capacity, live, free, retired, pinned, alpha, beta = map(int, values)
+    if not (0 < generation and capacity == grains and live == 3 and min(free, retired, pinned) >= 0
+            and free + live + retired == grains and pinned <= retired and pinned * GRAIN == overwritten
+            and 0 < alpha <= generation and 0 < beta <= generation):
+        raise ValueError(f"unexpected compact census: {values!r}")
+    return dict(generation=generation, capacity_bytes=capacity * GRAIN, live_bytes=live * GRAIN,
+                free_bytes=free * GRAIN, retired_bytes=retired * GRAIN, retained_retirement_bytes=pinned * GRAIN,
+                effective_headroom=(free + retired - pinned) * GRAIN, inode_versions=[alpha, beta])
+
+
+def compact_activity(before, after, clients, steps, grouped):
+    old_alpha, old_beta = before["inode_versions"]
+    alpha, beta = after["inode_versions"]
+    versions = [alpha - old_alpha, beta - old_beta]
+    if versions != ([steps] * clients + [0] * (len(FILES) - clients)):
+        raise ValueError(f"each compact WRITE must advance its inode version once: {versions!r}")
+    writes = clients * steps
+    publications = after["generation"] - before["generation"]
+    # No independent maintenance or epoch handoff runs inside this window.
+    # Each adjacent generation selects one or two of the counted writes.
+    pairs = writes - publications
+    if not 0 <= pairs <= (steps if grouped and clients == 2 else 0):
+        raise ValueError(f"unexpected compact publication count: {publications} for {writes} writes")
+    return dict(publications=publications, grouped_pairs=pairs)
 
 
 def compact_phases(path, window, compact, grains_per_write):
@@ -403,9 +426,12 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
     arena = kind in ("arena", "arena-live", "arena-wide", "arena-mixed", "arena-whole")
     compact = kind in ("compact", "compact-overlap", "compact-overlap-phase", "compact-replay-phase",
                        "compact-replay", "compact-fold-once-phase", "compact-fold-twice-phase", "compact-write-phase",
-                       "compact-pair-phase", "compact-pair-read", "compact-admission-phase", "compact-writeback-phase", "compact-writeback")
+                       "compact-pair-phase", "compact-pair-read", "compact-admission-phase", "compact-writeback-phase",
+                       "compact-writeback", "compact-group")
     traced_overlap = compact and kind.endswith("-phase") and trace is not None
     tidefs = arena or compact
+    grouped = kind == "compact-group"
+    media = binaries / "tidefs-compact-qa-media"
     live_grains = 3 if wide or compact_compare else 2
     write_size = (2 if wide else 1) * GRAIN
     sizes = (write_size, GRAIN)[:clients]
@@ -441,7 +467,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 p.stdin.write(data)
         return p
 
-    def attach(trace_owner=False):
+    def attach(trace_owner=False, cold=False):
         nonlocal owner
         if tidefs:
             options = dict(env)
@@ -455,6 +481,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                 options["TIDEFS_ARENA_QA_WHOLE_HOST_POST"] = "1"
             if kind in ("compact-replay", "compact-replay-phase"):
                 options["TIDEFS_COMPACT_QA_REPLAY_PUBLICATION"] = "1"
+            if grouped and not cold:
+                options["TIDEFS_COMPACT_QA_CHECKPOINT_GROUP"] = "1"
             if kind == "compact-fold-twice-phase":
                 options["TIDEFS_COMPACT_QA_REVALIDATE_FOLD"] = "1"
             if trace_owner:
@@ -463,7 +491,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                     options["TIDEFS_COMPACT_OWNER_TRACE"] = str(owner_trace)
             executable = binaries / ("tidefs-compact-qa-mount" if compact else "tidefs-arena-mount")
             owner = launch(executable, member, target, locks, sockets, name, *ids,
-                           *(["--write-overlap" if kind != "compact" else "--write"] if compact else []),
+                           *(["--write-overlap" if kind != "compact" else "--write"] if compact and not cold else []),
                            data=KEY, proc_env=options, title=f"tidefsd {name}")
         else:
             owner = launch(stock, "pool", "import", name, "--foreground", "--mountpoint", target,
@@ -491,7 +519,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         if arena:
             command(binaries / "tidefs-arena-seed", member, name, *ids, str(grains), *(["--wide-alpha"] if live_grains == 3 else []), data=KEY)
         if compact:
-            command(binaries / "tidefs-compact-qa-media", "seed", member, *ids, "compare", str(grains), data=KEY)
+            command(media, "seed", member, *ids, "compare", str(grains), data=KEY)
         with member.open("r+b" if tidefs else "x+b") as f:
             os.posix_fallocate(f.fileno(), 0, size)
             os.fsync(f.fileno())
@@ -546,7 +574,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         for path, data in zip(FILES, expected):
             verify(target / path, data)
 
-        initial_use = (compact_use(member, grains, 0) if compact else arena_use(member, grains, live_grains=live_grains)
+        initial_use = (compact_use(media, member, ids, grains, 0) if compact else arena_use(member, grains, live_grains=live_grains)
                        if arena else zfs_use(name) if zfs_created else None)
         before = disk_stat()
         warm = HEADROOM_WARM if headroom or capacity else WARM
@@ -556,7 +584,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         def start_headroom_measurement():
             nonlocal before, timing_use, pad_size, pad_digest
             if compact:
-                timing_use = compact_use(member, grains, sum(sizes))
+                timing_use = compact_use(media, member, ids, grains, sum(sizes))
+                compact_activity(initial_use, timing_use, clients, warm, grouped)
             elif arena:
                 timing_use = arena_use(member, grains, births=initial_births, live_grains=live_grains)
                 if headroom:
@@ -585,9 +614,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
                             direct=compact_compare and tidefs, fold_tails=compact and clients == 1)
         after = disk_stat()
         if compact:
-            final_use = compact_use(member, grains, sum(sizes))
-            row["publications"] = final_use["generation"] - timing_use["generation"]
-            assert row["publications"] == clients * STEPS
+            final_use = compact_use(media, member, ids, grains, sum(sizes))
+            row.update(compact_activity(timing_use, final_use, clients, STEPS, grouped))
             assert final_use["effective_headroom"] == timing_use["effective_headroom"]
         elif arena:
             final_births = {}
@@ -645,7 +673,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
         if zfs_created:
             command("zpool", "import", "-d", member, "-o", "cachefile=none", name)
         else:
-            attach()
+            attach(cold=compact)
         verify(target / "alpha", body(0, STEPS - 1, write_size) + expected[0][write_size:])
         verify(target / "beta", body(1, STEPS - 1) if clients == 2 else expected[1])
         row["reopen_read_ms"] = round((time.monotonic_ns() - begin) / 1e6, 4)
@@ -676,11 +704,14 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, wo
             copies = [pread(member, offset, FRAME) for offset in COPIES]
             assert copies[0] == copies[1] == copies[2]
             row["selected_generation"] = word(copies[0], 40)
+            if compact and row["selected_generation"] != final_use["generation"]:
+                raise ValueError("cold compact reopen changed the timed selection")
         elif zfs_created:
             row["zfs_alloc"] = int(command("zpool", "list", "-Hp", "-o", "alloc", name))
         detach()
-        event(arm=kind, grid=grains, write_size=write_size, member_bytes=size, workload=workload, clients=clients, round=round_no, result="ok", sectors=after[6] - before[6],
-              flushes=after[15] - before[15], **row)
+        row.update(sectors=after[6] - before[6], write_ios=after[4] - before[4], flushes=after[15] - before[15])
+        event(arm=kind, grid=grains, write_size=write_size, member_bytes=size, workload=workload,
+              clients=clients, round=round_no, result="ok", **row)
         return row
     except Exception as error:
         log.seek(0, 2)
@@ -729,16 +760,18 @@ def main():
     modes.add_argument("--compare-wide", action="store_true", help="compare one two-grain syscall to fragmented FUSE and OpenZFS")
     modes.add_argument("--compare-mixed", action="store_true", help="compare one wide and one narrow writer sharing a Pool")
     modes.add_argument("--compare-whole", action="store_true", help="compare one host WRITE job and two jobs for the same wide request")
-    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase", "pair-read", "admission-phase", "writeback-phase", "writeback-matched"))
+    modes.add_argument("--compare-compact", choices=("clean", "trace", "mixed", "idle", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase", "pair-read", "admission-phase", "writeback-phase", "writeback-matched", "group-matched"))
     parser.add_argument("--compact-width", type=int, choices=(1, 2), default=1)
     parser.add_argument("--compact-grid", type=int, choices=(64, 256))
     parser.add_argument("--compact-trace", type=pathlib.Path)
     parser.add_argument("--compact-scratch", type=pathlib.Path)
     args = parser.parse_args()
     compact_compare = args.compare_compact is not None
-    if (args.compare_compact in ("trace", "phase", "closure-phase", "fold-phase", "write-phase", "pair-read-phase", "admission-phase", "writeback-phase")) != (args.compact_trace is not None):
+    if (args.compare_compact in COMPACT_TRACE_MODES) != (args.compact_trace is not None):
         parser.error("compact trace mode requires --compact-trace")
-    if compact_compare and (args.compact_width == 2 or args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase", "pair-read", "admission-phase", "writeback-phase", "writeback-matched")):
+    if args.compare_compact == "group-matched" and args.compact_scratch is None:
+        parser.error("group-matched requires a fresh --compact-scratch directory")
+    if compact_compare and (args.compact_width == 2 or args.compare_compact in COMPACT_MIXED_MODES):
         args.compare_wide = True
     wide = args.compare_wide or args.compare_mixed or args.compare_whole
     grids = (64, 256) if wide else CAPACITY_GRIDS
@@ -795,8 +828,11 @@ def main():
             "admission-phase": ("compact-write-phase", "compact-admission-phase"),
             "writeback-phase": ("compact-write-phase", "compact-writeback-phase"),
             "writeback-matched": ("compact-overlap", "compact-writeback", "zfs"),
+            "group-matched": ("compact-overlap", "compact-group", "zfs"),
         }
         workloads = {"sync": arms[args.compare_compact]}
+        if args.compare_compact == "group-matched":
+            workloads["burst-sync"] = workloads["sync"]
     kinds = {kind for arms in workloads.values() for kind in arms}
     bins = [args.stock] if "stock" in kinds else []
     if any(kind.startswith("arena") for kind in kinds):
@@ -805,13 +841,14 @@ def main():
         bins.extend(args.bin_dir / f"tidefs-compact-qa-{name}" for name in ("mount", "media"))
     event(member_bytes=SIZE if not capacity else None, compact_mode=args.compare_compact, warmups=HEADROOM_WARM if headroom or capacity else WARM, steps=STEPS,
           grids=grids if capacity else (GRANULES,),
+          burst_writes=BURST_WRITES if "burst-sync" in workloads else None,
           headroom_target=HEADROOM if headroom else None, zfs=command("zfs", "version").decode().splitlines(),
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0] for p in bins})
     complete = True
     for grains in grids if capacity else (GRANULES,):
         for workload, arms in workloads.items():
-            for clients in (2,) if args.compare_compact in ("mixed", "phase", "closure", "closure-phase", "fold-phase", "write-phase", "pair-read-phase", "pair-read", "admission-phase", "writeback-phase", "writeback-matched") else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
+            for clients in (2,) if args.compare_compact in COMPACT_MIXED_MODES else (1,) if args.compare_wide or compact_compare else (2,) if args.compare_mixed else (1, 2):
                 rows = {kind: [] for kind in arms}
                 for idx in range(3):
                     order = idx % len(arms)
@@ -827,9 +864,12 @@ def main():
                 for kind, samples in rows.items():
                     if len(samples) == 3:
                         client_p95 = [statistics.median(values) for values in zip(*(row["client_p95_ms"] for row in samples))]
+                        fields = ("mib_s", "p95_ms", "pwrite_p95_ms", "fsync_p95_ms", "close_p95_ms",
+                                  "reopen_read_ms", "sectors", "write_ios", "flushes")
+                        if args.compare_compact == "group-matched" and kind != "zfs":
+                            fields += ("publications", "grouped_pairs")
                         event(arm=kind, grid=grains, workload=workload, clients=clients, result="median", client_p95_ms=client_p95,
-                              **{field: statistics.median(row[field] for row in samples) for field in
-                                 ("mib_s", "p95_ms", "pwrite_p95_ms", "fsync_p95_ms", "close_p95_ms", "reopen_read_ms")})
+                              **{field: statistics.median(row[field] for row in samples) for field in fields})
                     else:
                         if not (args.compare_mixed and kind == "arena-wide"):
                             complete = False

@@ -299,6 +299,61 @@ impl Member {
     }
 }
 
+/// Verify selected metadata on a quiescent disposable image without taking
+/// import ownership, repairing copies, or selecting an epoch. This is not a
+/// concurrent snapshot API or a substitute for cold payload verification.
+#[cfg(feature = "compact-arena-qa")]
+pub fn census(
+    path: &Path,
+    identity: Identity,
+    dataset: DatasetId,
+    key: &[u8; 32],
+) -> Result<[u64; 8]> {
+    let file = File::open(path).map_err(compact_io)?;
+    let (observed, geometry) = inspect_stamp(&file, identity).map_err(compact_io)?;
+    if observed != dataset {
+        return Err(refusal("compact census dataset differs"));
+    }
+    let format = Format::new(identity, dataset, geometry.grains() as usize)
+        .map_err(|error| refusal(format!("compact census format: {error:?}")))?;
+    let key = format.selector_key(key);
+    let mut closure = None;
+    let selection = Selector::new(&file, &key, identity)
+        .recover(|choice| {
+            closure = Some(Member::verify_metadata(&file, format, choice)?);
+            Ok(())
+        })
+        .map_err(|error| refusal(format!("compact census selection: {error:?}")))?;
+    if selection.repair_mask != 0 {
+        return Err(refusal("compact census requires converged selector copies"));
+    }
+    let (state, view) = closure.expect("verified selected metadata");
+    let mut free = 0;
+    let mut live = 0;
+    let mut retired = 0;
+    let mut pinned = 0;
+    for row in &state.allocations[..geometry.grains() as usize] {
+        if *row == Default::default() {
+            free += 1;
+        } else if row.death == 0 {
+            live += 1;
+        } else {
+            retired += 1;
+            pinned += u64::from(row.introduced <= view.generation && view.generation < row.death);
+        }
+    }
+    Ok([
+        selection.winner.choice().generation,
+        geometry.grains(),
+        live,
+        free,
+        retired,
+        pinned,
+        state.inodes[0].version,
+        state.inodes[1].version,
+    ])
+}
+
 mod fixture;
 #[cfg(feature = "compact-arena-qa")]
 mod inline;
