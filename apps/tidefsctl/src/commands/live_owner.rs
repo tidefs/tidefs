@@ -1728,6 +1728,15 @@ fn print_live_import_receipt(
     {
         return Err(malformed("live import receipt did not confirm the requested no-mount mode"));
     }
+    if let Some(LivePoolAdminArg::String(requested)) = route.args.0.get("mountpoint") {
+        // The owner compares the resolved request with its registered mount
+        // and reports that path, not the caller's spelling of it.
+        let requested = Path::new(requested).canonicalize().ok();
+        let reported = value["mountpoint"].as_str().map(Path::new);
+        if requested.is_none() || requested.as_deref() != reported {
+            return Err(malformed("live import receipt did not confirm the requested mountpoint"));
+        }
+    }
     if route.json {
         println!("{value:#}");
     } else {

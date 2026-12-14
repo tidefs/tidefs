@@ -965,6 +965,27 @@ Qed.
 
 Print Assumptions live_import_reuse_requires_requested_modes.
 
+(* An omitted mountpoint imposes no extra constraint. An explicit one
+   must resolve in the caller's view and match the path in the receipt. *)
+Definition live_import_mountpoint_matches (requested : bool) (resolved reported : option nat) :=
+  if requested then
+    match resolved, reported with
+    | Some expected, Some actual => Nat.eqb expected actual
+    | _, _ => false
+    end
+  else true.
+
+Theorem live_import_reuse_requires_resolved_mountpoint resolved reported :
+  live_import_mountpoint_matches true resolved reported = true ->
+  exists expected, resolved = Some expected /\ reported = Some expected.
+Proof.
+  destruct resolved as [expected|], reported as [actual|]; cbn;
+    intro Matches; try discriminate.
+  apply Nat.eqb_eq in Matches. subst actual. now exists expected.
+Qed.
+
+Print Assumptions live_import_reuse_requires_resolved_mountpoint.
+
 (* An exported-state report requires a receipt for the selected Pool and
    completion of shutdown, not merely acceptance of the request. *)
 Definition live_pool_export_receipt success expected reply export_result requested completed :=
