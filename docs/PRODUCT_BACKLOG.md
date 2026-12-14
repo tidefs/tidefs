@@ -49314,9 +49314,10 @@ a new offer from the limiting voter could fund at most one extra edit
 and only after catch-up. Losing 27 frames before the offer rules out any
 increase above the original limit. No renewal protocol was added.
 
-**Open — clustered FUSE reclaimable replay capacity.** Recheck the peak
-before any edit can grow the live graph. A change to the fixed limits
-must cover both retained views and outstanding edits across crashes.
+**Taken — session 6952, clustered FUSE reclaimable replay peak.**
+Recheck the 18-frame refusal and 19-frame replay on the combined mounted
+path. Keep the fixed enrollment limit and distinguish the flat profile
+from any future edit that grows the live graph.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned
