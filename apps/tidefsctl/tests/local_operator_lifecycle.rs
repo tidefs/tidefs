@@ -316,6 +316,55 @@ fn background_import_reports_invalid_key_before_launch() {
 }
 
 #[test]
+#[ignore = "requires /dev/full and writable TideFS runtime directories"]
+fn background_import_keeps_the_refusal_when_json_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "import-refusal-output");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let manifest = Path::new("/run/tidefs/pools").join(&uuid).join("owner.json");
+    let blank = work.path().join("blank.img");
+    File::create_new(&blank).unwrap().set_len(64 << 20).unwrap();
+    let digest = |path: &Path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    };
+    let before = (digest(&pool.member), digest(&blank));
+    for (member, expected_uuid, reason) in [
+        (&blank, None, "no label"),
+        (&pool.member, Some(uuid.as_str()), "missing root authentication key"),
+    ] {
+        let import = || {
+            let mut command = ctl();
+            command.args(["pool", "import", &pool.name, "--json", "--no-mount", "--devices"])
+                .arg(member).env_remove(KEY);
+            command
+        };
+        let healthy = import().output().unwrap();
+        assert_eq!(healthy.status.code(), Some(1), "{healthy:?}");
+        assert!(healthy.stderr.is_empty(), "{healthy:?}");
+        let report: Value = serde_json::from_slice(&healthy.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], "pool import", "{report}");
+        assert_eq!(report["pool_name"], pool.name, "{report}");
+        assert_eq!(report.get("pool_uuid").map(|value| value.as_str().unwrap()), expected_uuid, "{report}");
+        assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{report}");
+
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = import().stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(error), "{stderr}");
+        assert!(stderr.contains("failed to write JSON refusal to stdout") && stderr.contains("No space left on device"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(!claim.exists() && !manifest.exists());
+        assert_eq!((digest(&pool.member), digest(&blank)), before);
+    }
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn background_import_identifies_members_without_selected_labels() {
     use std::os::unix::fs::FileExt;
