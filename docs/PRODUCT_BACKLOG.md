@@ -47395,6 +47395,11 @@ regressions passed. The runtime remains on `experiment/auxiliary-node-policy`.
 This guards cooperating commands on one shared `/run` mount, not out-of-band
 root edits, older binaries, cluster accounting, or cache performance.
 
+**Taken — snajpagent cache goal: integrate the guarded Linux node page limit for auxiliary pack custody.**
+Port the validated optional policy to current canonical ublk owners. Keep
+unconfigured behavior unchanged, bind reservations to exact inode custody,
+and verify initialization, drained resize, owner loss and retirement retry.
+
 **Experimental — one Linux node limit for auxiliary pack custody.**
 The prototype at `tidefs/tidefs@bc069441d` reserves an exclusive page
 range before staging and holds it through verified placement and uncertain
