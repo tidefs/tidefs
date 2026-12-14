@@ -1619,6 +1619,23 @@ sampler saw both new log commits at 2.981 and 3.719 seconds, after the
 last recheck. Both mounts recovered on the original descriptor. These
 independent elections do not establish a change in the failure rate.
 
+#### Signed reproduction of the final overwrite retry gap
+
+Two mounted trials on Linux `6.8.0-147-generic` used the [disconnected
+install of `tidefs/tidefs@963aab361`](../offline-transfer/README.md#offline-verified-963aab361).
+The test extended `--observe-window` with an outage ending at 2.65
+seconds, between the last check at 2.5 seconds and the three-second
+extra-work deadline. Both writes returned `EIO` at 2.504 seconds after
+12 new observation connections. The relay cut observation only; the
+voters stayed healthy and edit traffic was not blocked.
+
+Neither refusal added a journal edit, including uncommitted tails, or
+changed bytes on the retained descriptor. A distinct write on that
+same descriptor succeeded with the existing 2.2-second cutoff. Both
+runs checked `fsync`, minority refusal, exact cold bytes and committed
+handback. This reproduces the client-side gap, not repeated Raft votes.
+Combined run log SHA-256: `d8ffb00755e11a8dbc0a36b8e71a24004d54ca4de64eaf903de58a27983bd52a`.
+
 <a id="late-observation-on-offline-5466ee2c"></a>
 
 Two independent mounted trials used the [disconnected installed CLI
