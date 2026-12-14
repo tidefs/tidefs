@@ -2153,6 +2153,8 @@ fn inspect_exported_feature_filesystem<T>(
     live_args: LivePoolAdminArgs,
     inspect: impl FnOnce(&LocalFileSystem) -> Result<T, String>,
 ) -> T {
+    use tidefs_pool_import::ImportError;
+
     let pool = &target.pool;
     let (devices, config, selected) = route_dataset_devices(
         pool,
@@ -2166,15 +2168,17 @@ fn inspect_exported_feature_filesystem<T>(
         super::offline_pool::metadata_dir("dataset", "set-strategy", &config.pool_uuid);
     let key = super::root_authentication_key_or_exit(command);
     let options = StoreOptions::default();
-    let result = tidefs_pool_import::with_exported_pool(
+    let result = tidefs_pool_import::try_with_exported_pool(
         devices,
         Path::new("/run/tidefs/import"),
         config.pool_uuid,
         &metadata_dir,
         &options,
-        |read_only| -> Result<T, String> {
+        |read_only| {
             if &read_only.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
+                return Err(ImportError::Inspection {
+                    msg: "opened member name no longer matches the requested Pool".into(),
+                });
             }
             let fs = LocalFileSystem::open_mounted_on_pool(
                 read_only,
@@ -2184,14 +2188,16 @@ fn inspect_exported_feature_filesystem<T>(
                 key,
                 RecoveryPolicy::ReadOnly,
             )
-            .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            inspect(&fs)
+            .map_err(|error| ImportError::Inspection {
+                msg: format!("read-only filesystem open failed: {error}"),
+            })?;
+            inspect(&fs).map_err(|msg| ImportError::Inspection { msg })
         },
     );
     match result {
-        Ok(Ok(report)) => report,
-        Ok(Err(error)) => exit_dataset_error(command, error, false),
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+        Ok(report) => report,
+        Err(ImportError::Inspection { msg }) => exit_dataset_error(command, msg, false),
+        Err(ImportError::AlreadyImported { pool_uuid }) => {
             require_reopened_dataset_members(&config, &selected, command, false);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset",
