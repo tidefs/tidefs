@@ -54560,6 +54560,10 @@ passed both arms and exact handback. The fixture establishes all three
 journal baselines before arming the cut; it does not relax either
 post-cut comparison or change the mounted protocol.
 
+**Taken — session 6952, verify clustered FUSE append refusal after a flag change.**
+Check opening with `O_APPEND`, then setting it on a live descriptor.
+Verify that refusal leaves both file and journal unchanged.
+
 **Clustered FUSE payload boundary.** The mounted resize fixture accepts
 a write ending at 4,032 bytes and rejects a crossing write with `EFBIG`.
 The rejected write does not change its in-range byte or record an edit.
