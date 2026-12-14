@@ -942,6 +942,8 @@ fn offline_snapshot_prune_full_stdout_preserves_commit_and_noop() {
         ).unwrap();
         fs.create_file("/payload", 0o600).unwrap();
         fs.write_file("/payload", 0, b"old!").unwrap();
+        fs.create_snapshot("held").unwrap();
+        fs.hold_snapshot("held").unwrap();
         fs.create_snapshot("old").unwrap();
         fs.replace_file("/payload", b"keep").unwrap();
         fs.create_snapshot("keep").unwrap();
@@ -961,13 +963,18 @@ fn offline_snapshot_prune_full_stdout_preserves_commit_and_noop() {
         assert!(error.contains("failed to write report to stdout"), "{error}");
         assert!(error.contains(expected), "{error}");
         assert!(!claim.exists(), "prune retained the import claim: {error}");
+        error.into_owned()
     };
-    full_stdout("deletions committed (count=1, generation=");
+    let committed = full_stdout("deletions committed (count=1, generation=");
     let scan = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
     assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
-    assert_no_member_writes(&members, || full_stdout("no snapshots pruned"));
+    let mut noop = String::new();
+    assert_no_member_writes(&members, || noop = full_stdout("no snapshots pruned"));
     let report = String::from_utf8(success(prune().output().unwrap())).unwrap();
-    assert!(report.contains("pruned snapshots: -\nretained snapshots: keep\n"), "{report}");
+    let names = |pruned| format!("pruned snapshots: {pruned}\nretained snapshots: held,keep\nskipped held snapshots: held\n");
+    assert!(report.ends_with(&names("-")), "{report}");
+    assert!(committed.ends_with(&names("old")), "missing committed prune report: {committed}");
+    assert!(noop.ends_with(&report), "missing no-op prune report: {noop}");
     assert!(!claim.exists());
 }
 
