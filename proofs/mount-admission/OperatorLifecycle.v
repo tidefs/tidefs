@@ -1302,6 +1302,30 @@ Qed.
 
 Print Assumptions mount_inventory_path_requires_uncovered_ancestry.
 
+(* Managed topology changes use the same mount ancestry observation as status. *)
+Definition managed_topology_with_mount_ancestry filesystems serving closing failed_fs_close
+    block_owned failed_block_close expected observed covers :=
+  managed_topology_admission filesystems
+    (match mount_inventory_path serving expected observed covers with
+     | Some _ => true
+     | None => false
+     end) serving closing failed_fs_close block_owned failed_block_close.
+
+Theorem managed_topology_requires_uncovered_root_ancestry filesystems serving closing
+    failed_fs_close block_owned failed_block_close expected observed covers :
+  managed_topology_with_mount_ancestry filesystems serving closing failed_fs_close
+    block_owned failed_block_close expected observed covers = true -> ~ In true covers.
+Proof.
+  unfold managed_topology_with_mount_ancestry.
+  intro Admitted. apply managed_topology_requires_exact_sole_writable_root in Admitted.
+  destruct Admitted as [_ [Visible _]].
+  destruct (mount_inventory_path serving expected observed covers) as [path|] eqn:Mount;
+    [| discriminate].
+  apply mount_inventory_path_requires_uncovered_ancestry in Mount. tauto.
+Qed.
+
+Print Assumptions managed_topology_requires_uncovered_root_ancestry.
+
 (* Extraction dispatches only to the selected source's visible carrier. *)
 Definition live_snapshot_extract_carrier source carrier running expected observed covers :=
   if Nat.eqb source carrier then mount_inventory_path running expected observed covers else None.

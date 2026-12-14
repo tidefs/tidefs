@@ -1057,7 +1057,7 @@ impl SecondaryFilesystemMounts {
             && root.primary
             && !root.read_only
             && !root.session.guard.is_finished()
-            && root.unmount.is_visible()
+            && root.unmount.is_visible_for_report()
     }
 
     fn automatic_mountpoint(
