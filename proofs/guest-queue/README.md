@@ -394,8 +394,11 @@ or a file-backed test survived drive power loss.
 [firmware driver's](../../gateware/frame/firmware/card.c) release decision.
 A grant with uncertain acknowledgement, incomplete or incorrect generation
 readback, or unsafe status cannot permit a link. Cold boot requires both
-confirmations. Replacement preserves the other link's permission. These
-lemmas don't establish that a platform callback implements the transaction
+confirmations. Single-port replacement preserves the other link's permission.
+`Board.paired_replacement_requires_both` also requires a completed shared
+return and both durable successor records. `Board.lost_pair_reply_keeps_exclusion`
+models the supervisor's duty to keep the guest out even if link enable took
+effect. These lemmas don't establish that a platform callback implements the transaction
 or gating contract. The Linux harness checks failures across the actual
 Wishbone slave and the generated card.
 

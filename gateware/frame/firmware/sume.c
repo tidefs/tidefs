@@ -27,10 +27,9 @@ static enum tidefs_result transfer(void *unused, bool write, unsigned word,
     return TIDEFS_UNCERTAIN;
 }
 
-static void enable(void *unused, bool files, bool allow)
+static void enable(void *unused, unsigned mask, bool allow)
 {
     (void)unused;
-    uint32_t mask = UINT32_C(1) << files;
     uint32_t enabled = tidefs_mgmt_enable_read();
     tidefs_mgmt_enable_write(allow ? enabled | mask : enabled & ~mask);
 }

@@ -20,7 +20,7 @@ from manager import REPORT, receive
 
 
 MAGIC = b'TFS1'
-BOOT, RETIRE_BLOCK, RETIRE_FILE, REBIND_BLOCK, REBIND_FILE = 1, 2, 3, 4, 5
+BOOT, RETIRE_BLOCK, RETIRE_FILE, REBIND_BLOCK, REBIND_FILE, REBIND_PAIR = range(1, 7)
 GRANT = 77
 
 
@@ -113,7 +113,7 @@ def supervisor_request(control):
 
 
 def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_back=None,
-          paired_grants=None):
+          paired_grants=None, paired_prior=None):
     if len(mapping) != 128:
         raise ValueError('invalid board map length')
     # Keep only public identity, session and generation off the board.
@@ -130,7 +130,11 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
             grant, identity = attachment(owner)
         live[key] = owner, identity, grant[37:45], grant[:8]
         boot.append(grant)
-    exchange(fd, BOOT, mapping + b''.join(boot))
+    if paired_prior is None:
+        exchange(fd, BOOT, mapping + b''.join(boot))
+    else:
+        exchange(fd, REBIND_PAIR, b''.join(struct.pack('<Q', prior) + grant
+                                           for prior, grant in zip(paired_prior, boot, strict=True)))
     del boot, grant
     if admitted is not None:
         admitted(tuple(int.from_bytes(entry[2], 'little') for entry in live.values()))
@@ -180,7 +184,7 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
                 # The shared import is still serving the other port after
                 # the first drain. Do not wait for a receipt until both stop.
                 if replacing:
-                    raise ValueError('paired owner does not support live replacement')
+                    raise ValueError('paired owner cannot replace only one port')
                 pending.append((key, owner, session, opened))
                 if live:
                     continue

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Launch two named TideFS owners and serve one cold SUME admission."""
+"""Launch named TideFS owners for SUME."""
 
 import argparse
 import json
@@ -152,8 +152,10 @@ def emit(event, **fields):
     print(json.dumps(dict(event=event, **fields), separators=(',', ':')), flush=True)
 
 
-def launch(config, fences, probe=False):
+def launch(config, fences, probe=False, replace_pair=False):
     mapping, ports = deployment(config, probe)
+    if replace_pair and (probe or not config.get('shared_pool', False)):
+        raise LaunchRefused('paired replacement requires a serving shared Pool')
     if probe or any(token is not None for *_, token in ports):
         # Only the platform supervisor may tell us that the old card, DMA
         # and owners have been stopped. Do not start a recovery probe on EOF.
@@ -168,7 +170,7 @@ def launch(config, fences, probe=False):
         if config.get('shared_pool', False):
             from paired_owner import run
             try:
-                run(config['peer'], mapping, ports, fences, serial, root, emit, serve, probe)
+                run(config['peer'], mapping, ports, fences, serial, root, emit, serve, probe, replace_pair)
             finally:
                 root[:] = bytes(len(root))
             return
@@ -217,6 +219,8 @@ def main():
                         help='open the two configured Ethernet ports, then drop CAP_NET_RAW')
     parser.add_argument('--probe-paired-root', action='store_true',
                         help='report a recovered Pool root without opening the board or issuing grants')
+    parser.add_argument('--replace-pair', action='store_true',
+                        help='keep the serial line and histories for pair-wide replacement')
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise SystemExit('run SUME with an unprivileged owner')
@@ -231,7 +235,7 @@ def main():
             if args.open_ports:
                 from packet_bootstrap import open_then_drop
                 open_then_drop(stack, config)
-            launch(config, 0, args.probe_paired_root)
+            launch(config, 0, args.probe_paired_root, args.replace_pair)
     except LaunchRefused as error:
         raise SystemExit(f'SUME launcher refused: {error}') from None
     except (OSError, EOFError, ValueError, KeyError, TypeError, struct.error, sp.TimeoutExpired) as error:

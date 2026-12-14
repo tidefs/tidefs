@@ -4,7 +4,7 @@
 // Header: TFS1, 8-byte opaque request tag, opcode. Payload and reply use
 // an IEEE CRC-32 (little-endian). No command is issued on a partial frame.
 enum { HEADER = 13, MAP = 128, GRANT = 77, BOOT = 1,
-       RETIRE_BLOCK = 2, RETIRE_FILE = 3, REBIND_BLOCK = 4, REBIND_FILE = 5 };
+       RETIRE_BLOCK = 2, RETIRE_FILE = 3, REBIND_BLOCK = 4, REBIND_FILE = 5, REBIND_PAIR = 6 };
 
 static uint32_t crc32(const uint8_t *p, unsigned n)
 {
@@ -77,6 +77,8 @@ bool tidefs_provision_once(struct tidefs_provision *p)
         size += MAP + 2*GRANT;
     else if (!p->booted)
         goto stop;
+    else if (op == REBIND_PAIR && p->retired[0] && p->retired[1])
+        size += 2*(8 + GRANT);
     else if (rebind && p->retired[files])
         size += 8 + GRANT;
     else if ((op != RETIRE_BLOCK && op != RETIRE_FILE) || p->retired[files])
@@ -97,6 +99,23 @@ bool tidefs_provision_once(struct tidefs_provision *p)
         grant(&p->active[1], &raw);
         rc = tidefs_boot(p->bus, &map, p->active, p->active + 1);
         p->booted = rc == TIDEFS_ACK;
+    } else if (op == REBIND_PAIR) {
+        struct tidefs_grant next[2];
+        bool exact = true;
+        for (unsigned i = 0; i < 2; ++i) {
+            uint64_t expected = le(&raw, 8);
+            const uint8_t *session = p->active[i].session;
+            exact &= expected == le(&session, 8);
+            grant(&next[i], &raw);
+        }
+        rc = exact ? tidefs_rebind_pair(p->bus, p->active, next) : TIDEFS_BAD_GRANT;
+        if (rc == TIDEFS_ACK) {
+            for (unsigned i = 0; i < 2; ++i) {
+                p->active[i] = next[i];
+                p->retired[i] = false;
+            }
+        }
+        clear(next, sizeof next);
     } else if (rebind) {
         struct tidefs_grant next, *prior = &p->active[files];
         const uint8_t *session = prior->session;

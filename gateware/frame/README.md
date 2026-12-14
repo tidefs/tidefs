@@ -884,9 +884,7 @@ device can serve a read-only dataset or snapshot while its sibling is
 writable. The Pool is opened read-only when both selections are read-only.
 Set `read_only` for every snapshot; for a live volume it must match the
 effective catalog property. A read-only filesystem does not replay or
-publish changes, even when the volume can publish. Live replacement of
-a paired export is not supported. Independent Pools keep their existing
-lifecycle.
+publish changes, even when the volume can publish.
 
 Run `linux/check.sh --paired-snapshots --wide-ddr` to verify both snapshot
 identities and read-only access across a commit by either sibling.
@@ -931,7 +929,22 @@ draining its MAC. The launcher emits a JSON `handback` record only after
 the corresponding owner returns a matching durable report and exits
 successfully. A nonzero exit is not proof of fencing or a clean handback.
 
-For live replacement, run the lower-level [`sume_control.py`](linux/sume_control.py)
+For `shared_pool`, pass `--replace-pair` to keep the serial connection open
+between paired owners. Fence and retire both functions as above, and wait
+for both `handback` records. The launcher holds the history locks but no
+Pool import between owners. Send `P` to reopen the same selections using
+the sealed map. Wait for a new `admitted` record before releasing either
+function to the guest. The card enables both links in one register write
+after it verifies both installations. The launcher does not accept a
+change of dataset identity or replace only one member of a pair. Close
+the input after both final handbacks to stop without reopening.
+
+On an uncertain command, keep both functions excluded and use explicit
+paired recovery after stopping the old card, DMA and worker. Do not retry
+`P` or infer rollback from a missing reply. Run
+`linux/check.sh --replace-pair --wide-ddr` to exercise this lifecycle.
+
+For independent-Pool live replacement, run the lower-level [`sume_control.py`](linux/sume_control.py)
 under a supervisor that starts and replaces the owner processes itself.
 Pass the serial device, the board map and the two private grant streams
 in block/file order. The supervisor sends a single `B` or `F` on the broker's private standard

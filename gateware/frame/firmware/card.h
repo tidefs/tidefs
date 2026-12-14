@@ -18,8 +18,9 @@ enum tidefs_result {
 struct tidefs_bus {
     void *context;
     enum tidefs_result (*transfer)(void *, bool write, unsigned word, uint32_t data, uint32_t *reply);
-    // Synchronous gate on one link. Permission alone cannot raise physical link status.
-    void (*enable)(void *, bool files, bool allow);
+    // Change the selected link permissions in one register write.
+    // Permission alone cannot raise physical link status.
+    void (*enable)(void *, unsigned mask, bool allow);
 };
 
 struct tidefs_port {
@@ -51,6 +52,9 @@ enum tidefs_result tidefs_clean_retire(const struct tidefs_bus *, bool files, un
 // Only after positive retirement and manager handback. Use the actual prior grant.
 enum tidefs_result tidefs_rebind(const struct tidefs_bus *, bool files,
                                  const struct tidefs_grant *prior, const struct tidefs_grant *next);
+// Both retired; leave both links disabled unless both successors are confirmed.
+enum tidefs_result tidefs_rebind_pair(const struct tidefs_bus *, const struct tidefs_grant prior[2],
+                                      const struct tidefs_grant next[2]);
 
 #ifdef __cplusplus
 }

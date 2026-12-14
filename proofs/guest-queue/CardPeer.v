@@ -420,6 +420,30 @@ Proof.
   unfold boot. destruct (confirmed block && confirmed file) eqn:E; [right|now left].
   rewrite andb_true_iff, !confirmation in E. auto.
 Qed.
+(* Warm replacement keeps the sealed map. The two link permissions
+   change only after both installations and both durable successor records. *)
+Definition replace_pair retired_b retired_f returned recorded_b recorded_f block file :=
+  if retired_b && retired_f && returned && recorded_b && recorded_f
+  then boot block file else (false,false).
+
+Theorem paired_replacement_requires_both rb rf returned hb hf block file :
+  replace_pair rb rf returned hb hf block file = (true,true) ->
+  rb = true /\ rf = true /\ returned = true /\ hb = true /\ hf = true /\
+    checked block /\ checked file.
+Proof.
+  unfold replace_pair.
+  destruct (rb && rf && returned && hb && hf) eqn:E; [|discriminate].
+  rewrite !andb_true_iff in E.
+  destruct (cold_release block file); intuition congruence.
+Qed.
+
+(* Even a completed hardware install cannot release platform exclusion
+   if the supervisor did not receive the full serial acknowledgment. *)
+Definition reprobe (serial_receipt : bool) (enabled : bool * bool) :=
+  if serial_receipt then enabled else (false,false).
+
+Theorem lost_pair_reply_keeps_exclusion enabled : reprobe false enabled = (false,false).
+Proof. reflexivity. Qed.
 Theorem isolated_release files other r :
   let ports := rebind files other r in
   (if files then fst ports else snd ports) = other /\

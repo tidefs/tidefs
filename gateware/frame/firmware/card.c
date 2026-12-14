@@ -78,8 +78,7 @@ static enum tidefs_result install(const struct tidefs_bus *bus, bool files,
 enum tidefs_result tidefs_boot(const struct tidefs_bus *bus, const struct tidefs_map *map,
                                const struct tidefs_grant *block, const struct tidefs_grant *file)
 {
-    bus->enable(bus->context, false, false);
-    bus->enable(bus->context, true, false);
+    bus->enable(bus->context, 3, false);
     CHECK(expect(bus, STATUS, UINT32_MAX, 0));
     CHECK(put(bus, STATUS, 0)); // Abort any interrupted sequence before word zero.
     CHECK(put(bus, 0, map->region));
@@ -96,15 +95,14 @@ enum tidefs_result tidefs_boot(const struct tidefs_bus *bus, const struct tidefs
     CHECK(install(bus, false, block));
     CHECK(install(bus, true, file));
     CHECK(expect(bus, STATUS, UINT32_MAX, LOCKED | BOUND | (BOUND << 1)));
-    bus->enable(bus->context, false, true);
-    bus->enable(bus->context, true, true);
+    bus->enable(bus->context, 3, true);
     return TIDEFS_ACK;
 }
 
 static enum tidefs_result retire(const struct tidefs_bus *bus, bool files,
                                  unsigned attempts, bool clean)
 {
-    bus->enable(bus->context, files, false);
+    bus->enable(bus->context, 1u << files, false);
     // Filesystem reset fences even a completed mount; its owner must
     // independently observe DESTROY and drained lanes before handback.
     // A block reset preserves the actual exchange fence.
@@ -132,19 +130,50 @@ enum tidefs_result tidefs_clean_retire(const struct tidefs_bus *bus, bool files,
     return retire(bus, files, attempts, true);
 }
 
-enum tidefs_result tidefs_rebind(const struct tidefs_bus *bus, bool files,
-                                 const struct tidefs_grant *prior, const struct tidefs_grant *next)
+static uint64_t counter(const uint8_t bytes[8])
 {
-    CHECK(expect(bus, STATUS, LOCKED | ((BOUND | QUARANTINE | ONLINE) << files), LOCKED));
+    return word(bytes) | (uint64_t)word(bytes + 4) << 32;
+}
+
+static enum tidefs_result successor(bool files, const struct tidefs_grant *prior,
+                                    const struct tidefs_grant *next)
+{
+    uint64_t session = counter(prior->session);
+    if (session == UINT64_MAX || counter(next->session) != session + 1 ||
+        counter(next->generation) < counter(prior->generation)) return TIDEFS_BAD_GRANT;
     if (!files)
         for (unsigned i = 0; i < sizeof next->serial; ++i)
             if (prior->serial[i] != next->serial[i]) return TIDEFS_BAD_GRANT;
     uint32_t different = 0;
     for (unsigned i = 0; i < sizeof next->key; ++i)
         different |= prior->key[i] ^ next->key[i];
-    if (!different) return TIDEFS_BAD_GRANT;
+    return different ? TIDEFS_ACK : TIDEFS_BAD_GRANT;
+}
+
+enum tidefs_result tidefs_rebind(const struct tidefs_bus *bus, bool files,
+                                 const struct tidefs_grant *prior, const struct tidefs_grant *next)
+{
+    CHECK(expect(bus, STATUS, LOCKED | ((BOUND | QUARANTINE | ONLINE) << files), LOCKED));
+    CHECK(successor(files, prior, next));
     CHECK(put(bus, STATUS, 0));
     CHECK(install(bus, files, next));
-    bus->enable(bus->context, files, true);
+    bus->enable(bus->context, 1u << files, true);
+    return TIDEFS_ACK;
+}
+
+enum tidefs_result tidefs_rebind_pair(const struct tidefs_bus *bus, const struct tidefs_grant prior[2],
+                                      const struct tidefs_grant next[2])
+{
+    unsigned mask = LOCKED | BOUND | (BOUND << 1) | QUARANTINE | (QUARANTINE << 1) |
+                    ONLINE | (ONLINE << 1);
+    CHECK(expect(bus, STATUS, mask, LOCKED));
+    CHECK(successor(false, &prior[0], &next[0]));
+    CHECK(successor(true, &prior[1], &next[1]));
+    if (counter(next[0].generation) != counter(next[1].generation)) return TIDEFS_BAD_GRANT;
+    CHECK(put(bus, STATUS, 0));
+    CHECK(install(bus, false, &next[0]));
+    CHECK(install(bus, true, &next[1]));
+    CHECK(expect(bus, STATUS, UINT32_MAX, LOCKED | BOUND | (BOUND << 1)));
+    bus->enable(bus->context, 3, true);
     return TIDEFS_ACK;
 }
