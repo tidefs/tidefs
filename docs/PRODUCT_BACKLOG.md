@@ -27594,6 +27594,13 @@ kills, not power cuts. This was not the pinned timed row, and neither the
 Integrated log SHA-256:
 `31bef9c9e2c0be740cd5ce31d421d8d12e540e273530f0e49c22937dce797a42`.
 
+**Taken — session eight, reproduce the full archive owner and guest cut.**
+Keep the Linux 7.0 archive, default writable FUSE, matched OpenZFS raw guest,
+and exact file plus directory sync boundary. Put the full inode-stat and
+cold/warm readback check in a reproducible repository runner using the
+existing source-tree checker. This is acceptance tooling, not a change to
+Pool selection, mount defaults, or durability.
+
 **Validation delivered: verify root-extracted archive inode metadata.**
 The [separate inode check](../validation/source-tree-slice/README.md#check-more-inode-fields-on-the-full-linux-archive)
 leaves the timed verifier unchanged. Both backends passed after a sync and
