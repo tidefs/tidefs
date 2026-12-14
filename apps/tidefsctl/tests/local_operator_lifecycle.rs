@@ -1744,6 +1744,66 @@ fn check_reopened_mirror_label_disagreement(
     assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
 }
 
+#[test]
+#[ignore = "requires Linux FUSE, strace and writable TideFS runtime directories"]
+fn live_filesystem_requests_refuse_reopened_device_encryption() {
+    use tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-member-transform");
+    json(pool.create().arg("--no-mount"));
+    fs::create_dir(&pool.mount).unwrap();
+    let mountpoint = pool.mount.to_str().unwrap();
+    let import = ["pool", "import", &pool.name, "--mountpoint", mountpoint];
+    let owner = json(ctl().args(import).arg("--devices").arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let snapshot = format!("{}@retained", pool.name);
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+
+    let selected = work.path().join("selected.img");
+    let altered = work.path().join("encrypted-label.img");
+    let replacement = work.path().join("replacement.img");
+    let trace = work.path().join("discovery.trace");
+    let hold = ["snapshot", "hold", &pool.name, "retained"];
+    let holds = || String::from_utf8(success(ctl().args(["snapshot", "holds", &pool.name, "retained"]).output().unwrap())).unwrap();
+    copy_member_with_label_edit(&pool.member, &altered, |label| {
+        assert_eq!(label.features_incompat & ENCRYPTION_INCOMPAT, 0);
+        label.features_incompat |= ENCRYPTION_INCOMPAT;
+    });
+    let digest = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let altered_digest = digest(&altered);
+    let substitute = |args: &[&str]| {
+        fs::copy(&pool.member, &selected).unwrap();
+        fs::hard_link(&altered, &replacement).unwrap();
+        let output = replace_discovered_pool_member(&trace, &[&selected], &replacement, args);
+        assert_eq!(digest(&selected), altered_digest);
+        fs::remove_file(&selected).unwrap();
+        output
+    };
+    let rejected_import = substitute(&[&import[..], &["--json"]].concat());
+    let rejected_hold = substitute(&hold);
+    let count = holds();
+    assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    fs::copy(&pool.member, &selected).unwrap();
+    let exact = json(ctl().args(import).arg("--devices").arg(&selected));
+    pool.export();
+
+    let reason = "device-level encryption is not supported on mounted filesystems (TFR-006)";
+    assert_eq!(rejected_import.status.code(), Some(1), "{rejected_import:?}");
+    assert!(rejected_import.stderr.is_empty(), "{rejected_import:?}");
+    let report: Value = serde_json::from_slice(&rejected_import.stdout).unwrap();
+    assert_eq!(report["error"], reason, "{report}");
+    assert!(report.get("already_owned").is_none() && report.get("pid").is_none(), "{report}");
+    assert_eq!(rejected_hold.status.code(), Some(1), "{rejected_hold:?}");
+    assert!(rejected_hold.stdout.is_empty(), "{rejected_hold:?}");
+    assert!(String::from_utf8_lossy(&rejected_hold.stderr).contains(reason), "{rejected_hold:?}");
+    assert!(count.contains("holds=0"), "{count}");
+    assert_eq!(exact["pid"], owner["pid"]);
+    assert_eq!(exact["already_owned"], true);
+}
+
 fn replace_discovered_pool_member(
     trace: &Path, devices: &[&Path], replacement: &Path, args: &[&str],
 ) -> Output {
