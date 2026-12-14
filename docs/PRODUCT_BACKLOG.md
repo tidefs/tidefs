@@ -27472,11 +27472,15 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
-**Taken — snajpagent a013, preserve destination on a failed partial hole copy.**
-Check the Linux FUSE `copy_file_range` path when the copied hole overlaps
-destination data and crosses EOF. A refused copy must not leave the
-preliminary growth behind. Preserve the whole-file copy path and its
-existing owner, along with ordinary punch and allocation behavior.
+**A failed partial hole copy leaves the destination EOF unchanged.**
+The Linux FUSE baseline returned `EIO` but grew the destination from 8 KiB
+to 16 KiB. With one staged edit, the same refusal preserved 8 KiB, the exact
+bytes, and all 40 blocks. A retry reached 16 KiB, retained 24 blocks outside
+the copied range, and survived clean reopen. A snapshot-pinned capacity test
+also refused before writing replacement objects and succeeded after removing
+the snapshot. See the [FUSE fixture](../validation/fuse-zero-range-growth/).
+The test does not interrupt root publication or cut power. Whole-file copy
+performance remains separate.
 
 **Not landed: reusing the checked plain copy buffer.** The installed
 control and candidate both returned `EIO` on an injected member seal

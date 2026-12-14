@@ -43,3 +43,9 @@ EOF, including `O_TRUNC` on an empty preallocated file. A prior overwrite
 must survive; a separate growth must leave beyond-EOF reservations in
 place. After `fdatasync`, the fixture kills its FUSE owner and checks the
 exact bytes and blocks after reopen. This is process loss, not power loss.
+
+Use `--hole-copy-eio` to copy a hole across the destination's EOF. The
+interposer refuses the zeroed replacement, and the fixture checks that the
+destination keeps its original size, bytes, and reservations. A successful
+retry must extend the file, release only the copied allocation, and survive
+clean reopen. This check does not interrupt root publication.
