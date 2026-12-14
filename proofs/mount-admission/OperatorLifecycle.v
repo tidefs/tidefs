@@ -154,6 +154,16 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions live_export_json_output_failure_preserves_outcome.
 
+(* An accepted text export receipt confirms shutdown and release before
+   the CLI attempts to deliver it. Output failure keeps that outcome. *)
+Theorem live_export_text_output_failure_preserves_completion written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery (true, true) 0 written flushed =
+    (1, Some (true, true)).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_export_text_output_failure_preserves_completion.
+
 (* Reusing the live owner does not create or release Pool custody. A
    failed receipt still identifies the existing owner or its refusal. *)
 Inductive LiveImportReuseOutcome (Owner Reason : Type) :=

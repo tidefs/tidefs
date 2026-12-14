@@ -794,6 +794,26 @@ fn write_live_pool_lifecycle_json_or_exit(
     write_live_report_json_or_exit(route, value, &report, Some(&context));
 }
 
+fn write_live_pool_lifecycle_text_or_exit(
+    route: &LivePoolRoute<'_>,
+    report: std::fmt::Arguments<'_>,
+    outcome: impl FnOnce() -> String,
+) {
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let mut stderr = io::stderr().lock();
+        let operation = route.operation;
+        let pool = route.pool;
+        let uuid = hex_uuid(&route.pool_uuid.expect("validated Pool UUID"));
+        let _ = writeln!(stderr, "tidefsctl pool {operation}: failed to write live Pool {operation} text to stdout: {error}");
+        let _ = writeln!(stderr, "tidefsctl pool {operation}: Pool {pool:?} ({uuid}): {}", outcome());
+        process::exit(1);
+    }
+}
+
 fn live_owner_error_detail_json(
     route: &LivePoolRoute<'_>,
     message: &str,
@@ -3241,18 +3261,11 @@ fn print_live_import_receipt(
         write_live_pool_lifecycle_json_or_exit(route, &value, &outcome());
     } else {
         let pool = route.pool;
-        let delivery = {
-            let mut stdout = io::stdout().lock();
-            writeln!(stdout, "pool already imported: {pool}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  import mode: {mode}")
-                .and_then(|()| stdout.flush())
-        };
-        if let Err(error) = delivery {
-            let mut stderr = io::stderr().lock();
-            let _ = writeln!(stderr, "tidefsctl pool import: failed to write live Pool import text to stdout: {error}");
-            let uuid = hex_uuid(&route.pool_uuid.expect("validated Pool UUID"));
-            let _ = writeln!(stderr, "tidefsctl pool import: Pool {pool:?} ({uuid}): {}", outcome());
-            process::exit(1);
-        }
+        write_live_pool_lifecycle_text_or_exit(
+            route,
+            format_args!("pool already imported: {pool}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  import mode: {mode}"),
+            outcome,
+        );
     }
     Ok(())
 }
@@ -3285,12 +3298,14 @@ fn print_live_export_receipt(
     ) else {
         return Err(malformed("live export receipt is missing owner details"));
     };
+    let outcome = "live owner shutdown and Pool export completed";
     if route.json {
-        write_live_pool_lifecycle_json_or_exit(route, &value, "live owner shutdown and Pool export completed");
+        write_live_pool_lifecycle_json_or_exit(route, &value, outcome);
     } else {
-        println!(
-            "pool exported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  action:     live owner shutdown and Pool export completed",
-            route.pool,
+        write_live_pool_lifecycle_text_or_exit(
+            route,
+            format_args!("pool exported: {}\n  owner:      {kind} (pid {pid})\n  mountpoint: {mountpoint}\n  action:     {outcome}", route.pool),
+            || format!("{outcome}; {kind:?} owner (pid {pid})"),
         );
     }
     Ok(())
