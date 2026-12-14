@@ -27491,6 +27491,11 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+**Taken — snajpagent a013, partial hole copy through an open unlinked source.**
+Check the Linux FUSE copy of a sparse source range after its last name is
+unlinked. Keep the descriptor's source identity, the sparse destination
+allocation behavior, and the existing ownership of whole-file copying.
+
 **A failed partial hole copy leaves the destination EOF unchanged.**
 The Linux FUSE baseline returned `EIO` but grew the destination from 8 KiB
 to 16 KiB. With one staged edit, the same refusal preserved 8 KiB, the exact
