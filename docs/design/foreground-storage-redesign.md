@@ -2856,10 +2856,45 @@ comparisons with the same compact binary varied across repeats. One
 repeat at 64 grains lost 9% throughput on 128 KiB writes with overlap
 enabled. Leave `--write` at one flight. Keep both modes experimental.
 
-The next comparison should isolate the cost of the selecting barriers
-from body execution and test a different publication contract only
-with exact recovery evidence. These runs do not qualify power-loss
-behavior or a product runtime.
+#### Mixed write phase timing
+
+The existing two barriers accounted for 39% of summed request time
+from FUSE submission to owner collection. Summed request time counts
+overlap between jobs; it is not host wall time. The shared WRITE
+interval includes local preparation and receipt collection as well as
+worker execution. It does not isolate a worker syscall.
+
+| Interval | 64 grains | 256 grains |
+| --- | ---: | ---: |
+| Submit to body receipt | 1.17 / 1.54 | 1.14 / 1.54 |
+| Ready to publication turn | 1.50 / 2.34 | 1.48 / 2.36 |
+| Build and dispatch publication | 0.07 / 0.11 | 0.07 / 0.11 |
+| Stage metadata | 0.07 / 0.11 | 0.07 / 0.11 |
+| Witness barrier | 0.74 / 1.58 | 0.76 / 1.67 |
+| Verify closure and write normal copies | 0.38 / 0.59 | 0.38 / 0.58 |
+| Normal barrier | 0.93 / 1.30 | 0.93 / 1.30 |
+| Converge selectors and collect | 0.11 / 0.14 | 0.11 / 0.14 |
+| Submit to collection | 4.79 / 5.63 | 4.85 / 5.60 |
+
+Cells show median and p95 in ms, each taken across three per-run
+statistics. Each traced run matched 384 owner and publisher records by
+generation, including 48 folds. Both traced and untraced arms retained
+768 device flushes and passed the exact reopen check. Tracing changed
+median throughput by less than 3% in this comparison. Do not compare
+its absolute rates with the earlier OpenZFS runs.
+
+At the point where the owner issued each ready head, the next
+consecutive job was ready just once across six traced runs. Grouping
+that requires both jobs to be ready at this decision would have saved
+at most two flushes in those runs. That observation does not predict
+the queue under a different protocol. Do not add a gathering delay to
+this path on the strength of the barrier timing. Keep the two barriers
+and the singleton control. Any new publication contract needs an
+explicit replay rule, exact failure tests, and an equal-contract
+comparison. Withholding a raw frame header does not supply that rule;
+the [raw append replay control](../../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
+showed that a refill can move discovery into staged bytes. These runs
+do not qualify power-loss behavior or a product runtime.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2903,6 +2938,8 @@ behavior or a product runtime.
 | Compact comparison result summary | `aa3def024e31d62cd6930e34d01ec6168cc8cd1c2032063d1daee5307bccc993` |
 | Mixed compact overlap runtime and mounted harness | `ef83a146d1d5a4477f4c10eb35c2cd5bbef64645` |
 | Mixed runs, idle controls, and fault and proof manifest | `d3199c574f3ebb470db970cd58675413c2352bd4960c5a646f39337956134076` |
+| Mixed owner and publisher trace runner | `6e4a2408f64aef3b05f3f61a26b7af0e603ce0dd` |
+| Paired traced and untraced runs, build and regression manifest | `eeae93cf8b68f47c337c8bf2803e8f7c03c5b816dce979bc1305221b6d135bf9` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

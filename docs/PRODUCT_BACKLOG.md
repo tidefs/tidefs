@@ -21639,7 +21639,10 @@ including folds, ran 13–33% faster than immediate-tree TideFS and
 recovers the exact selected prefix after either publication is cut.
 Its mixed writes ran 8–10% below same-size OpenZFS in throughput.
 Idle controls varied, so retain one-flight admission by default and
-keep the runtime experimental.
+keep the runtime experimental. The two barriers consumed 39% of
+summed request time in the mixed trace, but only one pair was ready
+together at the existing issue decision across six traced runs. Do
+not add a wait to gather a pair without new evidence.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
