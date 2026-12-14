@@ -5,9 +5,10 @@ use super::{ObjectKey, Pool, Result, StoreError};
 use rustix::fs::{self, AtFlags, CWD, FlockOperation, Mode, OFlags, ResolveFlags};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use tidefs_pool_scan::LinuxPackBacking;
 
 const PAGE: u64 = 4096;
 const LIMIT: u64 = 64 * PAGE;
@@ -25,24 +26,21 @@ pub(super) struct Directory {
 pub struct NamedPackDirectoryCandidate {
     path: PathBuf,
     dir: File,
-}
-
-impl AsFd for NamedPackDirectoryCandidate {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.dir.as_fd()
-    }
+    backing: LinuxPackBacking,
 }
 
 impl NamedPackDirectoryCandidate {
-    /// Resolve a candidate without following symlinks.
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Resolve without following symlinks, then inspect this held directory's
+    /// backing graph. Inspection can issue I/O; do not run it on a ublk queue.
+    pub fn inspect(path: &Path) -> Result<Self> {
         if !path.is_absolute() {
             return Err(StoreError::InvalidOptions {
                 reason: "pack directory must be absolute",
             });
         }
         let dir = Directory::open_path(path).map_err(|error| pack_io(path, error.into()))?;
-        Ok(Self { path: path.into(), dir })
+        let backing = LinuxPackBacking::inspect(&dir).map_err(|error| pack_io(path, error))?;
+        Ok(Self { path: path.into(), dir, backing })
     }
 
     /// The absolute name that a later import must resolve.
@@ -50,12 +48,9 @@ impl NamedPackDirectoryCandidate {
         &self.path
     }
 
-    /// Kernel device identity from the held directory, not the supplied name.
-    pub fn device(&self) -> Result<u64> {
-        self.dir
-            .metadata()
-            .map(|meta| meta.dev())
-            .map_err(|error| pack_io(&self.path, error))
+    /// Give a precise diagnostic when the serving block disk is observed.
+    pub fn depends_on_block_node(&self, node: &Path) -> bool {
+        self.backing.contains(node)
     }
 }
 
@@ -79,10 +74,10 @@ impl Pool {
     /// Open the physical directory selected by the Pool root. This does not
     /// select a pack, grant retirement, or make an optional copy authoritative.
     pub fn open_named_pack_directory(&mut self, path: &Path) -> Result<()> {
-        self.admit_named_pack_directory(NamedPackDirectoryCandidate::open(path)?)
+        self.admit_named_pack_directory(NamedPackDirectoryCandidate::inspect(path)?)
     }
 
-    /// Lock the same directory descriptor already inspected by the caller.
+    /// Refuse opaque block frontends before locking the inspected directory.
     /// The Pool must still verify its name before selecting it.
     pub fn admit_named_pack_directory(&mut self, candidate: NamedPackDirectoryCandidate) -> Result<()> {
         if self.named_packs.is_some()
@@ -94,6 +89,7 @@ impl Pool {
                 reason: "named packs require a plain raw singleton with no other pack directory",
             });
         }
+        candidate.backing.verify_independent().map_err(|error| pack_io(candidate.path(), error))?;
         self.named_packs = Some(Directory::admit(candidate, !self.read_only)?);
         Ok(())
     }
@@ -290,7 +286,7 @@ impl Directory {
             Mode::empty(), ResolveFlags::NO_SYMLINKS).map(File::from)
     }
 
-    fn admit(NamedPackDirectoryCandidate { path, dir }: NamedPackDirectoryCandidate, write: bool) -> Result<Self> {
+    fn admit(NamedPackDirectoryCandidate { path, dir, .. }: NamedPackDirectoryCandidate, write: bool) -> Result<Self> {
         let err = |error| pack_io(&path, error);
         let meta = dir.metadata().map_err(err)?;
         let kind = fs::fstatfs(&dir).map_err(|error| err(error.into()))?.f_type as u32;

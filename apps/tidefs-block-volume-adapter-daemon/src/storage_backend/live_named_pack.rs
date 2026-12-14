@@ -2,11 +2,9 @@
 //! One bounded administrative turn on the original serving volume.
 use super::{PoolVolumeBackend, PoolVolumeOwner};
 use std::{
-    collections::HashSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
@@ -62,24 +60,10 @@ impl CompletedCoalescing {
 struct Request {
     volume: String,
     action: NamedPackAction,
-    directory: Option<CheckedPackDirectory>,
+    directory: Option<NamedPackDirectoryCandidate>,
     coalescing_turn: Option<u64>,
     deadline: Instant,
     reply: mpsc::Sender<Result<NamedPackObservation, String>>,
-}
-
-struct CheckedPackDirectory {
-    candidate: NamedPackDirectoryCandidate,
-    dependencies: HashSet<PathBuf>,
-}
-
-impl CheckedPackDirectory {
-    fn open(path: &Path) -> Result<Self, String> {
-        let candidate = NamedPackDirectoryCandidate::open(path).map_err(|error| error.to_string())?;
-        let dependencies = block_dependencies(&candidate)
-            .map_err(|error| format!("inspect pack backing dependencies: {error}"))?;
-        Ok(Self { candidate, dependencies })
-    }
 }
 
 impl NamedPackControl {
@@ -103,7 +87,7 @@ impl NamedPackControl {
         // issue I/O on the serving disk. Do both on the admin thread.
         let directory = match &action {
             NamedPackAction::Configure(path) => {
-                Some(CheckedPackDirectory::open(path)?)
+                Some(NamedPackDirectoryCandidate::inspect(path).map_err(|error| error.to_string())?)
             }
             _ => None,
         };
@@ -184,23 +168,11 @@ impl PoolVolumeBackend {
                     }
                 }
                 NamedPackAction::Configure(_) => {
-                    let CheckedPackDirectory { candidate, dependencies } =
-                        directory.expect("queued configuration holds its directory");
+                    let candidate = directory.expect("queued configuration holds its directory");
                     let serving = fs::canonicalize(format!("/sys/block/ublkb{device}"))
                         .map_err(|error| error.to_string())?;
-                    if include!("named_pack_block_dependency.inc") {
+                    if candidate.depends_on_block_node(&serving) {
                         return Err("pack directory depends on the serving ublk attachment".into());
-                    }
-                    // The sysfs walk cannot follow ublk, NBD or iSCSI servers
-                    // to the disks they use, including our own queues.
-                    if include!("named_pack_ublk_dependency.inc") {
-                        return Err("pack directory depends on an unverified ublk attachment".into());
-                    }
-                    if include!("named_pack_nbd_dependency.inc") {
-                        return Err("pack directory depends on an unverified NBD attachment".into());
-                    }
-                    if include!("named_pack_iscsi_dependency.inc") {
-                        return Err("pack directory depends on an unverified iSCSI attachment".into());
                     }
                     runtime.configure_named_pack_candidate(candidate).map_err(describe)?;
                 }
@@ -226,73 +198,4 @@ impl PoolVolumeBackend {
         })();
         let _ = reply.send(result);
     }
-}
-
-// The operator must keep the mount and block graph stable. Anonymous
-// filesystems can hide dependencies that the block graph cannot describe.
-fn block_dependencies(candidate: &NamedPackDirectoryCandidate) -> io::Result<HashSet<PathBuf>> {
-    const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
-    let nodes = match tidefs_pool_scan::linux_btrfs_block_nodes(candidate, GRAPH_EDGES)? {
-        Some(nodes) => nodes,
-        None => {
-            let dev = candidate.device().map_err(io::Error::other)?;
-            let data = block_path(dev).map(|p| p.canonicalize()).transpose()?;
-            let journal = tidefs_pool_scan::linux_pack_external_log_block_node(candidate)?;
-            data.into_iter().chain(journal).collect()
-        }
-    };
-    let mut remaining = include!("named_pack_graph_charge_roots.inc")
-        .ok_or_else(|| io::Error::other("named-pack block dependency budget exceeded"))?;
-    let mut pending = nodes;
-    let mut dependencies = HashSet::new();
-    while let Some(backing) = pending.pop() {
-        if !dependencies.insert(backing.clone()) {
-            continue;
-        }
-        let mut follow = |dependency: PathBuf| -> io::Result<()> {
-            remaining = include!("named_pack_graph_charge.inc")
-                .ok_or_else(|| io::Error::other("named-pack block dependency budget exceeded"))?;
-            pending.push(dependency.canonicalize()?);
-            Ok(())
-        };
-        if backing.join("partition").try_exists()? {
-            let parent = backing.parent()
-                .ok_or_else(|| io::Error::other("named-pack partition has no block parent"))?;
-            follow(parent.to_path_buf())?;
-        } else {
-            for entry in fs::read_dir(backing.join("slaves"))? {
-                follow(entry?.path())?;
-            }
-            if backing.join("loop").try_exists()? {
-                // An anonymous backing filesystem may still depend on this
-                // attachment. Do not treat an unknown edge as a leaf.
-                let (source, journal) = loop_pack_dependencies(&backing)?;
-                let (source, journal) = include!("named_pack_loop_source.inc")
-                    .ok_or_else(|| io::Error::other("loop backing has no block device identity"))?;
-                follow(source)?;
-                if let Some(journal) = journal {
-                    follow(journal)?;
-                }
-            }
-        }
-    }
-    Ok(dependencies)
-}
-
-fn block_path(dev: u64) -> Option<PathBuf> {
-    let major = libc::major(dev);
-    (major != 0).then(|| PathBuf::from(format!("/sys/dev/block/{major}:{}", libc::minor(dev))))
-}
-
-fn loop_pack_dependencies(node: &Path) -> io::Result<(u64, Option<PathBuf>)> {
-    let name = node.file_name().ok_or_else(|| io::Error::other("loop device has no name"))?;
-    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(Path::new("/dev").join(name))?;
-    let metadata = file.metadata()?;
-    if !metadata.file_type().is_block_device()
-        || block_path(metadata.rdev()).is_none_or(|path| path.canonicalize().ok().as_deref() != Some(node))
-    {
-        return Err(io::Error::other("loop device identity differs from sysfs"));
-    }
-    tidefs_pool_scan::linux_loop_pack_dependencies(&file, node)
 }

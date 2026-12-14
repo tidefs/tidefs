@@ -33,9 +33,6 @@ tidefs-local-filesystem = { workspace = true }
 tidefs-local-object-store = { workspace = true }
 tidefs-types-package-profile-catalog = { workspace = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-tidefs-pool-scan = { workspace = true }
-
 [features]
 delegated-volume = ["dep:tidefs-pool-log", "dep:tidefs-delegation-rpc", "dep:tokio", "dep:rustix"]
 delegated-peer-reader = ["delegated-volume", "tidefs-pool-log/delegated-frame-sink"]

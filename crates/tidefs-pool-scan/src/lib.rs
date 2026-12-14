@@ -17,6 +17,10 @@
 pub mod committed_root;
 pub mod label;
 pub mod label_writer;
+#[cfg(target_os = "linux")]
+mod named_pack_graph;
+#[cfg(target_os = "linux")]
+pub use named_pack_graph::LinuxPackBacking;
 pub mod rebuild;
 pub mod result;
 pub mod segment;
@@ -2295,7 +2299,7 @@ pub fn linux_member_range(
 /// Block dependencies of an open loop device and its verified sysfs node.
 /// For a regular image, include the hosting filesystem's external journal or log.
 #[cfg(target_os = "linux")]
-pub fn linux_loop_pack_dependencies(
+fn linux_loop_pack_dependencies(
     file: &fs::File,
     node: &Path,
 ) -> std::io::Result<(u64, Option<PathBuf>)> {
@@ -2363,7 +2367,7 @@ fn linux_loop_status(file: &fs::File) -> std::io::Result<LoopInfo64> {
 /// stable; foreign, absent or incomplete sysfs observations are errors.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-pub fn linux_btrfs_block_nodes(
+fn linux_btrfs_block_nodes(
     dir: impl std::os::fd::AsFd,
     limit: usize,
 ) -> std::io::Result<Option<Vec<PathBuf>>> {
@@ -2429,7 +2433,7 @@ pub fn linux_btrfs_block_nodes(
 /// `st_dev` alone does not establish a complete roster. Direct Btrfs is
 /// probed separately. The caller must keep the block graph stable.
 #[cfg(target_os = "linux")]
-pub fn linux_pack_external_log_block_node(
+fn linux_pack_external_log_block_node(
     file: impl std::os::fd::AsFd,
 ) -> std::io::Result<Option<PathBuf>> {
     const EXT4_SUPER_MAGIC: u32 = 0xef53;
