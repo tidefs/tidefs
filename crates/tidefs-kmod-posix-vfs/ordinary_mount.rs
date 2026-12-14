@@ -308,14 +308,27 @@ fn mutate(
     Ok((namespace, writer))
 }
 
-fn verify_root_once(
-    member: &Member,
+struct SelectedMount<'a> {
+    held: VerifiedPoolRoot<'a>,
+    row: usize,
+    reference: Dataset,
+    root: wire::Commit,
+    state: envelope::Verified,
+    ranges: write::Ranges,
+    head: u64,
+}
+
+// Keep the verified inventory and namespace off the caller's stack while
+// replanning a prepared update. Allocate before serial promotion can write.
+#[inline(never)]
+fn select_mount<'a>(
+    member: &'a Member,
     target: &str,
     key: &[u8; 32],
     writable: bool,
     owned: bool,
-    mut fold: Option<(write::Checkpoint, &mut bool)>,
-) -> Result<Option<VerifiedMount>> {
+    started: Option<&mut bool>,
+) -> Result<KBox<SelectedMount<'a>>> {
     let (pool, name) = split_target(target)?;
     let mut held = if writable {
         admit_filesystem_writer(member, pool)?
@@ -344,6 +357,7 @@ fn verify_root_once(
     let state = envelope::verify(&objects, reference.id, &root, auth, None)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
+    let selected = KBox::new_uninit(GFP_KERNEL)?;
     // Authenticate the named view before switching either raw span selector.
     // Re-admission verifies the new inventory without changing the catalog,
     // range head, or selected dataset that produced `state` and `ranges`.
@@ -355,54 +369,106 @@ fn verify_root_once(
         if !owned || !ranges.is_empty() {
             return Err(ordinary::unsupported());
         }
-        let (_, started) = fold.as_mut().ok_or_else(ordinary::unsupported)?;
+        let started = started.ok_or_else(ordinary::unsupported)?;
         held = ordinary::rollover::promote_serial(held, pool, row, reference, started)?;
     }
-    if held.prepared.is_some() {
-        let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
-        if ranges.is_empty() {
-            let next = prepared_commit(&held, row, reference)?;
-            if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
-                if !rename::recover(&held, row, reference, &root, &next, &state, key, started, None)? {
-                    growth::recover(&held, row, reference, &root, &next, &state, key, started)?;
-                }
-            } else if next.next_inode == root.next_inode
-                && next.inode_count.checked_add(1) == Some(root.inode_count)
-            {
-                if !rename::recover(&held, row, reference, &root, &next, &state, key, started, None)? {
-                    unlink::recover(&held, row, reference, &root, &next, &state, key, started)?;
-                }
-            } else {
-                create::recover(&held, row, reference, &root, &next, &state, key, started)?;
+    Ok(selected.write(SelectedMount {
+        held,
+        row,
+        reference,
+        root,
+        state,
+        ranges,
+        head,
+    }))
+}
+
+#[inline(never)]
+fn recover_selected(selected: &SelectedMount<'_>, key: &[u8; 32], started: &mut bool) -> Result {
+    let SelectedMount {
+        held,
+        row,
+        reference,
+        root,
+        state,
+        ranges,
+        head,
+    } = selected;
+    let (row, reference, head) = (*row, *reference, *head);
+    if ranges.is_empty() {
+        let next = prepared_commit(held, row, reference)?;
+        if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
+            if !rename::recover(held, row, reference, root, &next, state, key, started, None)? {
+                growth::recover(held, row, reference, root, &next, state, key, started)?;
+            }
+        } else if next.next_inode == root.next_inode
+            && next.inode_count.checked_add(1) == Some(root.inode_count)
+        {
+            if !rename::recover(held, row, reference, root, &next, state, key, started, None)? {
+                unlink::recover(held, row, reference, root, &next, state, key, started)?;
             }
         } else {
-            let file = ranges
-                .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
-                .ok_or_else(ordinary::unsupported)?;
-            let next = prepared_commit(&held, row, reference)?;
-            if next.next_inode != root.next_inode || next.inode_count != root.inode_count {
-                return Err(ordinary::dirty());
-            }
-            // A pure checkpoint has no new directory at the namespace suffix.
-            // Both paths must replan and match the exact graph before sealing.
-            if !rename::recover(&held, row, reference, &root, &next, &state, key, started, Some(&file))? {
-                fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
-            }
+            create::recover(held, row, reference, root, &next, state, key, started)?;
         }
-        return Ok(None);
-    }
-    if let Some((mode, started)) = fold {
-        if let Some(file) = ranges.checkpoint_file(&state.namespace, head, mode)? {
-            if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, &file, key)? {
-                let mut base = WriteBase::from_held(held, row, reference)?;
-                if base.first_placement_generation()? != birth {
-                    return Err(ordinary::dirty());
-                }
-                publish_graph(member, &mut base, &graph, started, None)?;
-                return Ok(None);
-            }
+    } else {
+        let file = ranges
+            .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
+            .ok_or_else(ordinary::unsupported)?;
+        let next = prepared_commit(held, row, reference)?;
+        if next.next_inode != root.next_inode || next.inode_count != root.inode_count {
+            return Err(ordinary::dirty());
+        }
+        // A pure checkpoint has no new directory at the namespace suffix.
+        // Both paths must replan and match the exact graph before sealing.
+        if !rename::recover(
+            held,
+            row,
+            reference,
+            root,
+            &next,
+            state,
+            key,
+            started,
+            Some(&file),
+        )? {
+            fold::recover(held, row, reference, root, state, &file, key, started)?;
         }
     }
+    Ok(())
+}
+
+#[inline(never)]
+fn publish_selected(
+    member: &Member,
+    selected: KBox<SelectedMount<'_>>,
+    graph: &[ordinary::publish::NewObject],
+    birth: u64,
+    started: &mut bool,
+) -> Result {
+    let SelectedMount {
+        held,
+        row,
+        reference,
+        ..
+    } = KBox::into_inner(selected);
+    let mut base = WriteBase::from_held(held, row, reference)?;
+    if base.first_placement_generation()? != birth {
+        return Err(ordinary::dirty());
+    }
+    publish_graph(member, &mut base, graph, started, None)
+}
+
+#[inline(never)]
+fn finish_selected(selected: KBox<SelectedMount<'_>>, writable: bool) -> Result<VerifiedMount> {
+    let SelectedMount {
+        held,
+        reference,
+        root,
+        state,
+        ranges,
+        head,
+        ..
+    } = KBox::into_inner(selected);
     let namespace = state.namespace;
     if writable {
         // Only the checked head selects entries. A complete raw record
@@ -417,10 +483,54 @@ fn verify_root_once(
             if ranges.is_empty() { head } else { 0 },
             ranges,
         )?;
-        Ok(Some((namespace, write::Ranges::default(), Some(writer))))
+        Ok((namespace, write::Ranges::default(), Some(writer)))
     } else {
-        Ok(Some((namespace, ranges, None)))
+        Ok((namespace, ranges, None))
     }
+}
+
+#[inline(never)]
+fn verify_root_once(
+    member: &Member,
+    target: &str,
+    key: &[u8; 32],
+    writable: bool,
+    owned: bool,
+    mut fold: Option<(write::Checkpoint, &mut bool)>,
+) -> Result<Option<VerifiedMount>> {
+    let selected = select_mount(
+        member,
+        target,
+        key,
+        writable,
+        owned,
+        fold.as_mut().map(|(_, started)| &mut **started),
+    )?;
+    if selected.held.prepared.is_some() {
+        let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
+        recover_selected(&selected, key, started)?;
+        return Ok(None);
+    }
+    if let Some((mode, started)) = fold {
+        if let Some(file) =
+            selected
+                .ranges
+                .checkpoint_file(&selected.state.namespace, selected.head, mode)?
+        {
+            if let Some((graph, birth)) = fold::plan(
+                &selected.held,
+                selected.reference,
+                &selected.root,
+                &selected.state,
+                &file,
+                key,
+            )? {
+                publish_selected(member, selected, &graph, birth, started)?;
+                return Ok(None);
+            }
+        }
+    }
+    finish_selected(selected, writable).map(Some)
 }
 
 type VerifiedMount = (namespace::Namespace, write::Ranges, Option<write::Writer>);

@@ -11608,17 +11608,26 @@ evidence manifest SHA-256 is `ae53782ff753a0cc98add88eae639a613b09828dadb99f9e60
 the proof log SHA-256 is `767b4867e4b1b8b6f9836ff63dbdde4c4091e09d9b88d38b3956f0758429c1ae`.
 This was a VM and simulation run, not physical power-cut or board evidence.
 
-**Taken — session b851, M3 native VFS prepared rename recovery kernel fault.**
-On the QA-signed `e135a92d3` package, owner-loss and native block passed,
-but writable native VFS recovery of the intact prepared cross-directory
-rename with 20 seed entries faulted in the Linux 7.3.8 kernel. The empty
-seed arm passed. Stop this package's M4 replay until M3 passes. Isolate
-the recovery fault, check the exact predecessor and successor with the
-existing native and FUSE workload, and require the damaged-prepared
-control to refuse without changing selection. Keep the existing on-media
-format, durability rules and full recovery checks.
-Guest b851 `m3-frame-peer-zstd-large-replay.nD8UGV`; evidence manifest SHA-256:
+**M3 native VFS: bound mount stack during prepared rename recovery.**
+The QA-signed `e135a92d3` package passed owner loss and native block, but
+faulted in Linux 7.3.8 while recovering an intact prepared cross-directory
+rename with 20 seed entries. Its empty seed arm and a focused rerun passed;
+the fault was intermittent. Guest b851 `m3-frame-peer-zstd-large-replay.nD8UGV`
+retains the failing console and manifest SHA-256
 `97e8485e25e2e4026c99fd2c3d8b19dcdf159a1447b20ba68ebf223258b8e3b4`.
+
+Native mount now holds the authenticated selection on the heap before
+replanning. The prepared path borrows that selection and still requires
+an exact successor before sealing. No media format or durability rules
+changed. The rebuilt module booted with the signed kernel, CLI and block
+module and passed all four vacant/replacement and empty/filled rename
+cases. Read-only reopened the exact predecessor; damaged prepares refused
+unchanged; intact prepares recovered to the exact native and FUSE successor.
+The candidate shows lower stack use at the recovery call site, not a
+measured high-water mark or proof of the original fault's cause. Repeat
+M3 and then M4 on a fresh signed install before claiming either gate.
+Guest b851 `m3-mount-stack-current-replay.tBAkTU` evidence manifest SHA-256:
+`d88ea18697869d756cc508d5f729642f0fe89fe003b661bd8bf1f296ca6ba53b`.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
