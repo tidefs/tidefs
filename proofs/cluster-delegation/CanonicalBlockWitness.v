@@ -246,3 +246,27 @@ Qed.
 Print Assumptions admitted_range_is_bounded.
 Print Assumptions publish_range_exact.
 Print Assumptions late_missing_fragment_keeps_range_private.
+
+(* The connection authenticates the peer, but carries no earlier authority. *)
+Definition stream_reply (authenticated live serving : bool) previous used (q : request)
+    fresh exact complete :=
+  authenticated && live && serving && (previous <? round q) && (used <? 32) &&
+  fresh && exact && complete.
+
+Theorem open_stream_cannot_replace_quorum authenticated live serving previous used q exact complete :
+  stream_reply authenticated live serving previous used q false exact complete = false.
+Proof. unfold stream_reply. now rewrite !andb_false_r. Qed.
+
+Theorem stream_refuses_replayed_round authenticated live serving used q fresh exact complete :
+  stream_reply authenticated live serving (round q) used q fresh exact complete = false.
+Proof. unfold stream_reply. now rewrite Nat.ltb_irrefl, !andb_false_r. Qed.
+
+Theorem completed_stream_round_has_live_authority authenticated live serving previous used q fresh exact complete :
+  stream_reply authenticated live serving previous used q fresh exact complete = true ->
+  live = true /\ serving = true /\ previous < round q /\ used < 32 /\
+  fresh = true /\ exact = true /\ complete = true.
+Proof. unfold stream_reply. rewrite !andb_true_iff, !Nat.ltb_lt. intuition. Qed.
+
+Print Assumptions open_stream_cannot_replace_quorum.
+Print Assumptions stream_refuses_replayed_round.
+Print Assumptions completed_stream_round_has_live_authority.
