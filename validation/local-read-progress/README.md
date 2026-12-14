@@ -455,8 +455,12 @@ and `--require-overlap` on the candidate.
 For two materialized boundaries, `punch-pair-left`, `punch-pair-right`,
 `zero-range-partial` and `zero-range-partial-right` hold either peer chunk.
 Use `--expect-wait` before paired admission and `--require-overlap` with it.
-`punch-pair-right-hole` seeds a hole at the right boundary and holds the
-left data chunk; it must still wait.
+`punch-pair-left-hole`, `punch-pair-right-hole`, `zero-range-left-hole`
+and `zero-range-right-hole` seed a hole in the named boundary and hold
+its opposite peer data chunk. Use `--expect-wait` before sparse-boundary
+admission and `--require-overlap` with it. Reopen checks exact bytes;
+punch checks the resulting hole and freed data charges, and zero range
+charges only the part of the seeded hole that became reserved.
 
 `allocate-aligned` holds the manifest read for default `fallocate` one
 chunk past an aligned EOF. Use `--expect-wait` on the baseline and
