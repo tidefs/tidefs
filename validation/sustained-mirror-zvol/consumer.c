@@ -10,7 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { PAGE = 4096, PAGES = 64 * 1024 * 1024 / PAGE, HOT = 32, WRITES = 12288 };
+enum { PAGE = 4096, PAGES = 64 * 1024 * 1024 / PAGE, HOT = 32, WRITES = 12288, ONE_PAGE = 6 };
 static unsigned char expected[PAGE] __attribute__((aligned(PAGE)));
 static unsigned char actual[PAGE] __attribute__((aligned(PAGE)));
 static uint64_t samples[WRITES];
@@ -96,7 +96,8 @@ int main(int argc, char **argv)
     if (argc != 4) return 2;
     const char *verb = argv[1];
     unsigned count = !strcmp(argv[3], "sustained") ? WRITES : !strcmp(argv[3], "smoke") ? 64 : 0;
-    int verifying = !strcmp(verb, "seed-check") || !strcmp(verb, "check");
+    int verifying = !strcmp(verb, "seed-check") || !strcmp(verb, "check")
+        || !strcmp(verb, "check-one");
     if (!count) return 2;
     int fd = open(argv[2], (verifying ? O_RDONLY : O_RDWR) | O_DIRECT | O_CLOEXEC);
     uint64_t bytes;
@@ -106,6 +107,12 @@ int main(int argc, char **argv)
     if (!strcmp(verb, "seed")) {
         put(fd, PAGES - 1, 1);
         for (unsigned page = 0; page < HOT; ++page) put(fd, page, 2 + page);
+    } else if (!strcmp(verb, "write-one")) {
+        put(fd, ONE_PAGE, 2 + HOT);
+        puts("M2:mirror-one-acknowledged");
+        if (fflush(stdout)) fail("fflush");
+        /* Hold the same descriptor until the host cuts the guest. */
+        for (;;) pause();
     } else if (!strcmp(verb, "write")) {
         uint64_t start = now();
         for (unsigned i = 0; i < count; ++i) {
@@ -128,9 +135,12 @@ int main(int argc, char **argv)
         /* Hold the original descriptor through the VM cut. */
         for (;;) pause();
     } else if (verifying) {
-        unsigned first = !strcmp(verb, "seed-check") ? 2 : 2 + count;
-        for (unsigned page = 0; page < PAGES; ++page)
-            check(fd, page, page < HOT ? first + page : page == PAGES - 1 ? 1 : 0);
+        unsigned first = !strcmp(verb, "check") ? 2 + count : 2;
+        int one = !strcmp(verb, "check-one");
+        for (unsigned page = 0; page < PAGES; ++page) {
+            unsigned id = page < HOT ? first + page : page == PAGES - 1 ? 1 : 0;
+            check(fd, page, one && page == ONE_PAGE ? 2 + HOT : id);
+        }
         printf("M2:mirror-%s-exact pages=%u\n", verb, PAGES);
     } else {
         return 2;

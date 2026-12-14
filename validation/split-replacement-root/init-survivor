@@ -9,11 +9,12 @@ exec </dev/console >/dev/console 2>&1
 trap 'rc=$?; for f in /owner.log /client.log /result; do if [ -f "$f" ]; then cat "$f"; fi; done; echo "M2:exit=$rc"; poweroff -f' EXIT
 mount -t proc proc /proc
 mount -t sysfs sys /sys
-mode= profile=smoke
+mode= profile=smoke erasure=0
 for word in $(cat /proc/cmdline); do
     case "$word" in
         tidefs_m2=*) mode=${word#*=};;
         survivor_sustained=1) profile=sustained;;
+        survivor_erasure=1) erasure=1;;
     esac
 done
 case "$mode" in seed|write|write-acked|inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuild-acked|resume|refuse|check|check-acked) ;; *) exit 2;; esac
@@ -39,7 +40,8 @@ mount_owner() {
     done
 }
 attach() {
-    tidefsctl block attach "$pool/data" "$@" --queue-depth 8 >/client.log 2>&1 & client=$!
+    target=$1; shift
+    tidefsctl block attach "$pool/$target" "$@" --queue-depth 8 >/client.log 2>&1 & client=$!
     i=0
     until [ -b /dev/ublkb0 ] && grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /client.log; do
         kill -0 "$client"; i=$((i+1)); [ "$i" -lt 600 ]; sleep .05
@@ -55,28 +57,36 @@ seed)
     cp /guard /mnt/guard; sync
     tidefsctl snapshot create "$pool@saved"
     tidefsctl pool export "$pool"; wait "$owner"
-    if [ "$profile" = smoke ]; then
+    if [ "$profile" = smoke ] && [ "$erasure" = 0 ]; then
         tidefsctl snapshot create "$pool/data@saved" --devices "$@"
     fi
-    attach --devices "$@"
+    attach data --devices "$@"
     consumer seed /dev/ublkb0 "$profile"
     consumer seed-check /dev/ublkb0 "$profile"
     detach
-    if [ "$profile" = sustained ]; then
+    if [ "$profile" = sustained ] || [ "$erasure" = 1 ]; then
         tidefsctl snapshot create "$pool/data@saved" --devices "$@"
     fi
     echo M2:survivor-seed;;
 write)
-    LD_PRELOAD=/checkpoint-cut.so attach --devices "$@"
-    dd if=/dev/zero of=/attempt bs=4096 count=1
-    printf 'not committed' | dd of=/attempt conv=notrunc
+    LD_PRELOAD=/checkpoint-cut.so attach data --devices "$@"
     touch /require-mirror-batch /cut-before-selection /hold-peer-selection /cut-selector /arm
     echo M2:prepare-sync-issued
-    dd if=/attempt of=/dev/ublkb0 bs=4096 seek=6 count=1 oflag=direct conv=notrunc,fsync
+    if [ "$erasure" = 1 ]; then
+        consumer write-one /dev/ublkb0 smoke
+    else
+        dd if=/dev/zero of=/attempt bs=4096 count=1
+        printf 'not committed' | dd of=/attempt conv=notrunc
+        dd if=/attempt of=/dev/ublkb0 bs=4096 seek=6 count=1 oflag=direct conv=notrunc,fsync
+    fi
     echo M2:prepare-unexpected-ack; exit 5;;
 write-acked)
-    attach --devices "$@"
-    consumer write /dev/ublkb0 "$profile"
+    attach data --devices "$@"
+    if [ "$erasure" = 1 ]; then
+        consumer write-one /dev/ublkb0 smoke
+    else
+        consumer write /dev/ublkb0 "$profile"
+    fi
     exit 5;;
 inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuild-acked|resume|refuse)
     if [ "$mode" != "${mode#replace-}" ]; then
@@ -129,23 +139,37 @@ inspect|inspect-pending|replace-cut|replace-cut-candidate|replace-restore|rebuil
     tidefsctl pool export "$pool"; wait "$owner"
     echo "M2:survivor-$mode";;
 check|check-acked)
-    attach --devices "$@"
+    attach data --devices "$@"
     if [ "$mode" = check-acked ]; then
-        consumer check /dev/ublkb0 "$profile"
+        if [ "$erasure" = 1 ]; then
+            consumer check-one /dev/ublkb0 smoke
+        else
+            consumer check /dev/ublkb0 "$profile"
+        fi
     else
         consumer seed-check /dev/ublkb0 smoke
     fi
     detach
-    tidefsctl snapshot rollback "$pool/data@saved" --devices "$@"
-    attach --devices "$@"
-    if [ "$profile" = sustained ]; then
+    if [ "$erasure" = 1 ]; then
+        tidefsctl snapshot clone create "$pool/captured" "$pool/data@saved" --devices "$@"
+        attach captured --devices "$@"
+    else
+        tidefsctl snapshot rollback "$pool/data@saved" --devices "$@"
+        attach data --devices "$@"
+    fi
+    if [ "$erasure" = 1 ]; then
+        consumer seed-check /dev/ublkb0 smoke >/snapshot-check
+        grep -Fxq 'M2:mirror-seed-check-exact pages=16384' /snapshot-check
+    elif [ "$profile" = sustained ]; then
         consumer seed-check /dev/ublkb0 "$profile"
     else
         truncate -s 67108864 /expected-empty
         cmp /expected-empty /dev/ublkb0
     fi
     detach
-    if [ "$profile" = sustained ]; then
+    if [ "$erasure" = 1 ]; then
+        echo M2:survivor-seeded-snapshot-exact
+    elif [ "$profile" = sustained ]; then
         echo M2:survivor-sustained-and-seeded-snapshot-exact
     elif [ "$mode" = check-acked ]; then
         echo M2:survivor-acknowledged-and-empty-snapshot-exact

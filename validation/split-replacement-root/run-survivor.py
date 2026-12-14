@@ -12,11 +12,12 @@ import tempfile
 
 home = Path(__file__).absolute().parent
 source = home.parents[1]
-if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] not in ("controls", "sustained")):
-    raise SystemExit(f'usage: {sys.argv[0]} CLI KERNEL UBLK_MODULE|builtin NEW_OUTPUT_DIRECTORY [controls|sustained]')
+if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] not in ("controls", "sustained", "erasure")):
+    raise SystemExit(f'usage: {sys.argv[0]} CLI KERNEL UBLK_MODULE|builtin NEW_OUTPUT_DIRECTORY [controls|sustained|erasure]')
 cli, kernel, dest = (Path(sys.argv[n]).resolve() for n in (1, 2, 4))
 controls = sys.argv[5:] == ["controls"]
 sustained = sys.argv[5:] == ["sustained"]
+erasure = sys.argv[5:] == ["erasure"]
 ublk = None if sys.argv[3] == 'builtin' else Path(sys.argv[3]).resolve(strict=True)
 power = runpy.run_path(str(source / 'validation/power-cut/run.py'))
 assert shutil.disk_usage(dest.parent).free > (3 << 30)
@@ -69,8 +70,9 @@ def disk(path):
 
 
 def boot(place, mode, a, *members, **checks):
+    profile = 'survivor_sustained=1' if sustained else 'survivor_erasure=1' if erasure else ''
     argv = power['guest_command'](kernel, dest / 'boot.cpio.gz', mode, a, members, kvm=True,
-                                  extra_cmdline='survivor_sustained=1' if sustained else '')
+                                  extra_cmdline=profile)
     timeout = 1500 if sustained and mode == 'write-acked' else 420
     return power['run_guest'](argv, place, mode, timeout, **checks)
 
@@ -79,13 +81,25 @@ left, right = dest / 'left.raw', dest / 'right.raw'
 disk(left)
 disk(right)
 boot(dest, 'seed', left, right, expect=('M2:survivor-seed',))
+# Raw receipt slots in the disposable test image, not recovery authority.
+choice_offsets = (282624, 286720, 290816)
+
+
 def choices(path):
     with path.open('rb') as file:
-        return [os.pread(file.fileno(), 80, offset) for offset in (282624, 286720, 290816)]
+        return [os.pread(file.fileno(), 80, offset) for offset in choice_offsets]
 
 prior = {path: choices(path) for path in (left, right)}
 for normal_a, normal_b, witness in prior.values():
     assert len(normal_a) == 80 and any(normal_a[8:16]) and normal_a == normal_b == witness
+if erasure:
+    ack = dest / 'acknowledged'
+    ack.mkdir()
+    backings = [ack / path.name for path in (left, right)]
+    for original, member in zip((left, right), backings, strict=True):
+        sp.run(['cp', '--sparse=always', original, member], check=True, timeout=30)
+    boot(ack, 'write-acked', *backings, cut_when=('M2:mirror-one-acknowledged',))
+
 if controls or sustained:
     ack = dest / 'acknowledged'
     ack.mkdir()
@@ -130,7 +144,7 @@ if controls or sustained:
 
 boot(dest, 'write', left, right, cut_when=('M2:prepare-sync-issued',
      'M2:mixed-mirror-both-pairs-synced ', 'M2:mixed-all-prepared-before-selector '),
-     forbid=('M2:prepare-unexpected-ack',))
+     forbid=('M2:prepare-unexpected-ack', 'M2:mirror-one-acknowledged'))
 for path, before in prior.items():
     after = choices(path)
     number = lambda prefix: int.from_bytes(prefix[:8], 'little')
@@ -138,6 +152,41 @@ for path, before in prior.items():
     assert number(after[2]) == number(before[2]) + 1 and number(after[2][8:]) > number(before[2][8:])
     print(path.name, 'prior gen/birth', number(before[2]), number(before[2][8:]),
           'prepared gen/birth', number(after[2]), number(after[2][8:]), flush=True)
+
+
+if erasure:
+    for original, committed in zip((left, right), backings, strict=True):
+        prepared, selected = choices(original), choices(committed)
+        assert len(selected[0]) == 80 and selected == [selected[0]] * 3
+        assert selected[0] == prepared[2] and selected[0] != prepared[0]
+        for history, member in (('prepared', original), ('acknowledged', committed)):
+            before = choices(member)
+            for slot in (0, 1):
+                loc = dest / f'{member.stem}-{history}-erase-{slot}'
+                loc.mkdir()
+                survivor, candidate = loc / 'survivor.raw', loc / 'replacement.raw'
+                sp.run(['cp', '--sparse=always', member, survivor], check=True, timeout=30)
+                with survivor.open('r+b') as image:
+                    assert os.pwrite(image.fileno(), bytes(80), choice_offsets[slot]) == 80
+                    os.fsync(image.fileno())
+                after = before.copy()
+                after[slot] = bytes(80)
+                assert choices(survivor) == after
+                survivor_hash = digest(survivor)
+                boot(loc, 'inspect', survivor, expect=('M2:survivor-inspect',))
+                assert digest(survivor) == survivor_hash, f'{loc.name}: inspection changed survivor'
+                disk(candidate)
+                boot(loc, 'rebuild-acked', survivor, candidate, expect=('M2:survivor-rebuild-acked',))
+                if history == 'prepared':
+                    boot(loc, 'check', survivor, candidate, expect=('M2:mirror-seed-check-exact pages=16384',
+                         'M2:survivor-seeded-snapshot-exact'))
+                else:
+                    boot(loc, 'check-acked', survivor, candidate, expect=('M2:mirror-check-one-exact pages=16384',
+                         'M2:survivor-seeded-snapshot-exact'))
+                print(f'M2:survivor-single-erasure-exact {loc.name}', flush=True)
+                survivor.unlink()
+                candidate.unlink()
+    sys.exit(0)
 
 
 def framed_root(path, *, birth=None, key=None, at=False):
