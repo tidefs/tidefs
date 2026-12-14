@@ -5114,10 +5114,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, exact Pool identity in background owner readiness.**
-Check the Pool name and UUID in the status reply before acknowledging a
-newly launched owner. Preserve the existing PID, carrier, mountpoint, and
-startup timeout checks.
+**Background Pool startup checks the live reply before reporting readiness.**
+In a Linux socket fixture, the old launcher accepted a reply with the wrong
+Pool name when the PID, carrier kind, and mountpoint matched. Readiness now
+also requires the expected Pool name and UUID. The fixture accepts the exact
+reply, and a real background import still becomes ready and exports normally.
 
 **Live `pool status` confirms the selected Pool identity.**
 In a Linux socket fixture, the old command accepted another Pool's status and
