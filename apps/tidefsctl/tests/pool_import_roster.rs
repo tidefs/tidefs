@@ -1466,6 +1466,83 @@ fn offline_status_refuses_a_root_extent_outside_the_layout() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_preserves_a_dead_owners_import_record() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let (members, _, pool) = fixture(work.path(), false);
+    let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(uuid_hex(&pool.uuid));
+    let digest_members = || members.each_ref().map(|member| digest(member));
+    let before = digest_members();
+    let status = |json, paths: &[PathBuf]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "status", &pool.name]);
+        if json {
+            command.arg("--json");
+        }
+        command.arg("--devices").args(paths).output().unwrap()
+    };
+
+    fs::create_dir_all(lock_dir).unwrap();
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    // Same observation scope, but a PID above Linux's pid_max. This is a
+    // dead, well-formed ordinary record rather than a parse failure.
+    let record = format!(
+        "{} 1 {} {} {}\n",
+        i32::MAX,
+        boot.trim(),
+        fs::metadata("/proc/self/ns/pid").unwrap().ino(),
+        fs::metadata("/proc/self/ns/time").unwrap().ino(),
+    );
+    let mut file = File::create_new(&claim).unwrap();
+    file.write_all(record.as_bytes()).unwrap();
+    let inode = file.metadata().unwrap().ino();
+    drop(file);
+
+    let refused = [true, false].map(|json| status(json, &members));
+    let retained = fs::read_to_string(&claim).ok();
+    let retained_inode = fs::metadata(&claim).ok().map(|metadata| metadata.ino());
+    if retained_inode == Some(inode) {
+        fs::remove_file(&claim).unwrap();
+    }
+    assert_eq!(retained.as_deref(), Some(record.as_str()), "{refused:?}");
+    assert_eq!(retained_inode, Some(inode), "{refused:?}");
+    assert_eq!(digest_members(), before);
+    let [json, text] = refused;
+    assert_eq!(json.status.code(), Some(1), "{json:?}");
+    assert!(json.stderr.is_empty(), "{json:?}");
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("health").is_none(), "{report}");
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("retains a dead import owner's record"),
+        "{report}"
+    );
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    let error = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        error.contains("retains a dead import owner's record"),
+        "{error}"
+    );
+
+    for (paths, expected) in [(&members[..], "ONLINE"), (&members[..1], "DEGRADED")] {
+        let idle = status(true, paths);
+        assert!(idle.status.success(), "{idle:?}");
+        let report: serde_json::Value = serde_json::from_slice(&idle.stdout).unwrap();
+        assert_eq!(report["health"], expected, "{report}");
+        assert!(!claim.exists(), "{report}");
+    }
+    assert_eq!(digest_members(), before);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_a_shortened_member() {
     let work = tempfile::tempdir().unwrap();
     let (members, _, pool) = fixture(work.path(), false);
