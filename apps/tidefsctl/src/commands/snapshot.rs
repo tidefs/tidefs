@@ -1072,34 +1072,6 @@ impl From<String> for OfflineSnapshotError {
     }
 }
 
-fn with_admitted_volume_snapshot<A, T>(
-    pool: &str,
-    devices: &[PathBuf],
-    operation: &str,
-    source: &str,
-    live_args: LivePoolAdminArgs,
-    check: impl FnOnce(&PoolRuntime) -> tidefs_pool_runtime::Result<A>,
-    apply: impl FnOnce(&mut PoolRuntime, A) -> tidefs_pool_runtime::Result<T>,
-) -> T {
-    with_admitted_snapshot_mutation(
-        pool, devices, operation, live_args,
-        |pool, _| {
-            let runtime = PoolRuntime::open(pool)
-                .map_err(|error| format!("failed to inspect canonical Pool catalog: {error}"))?;
-            match snapshot_source_type(&runtime, source)? {
-                tidefs_dataset_lifecycle::DatasetType::Volume => check(&runtime).map_err(|error| error.to_string()),
-                tidefs_dataset_lifecycle::DatasetType::Filesystem => Err(format!(
-                    "filesystem snapshot source '{source}' is not mounted; mount that filesystem and retry without --devices"
-                )),
-                tidefs_dataset_lifecycle::DatasetType::Snapshot => Err(format!(
-                    "snapshot source '{source}' is itself a snapshot, not a filesystem or volume"
-                )),
-            }
-        },
-        |pool, _, admitted| mutate_volume_snapshot(pool, |runtime| apply(runtime, admitted)),
-    ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false))
-}
-
 fn volume_snapshot_exit(operation: &str, error: String, json: bool) -> ! {
     if json {
         println!(
@@ -1630,22 +1602,71 @@ fn handle_snapshot_create(target: NamedSnapshotTarget, devices: Option<&[PathBuf
     } = target;
     let live_args =
         super::live_owner::live_admin_args([("target", LivePoolAdminArg::String(target.clone()))]);
-    let summary = if let Some(devices) = devices.filter(|devices| !devices.is_empty()) {
-        with_admitted_volume_snapshot(
-            &pool,
-            devices,
-            "create",
-            &source,
-            live_args,
-            |runtime| runtime.check_volume_snapshot_create(&target),
-            |runtime, admitted| runtime.create_admitted_volume_snapshot(&target, admitted),
-        )
-    } else {
+    let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot", "create", &pool, false, live_args,
-        )
+        );
     };
-    print_volume_snapshot_outcome("created", &summary, false);
+    let (_, name) = target.rsplit_once('@').expect("parsed snapshot target");
+    let created = with_admitted_snapshot_mutation(
+        &pool, devices, "create", live_args,
+        |read_only, options| inspect_offline_snapshot_create(read_only, options, &source, &target, name),
+        |writable, options, admitted| match admitted {
+            OfflineSnapshotCreate::Volume(id) => mutate_volume_snapshot(writable, |runtime| {
+                runtime.create_admitted_volume_snapshot(&target, id).map(CreatedSnapshot::Volume)
+            }),
+            OfflineSnapshotCreate::Filesystem { key, dataset } => mutate_admitted_filesystem_snapshot(
+                writable, &source, options, key, dataset, |fs| {
+                    fs.check_offline_snapshot_create(name).map_err(|error| error.to_string())?;
+                    fs.create_snapshot(name).map_err(|error| error.to_string()).map(CreatedSnapshot::Filesystem)
+                },
+            ),
+        },
+    ).unwrap_or_else(|error| volume_snapshot_exit("create", error, false));
+    match created {
+        CreatedSnapshot::Volume(summary) => print_volume_snapshot_outcome("created", &summary, false),
+        CreatedSnapshot::Filesystem(summary) => println!(
+            "snapshot '{}' (source tx={}, source gen={}, created gen={}) created",
+            if source == "root" { &summary.name } else { &target },
+            summary.source_transaction_id, summary.source_generation, summary.created_at_generation,
+        ),
+    }
+}
+
+enum OfflineSnapshotCreate {
+    Volume(tidefs_dataset_lifecycle::DatasetId),
+    Filesystem { key: RootAuthenticationKey, dataset: [u8; 16] },
+}
+
+enum CreatedSnapshot {
+    Volume(VolumeSnapshotSummary),
+    Filesystem(SnapshotSummary),
+}
+
+fn inspect_offline_snapshot_create(
+    pool: Pool, options: &StoreOptions, source: &str, target: &str, name: &str,
+) -> Result<OfflineSnapshotCreate, String> {
+    use tidefs_dataset_lifecycle::DatasetType;
+
+    let runtime = PoolRuntime::open(pool)
+        .map_err(|error| format!("failed to inspect canonical Pool catalog: {error}"))?;
+    match snapshot_source_type(&runtime, source)? {
+        DatasetType::Volume => runtime.check_volume_snapshot_create(target)
+            .map(OfflineSnapshotCreate::Volume).map_err(|error| error.to_string()),
+        DatasetType::Filesystem => {
+            let key = super::required_root_authentication_key("snapshot create")?;
+            let fs = LocalFileSystem::open_mounted_on_pool(
+                runtime.into_pool(), source, options.clone(), LocalStorageAllocatorPolicy::default(),
+                key, RecoveryPolicy::ReadOnly,
+            ).map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+            require_writable_snapshot_root(&fs)?;
+            fs.check_offline_snapshot_create(name).map_err(|error| error.to_string())?;
+            Ok(OfflineSnapshotCreate::Filesystem { key, dataset: fs.mounted_dataset_id() })
+        }
+        DatasetType::Snapshot => Err(format!(
+            "snapshot source '{source}' is itself a snapshot, not a filesystem or volume"
+        )),
+    }
 }
 
 fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBuf]>) {
@@ -2933,42 +2954,47 @@ fn change_exported_filesystem_snapshot<A, T>(
         drop(writable);
         return Err(release_snapshot_claim_for_recovery(owner, format!("activate Pool labels: {error}")));
     }
-    let mut fs = match LocalFileSystem::open_mounted_on_pool(
-        writable,
-        filesystem,
-        options,
-        LocalStorageAllocatorPolicy::default(),
-        key,
-        RecoveryPolicy::default(),
+    let result = match mutate_admitted_filesystem_snapshot(
+        writable, filesystem, options, key, dataset, |fs| change(fs, admitted),
     ) {
-        Ok(fs) => fs,
-        Err(error) => return Err(release_snapshot_claim_for_recovery(owner, format!("writable filesystem open failed: {error}"))),
+        Ok(report) => Ok(report),
+        Err(OfflineSnapshotError::Refused(error)) => Err(error),
+        Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(release_snapshot_claim_for_recovery(owner, error)),
     };
-    let result = require_admitted_snapshot_filesystem(&fs, dataset)
-        .and_then(|()| require_writable_snapshot_root(&fs))
-        .and_then(|()| change(&mut fs, admitted));
-    if fs.mutation_requires_reopen() {
-        let error = result.err().unwrap_or_else(|| "filesystem requires reopen".into());
-        drop(fs);
-        return Err(release_snapshot_claim_for_recovery(owner, error));
-    }
-    let closed = fs
-        .close_mounted()
-        .map_err(|error| format!("close filesystem: {error}"));
-    drop(fs);
-    if let Err(close) = closed {
-        let error = match result {
-            Ok(_) => close,
-            Err(error) => format!("{error}; additionally {close}"),
-        };
-        return Err(release_snapshot_claim_for_recovery(owner, error));
-    }
     let exported = owner.export_offline().map_err(|error| format!("export Pool: {error}"));
     match (result, exported) {
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(offline_snapshot_reopen(error)),
         (Err(error), Err(export)) => Err(offline_snapshot_reopen(format!("{error}; additionally {export}"))),
     }
+}
+
+fn mutate_admitted_filesystem_snapshot<T>(
+    writable: Pool,
+    filesystem: &str,
+    options: StoreOptions,
+    key: RootAuthenticationKey,
+    dataset: [u8; 16],
+    change: impl FnOnce(&mut LocalFileSystem) -> Result<T, String>,
+) -> Result<T, OfflineSnapshotError> {
+    let mut fs = LocalFileSystem::recover_admitted_filesystem_on_pool(writable, filesystem, dataset, options, key)
+        .map_err(|error| OfflineSnapshotError::NeedsReopen(format!("writable filesystem open failed: {error}")))?;
+    let result = require_writable_snapshot_root(&fs).and_then(|()| change(&mut fs));
+    if fs.mutation_requires_reopen() {
+        let error = result.err().unwrap_or_else(|| "filesystem requires reopen".into());
+        return Err(OfflineSnapshotError::NeedsReopen(error));
+    }
+    let closed = fs
+        .close_mounted()
+        .map_err(|error| format!("close filesystem: {error}"));
+    if let Err(close) = closed {
+        let error = match result {
+            Ok(_) => close,
+            Err(error) => format!("{error}; additionally {close}"),
+        };
+        return Err(OfflineSnapshotError::NeedsReopen(error));
+    }
+    result.map_err(OfflineSnapshotError::Refused)
 }
 
 fn handle_holds(args: SnapshotHoldsArgs) {

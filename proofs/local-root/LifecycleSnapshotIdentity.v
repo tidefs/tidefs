@@ -212,6 +212,25 @@ Proof.
   intros H. split; [now apply Nat.eqb_eq|congruence].
 Qed.
 
+(* Filesystem capture also checks the destination name after recovery.
+   No capture is selected if it would replace an existing entry. *)
+Definition capture_admitted_filesystem
+    (admitted recovered generation : nat) (writable vacant : bool) :=
+  if writable && vacant then capture_admitted_volume admitted recovered generation else None.
+
+Theorem filesystem_capture_requires_exact_writable_source_and_vacant_name
+    admitted recovered generation writable vacant selected :
+  capture_admitted_filesystem admitted recovered generation writable vacant = Some selected ->
+  admitted = recovered /\ selected = generation /\ writable = true /\ vacant = true.
+Proof.
+  destruct writable, vacant; cbn; try discriminate.
+  intro captured.
+  apply capture_uses_the_recovered_generation_of_the_admitted_volume in captured as [same current].
+  auto.
+Qed.
+
+Print Assumptions filesystem_capture_requires_exact_writable_source_and_vacant_name.
+
 (* A hold operation addresses the admitted retained reference, but computes
    its count change on the recovered state of that same snapshot. *)
 Definition change_admitted_snapshot_hold (admitted recovered : nat * nat)

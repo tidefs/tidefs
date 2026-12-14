@@ -6812,7 +6812,7 @@ impl PoolDatasetOwner {
         };
         Self::open_filesystem_on_pool(
             store, dataset_path, options, allocator_policy, root_authentication_key,
-            key_for_struct, log_device_device_path, recovery_policy,
+            key_for_struct, log_device_device_path, recovery_policy, None,
         )
     }
 
@@ -6835,7 +6835,27 @@ impl PoolDatasetOwner {
         }
         Self::open_filesystem_on_pool(
             pool, dataset_path, options, allocator_policy, root_authentication_key,
-            None, None, recovery_policy,
+            None, None, recovery_policy, None,
+        )
+    }
+
+    /// Recover an admitted filesystem for an offline edit. This cannot
+    /// initialize a Pool root or select a replacement at the same path.
+    pub fn recover_admitted_filesystem_on_pool(
+        pool: Pool,
+        dataset_path: &str,
+        dataset_id: [u8; 16],
+        options: StoreOptions,
+        key: RootAuthenticationKey,
+    ) -> Result<Self> {
+        if pool.is_read_only() {
+            return Err(FileSystemError::CorruptState {
+                reason: "offline edit requires writable Pool access",
+            });
+        }
+        Self::open_filesystem_on_pool(
+            pool, dataset_path, options, LocalStorageAllocatorPolicy::default(), key,
+            None, None, RecoveryPolicy::default(), Some(dataset_id),
         )
     }
 
@@ -6855,7 +6875,7 @@ impl PoolDatasetOwner {
         allocator_policy.validate()?;
         Self::open_filesystem_on_pool(
             pool, "root", options, allocator_policy, root_authentication_key,
-            None, None, RecoveryPolicy::ReadOnly,
+            None, None, RecoveryPolicy::ReadOnly, None,
         )
     }
 
@@ -6868,6 +6888,7 @@ impl PoolDatasetOwner {
         key_for_struct: Option<StoreEncryptionKey>,
         log_device_device_path: Option<PathBuf>,
         recovery_policy: RecoveryPolicy,
+        admitted_dataset_id: Option<[u8; 16]>,
     ) -> Result<Self> {
         let root_path = store.config().root_path.clone();
         // Check locked-dataset condition: import an encrypted pool without
@@ -6887,6 +6908,11 @@ impl PoolDatasetOwner {
         let (state, mounted_dataset_id, pending_replicated_repair_reconciliations) = if unpublished
             || missing_root
         {
+            if admitted_dataset_id.is_some() {
+                return Err(FileSystemError::CorruptState {
+                    reason: "cannot initialize a missing admitted filesystem during writable recovery",
+                });
+            }
             if dataset_path != "root" {
                 return Err(FileSystemError::CorruptState {
                     reason: "named filesystem dataset is absent from an unpublished Pool",
@@ -6916,6 +6942,11 @@ impl PoolDatasetOwner {
             (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
         } else {
             let dataset_id = mounted_filesystem_id(store.dataset_catalog(), dataset_path)?;
+            if admitted_dataset_id.is_some_and(|id| id != *dataset_id.as_bytes()) {
+                return Err(FileSystemError::CorruptState {
+                    reason: "admitted filesystem changed identity during writable recovery",
+                });
+            }
             let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
                 store.dataset_catalog().get_by_id(&dataset_id)
             else {
@@ -10644,14 +10675,30 @@ impl PoolDatasetOwner {
             })
     }
 
-    pub fn create_snapshot(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
-        self.ensure_mutation_allowed("create mounted filesystem snapshot")?;
-        let name = snapshot_name_bytes(name.as_ref())?;
+    fn vacant_snapshot_name(&self, name: &str) -> Result<Vec<u8>> {
+        let name = snapshot_name_bytes(name)?;
         if self.filesystem.state.snapshots.contains_key(&name) {
             return Err(FileSystemError::SnapshotAlreadyExists {
                 name: String::from_utf8_lossy(&name).into_owned(),
             });
         }
+        Ok(name)
+    }
+
+    /// Check the destination on the authenticated filesystem without a write.
+    pub fn check_offline_snapshot_create(&self, name: &str) -> Result<()> {
+        self.vacant_snapshot_name(name)?;
+        if self.dataset_catalog().contains(&format!("{}@{name}", self.mounted_dataset_path())) {
+            return Err(FileSystemError::CorruptState {
+                reason: "snapshot destination already exists in the Pool catalog",
+            });
+        }
+        Ok(())
+    }
+
+    pub fn create_snapshot(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
+        self.ensure_mutation_allowed("create mounted filesystem snapshot")?;
+        let name = self.vacant_snapshot_name(name.as_ref())?;
         let protect_snapshot_append = self.store.can_protect_coupled_raw_root()
             && !has_raw_filesystem_root_slots(self.store.pool());
         // If the source needs committing, that is a separate durability
