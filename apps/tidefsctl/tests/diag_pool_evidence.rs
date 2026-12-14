@@ -504,7 +504,7 @@ fn exported_store_roster_limits_are_reported_before_inspection() {
 
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, encode_label_with_all_extensions,
-        seal_label_with_all_extensions, PoolLifecycleKindV1, PoolLifecycleRecordV1,
+        seal_label_with_all_extensions, DeviceClass, PoolLifecycleKindV1, PoolLifecycleRecordV1,
     };
     let labels = members.each_ref().map(|member| {
         let file = File::options().read(true).write(true).open(member).unwrap();
@@ -517,18 +517,31 @@ fn exported_store_roster_limits_are_reported_before_inspection() {
     let created: Value = serde_json::from_slice(&create.stdout).unwrap();
     let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
     let existing_record = "unreadable import record\n";
-    // Keep the roster and each member's redundant labels consistent, but
-    // leave one field from an interrupted publication out of sync.
-    for (split_txg, fact_set) in [
-        (true, "exported-label-only-conflicting-commit-groups"),
-        (false, "exported-label-only-conflicting-lifecycle"),
+    enum Disagreement {
+        DeviceClass,
+        CommitGroup,
+        Lifecycle,
+    }
+    // Keep the roster and both copies on each member consistent. Change
+    // only one field between members so each refusal has a distinct cause.
+    for (different, fact_set) in [
+        (Disagreement::DeviceClass, "exported-label-only-conflicting-device-classes"),
+        (Disagreement::CommitGroup, "exported-label-only-conflicting-commit-groups"),
+        (Disagreement::Lifecycle, "exported-label-only-conflicting-lifecycle"),
     ] {
         for (index, (file, label, layout)) in labels.iter().enumerate() {
             let mut label = label.clone();
-            if split_txg && index == 1 {
-                label.commit_group += 1;
+            let mut sequence = 1;
+            if index == 1 {
+                match different {
+                    Disagreement::DeviceClass => {
+                        assert_ne!(label.device_class, DeviceClass::Ssd);
+                        label.device_class = DeviceClass::Ssd;
+                    }
+                    Disagreement::CommitGroup => label.commit_group += 1,
+                    Disagreement::Lifecycle => sequence += 1,
+                }
             }
-            let sequence = if split_txg { 1 } else { index as u64 + 1 };
             let record = PoolLifecycleRecordV1::new(
                 sequence, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
             ).unwrap();
