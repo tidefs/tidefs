@@ -1368,7 +1368,8 @@ fn print_live_owner_response(
         println!("{value:#}");
         return Ok(exit_code);
     }
-    if route.command == "pool" && matches!(route.operation, "import" | "export") {
+    let pool_import_or_export = matches!((route.command, route.operation), ("pool", "import" | "export"));
+    if pool_import_or_export {
         if exit_code == 0 {
             if route.operation == "import" {
                 print_live_import_receipt(&response.body, route)?;
@@ -1719,6 +1720,10 @@ fn print_live_owner_response(
             let detail = if identified_status && route.json {
                 detail.map(|detail| live_typed_error_detail(detail, route,
                     "live status error did not contain a valid diagnostic for the requested command",
+                )).transpose()?
+            } else if pool_import_or_export && route.json {
+                detail.map(|detail| live_typed_error_detail(detail, route,
+                    "live Pool import or export error did not contain a valid diagnostic for the requested command",
                 )).transpose()?
             } else if pool_destroy && route.json {
                 detail.map(|detail| live_pool_destroy_error_detail(detail, route)).transpose()?

@@ -1084,17 +1084,17 @@ Qed.
 
 Print Assumptions live_pool_status_facts_require_matching_live_identity.
 
-(* A typed refusal projects only recognized diagnostic fields. Extra owner
-   fields cannot enter that projection even on a well-formed refusal. *)
-Definition live_status_diagnostics (diagnostic : nat -> bool) fields := filter diagnostic fields.
+(* Status, import and export refusals project only recognized diagnostic
+   fields, not status facts or completion receipts. *)
+Definition live_error_diagnostics (diagnostic : nat -> bool) fields := filter diagnostic fields.
 
-Theorem live_status_diagnostics_do_not_publish_status_facts diagnostic fields field :
-  In field (live_status_diagnostics diagnostic fields) -> diagnostic field = true.
+Theorem live_error_diagnostics_do_not_publish_result_fields diagnostic fields field :
+  In field (live_error_diagnostics diagnostic fields) -> diagnostic field = true.
 Proof.
-  unfold live_status_diagnostics. rewrite filter_In. tauto.
+  unfold live_error_diagnostics. rewrite filter_In. tauto.
 Qed.
 
-Print Assumptions live_status_diagnostics_do_not_publish_status_facts.
+Print Assumptions live_error_diagnostics_do_not_publish_result_fields.
 
 (* Scrub findings need the selected Pool even when the report failed. The
    legacy Pool name field must agree with the structured identity. *)
