@@ -13508,14 +13508,39 @@ native 16 MiB raw replay horizon before content admission. Existing
 namespace and xattr restrictions remain, and repeated small reads can
 reverify a full chunk. This check does not establish read-performance parity.
 
-**Taken — session three, bound read verification work on clean native VFS.**
-Compare the ordinary read-only VFS against OpenZFS on the same host and
-media. Eliminate repeated chunk verification for small buffered reads by
-populating the kernel's clean file cache from the exact selected receipt.
-Keep dirty, active-intent and writable paths unchanged. Require exact
-holes, EOF, overlapping readers and unchanged media; after the cache is
-evicted a fresh read must still refuse selected damage. Do not cover
-ACL/xattr admission, native writeback, or new mmap behavior in this slice.
+**Cache verified buffered reads on clean native VFS.**
+Clean read-only ordinary mounts now fill the Linux file cache from the held
+view. A cold fill still verifies the selected extent before marking pages
+uptodate. A warm read can use the verified copy until it is evicted. Writable
+and active-intent mounts do not use this cache. This does not add mmap or
+ACL/xattr admission.
+
+The Linux 7.3.8 KVM module passed the focused `--live-read-damage-only`
+runner: two overlapping readers agreed across sparse holes and unaligned
+EOF through hard links; after page eviction an externally damaged selected
+chunk returned `EUCLEAN` without copying data, and restoring that byte
+restored the exact read. The guest did not change either member. Rocq checked
+the acceptance model for complete fills, zero padding, failure and eviction.
+It assumes the checked extent bytes and Linux page-lock semantics; it is not
+a refinement proof of either the kernel adapter or member I/O.
+
+| Median of three reads on VM104 | Cold MiB/s | Cold p95 (µs) | Warm MiB/s | Warm p95 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Exact TideFS control (Linux 7.3.8) | 2.513 | 1595.938 | 2.504 | 1624.108 |
+| TideFS with clean cache (Linux 7.3.8) | 39.747 | 0.580 | 6710.097 | 0.560 |
+| OpenZFS 2.4.1 (Linux 7.0.0-44-generic) | 576.586 | 32.600 | 941.981 | 3.790 |
+
+Each fresh guest used two vCPUs, 768 MiB RAM and a read-only 128 MiB raw
+VirtIO member on tmpfs with QEMU `cache=none`. The same reader issued 4 KiB
+sequential `pread` at depth one over an exact 42 MiB file and repeated it
+warm, then checked SHA-256. OpenZFS used a single vdev, 128 KiB records,
+compression off and its default data checksum. The comparison is diagnostic:
+the kernels and checksum work differ, the exact TideFS control was repeated
+separately, and this did not time xfstests. The cold path is still about 14.5×
+slower; cache-hit p95 understates the cold stalls. Keep the performance gate
+closed and measure the remaining per-extent cost before changing verification.
+Run evidence SHA-256:
+`0fe32e175e4134b544b3056ecfe46220a7de66a5ccab4689b5e178e40d7be02a`.
 
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`

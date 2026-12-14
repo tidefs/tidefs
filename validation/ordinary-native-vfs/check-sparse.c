@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define TAIL (3 * 131072 + 17)
@@ -72,8 +73,18 @@ static void check(const char *path, const char *alias)
 		a.st_size == SIZE && b.st_size == SIZE &&
 		(a.st_mode & 07777) == 0640 && a.st_mode == b.st_mode,
 		"both links must report the same inode, mode, size and link count");
+	pid_t reader = fork();
+	int status;
+	require(reader >= 0, "start overlapping reader");
+	if (reader == 0) {
+		for (off_t at = 2; at < SIZE; at += 4093)
+			compare(other, at, 8191);
+		_exit(0);
+	}
 	for (off_t at = 0; at < SIZE; at += 65521)
 		compare(fd, at, 65521);
+	require(waitpid(reader, &status, 0) == reader && WIFEXITED(status) &&
+		WEXITSTATUS(status) == 0, "overlapping reader verified the same inode");
 	compare(other, 2, 6);
 	compare(other, 131070, 12);
 	compare(other, TAIL - 2, 18);

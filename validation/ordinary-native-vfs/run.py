@@ -1493,12 +1493,14 @@ def damage_mounted_chunk(disk):
 
 
 if live_read_only:
-    disk = work / 'live-read-damage.raw'
-    with disk.open('xb') as f:
-        f.truncate(96 << 20)
-    boot(disk, 'inline', 'seed')
-    damage_mounted_chunk(disk)
-    boot(disk, 'inline', 'native')
+    for shape in ('inline', 'sparse'):
+        disk = work / f'live-read-{shape}.raw'
+        with disk.open('xb') as f:
+            f.truncate(96 << 20)
+        boot(disk, shape, 'seed', f'{shape}-seed')
+        if shape == 'inline':
+            damage_mounted_chunk(disk)
+        boot(disk, shape, 'native', f'{shape}-native')
     raise SystemExit(0)
 
 
