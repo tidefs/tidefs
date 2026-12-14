@@ -3740,6 +3740,11 @@ and both members after release, with unchanged member bytes. Successful
 label discovery still requires retained-member admission before reading a
 composition. Ordinary import and segment-format diagnostics are unchanged.
 
+**Taken — snajpagent ba0690, report encrypted Pool labels without attempting diagnostic composition reads.**
+When selected exported Store labels agree on encryption, report the keyless
+inspection boundary before taking a diagnostic import claim. Do not read an
+envelope or change ordinary import.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
