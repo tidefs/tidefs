@@ -3720,6 +3720,12 @@ requires exclusive custody before unlinking it. A byte-identical replacement
 stays in place and the inspection reports refusal. Normal release and
 carrier recovery still pass.
 
+**Taken — snajpagent 065d, release the claim on storage-node import preflight refusal.**
+A storage-node Pool import that is refused before member writes should
+release its exact claim so a corrected attempt can proceed immediately.
+Keep the claim if activation has started and the outcome is uncertain.
+Check the real member import path on Linux.
+
 **Offline diagnostics select topology independently for each Pool.** Adding
 an unrelated Pool previously made `diag --devices` report an older `EXPORTED`
 copy instead of the selected `ACTIVE` copy. Diagnostics now group verified
