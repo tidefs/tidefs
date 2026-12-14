@@ -7545,6 +7545,11 @@ stdout fails. Discovery continues after the first failed write, so later
 owner diagnostics still reach stderr. Normal text, JSON, and identity checks
 are unchanged.
 
+**Taken — snajpagent 326b, check aggregate `pool status` text delivery.**
+When `pool status` has no Pool operand, distinguish failed stdout delivery
+from an owner refusal and keep later owner diagnostics. Keep direct status,
+aggregate dataset inventory, and JSON unchanged.
+
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
 file, an alias, and a partition-shaped name. It also returned success for a
