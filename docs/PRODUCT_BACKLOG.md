@@ -5454,10 +5454,11 @@ later healthy owner. It now checks the opened file, reports the invalid
 record, and keeps the healthy Pool row. A real headless owner still passed
 inventory and export.
 
-**Taken — snajpagent deeb, live owner request framing at the daemon.**
-Refuse unterminated JSON before live owner dispatch. Verify that a real
-headless owner rejects EOF after a status request without a newline and
-still answers the complete request.
+**Live owners dispatch only complete newline-delimited requests.**
+A real headless owner previously handled a valid status request followed by
+EOF without a newline. It now reports a malformed request before dispatch,
+answers the same request with its newline, and still imports and exports
+normally.
 
 **Live owner responses require a complete newline-delimited frame.**
 The old `pool list` accepted valid JSON followed by EOF as a successful reply.
