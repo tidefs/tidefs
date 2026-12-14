@@ -13068,7 +13068,6 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
     let first_inventory = list_on(&first);
     assert_eq!(success(list().output().unwrap()), first_inventory);
     mount(&mut second, &second_uuid, second_bytes);
-    let second_inventory = list_on(&second);
     let assert_ambiguous = |result: Output| {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         assert!(result.stdout.is_empty(), "{result:?}");
@@ -13088,6 +13087,38 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
     assert!(candidates.contains(&Value::String(first_uuid.clone())));
     assert!(candidates.contains(&Value::String(second_uuid.clone())));
     assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
+    let scrub = |pool: &Pool<'_>, selector: &str, uuid: &str, passed: bool| {
+        let output = ctl().args(["snapshot", "scrub", selector, "--json", "--devices"])
+            .arg(&pool.member).output().unwrap();
+        assert_eq!(output.status.code(), Some(i32::from(!passed)), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["pool_name"], pool_name, "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["state_source"], "live-owner", "{report}");
+        assert_eq!(report["pass"], passed, "{report}");
+        assert_eq!(report["repair_attempted"], false, "{report}");
+        report
+    };
+    for (pool, uuid) in [(&first, first_uuid.as_str()), (&second, second_uuid.as_str())] {
+        assert_eq!(scrub(pool, &target, uuid, true)["snapshot"], target);
+        let missing = format!("{pool_name}@missing");
+        let report = scrub(pool, &missing, uuid, false);
+        assert_eq!(report["snapshot"], missing, "{report}");
+        assert!(report["scan_error"].as_str().is_some_and(|error| error.contains("missing")), "{report}");
+    }
+    let volume = format!("{pool_name}/data");
+    json(ctl().args(["volume", "create", &volume, "--size", "1MiB", "--devices"]).arg(&second.member));
+    let saved_volume = format!("{volume}@saved");
+    success(ctl().args(["snapshot", "create", &saved_volume, "--devices"]).arg(&second.member).output().unwrap());
+    let report = scrub(&second, &saved_volume, &second_uuid, true);
+    assert_eq!(report["target"], saved_volume, "{report}");
+    assert_eq!(report["scope"], "retained-volume-snapshot", "{report}");
+    let missing_volume = format!("{volume}@missing");
+    let report = scrub(&second, &missing_volume, &second_uuid, false);
+    assert_eq!(report["target"], missing_volume, "{report}");
+    assert_eq!(report["scope"], "retained-volume-snapshot", "{report}");
+    let second_inventory = list_on(&second);
     assert_ambiguous(create());
     assert_ambiguous(bookmark("create", "anchor").output().unwrap());
     assert_eq!(list_on(&first), first_inventory);

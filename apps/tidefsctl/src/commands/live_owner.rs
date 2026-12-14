@@ -2831,6 +2831,29 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_scrub_rejects_another_pools_report_even_after_a_failed_scan() {
+        let route = LivePoolRoute {
+            command: "snapshot",
+            operation: "scrub",
+            pool: "tank",
+            pool_uuid: Some([0x42; 16]),
+            json: true,
+            args: LivePoolAdminArgs::default(),
+        };
+        for exit in [0, 1] {
+            let response = LivePoolAdminResponse::command_report_machine_json(exit, serde_json::json!({
+                "pool": "tank",
+                "pool_name": "tank",
+                "pool_uuid": hex_uuid(&[0x43; 16]),
+                "pass": exit == 0,
+            }).to_string());
+            assert!(matches!(print_live_owner_response(response, &route),
+                Err(LiveOwnerRequestError::Owner { message, .. })
+                    if message.contains("did not confirm the requested Pool name and UUID")));
+        }
+    }
+
+    #[test]
     fn pool_repair_machine_report_uses_typed_live_owner_route() {
         let dir = tempfile::tempdir().unwrap();
         let socket_path = dir.path().join("owner.sock");
