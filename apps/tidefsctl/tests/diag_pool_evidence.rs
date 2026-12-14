@@ -501,6 +501,61 @@ fn incomplete_exported_store_roster_is_reported_before_inspection() {
     let idle = diag(&both);
     assert_eq!(idle["entries"][0]["fact_set"], "exported-label-only-no-selected-composition", "{idle}");
     assert_eq!(members.each_ref().map(digest), before);
+
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, encode_label_with_all_extensions,
+        seal_label_with_all_extensions, PoolLifecycleKindV1, PoolLifecycleRecordV1,
+    };
+    let labels = members.each_ref().map(|member| {
+        let file = File::options().read(true).write(true).open(member).unwrap();
+        let mut wire = vec![0; POOL_LABEL_SIZE];
+        file.read_exact_at(&mut wire, 0).unwrap();
+        let layout = decode_device_layout_v1_bytes(&wire).unwrap().unwrap();
+        (file, decode_label(&wire).unwrap(), layout)
+    });
+    let roster = labels.each_ref().map(|(_, label, _)| label.device_guid);
+    // Model an interrupted lifecycle publication, keeping both redundant
+    // copies on each member consistent and preserving the common roster.
+    for (index, (file, label, layout)) in labels.into_iter().enumerate() {
+        let record = PoolLifecycleRecordV1::new(
+            index as u64 + 1, label.topology_generation, PoolLifecycleKindV1::Clear, &[],
+        ).unwrap();
+        let capacity = label.device_capacity_bytes;
+        let label = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), Some(record)).unwrap();
+        let mut wire = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, Some(&layout), Some(&roster), Some(record), &mut wire).unwrap();
+        for offset in [0, capacity - POOL_LABEL_SIZE as u64] {
+            file.write_all_at(&wire, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+    }
+    let split = members.each_ref().map(digest);
+    let created: Value = serde_json::from_slice(&create.stdout).unwrap();
+    let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let existing_record = "unreadable import record\n";
+    for claim_present in [false, true] {
+        if claim_present {
+            fs::write(&claim, existing_record).unwrap();
+        }
+        for paths in [both, [both[1], both[0]]] {
+            let report = diag(&paths);
+            let entry = &report["entries"][0];
+            assert_eq!(report["availability"], "limited", "{report}");
+            assert_eq!(entry["fact_set"], "exported-label-only-conflicting-lifecycle", "{report}");
+            assert_eq!(entry["state"], "EXPORTED");
+            assert_eq!(entry["committed_root_count"], 0);
+            assert!(entry["selected_composition_generation"].is_null());
+            assert!(!report.to_string().contains("mirror-a"));
+            assert!(!report.to_string().contains("mirror-b"));
+        }
+        if claim_present {
+            assert_eq!(fs::read_to_string(&claim).unwrap(), existing_record);
+            fs::remove_file(&claim).unwrap();
+        } else {
+            assert!(!claim.exists());
+        }
+    }
+    assert_eq!(members.each_ref().map(digest), split);
 }
 
 #[cfg(target_os = "linux")]

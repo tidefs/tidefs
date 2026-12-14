@@ -3784,9 +3784,12 @@ the old summary interface and stopped the binary's test target from compiling.
 The Linux CLI test now checks that a selected active label requires a live
 owner and reports no root evidence. Runtime behavior is unchanged.
 
-**Taken — snajpagent ba0690, report selected lifecycle disagreement in offline diagnostics.**
-Retain redacted label facts but do not attempt Store inspection when the
-selected exported members disagree on the lifecycle record.
+**Offline diagnostics identify conflicting Pool lifecycle records.** When
+selected exported Store members disagree on the lifecycle record, `diag
+--devices` reports `exported-label-only-conflicting-lifecycle` before taking
+an inspection claim. Linux checks covered both member orders, with and
+without an existing import record. Member bytes and the record stayed
+unchanged. This is label evidence only; diagnostics do not repair the Pool.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
