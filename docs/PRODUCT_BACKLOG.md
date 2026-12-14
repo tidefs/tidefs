@@ -31826,6 +31826,11 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
+**Taken — snajpagent cache goal: keep invalid host RAM policy from stalling cache bypass.**
+Use the shared cache admission path and confirm a managed Linux reader
+can bypass invalid policy with a full diagnostic pipe without losing
+its exact read or grant return.
+
 **Integrated — initialize the shared Linux host RAM policy.**
 Run `tidefsctl pool cache-ram-slots COUNT --initialize` as root before
 starting participating mounts or readers. The command publishes the count
