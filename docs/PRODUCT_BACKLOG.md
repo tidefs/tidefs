@@ -6562,6 +6562,11 @@ Both filesystem roots and the linked witness stayed exact; a later offline
 destroy removed only the requested filesystem. This repairs the marker, not
 the destroyed filesystem's payload space.
 
+**Taken — session e384, refuse detached destroy with a selected zero-link inode.**
+When an orphan marker is missing, use the already authenticated inode
+table to decide whether destroy still needs writable recovery. Verify
+refusal before writes and successful deletion after ordinary cleanup.
+
 **Taken — session e384, recover space after destroying a named filesystem.**
 On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
 data did not let the next writer sync even one more byte before `ENOSPC`
