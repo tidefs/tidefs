@@ -15737,6 +15737,26 @@ fn live_two_operand_snapshot_holds_require_the_visible_root() {
     assert_eq!(success(legacy(&pool, "holds", true)), root_row);
     assert_eq!(child_holds("holds"), child_row);
     assert_eq!(inventory(&pool, false), both_rows);
+    for operands in [
+        &[pool.name.as_str()][..],
+        &[pool.name.as_str(), "saved"],
+        &[child_snapshot.as_str()],
+    ] {
+        for explicit in [false, true] {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let mut command = ctl();
+            command.args(["snapshot", "holds"]).args(operands);
+            if explicit {
+                command.arg("--devices").arg(&pool.member);
+            }
+            let output = command.stdout(Stdio::from(full)).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{operands:?}: {stderr}");
+            assert!(stderr.contains("failed to write live hold report to stdout:"), "{stderr}");
+            assert!(!stderr.contains("panicked") && !stderr.contains("refused request"), "{stderr}");
+        }
+    }
+    assert_eq!(inventory(&pool, false), both_rows);
     let assert_root_unmounted = |pool: &Pool<'_>, explicit: bool| {
         for operation in ["holds", "hold", "release"] {
             let output = legacy(pool, operation, explicit);
