@@ -65,9 +65,18 @@ pub enum Stage {
 
 const STAGES: usize = Stage::ReclaimPageBuild as usize + 1;
 
+/// Location-only evidence. Neither a read grant nor a verification result.
+#[derive(Debug)]
+pub struct ReclaimPair {
+    pub payload: (u64, u64),
+    pub receipt: (u64, u64),
+    pub separate_reads: u64,
+}
+
 pub struct Sample {
     pub nanos: [u64; STAGES],
     pub calls: [u64; STAGES],
+    pub reclaim_pairs: Option<Vec<Option<ReclaimPair>>>,
 }
 
 impl Default for Sample {
@@ -75,6 +84,7 @@ impl Default for Sample {
         Self {
             nanos: [0; STAGES],
             calls: [0; STAGES],
+            reclaim_pairs: None,
         }
     }
 }
@@ -85,6 +95,37 @@ thread_local! {
 
 pub fn start() {
     CURRENT.with_borrow_mut(|current| *current = Some(Sample::default()));
+}
+
+pub fn start_with_reclaim_layout() {
+    CURRENT.with_borrow_mut(|current| {
+        *current = Some(Sample {
+            reclaim_pairs: Some(Vec::with_capacity(256)),
+            ..Sample::default()
+        });
+    });
+}
+
+pub fn reclaim_layout_enabled() -> bool {
+    CURRENT.with_borrow(|current| {
+        current
+            .as_ref()
+            .is_some_and(|sample| sample.reclaim_pairs.is_some())
+    })
+}
+
+pub fn record_reclaim_pair(pair: Option<ReclaimPair>) {
+    CURRENT.with_borrow_mut(|current| {
+        if let Some(pairs) = current
+            .as_mut()
+            .and_then(|sample| sample.reclaim_pairs.as_mut())
+        {
+            // Prefix only if the caller ever sees a larger legacy index.
+            if pairs.len() < 256 {
+                pairs.push(pair);
+            }
+        }
+    });
 }
 
 pub fn take() -> Option<Sample> {

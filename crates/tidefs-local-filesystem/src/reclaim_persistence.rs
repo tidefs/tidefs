@@ -182,8 +182,17 @@ fn encode_paged(
         if let Some(rows) = current_rows {
             // Missing or damaged predecessor authority must not be silently
             // replaced. A selected page can be reused only after strict readback.
+            #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+            use tidefs_local_object_store::pool::foreground_write_service_probe::profile;
+            #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+            let trace_layout = profile::reclaim_layout_enabled();
             for (count, digest) in rows {
                 mounted_write_phase!(ReclaimPageRead, || read_page(runtime, keyspace, count, digest))?;
+                #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+                if trace_layout {
+                    let key = page_key(keyspace.dataset_id(), digest);
+                    profile::record_reclaim_pair(runtime.pool().profile_reclaim_pair(key, (count * ENTRY_BYTES) as u64));
+                }
                 if !previous.insert(*digest) {
                     return Err(corrupt("duplicate page in selected mounted reclaim index"));
                 }

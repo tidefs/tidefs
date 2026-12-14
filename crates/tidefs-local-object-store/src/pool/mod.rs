@@ -18673,6 +18673,18 @@ impl Pool {
         })
     }
 
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    pub fn profile_reclaim_pair(&self, key: ObjectKey, size: u64) -> Option<foreground_write_service_probe::profile::ReclaimPair> {
+        let quote = self.quote_raw_dependency_read(key, size)?;
+        let frame = |location: ObjectLocation| {
+            (location.record_offset, LocalObjectStore::checked_record_total_len_u64(location.payload_len))
+        };
+        Some(foreground_write_service_probe::profile::ReclaimPair {
+            payload: frame(quote.birth.payload), receipt: frame(quote.birth.receipt),
+            separate_reads: quote.credit.reads,
+        })
+    }
+
     /// Compare indexed identities after detached work. This does not read media.
     pub fn raw_dependency_quote_is_current(&self, quote: &RawDependencyReadQuote) -> bool {
         self.raw_replacement_pair(quote.key) == Some(quote.birth)

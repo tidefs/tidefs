@@ -28,6 +28,7 @@ const FILES: [&str; 2] = ["/first", "/second"];
 pub(in crate::fuse_vfs_adapter) struct TimingSync {
     calls: Arc<AtomicUsize>,
     groups: Option<Arc<Mutex<Vec<Sample>>>>,
+    reclaim_layout: bool,
 }
 
 impl TimingSync {
@@ -39,7 +40,11 @@ impl TimingSync {
             if let Some(sample) = profile::take() {
                 rows.push(sample);
             }
-            profile::start();
+            if self.reclaim_layout {
+                profile::start_with_reclaim_layout();
+            } else {
+                profile::start();
+            }
         }
         self.calls.fetch_add(1, Ordering::Release);
     }
@@ -52,6 +57,26 @@ fn profiled() -> bool {
 fn report(which: &str, values: impl Iterator<Item = Sample>) {
     for value in values {
         eprintln!("group profile {which} {:?} {:?}", value.nanos, value.calls);
+        if let Some(pairs) = value.reclaim_pairs {
+            use std::fmt::Write;
+            let mut line = String::new();
+            for pair in pairs {
+                match pair {
+                    Some(pair) => write!(
+                        line,
+                        " {}:{}:{}:{}:{}",
+                        pair.payload.0,
+                        pair.payload.1,
+                        pair.receipt.0,
+                        pair.receipt.1,
+                        pair.separate_reads
+                    )
+                    .unwrap(),
+                    None => line.push_str(" -"),
+                }
+            }
+            eprintln!("group reclaim frames{line}");
+        }
     }
 }
 
@@ -147,6 +172,7 @@ fn timed_group_mount() {
     adapter.grouped_timing_syncs = Some(TimingSync {
         calls: Arc::clone(&syncs),
         groups: stages.clone(),
+        reclaim_layout: std::env::var_os("TIDEFS_TEST_RECLAIM_LAYOUT").is_some(),
     });
     let (events, _observer) = mpsc::sync_channel(0);
     if arm != "ordinary" {
