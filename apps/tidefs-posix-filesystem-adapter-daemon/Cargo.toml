@@ -100,6 +100,9 @@ tidefs-block-volume-adapter-core = { workspace = true }
 
 tidefs-inode-attributes = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+fuser = { version = "0.14.0", features = ["test-receive-gate"] }
+
 [lib]
 path = "src/lib.rs"
 name = "tidefs_posix_filesystem_adapter_daemon"

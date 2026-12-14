@@ -10497,6 +10497,15 @@ impl Filesystem for FuseVfsAdapter {
             return;
         }
 
+        #[cfg(all(test, target_os = "linux"))]
+        if self.native_checkpoint_probe.as_ref().is_some_and(|probe| probe.waiting()) {
+            let mut probe = self.native_checkpoint_probe.take().unwrap();
+            probe.write(self, req, &ctx, ino, fh, offset, data, WriteDispatchFlags {
+                write: write_flags, request_open: flags as u32,
+            }, reply);
+            self.native_checkpoint_probe = Some(probe);
+            return;
+        }
         let result = self.dispatch_write_with_request_flags(
             &ctx,
             ino,

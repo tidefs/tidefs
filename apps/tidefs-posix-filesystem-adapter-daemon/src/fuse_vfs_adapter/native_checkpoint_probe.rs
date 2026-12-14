@@ -7,7 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Instant;
 use tidefs_local_filesystem::native_checkpoint_probe::{
-    Pending, SharedCheckpointSync, SharedCheckpointSyncResult,
+    AdmittedSuccessor, Pending, SharedCheckpointSync, SharedCheckpointSyncResult, SUCCESSOR_BYTES,
 };
 use tidefs_local_filesystem::{
     vfs_engine_impl::VfsLocalFileSystem, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
@@ -19,11 +19,24 @@ struct Turn {
     pending: Pending,
     dirty: FileSyncDirtyBoundary,
     reply: Option<ReplyEmpty>,
+    successor: Option<Successor>,
+}
+
+struct Successor {
+    admitted: AdmittedSuccessor,
+    handle: EngineFileHandle,
+    fh: u64,
+    ctx: RequestCtx,
+    abort: fuser::AbortHandle,
+    bytes: Box<[u8]>,
+    reply: ReplyWrite,
 }
 
 pub(super) struct Probe {
     owner: SharedPoolDatasetOwner,
     inode: InodeId,
+    peer: InodeId,
+    admitted_signal: SyncSender<fuser::AbortHandle>,
     submit: Option<SyncSender<SharedCheckpointSync>>,
     wake: UnixStream,
     results: Mutex<Receiver<SharedCheckpointSyncResult>>,
@@ -40,9 +53,10 @@ impl Probe {
         if self.turn.is_none() {
             return Ok(());
         }
-        // The trial admits existing handle reads without atime and lets CLOSE
-        // release handles. It does not open a second mutation turn.
+        // Existing handle reads can run. Write qualification may take only
+        // the one precharged successor, without touching live inode state.
         match op {
+            FuseAdmissionOp::Write if !self.lost => Ok(()),
             FuseAdmissionOp::Read
             | FuseAdmissionOp::Release
             | FuseAdmissionOp::Forget
@@ -76,7 +90,7 @@ impl Probe {
             .and_then(|()| {
                 self.owner
                     .borrow_mut()
-                    .begin_native_checkpoint_probe()
+                    .begin_native_checkpoint_probe(self.peer)
                     .map_err(|error| {
                         eprintln!("native checkpoint preparation: {error}");
                         Errno::EIO
@@ -93,12 +107,146 @@ impl Probe {
             pending,
             dirty,
             reply: Some(reply),
+            successor: None,
         });
         if submit.try_send(job).is_err() {
             // No other job occupies this single-slot input. If its consumer
             // is gone no syscall can have started; keep the staged owner fenced.
             self.lose_source();
         }
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn write(
+        &mut self,
+        adapter: &FuseVfsAdapter,
+        req: &Request<'_>,
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        data: &[u8],
+        flags: WriteDispatchFlags,
+        reply: ReplyWrite,
+    ) {
+        let turn = self
+            .turn
+            .as_mut()
+            .expect("only a waiting checkpoint intercepts write");
+        let qualify = || {
+            if self.lost
+                || self.peer.get() != ino
+                || turn.successor.is_some()
+                || offset != 0
+                || data.len() != SUCCESSOR_BYTES
+                || adapter.writeback_cache_enabled
+                || flags.write & (FUSE_WRITE_CACHE | FUSE_WRITE_KILL_PRIV) != 0
+                || adapter.block_volume.lock().unwrap().is_some()
+            {
+                return Err(Errno::EBUSY);
+            }
+            let handle = adapter.resolve_file_handle(ino, fh, 0)?;
+            if !open_flags_allow_write(handle.open_flags)? {
+                return Err(Errno::EBADF);
+            }
+            if (handle.open_flags | flags.request_open) & (libc::O_APPEND | libc::O_DIRECT) as u32
+                != 0
+                || adapter.write_sync_datasync(handle.open_flags).is_some()
+                || adapter.write_sync_datasync(flags.request_open).is_some()
+            {
+                return Err(Errno::EBUSY);
+            }
+            let end = FuseVfsAdapter::checked_write_end(offset, data.len())?;
+            let engine = adapter.engine.lock().unwrap();
+            let attr = engine.getattr(handle.inode_id, Some(&handle), ctx)?;
+            let raw = attr.flags.to_raw_flags();
+            enforce_immutable_guard(raw)?;
+            enforce_append_only_write_guard(raw, false)?;
+            if attr.posix.size != end {
+                return Err(Errno::EBUSY);
+            }
+            let abort = req.abort_handle().ok_or(Errno::EBUSY)?;
+            if abort.is_aborted() {
+                return Err(Errno::EINTR);
+            }
+            Ok((handle, abort))
+        };
+        let (handle, abort) = match qualify() {
+            Ok(value) => value,
+            Err(errno) => return reply.reply_errno(errno),
+        };
+        let admitted = self
+            .owner
+            .borrow_mut()
+            .admit_native_successor(&mut turn.pending, handle.inode_id);
+        let admitted = match admitted {
+            Ok(Some(value)) => value,
+            Ok(None) => return reply.reply_errno(Errno::EBUSY),
+            Err(error) => {
+                eprintln!("native successor admission: {error}");
+                return reply.reply_errno(Errno::EAGAIN);
+            }
+        };
+        let signal = abort.clone();
+        turn.successor = Some(Successor {
+            admitted,
+            handle,
+            fh,
+            ctx: ctx.clone(),
+            abort,
+            bytes: data.into(),
+            reply,
+        });
+        let _ = self.admitted_signal.try_send(signal);
+    }
+
+    fn settle_successor(&mut self, adapter: &FuseVfsAdapter, write: Successor, selected: bool) {
+        let Successor {
+            admitted,
+            handle,
+            fh,
+            ctx,
+            abort,
+            bytes,
+            reply,
+        } = write;
+        let ino = handle.inode_id.get();
+        let _guard = adapter.write_cache_reconciliation.lock(ino);
+        let refused = if !selected {
+            Some(Errno::EIO)
+        } else if abort.is_aborted() {
+            Some(Errno::EINTR)
+        } else {
+            match adapter.resolve_file_handle(ino, fh, 0) {
+                Ok(current)
+                    if current.fh_id == handle.fh_id && current.open_flags == handle.open_flags =>
+                {
+                    None
+                }
+                _ => Some(Errno::EBADF),
+            }
+        };
+        if let Some(errno) = refused {
+            self.owner.borrow_mut().cancel_native_successor(admitted);
+            return reply.reply_errno(errno);
+        }
+        if let Err(error) = self
+            .owner
+            .borrow_mut()
+            .install_native_successor(admitted, &bytes)
+        {
+            eprintln!("native successor installation: {error}");
+            return reply.reply_errno(Errno::EIO);
+        }
+        let written = bytes.len() as u32;
+        let engine = adapter.engine.lock().unwrap();
+        adapter.remember_writeback_inode(ino);
+        adapter.mark_dirty_after_write(&**engine, &ctx, &handle, ino, 0, written, &bytes, 0);
+        reply.written(written);
     }
 
     pub(super) fn collect(&mut self, adapter: &FuseVfsAdapter) -> io::Result<()> {
@@ -113,6 +261,7 @@ impl Probe {
             pending,
             dirty,
             reply,
+            successor,
         } = self
             .turn
             .take()
@@ -126,17 +275,27 @@ impl Probe {
                 eprintln!("native checkpoint completion: {error}");
                 Errno::EIO
             });
-        reply_empty_ok_or_errno(
-            reply.unwrap(),
-            adapter.finish_file_sync_dirty(dirty, false, result),
-        );
+        let result = adapter.finish_file_sync_dirty(dirty, false, result);
+        let selected = result.is_ok();
+        reply_empty_ok_or_errno(reply.unwrap(), result);
+        if let Some(write) = successor {
+            self.settle_successor(adapter, write, selected);
+        }
         Ok(())
     }
 
     pub(super) fn lose_source(&mut self) {
         self.lost = true;
-        if let Some(reply) = self.turn.as_mut().and_then(|turn| turn.reply.take()) {
-            reply.reply_errno(Errno::EIO);
+        if let Some(turn) = self.turn.as_mut() {
+            if let Some(reply) = turn.reply.take() {
+                reply.reply_errno(Errno::EIO);
+            }
+            if let Some(write) = turn.successor.take() {
+                self.owner
+                    .borrow_mut()
+                    .cancel_native_successor(write.admitted);
+                write.reply.reply_errno(Errno::EIO);
+            }
         }
     }
 
@@ -155,13 +314,22 @@ impl Probe {
 
 #[test]
 #[ignore = "requires /dev/fuse in a private Linux namespace and a gated raw member"]
-fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
+fn native_fsync_collects_with_a_disjoint_write_held_for_the_next_checkpoint() {
+    use std::os::unix::thread::JoinHandleExt;
     const WAIT: Duration = Duration::from_secs(5);
     let scratch = std::path::PathBuf::from(std::env::var_os("TIDEFS_PARK_DIR").unwrap());
     let mode = std::env::var("TIDEFS_PARK_RESULT").unwrap();
     let fail = mode == "eio";
     let lose = std::env::var_os("TIDEFS_TEST_LOSE_CHECKPOINT_SOURCE").is_some();
-    assert!(mode == "ok" || (fail && !lose));
+    let interrupt = std::env::var_os("TIDEFS_TEST_INTERRUPT_SUCCESSOR").is_some();
+    assert!(mode == "ok" || (fail && !lose && !interrupt));
+    assert!(!(lose && interrupt));
+    if interrupt {
+        assert_eq!(
+            std::env::var("TIDEFS_TEST_INTERRUPT_HANDLER").as_deref(),
+            Ok("armed")
+        );
+    }
     let member = scratch.join("device.img");
     std::fs::File::create_new(&member)
         .unwrap()
@@ -174,7 +342,7 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         LocalFileSystem::open_with_block_devices(&scratch, devices, options.clone(), auth).unwrap();
     fs.prepare_native_checkpoint_probe();
     let first = fs.create_file("/first", 0o640).unwrap().inode_id;
-    fs.create_file("/peer", 0o640).unwrap();
+    let peer_ino = fs.create_file("/peer", 0o640).unwrap().inode_id;
     fs.write_file("/first", 0, &[0x21; 4096]).unwrap();
     fs.write_file("/peer", 0, &[0x52; 4096]).unwrap();
     fs.sync_all().unwrap();
@@ -189,6 +357,7 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     let notification_custody = notify.try_clone().unwrap();
     let (submit, jobs) = mpsc::sync_channel::<SharedCheckpointSync>(1);
     let (terminal, results) = mpsc::sync_channel(1);
+    let (admitted_signal, admitted) = mpsc::sync_channel(1);
     let service = std::thread::spawn(move || {
         let job = jobs.recv_timeout(WAIT).unwrap();
         terminal.send(job.run()).unwrap();
@@ -205,6 +374,8 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     adapter.native_checkpoint_probe = Some(Probe {
         owner: owner.clone(),
         inode: first,
+        peer: peer_ino,
+        admitted_signal,
         submit: Some(submit),
         wake,
         results: Mutex::new(results),
@@ -213,7 +384,7 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     });
     let mount = scratch.join("mount");
     std::fs::create_dir(&mount).unwrap();
-    let session = fuser::spawn_mount2(
+    let mut session = fuser::Session::new(
         adapter,
         &mount,
         &[fuser::MountOption::FSName(
@@ -221,11 +392,18 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         )],
     )
     .unwrap();
+    session.enable_test_io_interrupts();
+    let session = session.spawn().unwrap();
+    assert!(session.wait_until_initialized(WAIT).unwrap());
     let first = std::fs::OpenOptions::new()
         .write(true)
         .open(mount.join("first"))
         .unwrap();
-    let peer = std::fs::File::open(mount.join("peer")).unwrap();
+    let peer = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(mount.join("peer"))
+        .unwrap();
     first.write_all_at(&[0x41; 4096], 0).unwrap();
     std::fs::File::create_new(scratch.join("arm")).unwrap();
     let (sync_result, sync_reply) = mpsc::sync_channel(1);
@@ -254,6 +432,7 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     )
     .unwrap();
     assert_eq!(during.read_file("/first").unwrap(), &[0x21; 4096]);
+    assert_eq!(during.read_file("/peer").unwrap(), &[0x52; 4096]);
     drop(during);
     let (peer_result, peer_reply) = mpsc::sync_channel(1);
     let peer_file = peer.try_clone().unwrap();
@@ -265,13 +444,51 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         peer_file
     });
     let before_release = peer_reply.recv_timeout(WAIT);
+    let (write_result, write_reply) = mpsc::sync_channel(1);
+    let write_file = peer.try_clone().unwrap();
+    let writer = std::thread::spawn(move || {
+        write_result
+            .send(write_file.write_at(&[0x76; 4096], 0))
+            .unwrap();
+        write_file
+    });
+    let abort = admitted
+        .recv_timeout(WAIT)
+        .expect("ordinary WRITE must reach the reserved slot");
+    assert!(!abort.is_aborted());
+    assert!(matches!(
+        write_reply.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
     let prior_reply = sync_reply.try_recv();
+    if interrupt {
+        // SAFETY: the live writer is parked on its own request and the
+        // verified QA shim installed a non-restarting SIGUSR1 handler.
+        assert_eq!(
+            unsafe { libc::pthread_kill(writer.as_pthread_t(), libc::SIGUSR1) },
+            0
+        );
+        let deadline = Instant::now() + WAIT;
+        while !abort.is_aborted() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            abort.is_aborted(),
+            "kernel must interrupt the admitted WRITE"
+        );
+        assert!(matches!(
+            write_reply.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
     let mut lost_reply = None;
+    let mut lost_write = None;
     if lose {
         notification_custody
             .shutdown(std::net::Shutdown::Write)
             .unwrap();
         lost_reply = Some(sync_reply.recv_timeout(WAIT));
+        lost_write = Some(write_reply.recv_timeout(WAIT));
         assert!(
             !service.is_finished(),
             "worker still has custody after transport EOF"
@@ -299,9 +516,42 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         reply.err().and_then(|e| e.raw_os_error()),
         (fail || lose).then_some(libc::EIO)
     );
-    eprintln!("native direct READ before member sync; FSYNC collected from readiness; injected_eio={fail} completion_lost={lose}");
+    let written = lost_write
+        .unwrap_or_else(|| write_reply.recv_timeout(WAIT))
+        .expect("successor reply must be settled");
+    let admitted_write = !fail && !lose && !interrupt;
+    if admitted_write {
+        assert_eq!(written.unwrap(), 4096);
+        let before_peer_sync = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &scratch,
+            devices,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            options.clone(),
+            auth,
+            RecoveryPolicy::ReadOnly,
+        )
+        .unwrap();
+        assert_eq!(before_peer_sync.read_file("/first").unwrap(), &[0x41; 4096]);
+        assert_eq!(before_peer_sync.read_file("/peer").unwrap(), &[0x52; 4096]);
+        drop(before_peer_sync);
+        assert_eq!(owner.borrow().read_file("/peer").unwrap(), &[0x76; 4096]);
+        peer.sync_all().unwrap();
+    } else {
+        assert_eq!(
+            written.unwrap_err().raw_os_error(),
+            Some(if interrupt { libc::EINTR } else { libc::EIO })
+        );
+    }
+    eprintln!("native READ and one successor WRITE admitted during member wait; injected_eio={fail} completion_lost={lose} kernel_interrupt={interrupt}");
     service.join().unwrap();
-    drop((first, peer, sync.join().unwrap(), read.join().unwrap()));
+    drop((
+        first,
+        peer,
+        sync.join().unwrap(),
+        read.join().unwrap(),
+        writer.join().unwrap(),
+    ));
     let closed = session.join();
     assert_eq!(closed.is_err(), fail || lose);
     if lose {
@@ -322,5 +572,8 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         reopened.read_file("/first").unwrap(),
         &[if fail || lose { 0x21 } else { 0x41 }; 4096]
     );
-    assert_eq!(reopened.read_file("/peer").unwrap(), &[0x52; 4096]);
+    assert_eq!(
+        reopened.read_file("/peer").unwrap(),
+        &[if admitted_write { 0x76 } else { 0x52 }; 4096]
+    );
 }
