@@ -835,6 +835,8 @@ fn read_dataset_properties(
     json: bool,
     live_args: LivePoolAdminArgs,
 ) -> tidefs_local_filesystem::operator_properties::PropertyRows {
+    use tidefs_pool_import::ImportError;
+
     let pool = &target.pool;
     let surface = object_type.command(operation);
     let (devs, config, selected) =
@@ -844,7 +846,7 @@ fn read_dataset_properties(
     let options = StoreOptions::default();
     let lock_dir = Path::new("/run/tidefs/import");
     let inspected = if object_type == DatasetTypeArg::Volume {
-        tidefs_pool_import::with_exported_pool(
+        tidefs_pool_import::try_with_exported_pool(
             devs,
             lock_dir,
             config.pool_uuid,
@@ -854,17 +856,19 @@ fn read_dataset_properties(
                 if &read_only.config().name != pool
                     || read_only.topology_status().missing_members != 0
                 {
-                    return Err(
-                        "offline volume properties require the complete requested Pool".into(),
-                    );
+                    return Err(ImportError::Inspection {
+                        msg: "offline volume properties require the complete requested Pool".into(),
+                    });
                 }
-                let runtime = PoolRuntime::open(read_only).map_err(|error| error.to_string())?;
+                let runtime = PoolRuntime::open(read_only)
+                    .map_err(|error| ImportError::Inspection { msg: error.to_string() })?;
                 tidefs_local_filesystem::operator_properties::volume_properties(
                     &runtime,
                     &target.dataset,
                     selector,
                     false,
                 )
+                .map_err(|msg| ImportError::Inspection { msg })
             },
         )
     } else {
@@ -874,7 +878,7 @@ fn read_dataset_properties(
         } else {
             super::root_authentication_key_or_exit(surface)
         };
-        tidefs_pool_import::with_exported_read_only_pool(
+        tidefs_pool_import::try_with_exported_read_only_pool(
             devs,
             lock_dir,
             config.pool_uuid,
@@ -882,7 +886,9 @@ fn read_dataset_properties(
             &options,
             |read_only| {
                 if &read_only.config().name != pool {
-                    return Err("opened member name no longer matches the requested Pool".into());
+                    return Err(ImportError::Inspection {
+                        msg: "opened member name no longer matches the requested Pool".into(),
+                    });
                 }
                 let mut fs = LocalFileSystem::open_mounted_on_pool(
                     read_only,
@@ -892,20 +898,21 @@ fn read_dataset_properties(
                     root_auth_key,
                     RecoveryPolicy::ReadOnly,
                 )
-                .map_err(|error| {
-                    format!(
+                .map_err(|error| ImportError::Inspection {
+                    msg: format!(
                         "read-only filesystem '{}' open failed: {error}",
                         target.dataset
-                    )
+                    ),
                 })?;
                 fs.operator_dataset_properties(&target.dataset, selector, false)
+                    .map_err(|msg| ImportError::Inspection { msg })
             },
         )
     };
     match inspected {
-        Ok(Ok(rows)) => rows,
-        Ok(Err(error)) => exit_dataset_error(surface, error, json),
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+        Ok(rows) => rows,
+        Err(ImportError::Inspection { msg }) => exit_dataset_error(surface, msg, json),
+        Err(ImportError::AlreadyImported { pool_uuid }) => {
             require_reopened_dataset_members(&config, &selected, surface, json);
             super::live_owner::route_imported_with_format_and_args(
                 "dataset", operation, pool, pool_uuid, json, live_args,
