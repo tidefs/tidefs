@@ -4299,10 +4299,12 @@ member, with or without `--zero`. The earlier lock is released, and creation
 succeeds once the external lock is removed. Later errors are not classified as
 preflight refusals.
 
-**Taken — snajpagent 065d, unconfirmed ordinary Pool creation after member writes begin.**
-Distinguish failures during member initialization from known preflight
-refusals. Report the attempted UUID, preserve the original error, and warn
-that the supplied members must be inspected before retrying.
+**Ordinary Pool creation reports unconfirmed member initialization.**
+A Linux write failure after the leading label was written left a discoverable
+UUID but no success receipt. Text and JSON now identify the attempted Pool and
+warn that the members may have changed, without confirming creation. The
+unencrypted retry retained the same UUID; the encrypted failure retained its
+envelope and advises the operator to keep it.
 
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
