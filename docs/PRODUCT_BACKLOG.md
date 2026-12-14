@@ -4309,6 +4309,10 @@ and `volume list` report the error without returning inventory rows. The Linux
 tests verified that the member stayed unchanged, no import claim remained,
 and each command returned its expected inventory after a retry.
 
+**Taken — snajpagent ba0690, preserve offline dataset inventory and claim release failures.**
+When catalog inspection and diagnostic claim release both fail, report both
+causes without inventory rows. Live inventory and property reads are separate.
+
 **Offline Store inspection counts admitted members, not input paths.** The
 Linux FUSE regression reproduced a passing integrity report for a mirror with
 one member and an extra blank device. Offline inspection now refuses that
