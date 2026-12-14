@@ -11842,6 +11842,14 @@ previous TideFS revision. Guest b851 `m6-card-package-generic001.urj0eJ`
 manifest SHA-256:
 `7575add69ef6cb456be028eab4dfa3de09b2cf82cd1f6a38e7d172ea3175de7e`.
 
+**Taken — session b851, native `generic/001` whole-workload CPU attribution.**
+Sample the kernel on both virtual CPUs only during the unchanged
+`generic/001` workload on the same signed `dad0a4a7e30b` carrier. Measure
+how much of the failed budget is spent in manifest verification and
+encoding and what remains in raw admission, I/O, and Linux. Preserve an
+untraced control and disclose sample loss or overhead. Do not tune a
+subroutine or infer whole-workload time from the isolated rename probe.
+
 **The signed native row spends more CPU time than the gate allows.**
 A separate attribution run on `tidefs/tidefs@149c5fa8f` bracketed the same
 six alternating `generic/001` runs with guest `/proc/stat` snapshots.
