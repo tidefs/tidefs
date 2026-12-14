@@ -130,6 +130,7 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             for message in [
                 report.first_write_failure.as_deref(),
                 report.first_resize_failure.as_deref(),
+                report.first_rename_failure.as_deref(),
                 size_warning,
                 report.first_directory_failure.as_deref(),
                 report.first_inode_failure.as_deref(),

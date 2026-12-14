@@ -215,6 +215,12 @@ impl Adapter<'_, '_> {
         });
     }
 
+    fn remember_rename_failure(&mut self, step: &str, kind: io::ErrorKind) {
+        self.report.first_rename_failure.get_or_insert_with(|| {
+            mutation_failure(format!("first rename EIO during {step} ({kind:?})"), self.queue)
+        });
+    }
+
     fn permit_mutation(&self) -> Result<(), i32> {
         if self.report.writes_need_remount {
             Err(libc::EIO)
@@ -555,7 +561,10 @@ impl Filesystem for Adapter<'_, '_> {
             let [source, target] = match self.runtime.block_on(self.queue.rename_operands(from, to))
             {
                 Ok(pair) => pair,
-                Err(_) => return reply.error(libc::EIO),
+                Err(error) => {
+                    self.remember_rename_failure("name check; edit not submitted", error.kind());
+                    return reply.error(libc::EIO);
+                }
             };
             let Some(source) = source else {
                 return reply.error(libc::ENOENT);
@@ -570,7 +579,19 @@ impl Filesystem for Adapter<'_, '_> {
         }
         match self.runtime.block_on(self.queue.rename(from, to)) {
             Ok(()) => reply.ok(),
-            Err(e) => reply.error(mutation_errno(e)),
+            Err(error) => {
+                let kind = error.kind();
+                let errno = mutation_errno(error);
+                if errno == libc::EIO {
+                    let step = if self.queue.pending() {
+                        "edit; a request is pending"
+                    } else {
+                        "edit; no pending request at failure"
+                    };
+                    self.remember_rename_failure(step, kind);
+                }
+                reply.error(errno);
+            }
         }
     }
     fn opendir(&mut self, _: &Request<'_>, node: u64, flags: i32, reply: ReplyOpen) {
@@ -686,6 +707,7 @@ impl Adapter<'_, '_> {
 pub struct QuorumMountReport {
     pub first_write_failure: Option<String>,
     pub first_resize_failure: Option<String>,
+    pub first_rename_failure: Option<String>,
     pub first_directory_failure: Option<String>,
     pub first_inode_failure: Option<String>,
     pub first_read_failure: Option<String>,
