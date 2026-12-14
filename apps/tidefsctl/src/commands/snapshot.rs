@@ -1548,10 +1548,9 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             writeln!(stdout, "{report}").and_then(|()| stdout.flush())
         };
         if let Err(error) = output {
-            eprintln!("snapshot scrub: {selector}: failed to write JSON report to stdout: {error}");
-            if let Err(scan_error) = &result {
-                eprintln!("snapshot scrub: {selector} failed: {scan_error}");
-            }
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "snapshot scrub: {selector}: failed to write JSON report to stdout: {error}");
+            let _ = writeln!(stderr, "{report}");
             process::exit(1);
         }
     } else {
