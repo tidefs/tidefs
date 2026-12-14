@@ -591,6 +591,19 @@ whether a stale retirement can affect the new birth.
 | Cut and cold recovery | `bff9da4bbcae414e75d3d3eb2a9953eaf280d787f69b31abd9c14bcee9aa08c2` |
 | Read-only page and receipt inspection | `b661ee519d0a79a30cba2cd0c366cec2c26bc1e82685929558ac7ab428b3f165` |
 
+A separate Pool probe at `tidefs/tidefs@31c72e5b6` reopened fresh writable
+copies of the stopped images for each attempt. A normal Pool barrier
+repaired A's selector mate without retiring the pair on B. The strict
+read still refused the missing target receipt. Both the single immutable
+ensure and the canonical publication batch refused the same page bytes
+before changing either append frontier or starting the root write.
+The ordinary mutable put took a different path: it installed receipt
+12,295 without first selecting a peer inventory that omitted receipt
+9,626. Its immediate strict read returned the requested bytes. This
+was a Pool-level probe on mounted-cut media, not a second VM cut or a
+successful mounted queue publication. Probe log SHA-256:
+`ace85ebc370e3d49448b2d5f08305176ba7fe47f2e5f539b6f81a2d2251946cb`.
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`

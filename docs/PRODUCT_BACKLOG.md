@@ -987,6 +987,9 @@ evidence that it used combined file preparation.
      [mixed-grant runs](#mixed-file-grants-after-mirror-rebuild) distinct.
      The [signed first-cut baseline](../validation/power-cut/README.md#exact-reclaim-page-split-on-a-signed-receiver)
      verifies 1,490 exact split page-and-receipt pairs in one member order.
+     On copies of these images, immutable publication refuses the missing
+     receipt; the mutable put installs a fresh receipt without finishing
+     the split first. Do not treat the latter as a retry path.
      **Taken — session four, recurring mirror reclaim page:** reproduce
      the split inventory cut on the mounted raw mirror, then request the
      same immutable page key. Check both member orders, exact peer receipt,
