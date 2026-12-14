@@ -1206,7 +1206,9 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
-     **Next, check the destination parent** for create and clone. Apply the
+     **Taken — session six:** refuse unbound placement on the destination
+     parent of filesystem and volume creates and volume clones through the
+     Pool owner, live CLI and offline preflight. Apply the
      [read-only catalog rule](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refuse-before-borrowing-a-mutable-catalog)
      to the original parent row, including `root` for a bare child when
      present. Recheck after recovery, before writing dependencies.
