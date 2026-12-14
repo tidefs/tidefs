@@ -1393,6 +1393,11 @@ evidence that it used combined file preparation.
      [The host check now distinguishes a seal from an inventory](../validation/power-cut/README.md#check-what-the-raw-selectors-name).
      That check alone did not fix the missed checkpoint.
      **[Delaying the block sync also broke FLUSH](../validation/local-volume-snapshot-identity/README.md#delay-the-volume-sync-until-after-the-file-writes).**
+     **Taken — session six, mounted owner:** drive writeback of a silent
+     volume before the mirror misses its inventory turn. Check the owner
+     and local block export with `--file-grant mirror-last`. Keep the
+     client barrier and pending claim guard. This excludes Runtime ledger
+     pricing (session two).
      FUSE stopped at the same offset. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
