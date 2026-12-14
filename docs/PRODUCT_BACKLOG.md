@@ -51680,6 +51680,12 @@ the CLI distinguishes a [failed status request](../validation/clustered-filesyst
 from a response without a verified view. The refusal, request count,
 and authorization are unchanged. Only a verified view names the grant.
 
+**Taken — session 6952, clustered FUSE cold handback after holder death.**
+Stop the holder with its committed release reply still withheld.
+Restart only the two followers on their existing journal and member
+pairs. Verify that a successor reads the same bytes and can return its
+grant without another release for the original holder.
+
 **Clustered FUSE lost release reply with pre-vote.** A
 [mounted handback](../validation/clustered-filesystem/README.md#confirm-a-lost-release-reply-after-leader-loss)
 confirmed the original release after the leader stopped. The surviving
