@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -45,6 +46,7 @@ static struct mirror_prepare {
     uint64_t birth, generation;
     pid_t sync_tid;
 } mirror_prepare[2] = {{.fd = -1}, {.fd = -1}};
+static int reclaim_page_cut_claimed;
 
 // Hold the old owner only after its successful export reply was written.
 // This keeps its admin client thread alive while the successor imports.
@@ -334,7 +336,8 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     int count_root = access("/count-prepared-root-readback", F_OK) == 0;
     int want_prefix = count_root || access("/mixed-single-prefix", F_OK) == 0;
     size_t root = 0, records = 0;
-    const unsigned char *dependency = NULL;
+    const unsigned char *dependency = NULL, *first_dependency = NULL, *reclaim_page = NULL;
+    int reclaim_index = 0;
     uint64_t first_birth = le64_at(buf + 16);
     // Walk only complete physical record frames. A user payload that
     // contains matching magic cannot arm the checkpoint witness. A mirror
@@ -356,12 +359,44 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
                     memcmp(candidate + HEADER + 8, dependency + 56, 32)) return;
             } else {
                 dependency = candidate;
+                if (!first_dependency) first_dependency = candidate;
+                if (len >= 8 && !memcmp(candidate + HEADER, "VLFSRQI1", 8)) {
+                    reclaim_index = 1;
+                    if (first_dependency != candidate) reclaim_page = first_dependency;
+                }
             }
             root += OVERHEAD + len;
             ++records;
         }
-        if (!records || (records & 1) || root > count - 2 * OVERHEAD - HEADER) return;
+        if (!records || (records & 1)) return;
     }
+    int dependency_only = root == count - HEADER;
+    if (require_mirror && dependency_only && reclaim_index && reclaim_page && records == 4 &&
+        access("/cut-reclaim-page-one-member", F_OK) == 0) {
+        struct stat target, opened;
+        const char *member = access("/cut-on-b", F_OK) == 0 ? "/dev/vdb" : "/dev/vda";
+        if (stat(member, &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(98);
+        if (opened.st_rdev == target.st_rdev) {
+            pthread_mutex_lock(&mirror_lock);
+            int winner = !reclaim_page_cut_claimed;
+            reclaim_page_cut_claimed = 1;
+            pthread_mutex_unlock(&mirror_lock);
+            if (!winner) for (;;) pause();
+            int (*sync)(int) = dlsym(RTLD_NEXT, "fdatasync");
+            unsigned char *readback = malloc(count);
+            if (!sync || !readback || sync(fd) || pread(fd, readback, count, base) != (ssize_t)count ||
+                memcmp(readback, buf, count)) _exit(98);
+            int console = open("/dev/console", O_WRONLY);
+            if (console < 0 || dprintf(console, "M2:reclaim-page-key ") <= 0) _exit(98);
+            for (size_t i = 0; i < 32; ++i)
+                if (dprintf(console, "%02x", reclaim_page[56 + i]) != 2) _exit(98);
+            if (dprintf(console, "\n") != 1 || close(console)) _exit(98);
+            mark("reclaim-page-first-member-synced", base, first_birth);
+            for (;;) pause();
+        }
+    }
+    if (dependency_only) return;
+    if (root > count - 2 * OVERHEAD - HEADER) return;
     const unsigned char *root_frame = buf + root;
     if (root_frame[15] || !is_pool_root(root_frame + HEADER, count - root - HEADER)) return;
     uint64_t root_len = le64_at(root_frame + 24);

@@ -29734,7 +29734,7 @@ mod tests {
             assert!(cold.get_with_current_receipt(IoClass::Data, page).is_err());
             assert!(cold.raw_mirror_has_unselected_dependency(page, &selected));
             let frontiers = cold.raw_member_next_records();
-            assert!(!cold.raw_mirror_has_unselected_dependency(page, &frontiers));
+            assert!(cold.raw_mirror_has_unselected_dependency(page, &frontiers));
             let wrong = [(page, &b"different"[..])];
             assert!(cold.abandon_raw_mirror_dependency_prepares(digest, &selected, &wrong, &entries, 7, 0).is_err());
             assert!(matches!(cold.abandon_raw_mirror_dependency_prepares(digest, &selected,
@@ -29750,6 +29750,75 @@ mod tests {
             drop(cold);
             let cold = Pool::open_read_only_existing(config, properties.clone(), &options).unwrap();
             assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), Some((payload.to_vec(), new)));
+        }
+    }
+
+    #[test]
+    fn raw_mirror_retries_exact_prepare_after_unrelated_root_in_first_span() {
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let page = ObjectKey::from_name(b"one-member reclaim dependency");
+        let bytes = b"exact retry";
+        let entries = [(page, &bytes[..])];
+        for (first, with_receipt) in [(0, false), (0, true), (1, false), (1, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            let member = pool.device_guid_for_index(first);
+            let birth = pool.raw_member_next_records()[&member];
+
+            let receipt = if with_receipt {
+                let mut receipt = pool.plan_pool_wide_placement(IoClass::Data, page, bytes.len(), &[0, 1]).unwrap();
+                receipt.generation = pool.allocate_placement_receipt_generation().unwrap();
+                receipt.payload_digest = digest32(bytes);
+                for target in &mut receipt.targets {
+                    target.stored_digest = receipt.payload_digest;
+                }
+                Some(receipt)
+            } else {
+                None
+            };
+            let store = pool.devices[first].store_mut();
+            store.put_prepublication_pool_internal(page, bytes).unwrap();
+            if let Some(copy) = &receipt {
+                store.put_prepublication_pool_internal(placement_receipt_object_key(page), &copy.encode().unwrap()).unwrap();
+            }
+            store.sync_prepublication_batch().unwrap();
+            drop(pool);
+
+            let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            let guard = ObjectKey::from_name(b"unrelated selected root dependency");
+            pool.ensure_prepublication_data_object_with_receipt(guard, b"guard").unwrap();
+            let (_, newer) = pool.put_with_receipt(IoClass::Data, root, b"successor").unwrap();
+            assert!(receipt.as_ref().is_none_or(|copy| copy.generation < newer.generation));
+            let selected = pool.raw_member_next_records();
+            assert!(selected[&member] > birth);
+            assert!(pool.devices.iter().all(|member| member.store().raw_mirror_omissions().is_empty()));
+            drop(pool);
+
+            let mut cold = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            assert!(cold.get_with_current_receipt(IoClass::Data, page).is_err());
+            assert!(cold.raw_mirror_has_unselected_dependency(page, &selected));
+            let digest = digest32(b"successor");
+            assert!(matches!(cold.abandon_raw_mirror_dependency_prepares(digest, &selected,
+                &entries, &entries, 9, 64 << 20), Err(StoreError::NoSpace)));
+            assert_eq!(cold.raw_member_next_records(), selected);
+            cold.abandon_raw_mirror_dependency_prepares(digest, &selected, &entries, &entries, 9, 0).unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), None);
+            let recreated = cold.ensure_prepublication_data_object_with_receipt(page, bytes).unwrap();
+            assert!(recreated.generation > newer.generation);
+            assert!(!cold.raw_mirror_has_unselected_dependency(page, &selected));
+            drop(cold);
+
+            let cold = Pool::open_read_only_existing(config, properties.clone(), &options).unwrap();
+            assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"successor"[..]));
+            assert_eq!(cold.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"guard"[..]));
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(), Some((bytes.to_vec(), recreated)));
         }
     }
 

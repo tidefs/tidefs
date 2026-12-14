@@ -465,12 +465,13 @@ static int sustained(int argc, char **argv) {
         sustained_check_saved_disk(sustained_open(argv[2], O_RDONLY | O_DIRECT));
         return 0;
     }
-    if (argc == 4 && !strcmp(verb, "inventory-churn")) {
+    if (argc == 4 && (!strcmp(verb, "inventory-churn") || !strcmp(verb, "reclaim-churn"))) {
         int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
         int f = sustained_open("/mnt/data", O_RDWR);
         int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
         sustained_check_saved_disk(clone);
-        if (close(open("/sustained-inventory-cut", O_WRONLY | O_CREAT | O_EXCL, 0600)))
+        if (!strcmp(verb, "inventory-churn") &&
+            close(open("/sustained-inventory-cut", O_WRONLY | O_CREAT | O_EXCL, 0600)))
             fail("arm first inventory cut");
         // One operation can be outstanding at the selector cut. Announce both
         // edges so cold recovery checks exact bytes outside that one page.
@@ -484,6 +485,21 @@ static int sustained(int argc, char **argv) {
             if (fflush(stdout)) fail("announce synced write");
         }
         return 1;
+    }
+    if (argc == 5 && !strcmp(verb, "reclaim-retry")) {
+        unsigned acked, issued;
+        char trailing;
+        if (sscanf(argv[4], "%4u:%4u%c", &acked, &issued, &trailing) != 2 || issued != acked + 1) return 2;
+        int v = sustained_open(argv[2], O_RDWR | O_DIRECT);
+        int f = sustained_open("/mnt/data", O_RDWR);
+        int clone = sustained_open(argv[3], O_RDONLY | O_DIRECT);
+        int file = acked % 4 == 3;
+        unsigned write = file ? acked / 4 : acked - acked / 4;
+        sustained_put(file ? f : v, file ? 0 : write % 32, (file ? 0x20000 : 0x10000) + write);
+        sustained_check(file ? f : v, file ? 0 : write % 32, (file ? 0x20000 : 0x10000) + write);
+        sustained_check_saved_disk(clone);
+        printf("M2:reclaim-page-retry-acked %u\n", acked);
+        return fflush(stdout) != 0;
     }
     if (argc == 5 && (!strcmp(verb, "inventory-live") || !strcmp(verb, "inventory-restored"))) {
         unsigned acked, issued;

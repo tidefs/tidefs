@@ -266,3 +266,71 @@ Print Assumptions abandon_preserves_root_and_respects_live_authority.
 Print Assumptions old_abandon_cannot_touch_a_new_frontier.
 Print Assumptions cold_retry_after_half_abandon.
 Print Assumptions matched_pair_cannot_be_abandoned.
+
+(* The selected root commits graph membership, not every record below its
+   member sequence frontier. Another publisher can advance that frontier
+   without referencing these slots or moving the active append window.
+   Genesis is an append window too; its identity is zero. The recovery
+   caller must authenticate current window membership, type and exact
+   bytes, and must reject reachability through any current root or hold.
+   An optional receipt must authenticate the same bytes and current
+   member roster; its generation need not follow the current root's.
+   A successful replay first rechecks the physical observation, then
+   writes a successor inventory and funds the ordinary mirrored retry. *)
+Definition advance_unrelated_root v :=
+  PrepareView (S (predecessor v)) (append_epoch v) (left_slots v)
+    (right_slots v) (reachable v) (lease v).
+
+Definition recover_typed_prepare v side root window slots exact_type exact_bytes
+    active_slots valid_receipt available held retry :=
+  abandon_half v side root window slots
+    (exact_type && exact_bytes && active_slots && valid_receipt) available held retry.
+
+Theorem newer_unrelated_root_blocks_a_stale_quote v side window slots typ bytes active receipt free held retry :
+  recover_typed_prepare (advance_unrelated_root v) side (predecessor v) window slots
+    typ bytes active receipt free held retry = advance_unrelated_root v.
+Proof.
+  unfold recover_typed_prepare, abandon_half, advance_unrelated_root.
+  cbn [predecessor].
+  replace (predecessor v =? S (predecessor v)) with false by
+    (symmetry; apply Nat.eqb_neq; lia).
+  reflexivity.
+Qed.
+
+Theorem rechecked_half_can_retry_after_unrelated_root_advance root window here (side : bool)
+    birth selected_next receipt_gen canonical_gen free held retry :
+  (here = Body birth \/ here = BodyReceipt birth receipt_gen) ->
+  birth < selected_next -> receipt_gen < canonical_gen -> held + retry <= free ->
+  let old := if side then PrepareView root window here Vacant false false
+             else PrepareView root window Vacant here false false in
+  let now := advance_unrelated_root old in
+  recover_typed_prepare now side (S root) window here true true true true free held retry
+    = PrepareView (S root) (S window) Vacant Vacant false false.
+Proof.
+  intros [-> | ->] _ _ Fit; apply Nat.leb_le in Fit;
+    destruct side; unfold recover_typed_prepare, advance_unrelated_root, abandon_half;
+    cbn [side_slots negb half_shape left_slots right_slots predecessor append_epoch reachable lease same_slots andb];
+    now rewrite !Nat.eqb_refl, Fit.
+Qed.
+
+Theorem rechecked_recovery_refuses_live_or_inexact_slots v side root window slots typ bytes active receipt free held retry :
+  reachable v = true \/ lease v = true \/ typ = false \/ bytes = false \/ active = false \/
+  receipt = false \/ free < held + retry ->
+  recover_typed_prepare v side root window slots typ bytes active receipt free held retry = v.
+Proof.
+  intro H. unfold recover_typed_prepare.
+  apply (proj2 (abandon_preserves_root_and_respects_live_authority
+     v side root window slots _ free held retry)).
+  destruct H as [H | [H | [H | [H | [H | [H | H]]]]]].
+  - now left.
+  - now right; left.
+  - right; right; left. now rewrite H.
+  - right; right; left. now rewrite H, ?Bool.andb_false_r.
+  - right; right; left. now rewrite H, ?Bool.andb_false_r.
+  - right; right; left. now rewrite H, ?Bool.andb_false_r.
+  - now right; right; right.
+Qed.
+
+Print Assumptions newer_unrelated_root_blocks_a_stale_quote.
+Print Assumptions rechecked_half_can_retry_after_unrelated_root_advance.
+Print Assumptions rechecked_recovery_refuses_live_or_inexact_slots.

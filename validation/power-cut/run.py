@@ -104,6 +104,9 @@ def stage(opts, dst):
                 (out / 'mixed-receipt-witness').touch()
             if opts.require_mirror_batch:
                 (out / 'require-mirror-batch').touch()
+            if opts.mixed_sustained_reclaim_page_cut:
+                for name in ('require-mirror-batch', 'arm', 'cut-reclaim-page-one-member'):
+                    (out / name).touch()
             if opts.mirror_prepare_workers is not None:
                 (out / 'mirror-prepare-workers').write_text(str(opts.mirror_prepare_workers) + '\n')
             if opts.mixed_erasure:
@@ -192,6 +195,8 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
     seconds = 420 if opts.ordinary_native_checkpoint or opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
     if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
         seconds = 220
+    if mode.startswith('mixed-sustained-cold:reclaim-'):
+        seconds = 90
     if mode.startswith('mixed-release-'):
         seconds = 220 if opts.mixed_release_oversized else 90
     if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-sustained-rebuild:", "mixed-grant-")):
@@ -914,7 +919,50 @@ def sustained_inventory_cut(opts, disk, peer, phase):
          extra_cmdline=f'tidefs_inventory_prefix={acked}:{issued}')
 
 
+
+def sustained_reclaim_page_cut(opts):
+    for first in ('a', 'b'):
+        members = tuple(opts.artifacts / f'reclaim-{first}-{name}.raw' for name in ('a', 'b'))
+        for member in members:
+            with member.open('xb') as image:
+                os.posix_fallocate(image.fileno(), 0, 64 << 20)
+        disk, peer = members
+        marker = 'M2:reclaim-page-first-member-synced '
+        seen = boot(opts, 'mixed-sustained-write:reclaim-cut', disk, members=(peer,),
+                    cut_when=(marker,), console=f'reclaim-{first}-cut',
+                    extra_cmdline=f'tidefs_sustained_reclaim_cut=1 tidefs_reclaim_first={first}')
+        keys = [line.split()[1] for line in seen if line.startswith('M2:reclaim-page-key ')]
+        if len(keys) != 1 or len(keys[0]) != 64:
+            raise RuntimeError(f'missing exact reclaim page key: {keys}')
+        counts = []
+        for edge in ('acked', 'issued'):
+            prefix = f'M2:sustained-inventory-{edge} '
+            indexes = [int(line[len(prefix):]) for line in seen if line.startswith(prefix)]
+            if indexes != list(range(len(indexes))):
+                raise RuntimeError(f'incomplete {edge} trace at reclaim page cut')
+            counts.append(len(indexes))
+        acked, issued = counts
+        if acked < 128 or issued not in (acked, acked + 1):
+            raise RuntimeError(f'invalid mounted prefix at reclaim page cut: {acked=} {issued=}')
+        for member in members:
+            shutil.copyfile(member, member.with_suffix('.cut.raw'))
+        print(f'M2-host: reclaim page first={first} page={keys[0]} {acked=} {issued=}', flush=True)
+        # The same acknowledged prefix must be readable in a fresh guest
+        # after clean export, without issuing any of the writes again.
+        exact = ('M2:reclaim-page-prefix-exact', 'M2:reclaim-page-new-root-exact',
+                 'M2:reclaim-page-clean-export')
+        for phase, prefix in (('retry', acked), ('final', issued)):
+            expect = exact + (f'M2:reclaim-page-retry-acked {acked}',) if prefix < issued else exact
+            forbid = ('M2:reclaim-page-background-fenced',)
+            if prefix == issued:
+                forbid += ('M2:reclaim-page-retry-acked ',)
+            boot(opts, f'mixed-sustained-cold:reclaim-{phase}', disk, members=(peer,),
+                 expect=expect, forbid=forbid, console=f'reclaim-{first}-{phase}',
+                 extra_cmdline=f'tidefs_reclaim_prefix={prefix}:{issued}')
+
 def mixed_sustained(opts):
+    if opts.mixed_sustained_reclaim_page_cut:
+        return sustained_reclaim_page_cut(opts)
     names = ('mirror-a.raw', 'mirror-b.raw') if opts.mixed_sustained_mirror else ('singleton.raw',)
     disk, *peers = (opts.artifacts / name for name in names)
     for member in (disk, *peers):
@@ -1493,6 +1541,8 @@ def main():
                    help='preallocate both 64 MiB members for the concurrent mirror cut')
     p.add_argument('--mixed-sustained-survivor', action='store_true',
                    help='rebuild after tight mixed churn from each isolated original mirror member')
+    p.add_argument('--mixed-sustained-reclaim-page-cut', action='store_true',
+                   help='cut one member after a mounted reclaim page and index append, then retry cold')
     p.add_argument('--mixed-sustained-inventory-cut', choices=('before', 'first'),
                    help='cut the 64 MiB mounted mirror before or after its first inventory selector sync')
     p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
@@ -1676,6 +1726,12 @@ def main():
     if opts.mixed_sustained_survivor and (opts.mixed_sustained != 'concurrent'
             or not opts.mixed_sustained_mirror_64m or opts.mixed_sustained_inventory_cut):
         p.error('--mixed-sustained-survivor requires --mixed-sustained concurrent --mixed-sustained-mirror-64m without an inventory cut')
+    if opts.mixed_sustained_reclaim_page_cut:
+        if (opts.mixed_sustained != 'concurrent' or not opts.mixed_sustained_mirror
+                or not opts.mixed_sustained_mirror_64m):
+            p.error('--mixed-sustained-reclaim-page-cut requires concurrent 64 MiB mirror sustained mode')
+        if opts.mixed_sustained_inventory_cut or opts.mixed_sustained_pinned or opts.mixed_sustained_survivor:
+            p.error('--mixed-sustained-reclaim-page-cut must run without other sustained matrix arms')
     if opts.mixed_sustained_inventory_cut and (opts.mixed_sustained != 'concurrent' or not opts.mixed_sustained_mirror_64m):
         p.error('--mixed-sustained-inventory-cut requires --mixed-sustained concurrent --mixed-sustained-mirror-64m')
     if opts.mixed_sustained_pinned:

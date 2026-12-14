@@ -19,6 +19,7 @@ case "$mode:$order" in
     sustained-write:concurrent|sustained-cold:concurrent|sustained-rebuild:concurrent) :;;
     sustained-write:concurrent-refusal|sustained-cold:concurrent-refusal) :;;
     sustained-write:clean|sustained-cold:clean) :;;
+    sustained-write:reclaim-cut|sustained-cold:reclaim-retry|sustained-cold:reclaim-final) :;;
     sustained-*) exit 2;;
     *:file-first|*:volume-first) :;;
     *) exit 2;;
@@ -30,6 +31,10 @@ case "$mode:$order:${2-}" in
         set -- /dev/vda1 /dev/vdb1;;
     *) set -- /dev/vda /dev/vdb;;
 esac
+if [ "$order" = reclaim-cut ] && $bb grep -qw tidefs_reclaim_first=b /proc/cmdline; then
+    set -- /dev/vdb /dev/vda
+    : >/cut-on-b
+fi
 redundancy=replicated=2
 if [ -f /mixed-single-prefix ]; then
     set -- /dev/vda
@@ -137,7 +142,9 @@ if [ "$mode" = interrupt ]; then
     export LD_PRELOAD=/checkpoint-cut.so
 fi
 mount_owner() {
-    if [ "$mode" = interrupt ] && [ -f /mirror-prepare-workers ]; then
+    if [ -f /cut-reclaim-page-one-member ]; then
+        set -- --active-worker-limit 1 --devices "$@"
+    elif [ "$mode" = interrupt ] && [ -f /mirror-prepare-workers ]; then
         set -- --active-worker-limit "$($bb cat /mirror-prepare-workers)" --devices "$@"
     else
         set -- --devices "$@"
@@ -293,7 +300,10 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         tidefsctl volume create "$pool/v" --size 1048576 --devices "$@"
     fi
     if [ "$mode" = sustained-write ]; then
-        if $bb grep -Eq 'tidefs_sustained_inventory_cut=(before|first)' /proc/cmdline; then
+        if $bb grep -qw tidefs_sustained_reclaim_cut=1 /proc/cmdline; then
+            export LD_PRELOAD=/checkpoint-cut.so
+            export M2_SUSTAINED_RECLAIM_CUT=1
+        elif $bb grep -Eq 'tidefs_sustained_inventory_cut=(before|first)' /proc/cmdline; then
             export LD_PRELOAD=/checkpoint-cut.so
             if $bb grep -qw tidefs_sustained_inventory_cut=before /proc/cmdline; then
                 : >/cut-before-selection
@@ -339,6 +349,10 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
             done
             [ -f /release-scrub-paused ] || { $bb cat /owner.log; exit 1; }
         fi
+        if [ "${M2_SUSTAINED_RECLAIM_CUT:-}" = 1 ]; then
+            m2-consumer sustained-reclaim-churn "$source" "$clone"
+            exit 1
+        fi
         if [ "${M2_SUSTAINED_INVENTORY_CUT:-}" = 1 ]; then
             m2-consumer sustained-inventory-churn "$source" "$clone"
             exit 1
@@ -353,12 +367,23 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         if [ -f /mounted-write-offsets ]; then /mounted-write-trace stop; fi
     else
         inventory_prefix=
+        reclaim_prefix=
         for arg in $($bb cat /proc/cmdline); do
             case "$arg" in
                 tidefs_inventory_prefix=*) inventory_prefix=${arg#*=};;
+                tidefs_reclaim_prefix=*) reclaim_prefix=${arg#*=};;
             esac
         done
-        if [ -n "$inventory_prefix" ]; then
+        if [ -n "$reclaim_prefix" ]; then
+            acked=${reclaim_prefix%:*}; issued=${reclaim_prefix#*:}
+            m2-consumer sustained-inventory-live "$source" "$clone" "$reclaim_prefix"
+            echo M2:reclaim-page-prefix-exact
+            if [ "$issued" -gt "$acked" ]; then
+                m2-consumer sustained-reclaim-retry "$source" "$clone" "$reclaim_prefix"
+            fi
+            m2-consumer sustained-inventory-live "$source" "$clone" "$issued:$issued"
+            echo M2:reclaim-page-new-root-exact
+        elif [ -n "$inventory_prefix" ]; then
             m2-consumer sustained-inventory-live "$source" "$clone" "$inventory_prefix"
             echo M2:mixed-inventory-prefix-exact
         elif [ "$order" = concurrent-refusal ]; then
@@ -374,8 +399,17 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
             m2-consumer sustained-live "$source" "$clone" "$order"
         fi
         if [ "$order" = clean ]; then echo "M2:mixed-import-start $imported"; fi
-        tidefsctl snapshot extract "$pool@saved" data -o /saved-file
-        m2-consumer sustained-saved-file /saved-file
+        if [ -n "$reclaim_prefix" ]; then
+            # Let idle reclaim run before requiring clean detach and export.
+            $bb sleep 2
+            if $bb grep -F 'mounted reclaim requires reopen:' /owner.log; then
+                echo M2:reclaim-page-background-fenced
+                exit 1
+            fi
+        else
+            tidefsctl snapshot extract "$pool@saved" data -o /saved-file
+            m2-consumer sustained-saved-file /saved-file
+        fi
     fi
     detach
     client=$original_client; disk=$source; id=${disk#/dev/ublkb}
@@ -388,6 +422,14 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         $bb cat /sync-times
         echo "M2:mixed-exported $exported"
         if [ -f /mounted-write-offsets ]; then /mounted-write-trace report; fi
+        exit 0
+    fi
+    if [ -n "${reclaim_prefix:-}" ]; then
+        tidefsctl pool scan --devices "$@" >/exported-scan
+        [ "$($bb grep -Fxc '  pool_state=EXPORTED' /exported-scan)" = "$#" ]
+        tidefsctl snapshot extract "$pool@saved" data -o /saved-file --devices "$@"
+        m2-consumer sustained-saved-file /saved-file
+        echo M2:reclaim-page-clean-export
         exit 0
     fi
     tidefsctl snapshot rollback "$pool/v@saved" --devices "$@"

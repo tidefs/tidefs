@@ -694,6 +694,17 @@ not stop this replay. No saved-snapshot or clean remount pass is claimed.
 | Signed replay console | `f1914bc9f8834e581a057a1305eb66aa0f8321dee2fb519b2cb3421c6407cd87` |
 | Read-only record and selector inspection | `65110508b9865538d0ffc317716ded54943449552e598c3c732862b6ec5b3d07` |
 
+To exercise this boundary, add `--mixed-sustained-reclaim-page-cut` to
+`--mixed-sustained concurrent --mixed-sustained-mirror
+--mixed-sustained-mirror-64m`. The test pauses the foreground owner
+on a synced reclaim dependency batch, kills QEMU, and keeps both
+stopped images. The first cold guest checks the acknowledged prefix,
+retries the one outstanding operation if needed, detaches both ublk
+volumes, and exports the FUSE pool. The second cold guest checks the
+same bytes without replaying writes. Both guests check the saved file
+after export. This test does not require a selected omission and does not
+exercise retention of an old retirement witness across a new lifetime.
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`
