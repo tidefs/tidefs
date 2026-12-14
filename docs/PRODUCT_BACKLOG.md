@@ -3946,6 +3946,11 @@ return an `already_owned` receipt. Explicit-device reuse now checks the label
 on the handle it measures. The replacement is refused without disturbing
 the running owner or changing the file. An intact copy still works.
 
+**Taken — snajpagent 1c37, reopened member identity before live dataset commands.**
+Check the selected labels on the reopened geometry handles before dispatching
+explicit filesystem or volume operations and dataset inventory to a live owner.
+Preserve offline admission and name-only routing.
+
 **Taken — snajpagent bb61, reopened member identity for explicit live Pool commands.**
 Apply the live import identity check to the shared gate for explicit Pool
 status, integrity, properties, and export. Refuse a same-size blank replacement
