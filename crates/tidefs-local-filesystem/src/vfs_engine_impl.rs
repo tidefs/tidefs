@@ -18678,6 +18678,48 @@ mod tests {
     }
 
     #[test]
+    fn copy_file_range_sparse_zero_source_refuses_to_stage_over_capacity() {
+        let chunk = u64::from(crate::constants::content_chunk_size());
+        let (engine, _td) = temp_fs_with_content_capacity(chunk);
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (_, source) = engine.create(root, b"source", 0o644, O_RDWR, &ctx()).unwrap();
+        let (_, dest) = engine.create(root, b"dest", 0o644, O_RDWR, &ctx()).unwrap();
+
+        let mut grow = SetAttr::new();
+        grow.valid = FATTR_SIZE;
+        grow.size = chunk * 3;
+        engine.setattr(source.inode_id, &grow, Some(&source), &ctx()).unwrap();
+        let data = vec![0x5a; (chunk / 2) as usize];
+        engine.write(&dest, 0, &data, &ctx()).unwrap();
+        engine.fsync(&dest, false, &ctx()).unwrap();
+
+        let before = {
+            let mut fs = engine.fs.borrow_mut();
+            fs.create_snapshot("pin").unwrap();
+            fs.generation()
+        };
+        let offset = chunk / 4;
+        let copy = || engine.copy_file_range(&source, chunk, &dest, offset, chunk, &ctx());
+        assert_eq!(copy(), Err(Errno::ENOSPC));
+        {
+            let fs = engine.fs.borrow();
+            let keyspace = fs.object_keyspace();
+            let tick = before + 1;
+            for key in [keyspace.content_chunk(dest.inode_id, tick, 0), keyspace.content(dest.inode_id, tick)] {
+                assert!(fs.store.pool().get(DeviceIoClass::Data, key).unwrap().is_none());
+            }
+        }
+        assert_eq!(engine.getattr(dest.inode_id, None, &ctx()).unwrap().posix.size, chunk / 2);
+        assert_eq!(engine.read(&dest, 0, chunk as u32, &ctx()).unwrap(), data);
+
+        engine.fs.borrow_mut().delete_snapshot("pin").unwrap();
+        assert_eq!(copy(), Ok(chunk as u32));
+        let mut expected = data[..offset as usize].to_vec();
+        expected.resize((offset + chunk) as usize, 0);
+        assert_eq!(engine.read(&dest, 0, (chunk * 2) as u32, &ctx()).unwrap(), expected);
+    }
+
+    #[test]
     fn deferred_fsx075_seed0_sparse_copy_truncate_write_commits_consistently() {
         fn pattern(len: usize, seed: u8) -> Vec<u8> {
             (0..len)

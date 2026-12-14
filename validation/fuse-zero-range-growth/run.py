@@ -232,6 +232,62 @@ def run(cli, scratch, mode):
         return arm, hit, {'LD_PRELOAD': str(so), 'TIDEFS_TEST_ALLOCATE_ARM': str(arm),
                           'TIDEFS_TEST_ALLOCATE_HIT': str(hit)}
 
+    def partial_hole_copy():
+        arm, hit, preload = tail_fault()
+        fault_env = {'LD_PRELOAD': preload['LD_PRELOAD'], 'TIDEFS_TEST_HOLE_COPY_ARM': str(arm),
+                     'TIDEFS_TEST_HOLE_COPY_HIT': str(hit)}
+        witness = b'tidefs:partial-hole-copy:retained-prefix'
+        data = witness + hashlib.shake_256(b'partial hole copy').digest(2 * PAGE - len(witness))
+        source, target = mount / 'source', mount / 'target'
+
+        def verify(contents, blocks):
+            st = target.stat()
+            assert (st.st_size, st.st_blocks) == (len(contents), blocks), (
+                st.st_size, st.st_blocks, len(contents), blocks)
+            assert target.read_bytes() == contents
+
+        def copy():
+            with source.open('rb', buffering=0) as src, target.open('r+b', buffering=0) as dst:
+                assert os.copy_file_range(src.fileno(), dst.fileno(), 3 * PAGE, PAGE, PAGE) == 3 * PAGE
+                os.fdatasync(dst.fileno())
+
+        start('initial')
+        with source.open('xb', buffering=0) as f:
+            os.ftruncate(f.fileno(), 8 * PAGE)
+            os.fsync(f.fileno())
+        with target.open('xb', buffering=0) as f:
+            assert f.write(data) == len(data)
+            assert fallocate(f.fileno(), KEEP_SIZE, 3 * PAGE, 3 * PAGE) == 0, ctypes.get_errno()
+            os.fsync(f.fileno())
+        sync_dir()
+        stop()
+        start('fault', fault_env)
+        verify(data, 40)
+        arm.touch()
+        try:
+            copy()
+        except OSError as exc:
+            assert exc.errno == errno.EIO, exc
+        else:
+            raise AssertionError('copy accepted the refused replacement chunk')
+        finally:
+            arm.unlink()
+        assert hit.is_file(), 'copy did not hit the exact replacement chunk fault'
+        verify(data, 40)
+        stop()
+        start('retry')
+        verify(data, 40)
+        copy()
+        expected = data[:PAGE] + bytes(3 * PAGE)
+        verify(expected, 24)
+        stop()
+        start('reopen-after-copy')
+        verify(expected, 24)
+        assert source.stat().st_blocks == 0 and source.read_bytes() == bytes(8 * PAGE)
+        stop()
+        print('refused hole copy preserved destination; retry grew it and released only the copied allocation',
+              flush=True)
+
     def punch_fault():
         data = TAIL_WITNESS + hashlib.shake_256(b'crossing punch boundary').digest(2 * PAGE - len(TAIL_WITNESS))
         arm, hit, fault_env = tail_fault()
@@ -331,7 +387,8 @@ def run(cli, scratch, mode):
         ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
         if mode is not None:
             {'allocate-eio': allocate_fault, 'punch': punch_reservations, 'punch-eio': punch_fault,
-             'shrink': shrink_reservations, 'same-size': same_size_truncate}[mode]()
+             'shrink': shrink_reservations, 'same-size': same_size_truncate,
+             'hole-copy-eio': partial_hole_copy}[mode]()
             return
         start('initial')
         cases = ('refused-cross', 'refused-gap', 'funded-cross', 'funded-gap')
@@ -419,5 +476,7 @@ if __name__ == '__main__':
                       help='check unwritten reservation release on a mounted shrink')
     mode.add_argument('--same-size', dest='mode', action='store_const', const='same-size',
                       help='check reservation release on a same-size truncate or empty O_TRUNC')
+    mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
+                      help='check that a failed hole copy leaves the destination EOF and allocation intact')
     args = parser.parse_args()
     run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
