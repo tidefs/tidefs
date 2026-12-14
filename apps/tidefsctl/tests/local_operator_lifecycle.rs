@@ -5608,6 +5608,52 @@ fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_pool_set_preserves_confirmations_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-pool-set-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let name = pool.name.clone();
+    let set = |assignment: &str| {
+        let mut command = ctl();
+        command.args(["pool", "set", &name, assignment]);
+        command
+    };
+    let read = || json(ctl().args(["pool", "get", &name, "perf.write-workers"]));
+    let default = read();
+    assert_eq!(default["source"], "default", "{default}");
+    let normal = set("perf.write-workers=2").output().unwrap();
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    assert_eq!(success(normal), b"perf.write-workers = 2\n");
+    let before = read();
+    assert_eq!(before["value"], 2, "{before}");
+    assert_eq!(before["source"], "local", "{before}");
+
+    for (assignment, confirmation, source, value) in [
+        ("perf.write-workers=3", "perf.write-workers = 3", "local", Value::from(3)),
+        ("perf.write-workers=-", "cleared 'perf.write-workers' (now using default/inherited value)",
+            "default", default["value"].clone()),
+    ] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = set(assignment).stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live set receipt to stdout:"), "{stderr}");
+        assert!(stderr.lines().any(|line| line == confirmation) && !stderr.contains("panicked"), "{stderr}");
+        let live = read();
+        assert_eq!(live["value"], value, "{live}");
+        assert_eq!(live["source"], source, "{live}");
+        pool.export();
+        pool.mount_again(&[]);
+        let reopened = read();
+        assert_eq!(reopened["value"], value, "{reopened}");
+        assert_eq!(reopened["source"], source, "{reopened}");
+    }
+    pool.export();
+}
+
+#[test]
 fn offline_pool_set_reports_the_confirmed_value_when_stdout_fails() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-set-output");
