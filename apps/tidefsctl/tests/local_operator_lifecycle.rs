@@ -7104,6 +7104,23 @@ fn check_offline_redundant_volume_snapshot_scrub(erasure: bool) {
     assert_eq!(healthy["payloads"], 1);
     assert_eq!(digest(), pristine);
 
+    let text_scrub = || {
+        let mut command = ctl();
+        command.args(["snapshot", "scrub", &selector, "--devices"]).args(&members);
+        command
+    };
+    let report = String::from_utf8(success(text_scrub().output().unwrap())).unwrap();
+    assert!(report.contains(&format!("{selector} verified on exported Pool (retained volume generation")), "{report}");
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let output = text_scrub().stdout(Stdio::from(full)).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("failed to write text report to stdout:"), "{stderr}");
+    assert!(stderr.contains(&report) && !stderr.contains("panicked"), "{stderr}");
+    let claim = Path::new("/run/tidefs/import").join(uuid.as_str().unwrap().replace('-', ""));
+    assert!(!claim.exists());
+    assert_eq!(digest(), pristine);
+
     // Locate the exact record by its complete bytes, not a record ordinal.
     // Damage one body without altering the receipt or the other targets.
     let stored_payload = if erasure { &payload[..payload.len() / 2] } else { payload.as_slice() };

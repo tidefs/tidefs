@@ -1638,6 +1638,29 @@ fn offline_snapshot_inspection_preserves_both_failures() {
         assert!(!claim.exists());
     }
 
+    let text_scrub = |key: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TMPDIR", work.path())
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", key.repeat(32))
+            .args(["snapshot", "scrub", &target, "--devices"]).arg(&member);
+        command
+    };
+    let normal = text_scrub("42").output().unwrap();
+    assert!(normal.status.success(), "{normal:?}");
+    let report = String::from_utf8(normal.stdout).unwrap();
+    assert!(report.contains(&format!("{target} verified on exported Pool (transaction")), "{report}");
+    for (key, verified) in [("42", true), ("43", false)] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = text_scrub(key).stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert_eq!(stderr.contains("failed to write text report to stdout:"), verified, "{stderr}");
+        assert_eq!(stderr.contains(&report), verified, "{stderr}");
+        assert_eq!(stderr.contains("root authentication"), !verified, "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert!(!claim.exists());
+    }
+
     let qualified = format!("{name}/root@saved");
     for (operands, expected) in [
         (vec![name], "snapshot hold 'saved' kind=snapshot holds=1\n"),
