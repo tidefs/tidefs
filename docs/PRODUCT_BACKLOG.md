@@ -19571,9 +19571,12 @@ restage only unreachable scratch or settle the selected image, without
 spending the range being returned. The [singleton design](design/recovered-ingest-drain.md#reserve-the-inventory-that-returns-the-log)
 does not change ordinary checkpoint planning or qualify recurring ingest.
 
-**Taken — snajpagent: exercise the reserved ingest reclaim span cut.**
-Use a private raw singleton fixture to verify reclaim staging, selector
-recovery and append into the returned range.
+**Private Store trial — append into a returned ingest log range.**
+On Linux file and loop block members, partial writes to fixed scratch
+preserved the old inventory and log. After settling the reclaim inventory,
+an append reused the old range without changing the completion or scratch.
+The [trial](design/recovered-ingest-drain.md#reserve-the-inventory-that-returns-the-log)
+does not validate Runtime reclaim admission or a second cycle.
 
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen

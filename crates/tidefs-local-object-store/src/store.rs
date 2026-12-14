@@ -18312,6 +18312,154 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_reclaim_stages_in_fixed_scratch_and_reuses_the_settled_window() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("closed-log.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let mut member = image;
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CLOSED_LOG_MEMBER") {
+            member = PathBuf::from(path);
+            assert!(member.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        let options = block_options(64 << 20);
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id).unwrap();
+        let inspect = || LocalObjectStore::open_block_device_read_only_existing(
+            &member, options.clone(), id.pool_guid, id.device_guid,
+        ).unwrap();
+
+        let root = crate::pool::Pool::canonical_root_key();
+        let receipt = crate::pool::canonical_root_receipt_key();
+        let guard = ObjectKey::from_name(b"body reused by the completion");
+        let log = ObjectKey::from_name(b"closed log only");
+        let next = ObjectKey::from_name(b"reuse the old log window");
+        let align = raw_span::ALIGN;
+        let mut writer = open();
+        writer.put(guard, b"retained body").unwrap();
+        writer.put_pool_internal(root, guard.as_bytes()).unwrap();
+        writer.put_pool_internal(receipt, b"selected completion receipt fixture").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        let limit = writer.capacity_bytes();
+        let at = writer.current_offset.next_multiple_of(align);
+        let old_window = at..at + align;
+        let returning = at + align..at + 5 * align;
+        let parent_descriptor = returning.end;
+        let log_payload = vec![0x6a; (returning.end - returning.start - RECORD_OVERHEAD_BYTES) as usize];
+        let log_frame = ObjectLocation { key: log, segment_id: 0, record_offset: returning.start,
+            payload_offset: returning.start + RECORD_HEADER_LEN_U64, payload_len: log_payload.len() as u64,
+            sequence: writer.next_sequence, payload_checksum: checksum64(&log_payload) };
+        let header = RecordHeader { format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+            raw_receipt_parent: None, raw_receipt_prepared: false, kind: RecordKind::Put,
+            sequence: log_frame.sequence, key: log, payload_len: log_frame.payload_len,
+            payload_checksum: log_frame.payload_checksum, compression_algorithm: 0 };
+        let installed = LocalObjectStore::write_inventory_only_put(
+            &writer.current_file, &member, log_frame, header, &log_payload,
+        ).unwrap();
+        let mut index = writer.index.read().unwrap().clone();
+        let mut history = writer.history.clone();
+        let frontier = writer.next_sequence + 1;
+        let encode = |index: &StoreIndex, history: &StoreHistory| {
+            raw_inventory::encode(raw_inventory::Layout::for_member(limit), index, history,
+                &BTreeSet::new(), frontier, &RawMirrorOmissions::new()).unwrap().unwrap()
+        };
+        index.insert(log, log_frame);
+        history.insert(log, vec![log_frame]);
+        let parent = encode(&index, &history);
+        let parent_end = raw_span_wire::inventory_end(parent_descriptor, parent.len() as u64).unwrap();
+        let transition = writer.raw_span.unwrap().checkpoint_transition(parent_descriptor, old_window.clone(), parent).unwrap();
+        writer.sync_with_raw_transition(&member, true, "install closed log fixture", Some(transition),
+            vec![installed], RawPositionedIo::SingleAttempt, None).unwrap();
+        let i1 = writer.span_slots_for_test();
+        drop(writer);
+
+        // The root and receipt do not move. Only the dead log row is omitted.
+        index.remove(&log);
+        history.remove(&log);
+        let reclaim = encode(&index, &history);
+        let image_bytes = reclaim.len() as u64;
+        let reserve = raw_span::Active::checkpoint_metadata_bytes(image_bytes).unwrap();
+        let scratch = parent_end..parent_end + reserve;
+        assert!(scratch.end <= limit && reserve >= 2 * align);
+        let place = |gap: &std::ops::Range<u64>| raw_span::Active::checkpoint_metadata_start(gap, image_bytes);
+        assert_eq!(place(&scratch), Some(scratch.start));
+        assert!(place(&(scratch.start..scratch.end - align)).is_none());
+        assert!([scratch.start..scratch.end - align, scratch.end..scratch.end + align]
+            .iter().all(|gap| place(gap).is_none()));
+
+        let check_live = |store: &LocalObjectStore| {
+            assert_eq!(store.read_live_clean_root().unwrap(), guard.as_bytes());
+            assert_eq!(store.get(receipt).unwrap().as_deref(), Some(&b"selected completion receipt fixture"[..]));
+            assert_eq!(store.get(guard).unwrap().as_deref(), Some(&b"retained body"[..]));
+            for key in [root, receipt, guard] { assert_eq!(store.location_of(key), index.get(&key).copied()); }
+        };
+        let disk = OpenOptions::new().read(true).write(true).open(&member).unwrap();
+        let read = |range: std::ops::Range<u64>| {
+            let mut bytes = vec![0; (range.end - range.start) as usize];
+            disk.read_exact_at(&mut bytes, range.start).unwrap();
+            bytes
+        };
+        let log_before = read(returning.clone());
+        // Model two incomplete stages in the same reservation, not two
+        // failures that consume fresh bytes or mutate the active inventory.
+        for prefix in [1, reclaim.len() - 1] {
+            disk.write_all_at(&reclaim[..prefix], scratch.start + align).unwrap();
+            disk.sync_all().unwrap();
+            let cold = inspect();
+            check_live(&cold);
+            assert_eq!(cold.location_of(log), Some(log_frame));
+            assert_eq!(cold.get(log).unwrap().unwrap(), log_payload);
+            assert_eq!(cold.span_slots_for_test(), i1);
+            assert_eq!(cold.next_sequence, frontier);
+            assert_eq!(cold.current_offset, old_window.start);
+        }
+
+        let bytes = vec![0x99; align as usize];
+        let mut writer = open();
+        assert!(matches!(writer.put(next, &bytes), Err(StoreError::NoSpace)));
+        assert_eq!(writer.next_sequence, frontier);
+        let transition = writer.raw_span.unwrap().checkpoint_transition(scratch.start, returning.clone(), reclaim).unwrap();
+        writer.sync_with_raw_transition(&member, true, "stage reserved reclaim inventory", Some(transition),
+            Vec::new(), RawPositionedIo::SingleAttempt, None).unwrap();
+        let i2 = writer.span_slots_for_test();
+        drop(writer);
+        let reclaim_before = read(scratch.clone());
+        // Both mixed pairs are recoverable as I2, but they still need mate
+        // repair. Read-only inspection may not settle either pair.
+        for (slots, selected) in [(i1, false), ([i1[0], i2[1]], true), ([i2[0], i1[1]], true), (i2, true)] {
+            for (offset, bytes) in slots { disk.write_all_at(&bytes, offset).unwrap(); }
+            disk.sync_all().unwrap();
+            let cold = inspect();
+            check_live(&cold);
+            assert_eq!(cold.next_sequence, frontier);
+            assert_eq!(cold.span_slots_for_test(), slots);
+            assert_eq!(cold.raw_span.unwrap().needs_repair(), selected && slots != i2);
+            assert_eq!(cold.current_offset, if selected { returning.start } else { old_window.start });
+            assert_eq!(cold.location_of(log), (!selected).then_some(log_frame));
+            assert_eq!(read(returning.clone()), log_before);
+        }
+
+        disk.write_all_at(&i1[0].1, i1[0].0).unwrap();
+        disk.sync_all().unwrap();
+        let mut writer = open();
+        writer.repair_raw_selectors().unwrap();
+        assert_eq!(writer.span_slots_for_test(), i2);
+        assert_eq!(writer.next_sequence, frontier);
+        assert_eq!(read(scratch.clone()), reclaim_before);
+        writer.put(next, &bytes).unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        drop(writer);
+        let cold = inspect();
+        check_live(&cold);
+        assert!(cold.version_locations(log).is_empty());
+        assert_eq!(cold.location_of(next).unwrap().record_offset, returning.start);
+        assert_eq!(cold.get(next).unwrap().unwrap(), bytes);
+        assert_eq!(cold.next_sequence, frontier + 1);
+        assert_eq!(read(scratch), reclaim_before);
+    }
+
+    #[test]
     fn raw_checkpoint_staging_gap_is_still_available_to_ordinary_append() {
         let dir = tempdir().unwrap();
         let member = dir.path().join("member.img");

@@ -958,7 +958,24 @@ record frontier or receipt ceiling. Keep a guard and a reused live body
 exact; a retained pin must prevent the return. After settlement, let an
 ordinary allocation cross the returned interval while preserving the
 selected descriptor. Then test a second funded cycle rather than assuming
-the occupied `I2` scratch is back in reserve. These tests are open.
+the occupied `I2` scratch is back in reserve. This Runtime test is open.
+
+A private raw Store test on 64 MiB Linux file and loop block members
+checked the geometry for one encoded reclaim image: the aligned scratch
+fit exactly, but one block less and the same space split into two smaller
+gaps did not fit. Two partial writes in that scratch left the old view,
+complete log and record frontier intact. Both mixed span pairs recovered
+the new inventory without repairing either copy during read-only open.
+The old window refused a 4 KiB payload. After repairing the mixed pair,
+the same append landed at the start of the returned 16 KiB range. Cold
+reopen verified the new bytes, the unchanged completion root and receipt
+locations, and the unchanged scratch image.
+
+This test supplies the dead log row and the reclaim geometry directly.
+It does not test Runtime funding, a retained pin, both cleanup queues,
+or a second cycle. Selector cuts are persisted byte states, not physical
+power loss. Linux log SHA-256:
+`32e28c02732e7f20cdc58f75239836455ebcfec19e225dcf075daf5d172ad11d`.
 
 **Is this good enough?** A no-copy reclaim still writes a member-wide
 inventory and waits for two selector writes. At equal durability,
