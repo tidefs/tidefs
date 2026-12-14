@@ -1917,6 +1917,7 @@ impl LocalFileSystem {
                 FileSystemError::SnapshotNotFound { name: name.clone() }
             })?;
             self.ensure_snapshot_record_authority(record)?;
+            self.check_snapshot_manifest(record)?;
             let id = snapshot_record_dataset_id_for_dataset(record, source);
             let reference = self.store.dataset_root(id).copied()
                 .ok_or(tidefs_pool_runtime::PoolRuntimeError::MissingRoot(id))?;

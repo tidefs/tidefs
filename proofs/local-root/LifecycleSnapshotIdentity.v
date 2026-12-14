@@ -369,14 +369,32 @@ Print Assumptions qualified_hold_change_requires_exact_writable_filesystem.
 Section OfflinePruneAdmission.
   Variable target : Type.
   Variable target_eq_dec : forall x y : target, {x = y} + {x <> y}.
+  Variable manifest_readable : target -> bool.
+
+  Definition prune_manifests_admitted (targets : list target) :=
+    forallb manifest_readable targets.
+
+  Theorem unreadable_prune_target_refuses_write_activation targets bad :
+    In bad targets -> manifest_readable bad = false ->
+    prune_manifests_admitted targets = false.
+  Proof.
+    intros Present Unreadable.
+    unfold prune_manifests_admitted.
+    destruct (forallb manifest_readable targets) eqn:Readable; [|reflexivity].
+    rewrite forallb_forall in Readable.
+    specialize (Readable bad Present). congruence.
+  Qed.
 
   Definition admit_prune (admitted recovered : list target) :=
-    if list_eq_dec target_eq_dec admitted recovered then Some recovered else None.
+    if prune_manifests_admitted recovered then
+      if list_eq_dec target_eq_dec admitted recovered then Some recovered else None
+    else None.
 
   Theorem changed_prune_selection_deletes_nothing admitted recovered :
     admitted <> recovered -> admit_prune admitted recovered = None.
   Proof.
     unfold admit_prune.
+    destruct (prune_manifests_admitted recovered); [|trivial].
     destruct (list_eq_dec target_eq_dec admitted recovered); congruence.
   Qed.
 
@@ -384,9 +402,21 @@ Section OfflinePruneAdmission.
     admit_prune admitted recovered = Some deletions -> deletions = admitted.
   Proof.
     unfold admit_prune.
+    destruct (prune_manifests_admitted recovered); [|discriminate].
     destruct (list_eq_dec target_eq_dec admitted recovered); congruence.
   Qed.
+
+  Theorem unreadable_recovered_prune_target_prevents_first_delete admitted recovered bad :
+    In bad recovered -> manifest_readable bad = false ->
+    admit_prune admitted recovered = None.
+  Proof.
+    intros Present Unreadable. unfold admit_prune.
+    now rewrite (unreadable_prune_target_refuses_write_activation recovered bad Present Unreadable).
+  Qed.
 End OfflinePruneAdmission.
+
+Print Assumptions unreadable_prune_target_refuses_write_activation.
+Print Assumptions unreadable_recovered_prune_target_prevents_first_delete.
 
 (* One checkpoint changes visibility for the whole group. Its reclaim handoff
    may fail, but cannot undo a confirmed deletion or authorize an unknown one. *)

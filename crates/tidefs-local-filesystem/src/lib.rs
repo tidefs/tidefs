@@ -11132,6 +11132,10 @@ impl PoolDatasetOwner {
         self.dataset_catalog()
             .check_destroy(&path)
             .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
+        self.check_snapshot_manifest(record)
+    }
+
+    fn check_snapshot_manifest(&self, record: &SnapshotRecord) -> Result<()> {
         recovery::read_pool_authenticated_transaction_manifest(
             self.store.pool(),
             &root_commit_from_summary(&record.root),

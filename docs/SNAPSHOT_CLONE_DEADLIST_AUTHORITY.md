@@ -97,6 +97,13 @@ before handing off reclaim. If that handoff fails, stop and require reopen;
 do not treat the selected deletion as pending or claim that its space was
 freed. This does not change standalone snapshot deletion.
 
+For `snapshot prune --devices`, authenticate every selected target's
+retained manifest during read-only admission. Writable recovery checks the
+replanned targets' manifests again and compares the exact retained references
+before deleting the first target. An unreadable manifest during read-only
+admission prevents writable activation, even if an earlier target was valid.
+This checks manifest authority, not every retained file payload.
+
 Source: `crates/tidefs-local-filesystem/src/snapshot.rs` prune_snapshots, SnapshotRetentionPolicy.
 
 ### 1.6 Object-protection contract
