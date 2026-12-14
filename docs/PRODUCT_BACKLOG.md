@@ -42269,15 +42269,15 @@ Attribute observed volume `fsync` time to the mounted callback and its
 durable publication phases on a pinned block-enabled build. No changes
 to scheduler, reclaim, or acknowledgment floors.
 
-**Taken — session four: reuse the same commit's selected reclaim queue.**
-Test removing the foreground drain's separate queue preparation and
-ordering sync only when this complete raw mirror's canonical filesystem
-commit already verified and selected the exact queue under the same owner,
-and no deferred trim added an obligation after selection. Retain the
-ordinary pre-drain path for all other cases, exact protected-root and
-object checks, redirect/refcount ordering, and the final carrier sync.
-Verify mounted file sync, cuts and cold recovery, and file/mixed throughput.
-This does not change retirement budgets, write admission or map protection.
+**Not shipped — same-commit reuse of the selected reclaim queue.**
+The [matched mirror trial](../validation/sustained-mirror-zvol/README.md#same-commit-reclaim-queue-reuse)
+kept the ordering sync and skipped duplicate queue preparation only when
+selection verified the exact queue and no later trim changed it. The two
+pairs gained 4.2% and 3.2% through export, against a 16.5% spread between
+unchanged controls. One pair had worse p95. All four cold checks and three
+separate mirror recovery arms passed. Keep the existing path. This trial
+does not close the mounted file/volume throughput gate or replace the
+work on bounded retirement and file overwrite publication.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor

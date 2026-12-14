@@ -1928,3 +1928,63 @@ This pair is diagnostic, not throughput acceptance.
 | Complete trace | `b025bcb86c3ac917f6bb3187392f67335fa6a398936f856b9c4a28c5aaf90c4f` |
 | Untraced control | `83d073ad79a8f6fa2b7cbbe466ad5159a6316dfff95f67567c934c4f6fdf5adf` |
 | Traced run | `b7e923e2de2e06cfd18039ba601d0f565b153cf85b2f3c50641a2593d0069bcf` |
+
+### Same-commit reclaim queue reuse
+
+This experiment is not on `master`. On December 14, 2026 UTC, two matched
+pairs gained 4.2% and 3.2% through export, below the 16.5% spread between
+the unchanged controls. The p95 got worse in the first pair and was
+nearly unchanged in the second. This does not justify changing the
+acknowledgment path.
+
+The trial omitted duplicate queue preparation only when the same owner
+had just verified and selected the exact queue and no deferred trim had
+added debt since selection. It did not omit the pre-drain Pool ordering
+sync, the protection and retirement checks, or the final carrier sync.
+The Rocq check models the same-commit rule, a later trim invalidating it,
+and the separate ordering requirement. It assumes exact current
+observations. It does not establish how the device persists them.
+
+Both CLIs used the same locked Nix toolchain. Each arm offered 1,536
+file writes and syncs through FUSE on a fresh two-member 256 MiB mirror
+with the ublk volume still attached but not writing. The untraced
+`--mixed-only file --tidefs-control-only` fixture and stock Linux
+`7.0.0-44-generic` match the earlier file-only diagnosis. It is not the
+stock sustained mixed comparison: there was no OpenZFS arm here.
+All four cold imports verified the acknowledged bytes, seeded volume,
+and saved views.
+
+| Order | Build | Writes/s through export | Application `fsync` sum (s) | Write plus `fsync` p95 (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Control | 7.918 | 191.952 | 178.840 |
+| 2 | Candidate | 8.252 | 183.864 | 184.466 |
+| 3 | Candidate | 9.520 | 159.404 | 140.848 |
+| 4 | Control | 9.224 | 164.611 | 141.067 |
+
+A separate KVM run with the candidate and packaged Linux `7.3.8` on
+64 MiB mirrored members recovered all 12,289 volume and 1,536 file
+acknowledgments in the concurrent arm. Cuts before inventory selection
+and after the first member synced the selector also recovered the
+acknowledged prefix and retained snapshot and clone data. These arms
+were not timing runs. A separate raw-member test stopped while locating
+the page to damage, before corruption or file sync. It gives no result
+for damage refusal on the candidate. Neither candidate test used a signed
+candidate install.
+
+| Build | Source | CLI SHA-256 |
+| --- | --- | --- |
+| Control | `tidefs/tidefs@840125ca5d59f54f414db706906561267f8f6fcb` | `34c44fad482de747047930711bc6223159734b43f850da518d342df18bc95f53` |
+| Private trial | `tidefs/tidefs@19c0636eefb627dd748ade9b3de85b6bd8b8a683` | `cdd0de7e4f5170b7c601de3ee84dc3df696206fc81960ec800a4449b402ff2a6` |
+
+| Artifact | SHA-256 |
+| --- | --- |
+| File-only runner | `6467c05b6ac843781c3d9685b7a21b4a0099f9917f4a407d21dfcc49b47c24a8` |
+| File-only guest consumer | `c7c073e834bb7d1338c7b972a2f1d5655e12589e1d939203ab5c36e2c7aaf2d1` |
+| Timing and exact recovery (1-control) | `becbaf366c0e823f1a2a76ff801e076bb53e951d35254b0a37cc26d435297a4e` |
+| Timing and exact recovery (1-candidate) | `1cc21706114cd7f1e6e255bbe89bb628b83940b09c86c59877a60720ef55d6cf` |
+| Timing and exact recovery (2-candidate) | `733ba491adda63e083e1ca2d94dd38d67ee49cf15070bdd5b8408a7b49063e8d` |
+| Timing and exact recovery (2-control) | `10dfd2722bbc09ea6f9b5e52e5f784e23d61df304bf3e99d6bcb31c7b4efbcf4` |
+| 64 MiB concurrent mirror | `71d0534f42c2db3dc8a9dd136835a4d1f0349dda17abfd50916184c8276a877d` |
+| Before inventory selection | `14e48d39caecda90828cf5beb0309a1ba04ce008636ef85043993086ab43e13a` |
+| After first member synced its selector | `00862f6ee12ec6d651c7906bec98bba89c2b6e8bf62833372e5539450397cd62` |
+| Rocq and `rocqchk` | `f9c0777ad1575bf80f7106be4a7231b18428be0424ca9ce5897acc5100f81529` |
