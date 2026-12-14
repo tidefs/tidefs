@@ -4571,10 +4571,11 @@ failure object under `--json`. The Linux check covered `dataset list`,
 without inventory rows or property values, unchanged member bytes, and
 the existing text diagnostics when JSON is not requested.
 
-**Taken — snajpagent ba0690, preserve local dataset JSON refusals when stdout fails.**
-Use the checked writer for the shared CLI refusal path. Verify discovery and
-catalog refusals without member writes. Leave live owner responses and
-successful output unchanged.
+**Local dataset JSON refusals preserve their reason when stdout fails.**
+On Linux, discovery refusals for inventory, property lookup, and volume
+creation, and a missing-filesystem destroy refusal, exited 1 and reported the
+original reason on stderr. The member bytes stayed unchanged. Normal output
+and live owner responses are unchanged.
 
 **Offline dataset inventory setup failures preserve JSON output.**
 When metadata directory creation fails, `dataset list`, `filesystem list`,

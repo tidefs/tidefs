@@ -6506,7 +6506,17 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(reply["error"].as_str().unwrap().contains(reason), "{reply}");
     };
-    refuse(destroy("victim").arg("--json").output().unwrap(), "does not exist");
+    let missing = destroy("victim").arg("--json").output().unwrap();
+    let reply: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    refuse(missing, "does not exist");
+    let reason = reply["error"].as_str().unwrap();
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let blocked = destroy("victim").arg("--json").stdout(Stdio::from(full)).output().unwrap();
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert_eq!(blocked.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&format!("tidefsctl filesystem destroy: {reason}")), "{stderr}");
+    assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
+    assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
     refuse(destroy("parent").arg("--json").output().unwrap(), "recursive or live filesystem destruction");
     refuse(destroy("sibling").arg("--json").env(KEY, "43".repeat(32)).output().unwrap(), "root authentication");
     let members = std::slice::from_ref(member);
@@ -19765,10 +19775,11 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
     ] {
         let target = format!("{name}/vol");
         for (command, operation, selectors) in [
-            ("dataset", "list", ["--pool", name]),
-            ("filesystem", "list", ["--pool", name]),
-            ("volume", "list", ["--pool", name]),
-            ("volume", "get", [target.as_str(), "space.capacity"]),
+            ("dataset", "list", &["--pool", name][..]),
+            ("filesystem", "list", &["--pool", name][..]),
+            ("volume", "list", &["--pool", name][..]),
+            ("volume", "get", &[target.as_str(), "space.capacity"][..]),
+            ("volume", "create", &[target.as_str(), "--size", "1MiB"][..]),
         ] {
             let request = || {
                 let mut cmd = ctl();
@@ -19782,14 +19793,21 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
             assert_eq!(report["ok"], false, "{report}");
             assert_eq!(report["command"], format!("{command} {operation}"), "{report}");
             assert_eq!(report["operation"], operation, "{report}");
-            assert!(report["error"].as_str().unwrap().contains(detail), "{report}");
-            for key in ["items", "value", "pool_uuid"] {
+            let reason = report["error"].as_str().unwrap();
+            assert!(reason.contains(detail), "{report}");
+            for key in ["items", "value", "pool_uuid", "id"] {
                 assert!(report.get(key).is_none(), "{report}");
             }
             let output = request().output().unwrap();
             assert_eq!(output.status.code(), Some(1), "{output:?}");
             assert!(output.stdout.is_empty(), "{output:?}");
             assert!(String::from_utf8_lossy(&output.stderr).contains(detail), "{output:?}");
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let output = request().arg("--json").stdout(Stdio::from(full)).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("tidefsctl {command} {operation}: {reason}")), "{stderr}");
+            assert!(stderr.contains("failed to write stdout:") && !stderr.contains("panicked"), "{stderr}");
         }
     }
     assert_eq!([digest(&pool.member), digest(&blank)], before);
