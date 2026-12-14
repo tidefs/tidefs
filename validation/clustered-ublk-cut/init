@@ -923,7 +923,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             insmod /quota_tree.ko && insmod /quota_v2.ko || fail 'load matching quota modules'
         fi
         mount -t ext4 -o prjquota,grpquota /dev/vdb /tier || fail 'mount independent cache tier'
-        if [ "$mode:$slot:$source" = read-off-node-disk:7:1 ]; then
+        reuse_tier=0
+        case "$mode:$slot:$source" in read-off-node-disk:7:1) reuse_tier=1;; esac
+        if [ "$reuse_tier" = 1 ]; then
             [ -d /tier/private ] && [ -d /tier/neighbor ] || fail 'missing preserved quota roots'
         else
             mkdir -m 700 /tier/private /tier/neighbor || fail 'create quota roots'
@@ -932,7 +934,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         [ "$peer_disk" != wrong-owner ] || marker_pool=$other_pool
         neighbor_project=22
         [ "$peer_disk" != project-full ] || neighbor_project=21
-        if [ "$mode:$slot:$source" != read-off-node-disk:7:1 ]; then
+        if [ "$reuse_tier" = 0 ]; then
             tier-directory /tier/private 21 "$marker_pool" "$dataset" || fail 'enroll reader tier directory'
             tier-directory /tier/neighbor "$neighbor_project" "$other_pool" "$other_dataset" || fail 'enroll neighbor directory'
         fi
@@ -1466,10 +1468,14 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         if [ "$mode" = read-off-node-disk ]; then
             case "$slot:$source" in
                 6:2) reader "$reader_2_holder" 2 /state/private "$source" >/holder.log 2>&1 &;;
-                7:3) reader "$reader_4_holder" 4 /state/private "$source" >/holder.log 2>&1 &;;
-                7:1) mkdir -m 700 /state/disk-successor
+                7:2|7:3) reader "$reader_4_holder" 4 /state/private "$source" >/holder.log 2>&1 &;;
+                7:1) mkdir -m 700 /state/disk-successor || fail 'create fresh successor state'
                      socket=/state/disk-successor/block.sock
-                     reader "$reader_6_holder" 6 /state/disk-successor "$source" >/holder.log 2>&1 &;;
+                     if [ "${replacement_disk_credit:-0}" = 1 ]; then
+                         reader "$reader_2_holder" 2 /state/disk-successor "$source" >/holder.log 2>&1 &
+                     else
+                         reader "$reader_6_holder" 6 /state/disk-successor "$source" >/holder.log 2>&1 &
+                     fi;;
                 *) fail 'unexpected off-node reader route';;
             esac
         else
@@ -2706,6 +2712,28 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             [ "${#root}" = 64 ] || fail 'missing applied volume root'
         }
         echo 'CUT-LEARNER-WRITTEN'
+        if [ "${replacement_disk_credit:-0}" = 1 ]; then
+            operator_grants() {
+                tidefsctl cluster volume-status --deployment /deployment.toml --operator \
+                    --private-key /cert/operator.key --json >/operator-grants.log 2>&1 ||
+                    { cat /operator-grants.log; fail 'no fresh operator grant view'; }
+                printf '%s ' "$1"
+                cat /operator-grants.log
+            }
+            action MAINTENANCE-LIVE-DISK
+            operator_grants CUT-REPLACEMENT-BEFORE-DRAIN
+            rc=0
+            retry_unconfirmed maintain enter --revision 0 >/held 2>&1 || rc=$?
+            cat /held
+            [ "$rc" = 3 ] && grep -Fq 'maintenance refused: active grant or queued writer' /held ||
+                fail 'maintenance did not refuse live cache grants'
+            maintain status >/held 2>&1 && grep -Eq 'revision=0 hold=none .*replacement=none' /held ||
+                { cat /held; fail 'maintenance changed replacement state'; }
+            echo 'CUT-MAINTENANCE-LIVE-DISK-REFUSED'
+            action MAINTENANCE-DISK-DRAINED
+            operator_grants CUT-REPLACEMENT-AFTER-DRAIN
+            echo 'CUT-MAINTENANCE-DISK-DRAINED'
+        fi
         action LEARNER-MINORITY-ADMIT
         rc=0
         admit l1 >/learner.log 2>&1 || rc=$?

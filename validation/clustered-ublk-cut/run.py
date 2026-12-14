@@ -133,6 +133,8 @@ def certificate_end(path):
 
 
 def tier_guest(opts, slot):
+    if opts.replacement_disk_credit:
+        return slot == DISK_CONTENDER
     return opts.peer_disk and (slot == DISK_OWNER or (opts.off_node_disk_credit and slot == DISK_CONTENDER))
 
 
@@ -220,7 +222,7 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram or opts.off_node_disk_credit else 2
+    reader_count = 6 if opts.same_dataset_peer_ram or opts.off_node_disk_credit else 4 if opts.replacement_disk_credit else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
@@ -352,7 +354,7 @@ def stage(opts, report, tmp):
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
         WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
         disk_slots=opts.off_node_disk_credit or (1 if opts.peer_disk else None),
-        ram_slots=0 if opts.cluster_disk_credit or opts.off_node_disk_credit else None)
+        ram_slots=0 if opts.cluster_disk_credit or opts.off_node_disk_credit or opts.replacement_disk_credit else None)
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -362,6 +364,8 @@ def stage(opts, report, tmp):
             target = 7 if opts.replacement_reader else 6
             routes = ([(1, '192.0.2.1', 1, 2, target)] if opts.replacement_reader
                       else [(SOURCE_SLOT, source_ip, 1, 2, target)])
+            if opts.replacement_disk_credit:
+                routes.append((SOURCE_SLOT, source_ip, 3, 4, DISK_CONTENDER))
             if opts.same_dataset_peer_ram or opts.off_node_disk_credit:
                 paired_target = DISK_CONTENDER if opts.off_node_disk_credit else target
                 routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, paired_target),
@@ -487,6 +491,8 @@ def stage(opts, report, tmp):
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
+            if opts.replacement_disk_credit and slot == 4:
+                role_env.write('replacement_disk_credit=1\n')
             if opts.peer_ram_change_count and slot == 6:
                 role_env.write('initialize_ram_slots=1\n')
             if opts.zero_blocks:
@@ -499,7 +505,7 @@ def stage(opts, report, tmp):
                 role_env.write('long_fragments=1\n')
             if tier_guest(opts, slot):
                 role_env.write(f'peer_disk={opts.peer_disk}\ncluster_disk_credit={opts.cluster_disk_credit or ""}\n')
-                role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
+                role_env.write(f'replacement_disk_credit={int(opts.replacement_disk_credit)}\n')
                 role_env.write(f'other_pool={"a1" * 16}\nother_dataset={"b2" * 16}\n')
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
@@ -1466,14 +1472,37 @@ def block_learner(lab, votes, elected, expiry_window):
     lab.wait('initial writer wrote and returned', lambda: lab.has(4, 'CUT-LEARNER-WRITTEN'),
              120, holders=(4,))
     require(lab.has(4, 'CUT-EXACT read 2 '), 'no exact initial blocks')
+    def command(action, marker, seconds=100):
+        send_serial(lab, 4, action)
+        lab.wait(action, lambda: lab.has(4, marker), seconds, holders=(4,))
+
+    if lab.opts.replacement_disk_credit:
+        lab.take_down(SOURCE_SLOT, cut=True)
+        lab.spawn(SOURCE_SLOT, 'source', log_label='source-before-replacement')
+        lab.wait('source before replacement', lambda: lab.has(SOURCE_SLOT, 'cluster frame source: grant '), 90)
+        lab.spawn(DISK_CONTENDER, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-before-replacement')
+        disk_credit_ready(lab, DISK_CONTENDER, True)
+        disk_credit_read(lab, votes, DISK_CONTENDER, SOURCE_SLOT, False)
+        disk_credit_read(lab, votes, DISK_CONTENDER, SOURCE_SLOT, True)
+        command('MAINTENANCE-LIVE-DISK', 'CUT-MAINTENANCE-LIVE-DISK-REFUSED')
+        live = reissue_grants(lab, 4, 'CUT-REPLACEMENT-BEFORE-DRAIN')
+        require({(r['holder'], r['mode'], r['recall_requested']) for r in live} ==
+                {(READERS[i], 'read', False) for i in (2, 3)}, 'maintenance probe did not see both exact grants')
+        disk_credit_read(lab, votes, DISK_CONTENDER, SOURCE_SLOT, True)
+        stop_disk_credit_holder(lab, DISK_CONTENDER, 'READER')
+        stop_disk_credit_holder(lab, SOURCE_SLOT, 'SOURCE')
+        command('MAINTENANCE-DISK-DRAINED', 'CUT-MAINTENANCE-DISK-DRAINED')
+        require(not reissue_grants(lab, 4, 'CUT-REPLACEMENT-AFTER-DRAIN'), 'grant survived the complete drain')
+        for slot in votes:
+            if slot in lab.vm:
+                lab.take_down(slot, cut=True)
+            lab.spawn(slot, 'reopen-minority', log_label='voter-after-disk-drain')
+        lab.wait('fresh original quorum before learner admission', lambda:
+                 any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90, holders=(4,))
+        elected = next(s for s in votes if lab.has(s, 'confirmed a fresh majority'))
     lab.spawn(6, 'learner-wrong')
     lab.wait('different same-CA learner listening', lambda: lab.has(6, 'listening on'), 90)
     candidate_state = lab.opts.out / 'state-6.raw'
-
-    def command(action, marker, seconds=100):
-        lab.vm[4].stdin.write((action + '\n').encode())
-        lab.vm[4].stdin.flush()
-        lab.wait(action, lambda: lab.has(4, marker), seconds, holders=(4,))
 
     lab.isolated_voters.update(set(votes) - {elected})
     command('LEARNER-MINORITY-ADMIT', 'CUT-LEARNER-MINORITY-ADMIT')
@@ -1781,7 +1810,7 @@ def block_learner(lab, votes, elected, expiry_window):
         served_by = {dest for dest, _ in lab.successor_write_calls}
         require(served_by <= {1, 6}, f'write escaped the only successor majority: {served_by}')
         require(len(lab.boot_ids) == 19 + 3 * int(lab.opts.rebuild_promoted_member or lab.opts.check_promoted_service)
-                + 2 * int(lab.opts.check_promoted_consensus),
+                + 2 * int(lab.opts.check_promoted_consensus) + 5 * int(lab.opts.replacement_disk_credit),
                 'missing independent replacement kernel restart')
         if lab.opts.rebuild_promoted_member:
             print('PASS: after the interrupted member rebuild, exact I/O required the promoted voter with its original journal', flush=True)
@@ -1853,6 +1882,17 @@ def replacement_reader(lab):
     lab.isolated_voters.clear()
     lab.spawn(1, 'source', log_label='replacement-source')
     lab.wait('source grant in successor majority', lambda: lab.has(1, 'cluster frame source: grant '), 90)
+    if lab.opts.replacement_disk_credit:
+        lab.spawn(DISK_CONTENDER, 'read-off-node-disk', 1, log_label='disk-after-replacement')
+        disk_credit_ready(lab, DISK_CONTENDER, True)
+        disk_credit_read(lab, (1, 6), DISK_CONTENDER, 1, False)
+        disk_credit_read(lab, (1, 6), DISK_CONTENDER, 1, True)
+        require(set(lab.vm) == {1, 6, DISK_CONTENDER} and lab.traffic[6, DISK_CONTENDER],
+                'disk reader did not require the promoted voter')
+        stop_disk_credit_holder(lab, DISK_CONTENDER, 'READER')
+        stop_disk_credit_holder(lab, 1, 'SOURCE')
+        print('PASS: cached reader fenced maintenance; promoted quorum admitted a fresh disk reader after drain', flush=True)
+        return
     lab.spawn(7, 'read-replacement', 1)
     lab.wait('exact cold ublk read with promoted voter', lambda: lab.has(7, 'CUT-REPLACEMENT-COLD'), 90)
     require(lab.roce[1, 7] and lab.roce[7, 1] and lab.traffic[6, 7],
@@ -2201,74 +2241,78 @@ def return_recovery(lab, original_leader, expiry_window):
     print(f'PASS: exact return receipt {indices[0]} recovered after writer kernel cut; successor exact', flush=True)
 
 
+def send_serial(lab, slot, text):
+    serial = lab.vm[slot].stdin
+    serial.write(f'{text}\n'.encode())
+    serial.flush()
+
+
+def disk_credit_ready(lab, slot, admitted):
+    lab.wait(f'reader {slot} disk admission', lambda: lab.has(slot, 'CUT-OFF-NODE-READY'), 90)
+    rows = [line.split()[1:] for line in lab.lines[slot] if line.startswith('CUT-OFF-NODE-READY ')]
+    require(rows == [['admitted', '73728', '81920', '0:15']] if admitted
+            else rows == [['denied', '8192', '16384', '-']], f'reader {slot}: wrong admission {rows}')
+
+
+def disk_credit_read(lab, votes, slot, source, hit):
+    start = len(lab.lines[slot])
+    rx, control = lab.roce.copy(), lab.traffic.copy()
+    marker = 'CUT-OFF-NODE-READ '
+    send_serial(lab, slot, 'READ')
+    lab.wait(f'reader {slot} verified read',
+             lambda: any(line.startswith(marker) for line in lab.lines[slot][start:]), 90)
+    [sectors] = [int(line.removeprefix(marker)) for line in lab.lines[slot][start:] if line.startswith(marker)]
+    forward = lab.roce[source, slot] - rx[source, slot]
+    reverse = lab.roce[slot, source] - rx[slot, source]
+    require(sectors == (16 if hit else 0) and ((forward == reverse == 0) if hit else (forward > 0 and reverse > 0)),
+            f'reader {slot}: wrong cache route sectors={sectors} RXE={forward}/{reverse}')
+    require(any(lab.traffic[s, slot] > control[s, slot] for s in votes), 'missing fresh voter response')
+    print(f'OFF-NODE reader={slot} source={source} sectors={sectors} RXE={forward}/{reverse}', flush=True)
+
+
+def stop_disk_credit_holder(lab, slot, kind):
+    with lab.vm[slot].stdin as serial:
+        serial.write(f'STOP-{kind}\n'.encode())
+    lab.wait(f'{kind} {slot} committed return', lambda: slot not in lab.vm, 90, holders=(slot,))
+    marker = 'CUT-OFF-NODE-DRAINED' if kind == 'READER' else 'CUT-SOURCE-DONE'
+    require(lab.has(slot, marker), f'{kind} {slot} did not return')
+    if kind == 'SOURCE':
+        require(lab.has(slot, 'cluster frame source: grant returned at committed index'), 'missing source receipt')
+
+
 def off_node_disk_credit(lab, votes):
-    def command(slot, text):
-        serial = lab.vm[slot].stdin
-        serial.write(f'{text}\n'.encode())
-        serial.flush()
-
-    def ready(slot, admitted):
-        lab.wait(f'reader {slot} disk admission', lambda: lab.has(slot, 'CUT-OFF-NODE-READY'), 90)
-        rows = [line.split()[1:] for line in lab.lines[slot] if line.startswith('CUT-OFF-NODE-READY ')]
-        require(rows == [['admitted', '73728', '81920', '0:15']] if admitted
-                else rows == [['denied', '8192', '16384', '-']], f'reader {slot}: wrong admission {rows}')
-
-    def read(slot, source, hit):
-        start = len(lab.lines[slot])
-        rx, control = lab.roce.copy(), lab.traffic.copy()
-        marker = 'CUT-OFF-NODE-READ '
-        command(slot, 'READ')
-        lab.wait(f'reader {slot} verified read',
-                 lambda: any(line.startswith(marker) for line in lab.lines[slot][start:]), 90)
-        [sectors] = [int(line.removeprefix(marker)) for line in lab.lines[slot][start:] if line.startswith(marker)]
-        forward = lab.roce[source, slot] - rx[source, slot]
-        reverse = lab.roce[slot, source] - rx[slot, source]
-        require(sectors == (16 if hit else 0) and ((forward == reverse == 0) if hit else (forward > 0 and reverse > 0)),
-                f'reader {slot}: wrong cache route sectors={sectors} RXE={forward}/{reverse}')
-        require(any(lab.traffic[s, slot] > control[s, slot] for s in votes), 'missing fresh voter response')
-        print(f'OFF-NODE reader={slot} source={source} sectors={sectors} RXE={forward}/{reverse}', flush=True)
-
-    def stop(slot, kind):
-        with lab.vm[slot].stdin as serial:
-            serial.write(f'STOP-{kind}\n'.encode())
-        lab.wait(f'{kind} {slot} committed return', lambda: slot not in lab.vm, 90, holders=(slot,))
-        marker = 'CUT-OFF-NODE-DRAINED' if kind == 'READER' else 'CUT-SOURCE-DONE'
-        require(lab.has(slot, marker), f'{kind} {slot} did not return')
-        if kind == 'SOURCE':
-            require(lab.has(slot, 'cluster frame source: grant returned at committed index'), 'missing source receipt')
-
     owner, contender = DISK_OWNER, DISK_CONTENDER
     second_credit = lab.opts.off_node_disk_credit == 2
     lab.spawn(owner, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-owner')
-    ready(owner, True)
-    read(owner, SOURCE_SLOT, False)
+    disk_credit_ready(lab, owner, True)
+    disk_credit_read(lab, votes, owner, SOURCE_SLOT, False)
     lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='disk-contender')
-    ready(contender, second_credit)
-    read(contender, SECOND_SOURCE, False)
-    read(owner, SOURCE_SLOT, True)
-    read(contender, SECOND_SOURCE, second_credit)
+    disk_credit_ready(lab, contender, second_credit)
+    disk_credit_read(lab, votes, contender, SECOND_SOURCE, False)
+    disk_credit_read(lab, votes, owner, SOURCE_SLOT, True)
+    disk_credit_read(lab, votes, contender, SECOND_SOURCE, second_credit)
     require({owner, contender}.issubset(lab.vm), 'both reader kernels must be alive during the probes')
 
     # The independent voter is not a frame source yet. Stop its kernel while
     # both readers are live; neither reader may change its decided admission.
     lab.take_down(SUCCESSOR_SOURCE, cut=True)
-    read(contender, SECOND_SOURCE, second_credit)
-    read(owner, SOURCE_SLOT, True)
-    stop(owner, 'READER')
-    read(contender, SECOND_SOURCE, second_credit)
-    stop(contender, 'READER')
+    disk_credit_read(lab, votes, contender, SECOND_SOURCE, second_credit)
+    disk_credit_read(lab, votes, owner, SOURCE_SLOT, True)
+    stop_disk_credit_holder(lab, owner, 'READER')
+    disk_credit_read(lab, votes, contender, SECOND_SOURCE, second_credit)
+    stop_disk_credit_holder(lab, contender, 'READER')
     lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-cut')
     lab.wait('new source reached quorum', lambda: lab.has(SUCCESSOR_SOURCE, 'cluster frame source: grant '), 90)
     lab.spawn(contender, 'read-off-node-disk', SUCCESSOR_SOURCE, log_label='disk-successor')
-    ready(contender, True)
-    read(contender, SUCCESSOR_SOURCE, False)
-    read(contender, SUCCESSOR_SOURCE, True)
-    stop(contender, 'READER')
+    disk_credit_ready(lab, contender, True)
+    disk_credit_read(lab, votes, contender, SUCCESSOR_SOURCE, False)
+    disk_credit_read(lab, votes, contender, SUCCESSOR_SOURCE, True)
+    stop_disk_credit_holder(lab, contender, 'READER')
     for src in (SOURCE_SLOT, SECOND_SOURCE):
-        stop(src, 'SOURCE')
+        stop_disk_credit_holder(lab, src, 'SOURCE')
         lab.spawn(src, 'reopen', log_label='voter-after-source-drain')
         lab.wait(f'voter {src} reopened without a source', lambda: lab.has(src, 'holder service on'), 90)
-    stop(SUCCESSOR_SOURCE, 'SOURCE')
+    stop_disk_credit_holder(lab, SUCCESSOR_SOURCE, 'SOURCE')
     print(f'PASS: off-node ublk disk credit slots={lab.opts.off_node_disk_credit}; distinct reader kernels and exact returns', flush=True)
 
 
@@ -4061,6 +4105,8 @@ def main():
                         help='with --block-replace, reconnect using a saved route when original holder services are unreachable')
     parser.add_argument('--live-block-promotion', action='store_true',
                         help='with --block-replace, cut the old leader and require the running learner to lead without restart')
+    parser.add_argument('--replacement-disk-credit', action='store_true',
+                        help='with --replacement-reader, validate disk custody before and after voter replacement')
     parser.add_argument('--replacement-reader', action='store_true',
                         help='with --block-replace, check an RXE reader after promotion')
     parser.add_argument('--rebuild-promoted-member', action='store_true',
@@ -4382,7 +4428,7 @@ def main():
                 '--cancel-after-expiry requires the isolated two-block writer-ticket case')
     if offline_check:
         selected = offline_check
-        allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
+        allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_disk_credit', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
                    'live_block_promotion', 'consensus_reissue', 'promoted_service_reissue', 'promoted_consensus_reissue'} if selected == 'block_replace' else {selected}
         if selected in ('block_replace', 'member_rebuild'):
@@ -4396,6 +4442,12 @@ def main():
         require(offline_check == 'block_replace' and not opts.rebuild_promoted_member,
                 '--replacement-reader requires --block-replace with RXE and no member rebuild')
         opts.reader_cache_frames = 2
+    if opts.replacement_disk_credit:
+        require(opts.block_replace and opts.replacement_reader and opts.rxe_root and not opts.peer_disk
+                and {k for k, v in vars(opts).items() if v is True} ==
+                    {'block_replace', 'replacement_reader', 'replacement_disk_credit'},
+                '--replacement-disk-credit requires --block-replace --replacement-reader without other scenarios')
+        opts.peer_disk = 'disk-only'
     if opts.geometry_local:
         require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
