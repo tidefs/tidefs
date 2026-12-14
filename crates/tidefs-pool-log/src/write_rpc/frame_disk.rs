@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Disposable canonical frames. This tier owns neither identity nor authority.
-use rustix::fs::{fallocate, flock, fstatfs, openat, openat2, FallocateFlags, FlockOperation, Mode, OFlags, ResolveFlags};
+use rustix::fs::{fstatfs, openat2, Mode, OFlags, ResolveFlags};
 use std::{fs::File, io, os::unix::fs::{FileExt, MetadataExt}, path::Path};
 use tidefs_canonical_frame::{encode_into, verify, FrameRef, FRAME_BYTES};
+use tidefs_local_member::{PackDirectory, PackQuotaCeilings, PackQuotaIdentity};
 
 const SLOTS: usize = 16;
 const BYTES: u64 = (SLOTS * FRAME_BYTES) as u64;
@@ -11,7 +12,7 @@ struct Sector([u8; FRAME_BYTES]);
 
 pub(super) struct DiskFrames {
     file: File,
-    _dir: File,
+    _quota: PackDirectory,
     populated: u16,
     hits: u64,
     rejected: u64,
@@ -19,7 +20,8 @@ pub(super) struct DiskFrames {
 }
 
 impl DiskFrames {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path, scope: tidefs_delegation_rpc::Scope, identity: PackQuotaIdentity,
+        ceilings: PackQuotaCeilings) -> io::Result<Self> {
         let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let dir = File::from(openat2(rustix::fs::CWD, path, OFlags::RDONLY | OFlags::DIRECTORY | flags,
             Mode::empty(), ResolveFlags::NO_SYMLINKS)?);
@@ -36,11 +38,12 @@ impl DiskFrames {
         if !matches!(driver.file_name().and_then(|n| n.to_str()), Some("virtio_blk" | "nvme")) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        flock(&dir, FlockOperation::NonBlockingLockExclusive)?;
-        let file = File::from(openat(&dir, ".", flags | OFlags::TMPFILE | OFlags::EXCL |
-            OFlags::DIRECT | OFlags::RDWR, Mode::RUSR | Mode::WUSR)?);
-        fallocate(&file, FallocateFlags::empty(), 0, BYTES)?;
-        Ok(Self { file, _dir: dir, populated: 0, hits: 0, rejected: 0, fills: 0 })
+        let (file, quota) = PackDirectory::reserve_disposable_frames(dir, scope.pool, scope.dataset,
+            identity, ceilings, BYTES).map_err(|e| match e {
+                tidefs_local_member::Error::Io(e) => e,
+                other => io::Error::other(other),
+            })?;
+        Ok(Self { file, _quota: quota, populated: 0, hits: 0, rejected: 0, fills: 0 })
     }
 
     fn location(reference: FrameRef) -> (u16, u64) {

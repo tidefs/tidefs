@@ -132,7 +132,18 @@ struct ReaderRoute {
     local_gid: std::net::Ipv6Addr,
     cache_frames: Option<usize>,
     #[cfg(target_os = "linux")]
-    experimental_frame_disk: Option<PathBuf>,
+    experimental_frame_disk: Option<ReaderDiskQuota>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReaderDiskQuota {
+    directory: PathBuf,
+    project: std::num::NonZeroU32,
+    group: std::num::NonZeroU32,
+    project_max_kib: std::num::NonZeroU64,
+    group_max_kib: std::num::NonZeroU64,
 }
 
 pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
@@ -195,9 +206,12 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         )?;
         let mut admission = rt.block_on(sink.check_source()).and_then(|_| {
             #[cfg(target_os = "linux")]
-            if let Some(directory) = &config.experimental_frame_disk {
+            if let Some(disk) = &config.experimental_frame_disk {
                 // Optional storage refusal must not skip the idle grant return.
-                match sink.enable_frame_disk(directory) {
+                use tidefs_local_member::{PackQuotaCeilings, PackQuotaIdentity};
+                let ids = PackQuotaIdentity { project: disk.project, group: disk.group };
+                let max = PackQuotaCeilings { project: disk.project_max_kib, group: disk.group_max_kib };
+                match sink.enable_frame_disk(&disk.directory, ids, max) {
                     Ok(()) => eprintln!("cluster frame disk: admitted"),
                     Err(e) => eprintln!("cluster frame disk: bypassed: {e}"),
                 }

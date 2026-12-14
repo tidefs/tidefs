@@ -94,8 +94,10 @@ impl<'a> FrameSink<'a> {
     /// Admit a disposable tier before exposing the device. It is consulted
     /// only after the exact witness and a RAM miss.
     #[cfg(target_os = "linux")]
-    pub fn enable_frame_disk(&mut self, directory: &std::path::Path) -> io::Result<()> {
-        self.disk = Some(super::frame_disk::DiskFrames::open(directory)?);
+    pub fn enable_frame_disk(&mut self, directory: &std::path::Path,
+        identity: tidefs_local_member::PackQuotaIdentity, ceilings: tidefs_local_member::PackQuotaCeilings,
+    ) -> io::Result<()> {
+        self.disk = Some(super::frame_disk::DiskFrames::open(directory, self.lookup.own.scope, identity, ceilings)?);
         Ok(())
     }
 

@@ -160,6 +160,21 @@ fn quota_owner_mismatch() -> Error {
         "auxiliary pack quota owner mismatch: expected the requested Pool, volume and explicit quota IDs").into()
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn respect_local_quota() -> rustix::io::Result<()> {
+    use rustix::thread::{capabilities, set_capabilities, CapabilitySet};
+
+    let current = capabilities(None)?;
+    let mut restricted = current;
+    restricted.effective.remove(CapabilitySet::SYS_RESOURCE);
+    restricted.permitted.remove(CapabilitySet::SYS_RESOURCE);
+    restricted.inheritable.remove(CapabilitySet::SYS_RESOURCE);
+    if restricted != current {
+        set_capabilities(None, restricted)?;
+    }
+    Ok(())
+}
+
 fn is_capacity_error(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC))
 }
@@ -359,7 +374,15 @@ impl PackDirectory {
         inode_ceilings: Option<PackQuotaCeilings>,
         require_owner: bool,
     ) -> Result<Self, Error> {
-        let dir = Self::lock_directory(path, true)?;
+        Self::from_quota_directory(Self::lock_directory(path, true)?, pool, volume,
+            identity, ceilings, inode_ceilings, require_owner)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn from_quota_directory(
+        dir: File, pool: [u8; 16], volume: [u8; 16], identity: Option<PackQuotaIdentity>,
+        ceilings: Option<PackQuotaCeilings>, inode_ceilings: Option<PackQuotaCeilings>, require_owner: bool,
+    ) -> Result<Self, Error> {
         let marker = quota_owner(&dir)?;
         if inode_ceilings.is_some() && ceilings.is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput,
@@ -385,6 +408,36 @@ impl PackDirectory {
         store.quota_owner = marker;
         store.check_quota_limits()?;
         Ok(store)
+    }
+
+    /// Reserve an anonymous cache extent on the pinned backing admitted by
+    /// the caller. No name or receipt is published. Retain the returned
+    /// directory guard until the file closes; writes may only overwrite the
+    /// preallocated extent. Provisioning must not change while it is in use.
+    #[cfg(target_os = "linux")]
+    pub fn reserve_disposable_frames(
+        dir: File, pool: [u8; 16], volume: [u8; 16], identity: PackQuotaIdentity,
+        ceilings: PackQuotaCeilings, bytes: u64,
+    ) -> Result<(File, Self), Error> {
+        let meta = dir.metadata()?;
+        if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+        import::local_backing(&dir)?;
+        import::lock(&dir, true)?;
+        let custody = Self::from_quota_directory(dir, pool, volume, Some(identity), Some(ceilings), None, true)?;
+        let (file, custody) = std::thread::Builder::new().name("tidefs-cache-reserve".into()).spawn(move || {
+            respect_local_quota().map_err(io::Error::from)?;
+            custody.check_directory_quota()?;
+            let file = File::from(openat(&custody.dir, ".", OFlags::CLOEXEC | OFlags::TMPFILE |
+                OFlags::EXCL | OFlags::DIRECT | OFlags::RDWR, Mode::RUSR | Mode::WUSR).map_err(io::Error::from)?);
+            identity.check(&file, false)?;
+            rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes).map_err(io::Error::from)?;
+            custody.check_directory_quota()?;
+            identity.check(&file, false)?;
+            Ok::<_, Error>((file, custody))
+        })?.join().map_err(|_| io::Error::other("disposable cache reservation thread stopped"))??;
+        Ok((file, custody))
     }
 
     #[cfg(target_os = "linux")]

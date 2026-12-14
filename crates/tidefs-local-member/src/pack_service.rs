@@ -157,21 +157,6 @@ impl Drop for PackWorker {
         }
     }
 }
-#[cfg(target_os = "linux")]
-fn respect_local_quota() -> rustix::io::Result<()> {
-    use rustix::thread::{capabilities, set_capabilities, CapabilitySet};
-
-    let current = capabilities(None)?;
-    let mut restricted = current;
-    restricted.effective.remove(CapabilitySet::SYS_RESOURCE);
-    restricted.permitted.remove(CapabilitySet::SYS_RESOURCE);
-    restricted.inheritable.remove(CapabilitySet::SYS_RESOURCE);
-    if restricted != current {
-        set_capabilities(None, restricted)?;
-    }
-    Ok(())
-}
-
 // Retry staging only after a known failure boundary. The retirement queue
 // drains first; the deadline applies to the failed root, not a newer head.
 struct StageRetry {
@@ -679,7 +664,7 @@ impl PackWorker {
                 // Direct writes to the member and the carrier keep their
                 // credentials. A failed restriction disables optional copying.
                 #[cfg(target_os = "linux")]
-                if let Err(e) = respect_local_quota() {
+                if let Err(e) = crate::pack::respect_local_quota() {
                     if let Ok(mut p) = svc.progress.lock() {
                         p.error = Some(format!("auxiliary quota credential setup: {e}"));
                     }
