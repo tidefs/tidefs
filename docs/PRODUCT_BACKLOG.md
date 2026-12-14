@@ -4484,9 +4484,11 @@ and reported both the refusal and the write error on stderr. Checks before and
 after Pool selection left the members unchanged and started no owner. Successful
 receipts and live owner responses are unchanged.
 
-**Taken — snajpagent bb61, preserve kernel Pool import refusals when JSON stdout fails.**
-Retain the refusal and the output error on stderr. This covers explicit
-kernel import refusals only, not successful ownership changes.
+**Kernel Pool import preserves refusals when JSON delivery fails.**
+On Linux with stdout redirected to `/dev/full`, explicit kernel import
+reported the original refusal and the output error on stderr and exited with
+status 1. Conflicting options and a regular-file member left the exported
+Pool unchanged. A refusal against a mounted Pool left its userspace owner in place.
 
 **Fresh userspace Pool import reports the ready owner when JSON delivery fails.**
 On Linux, `pool import --json` redirected to `/dev/full` exited with status 1
