@@ -1225,10 +1225,19 @@ separate from the sorted, deduplicated read batch. It can hand off the typed
 successor and already verified terminal operands once without rereading them;
 other reads must match a declared birth and spend the remaining budget. This
 handoff does not authenticate filesystem signatures or establish coverage.
-The Linux filesystem inspection uses it to verify both signed graphs under
-the supplied key. It reports no graph for an unused landing and refuses a
-bad signature even when the prepared pair passes the raw checks. It does
-not report coverage or select the successor.
+Linux graph inspection verifies both signed graphs under the supplied
+key. It reports no graph for an unused landing and refuses a bad signature
+even when the prepared pair passes the raw checks.
+
+A separate Linux coverage check accepts one previously empty regular file
+with the exact ordered plain chunks. The target's size and data version
+may change; its other signed inode fields, all other inodes, and the
+logical namespace must match. The signed superblock may advance its
+generation and add the exact file length to logical usage. Its remaining
+fields must match. The check refuses snapshots, extent maps, other
+nonempty file content, orphans, quotas, reservations, and any selected
+reclaim index or indexed companion work it would need to interpret. It
+does not select the successor or authorize retirement or acknowledgment.
 
 On Linux file and loop members, test an exact signed completion, a correctly
 signed graph with reordered or substituted stream chunks, a different inode,

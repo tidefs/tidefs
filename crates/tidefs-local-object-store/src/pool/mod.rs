@@ -14037,6 +14037,19 @@ impl Pool {
         Ok(self.raw_primary_store())
     }
 
+    /// Check indexed absence on the same closed member, without reading
+    /// object bodies or following receipts. A lone receipt also refuses.
+    pub fn require_ingest_startup_absent(&self, keys: &[ObjectKey]) -> Result<()> {
+        let store = self.ingest_startup_workspace_store()?;
+        if !self.pending_deletions.is_empty() || keys.iter().any(|&key| {
+            store.location_of(key).is_some()
+                || store.location_of(placement_receipt_object_key(key)).is_some()
+        }) {
+            return Err(StoreError::InvalidOptions { reason: "ingest coverage requires absent filesystem companion state" });
+        }
+        Ok(())
+    }
+
     /// Authenticate a nonempty, key-ordered batch on the closed startup member.
     /// Charge all bounded frame reads before issuing any, including on an I/O
     /// error. This does not attest that the batch is the selected root's closure.

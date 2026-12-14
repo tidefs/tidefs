@@ -896,7 +896,7 @@ impl Validated {
             evidence.push((key, birth));
             Ok((bytes, receipt))
         };
-        let state = signed_graph::read_graph(staged.reference(), auth, grant, admit_signed_rows,
+        let (state, _) = signed_graph::read_graph(staged.reference(), auth, grant, admit_signed_rows,
             |grant, key, metadata| read(grant, key, metadata).map(|(bytes, receipt)| (bytes, receipt.generation)),
             |_| Ok(()))?;
         Ok(Self {

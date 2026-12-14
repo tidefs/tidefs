@@ -5924,6 +5924,9 @@ pub(crate) mod bounded_rebake;
 #[cfg(target_os = "linux")]
 mod signed_graph;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod ingest_coverage;
+
 #[cfg(all(test, target_os = "linux"))]
 mod signed_ingest_tests;
 

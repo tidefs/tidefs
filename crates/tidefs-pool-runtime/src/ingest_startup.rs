@@ -26,6 +26,7 @@ pub struct IngestGraphRead<'a> {
     predecessor: DatasetRootRef,
     successor: DatasetRootRef,
     target: IngestStreamTarget,
+    selected_reclaim: bool,
     ordered: Vec<IngestStreamExtent>,
     dependencies: BTreeMap<ObjectKey, IngestDependencyIdentity>,
     checked: BTreeMap<ObjectKey, (Vec<u8>, u64)>,
@@ -62,6 +63,15 @@ impl IngestGraphRead<'_> {
     /// Identity of a declared dependency, not proof it has been read.
     pub fn assigned_birth(&self, key: ObjectKey) -> Option<&IngestDependencyIdentity> {
         self.dependencies.get(&key)
+    }
+
+    /// Refuse selected reclaim or indexed filesystem companion records. No
+    /// object reads, replay, or additional budget are available here.
+    pub fn require_quiescent_filesystem(&self, companion_keys: &[ObjectKey]) -> Result<()> {
+        if self.selected_reclaim {
+            return Err(PoolRuntimeError::CorruptRoot("ingest coverage requires no selected filesystem reclaim index"));
+        }
+        Ok(self.pool.require_ingest_startup_absent(companion_keys)?)
     }
 
     pub fn read(&mut self, key: ObjectKey) -> Result<(Vec<u8>, u64)> {
@@ -253,7 +263,8 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
         if declared.len() > MAX_DEPENDENCIES { return Err(invalid()); }
         ordered.map(|ordered| {
             checked.insert(typed.key, body);
-            IngestGraphRead { pool, predecessor: *base, successor, target, ordered, dependencies: declared, checked, budget }
+            IngestGraphRead { pool, predecessor: *base, successor, target, ordered, dependencies: declared, checked, budget,
+                selected_reclaim: root.filesystem_reclaim_indexes.contains_key(&dataset) }
         })
     } else { None };
     Ok((root, reader))

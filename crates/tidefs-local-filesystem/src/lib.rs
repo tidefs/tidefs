@@ -7494,6 +7494,15 @@ impl PoolDatasetOwner {
         recovery::inspect_ingest_signed_graphs(pool, key)
     }
 
+    /// Check direct reuse into one existing empty file on a closed member.
+    /// `None` means no installed pair. An unsupported or mismatched pair
+    /// returns an error. Success neither selects the successor nor grants
+    /// write, retirement, or acknowledgment authority.
+    #[cfg(target_os = "linux")]
+    pub fn inspect_ingest_file_coverage(pool: Pool, key: RootAuthenticationKey) -> Result<Option<()>> {
+        recovery::ingest_coverage::inspect(pool, key)
+    }
+
     fn open_filesystem_on_pool(
         store: Pool,
         dataset_path: &str,

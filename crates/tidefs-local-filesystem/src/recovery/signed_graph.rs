@@ -6,7 +6,6 @@ use tidefs_pool_runtime::DatasetRootRef;
 
 /// A chunk already accepted by the signed layout, with its borrowed frame.
 /// The exact read source, not this row, authenticates the raw birth.
-#[cfg_attr(not(test), allow(dead_code))] // No coverage consumer until unchanged state is also checked.
 pub(super) struct CheckedChunk<'a> {
     pub inode: InodeId,
     pub offset: u64,
@@ -29,7 +28,7 @@ pub(super) fn read_graph<S>(
     admit_rows: impl FnOnce(&S, u64, u64) -> Result<()>,
     mut read: impl FnMut(&mut S, ObjectKey, bool) -> Result<(Vec<u8>, u64)>,
     observe: impl FnMut(CheckedChunk<'_>) -> Result<()>,
-) -> Result<FileSystemState> {
+) -> Result<(FileSystemState, SuperblockRecord)> {
     let (bytes, _) = read(ledger, reference.object_key, true)?;
     let root = decode_root_commit(&bytes)?;
     if blake3::hash(&bytes).as_bytes() != &reference.digest
@@ -54,7 +53,7 @@ pub(super) fn read_graph<S>(
         &root, (&superblock, &superblock_bytes), &manifest, keyspace, ledger, admit_rows, read, observe,
     )?;
     state.set_inode_authority_dataset_id(*reference.dataset_id.as_bytes());
-    Ok(state)
+    Ok((state, superblock))
 }
 
 // Also used when the caller already read and authenticated the envelope.

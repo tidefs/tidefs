@@ -447,6 +447,23 @@ Example matching_chunks_do_not_authorize_unrelated_changes :
   checked Installed true false true 1 1 [Chunk 0 4 2] [Chunk 0 4 2] = false.
 Proof. reflexivity. Qed.
 
+Definition closed_coverage quiet inode_edit unrelated accounting landing graphs funded
+    expected_inode signed_inode frozen signed :=
+  quiet && checked landing graphs (inode_edit && unrelated && accounting) funded
+    expected_inode signed_inode frozen signed.
+
+Theorem closed_coverage_requires_quiescence_and_unchanged_state
+    quiet inode_edit unrelated accounting landing graphs funded expected_inode signed_inode frozen signed :
+  closed_coverage quiet inode_edit unrelated accounting landing graphs funded
+    expected_inode signed_inode frozen signed = true ->
+  quiet = true /\ inode_edit = true /\ unrelated = true /\ accounting = true /\ frozen = signed.
+Proof.
+  unfold closed_coverage. rewrite andb_true_iff. intros [Q Accepted].
+  apply checked_requires_signed_exact_ordered_coverage in Accepted.
+  destruct Accepted as [_ [_ [U [_ [_ Rows]]]]].
+  rewrite !andb_true_iff in U. destruct U as [[I N] A]. auto.
+Qed.
+
 (* This inspection returns a graph verdict only, not a coverage or
    selection decision. The raw boundary admits only an installed pair. *)
 Definition inspect_graphs landing (predecessor_ok successor_ok : bool) : option bool :=
@@ -461,5 +478,6 @@ Theorem successful_inspection_requires_both_graphs landing predecessor_ok succes
 Proof. destruct landing, predecessor_ok, successor_ok; simpl; intuition discriminate. Qed.
 
 Print Assumptions checked_requires_signed_exact_ordered_coverage.
+Print Assumptions closed_coverage_requires_quiescence_and_unchanged_state.
 Print Assumptions successful_inspection_requires_both_graphs.
 End SignedCoverage.
