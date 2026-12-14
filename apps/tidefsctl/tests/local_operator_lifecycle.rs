@@ -5971,7 +5971,7 @@ fn mounted_strictatime_distinguishes_unread_handles_from_reads() {
     use rustix::fs::{futimens, utimensat, AtFlags, Timespec, Timestamps, CWD, UTIME_OMIT};
     use std::io::{Read as _, Write as _};
     use std::os::fd::AsRawFd as _;
-    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "strictatime-writeback-close");
@@ -6004,15 +6004,36 @@ fn mounted_strictatime_distinguishes_unread_handles_from_reads() {
     writer.write_all(&payload).unwrap();
     writer.sync_all().unwrap();
     drop(writer);
+    let noatime = File::options().read(true).custom_flags(libc::O_NOATIME).open(&accessed).unwrap();
+    let fd = noatime.as_raw_fd();
+    let original_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert!(original_flags >= 0 && original_flags & libc::O_NOATIME != 0);
+    let evict = |fd| {
+        assert_eq!(unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_DONTNEED) }, 0);
+    };
+    let mut bytes = [0; 4096];
+    // Alternate on the same descriptor so using just the OPEN flags fails.
+    for suppress in [true, false, true] {
+        let flags = if suppress { original_flags } else { original_flags & !libc::O_NOATIME };
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }, 0);
+        futimens(&noatime, &times).unwrap();
+        evict(fd);
+        noatime.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(bytes, payload);
+        let observed = atime(&accessed);
+        if suppress {
+            assert_eq!(observed, exact, "O_NOATIME read advanced atime");
+        } else {
+            assert!(observed > exact, "clearing O_NOATIME did not restore atime updates");
+        }
+    }
+    drop(noatime);
+
     let mut reader = File::open(&accessed).unwrap();
     utimensat(CWD, &accessed, &times, AtFlags::empty()).unwrap();
     let before = fs::metadata(&accessed).unwrap();
     // The test requires an actual daemon READ, not a Linux page-cache hit.
-    assert_eq!(
-        unsafe { libc::posix_fadvise(reader.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) },
-        0
-    );
-    let mut bytes = [0; 4096];
+    evict(reader.as_raw_fd());
     reader.read_exact(&mut bytes).unwrap();
     assert_eq!(bytes, payload);
     drop(reader);
