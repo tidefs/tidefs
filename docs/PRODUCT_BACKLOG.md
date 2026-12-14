@@ -5386,10 +5386,13 @@ whose selected root was unreadable. The mounted owner now uses the same
 preflight as offline deletion. It refused the damaged target, kept the live
 filesystem readable, and deleted the requested target after repair.
 
-**Taken — session e384, measure space reuse after destroying a named filesystem.**
-On Linux FUSE, compare cold Pool availability and the amount that a successor
-can write after destroying a synced, unmounted filesystem. Separate returned
-reservation grants from physical reuse and preserve a sibling's exact bytes.
+**Taken — session e384, recover space after destroying a named filesystem.**
+On Linux FUSE, destroying an unreserved filesystem with 16 MiB of synced
+data did not let the next writer sync even one more byte before `ENOSPC`
+than keeping it. The root's control file was exact in both runs. Follow the
+[retirement design and cut test](design/pool-writeback-and-reuse.md#keep-destroyed-filesystem-data-owned-until-reclaim-finishes)
+for the ordinary singleton before extending to other modes. No reclaim change
+has landed.
 
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target

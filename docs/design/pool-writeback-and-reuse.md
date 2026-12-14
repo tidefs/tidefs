@@ -1110,6 +1110,67 @@ rule. It assumes decoded descriptor geometry and the receipt/root/next
 birth equality that candidate verification must establish. It does not
 check the kernel decoder, authenticate payloads or simulate barriers.
 
+#### Keep destroyed filesystem data owned until reclaim finishes
+
+Linux FUSE reproduced the gap using `1f1fca2a3` plus the detached-root
+destruction admission later published as `dbf81ac3e`.
+Each 128 MiB file-backed singleton held an unreserved named filesystem with
+16 MiB of synced data and a 128 KiB control file on the root filesystem.
+After unmounting the target, the test applied one action, exported and cold
+reopened the Pool, then synced new 1 MiB files on the root until `ENOSPC`.
+
+| Target action | Available before (bytes) | Available after cold reopen (bytes) | New bytes synced before `ENOSPC` |
+| --- | ---: | ---: | ---: |
+| Keep | 112,353,280 | 112,353,280 | 106,954,752 |
+| Unlink the file and sync its directory | 112,353,280 | 112,259,072 | 105,906,176 |
+| Destroy the unmounted filesystem | 112,353,280 | 112,349,184 | 106,954,752 |
+
+The root's control file was exact after cold reopen and after filling. Three
+seconds of idle service did not change the reported availability. This is
+one matched run, not a bound on ordinary unlink reclaim latency or a claim
+about mirrored or clustered Pools.
+
+The current [Pool Runtime destroy path](../../crates/tidefs-pool-runtime/src/lib.rs)
+removes the catalog entry, selected filesystem root, reclaim index, and
+reservation in one publication. The mounted reclaim walker consumes the
+queue of its own filesystem; it cannot take over a queue whose index the Pool
+has dropped. The volume release walker does not understand filesystem
+transaction and content edges. Named filesystem keys are derived hashes,
+so listing raw keys cannot recover the owning dataset by prefix.
+
+Trial: transfer the exact selected root and reclaim-queue references to a
+Pool-owned retirement entry in the same commit that hides the dataset name.
+Keep the entry unreachable by mount lookup but reachable by recovery and
+placement accounting. Use the existing authenticated filesystem walk to
+enumerate bounded batches, and authorize retirement against exact Store
+births and remaining live reachability. Carry outstanding work even after
+all known live-root edges are visited. The completion decision must account
+for both the released graph and debt already selected before destroy. If
+those are insufficient to identify older still-allocated births, identify
+and retain ownership at their publication; do not guess from a raw key or
+scan the member on every destroy.
+
+Do not delete before catalog selection, build an unbounded object list in
+the command, wait for a remount of the vanished dataset, or report debt as
+reusable space. Refuse further mutation on uncertain selection until recovery
+verifies which view won. Bound worker memory and owner hold time per batch,
+and fund the next recovery stop before starting a batch.
+Do not open a format that contains a required retirement entry from an
+owner that cannot preserve it. Recreating the same name must allocate a
+different identity; an old worker or receipt must never retire its bytes.
+
+Start with an ordinary Linux FUSE singleton. Repeat the matched fill with
+the same member size and data while cutting before and after the destroy
+selector and during reclaim. A reopened selected destroy must let a new
+writer sync capacity that the keep control cannot, without touching the
+sibling or a same-named successor. A pre-selection cut must recover the
+original filesystem and bytes. Also test a held snapshot, queued reclaim
+debt, a corrupt retirement dependency, and pool pressure. Reject the design
+if recovery loses debt, reports space before verified reuse, or requires a
+catalog-wide inventory or adds a full retirement scan to the destroy turn.
+Measure reclaim throughput and destroy latency against the current path and
+OpenZFS before widening the supported modes.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote
