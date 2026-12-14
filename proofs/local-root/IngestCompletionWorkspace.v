@@ -43,8 +43,9 @@ Definition write a (previous observed : Media) : Media :=
 
 Inductive Choice := Predecessor | Unsettled | Completion.
 
-(* These are authenticated observations tied to this assignment, not
-   comparisons of sequence numbers. A split is never a coherent choice. *)
+(* Without a separately verified reachability transition, a split
+   supplies no authority. OrderedPublication below models that transition
+   without treating a mixed observation as permission to rewrite. *)
 Inductive Observation := Old | New | Unknown.
 Definition resolve_pair root inventory :=
   match root, inventory with
@@ -166,3 +167,66 @@ Print Assumptions split_observations_do_not_choose_a_root.
 Print Assumptions disputed_authority_and_completed_choices_cannot_rewrite.
 Print Assumptions selection_requires_exact_sealed_workspace.
 Print Assumptions after_any_tears_one_exact_rewrite_can_be_verified.
+
+Module OrderedPublication.
+
+(* Installing an inventory can make a prepare reachable before the receipt
+   selector chooses it. Do not equate every old-receipt observation with
+   permission to rewrite. [OldOnly] and [NewOnly] exclude an unresolved
+   alternative view. A repair can reach them only after verification. *)
+Inductive span_view := OldOnly | NewOnly | SpanUnsettled.
+Inductive action := Refuse | Rewrite | Select | Retire.
+
+Definition recover span receipt (predecessor_exact completion_exact rewrite_safe : bool) :=
+  match span, receipt with
+  | OldOnly, Old => if predecessor_exact && rewrite_safe then Rewrite else Refuse
+  | NewOnly, Old => if predecessor_exact && completion_exact then Select else Refuse
+  | NewOnly, New => if completion_exact then Retire else Refuse
+  | _, _ => Refuse
+  end.
+
+Theorem no_new_receipt_on_predecessor_inventory p c w :
+  recover OldOnly New p c w = Refuse.
+Proof. reflexivity. Qed.
+
+Theorem reachable_workspace_is_not_rewritten span receipt p c w :
+  span <> OldOnly -> recover span receipt p c w <> Rewrite.
+Proof. destruct span, receipt, p, c, w; simpl; congruence. Qed.
+
+Theorem selecting_from_installed_inventory_requires_both_closures span receipt p c w :
+  recover span receipt p c w = Select ->
+  span = NewOnly /\ receipt = Old /\ p = true /\ c = true.
+Proof. destruct span, receipt, p, c, w; simpl; intuition discriminate. Qed.
+
+Theorem exact_selected_completion_can_only_retire span p c w :
+  recover span New p c w <> Rewrite /\ recover span New p c w <> Select.
+Proof. destruct span, p, c; simpl; split; discriminate. Qed.
+
+(* One can issue the witness only after I1 has survived the final readback
+   of both span copies, apart from the retained-closure checks above. This
+   models the ordered publication, not which copy a device loses. *)
+Definition may_write_receipt_witness left_i1 right_i1 p c :=
+  left_i1 && right_i1 && p && c.
+
+Theorem witness_needs_both_span_copies_and_closures left_i1 right_i1 p c :
+  may_write_receipt_witness left_i1 right_i1 p c = true ->
+  left_i1 = true /\ right_i1 = true /\ p = true /\ c = true.
+Proof. unfold may_write_receipt_witness. now rewrite !andb_true_iff; tauto. Qed.
+
+(* Given only erasure of one copy (not restoration of stale bytes), the
+   surviving copy still reaches I1 after granting the witness. *)
+Theorem witness_survives_either_span_copy_loss l r p c (lose_left : bool) :
+  may_write_receipt_witness l r p c = true ->
+  (if lose_left then r else l) = true.
+Proof.
+  intro H. apply witness_needs_both_span_copies_and_closures in H as [L [R _]].
+  now destruct lose_left.
+Qed.
+
+Print Assumptions no_new_receipt_on_predecessor_inventory.
+Print Assumptions reachable_workspace_is_not_rewritten.
+Print Assumptions selecting_from_installed_inventory_requires_both_closures.
+Print Assumptions exact_selected_completion_can_only_retire.
+Print Assumptions witness_needs_both_span_copies_and_closures.
+Print Assumptions witness_survives_either_span_copy_loss.
+End OrderedPublication.

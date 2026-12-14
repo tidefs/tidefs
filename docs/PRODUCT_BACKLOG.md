@@ -19348,9 +19348,12 @@ empty but did not treat the Metadata handoff as retired. An unrelated
 absent key passed the check; writable reopen finished the handoff and
 the subject then passed. Strict reads and cleanup are unchanged.
 
-**Taken — snajpagent: trace selection of ingest completion from an excluded range.**
-Check receipt and root reachability under the current raw singleton
-reader before choosing a first completion representation.
+**Design — make a reserved ingest completion reachable before selecting it.**
+The existing receipt selector cannot reach a birth outside the recovered
+inventory and spans. Trial [ordered publication](design/recovered-ingest-drain.md#publish-reachability-before-choosing-the-completed-root):
+install an inventory that retains the predecessor closure and the sealed
+completion before issuing a successor receipt witness. Keep direct
+placement and acknowledgments unchanged; repeatable retirement is open.
 
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen

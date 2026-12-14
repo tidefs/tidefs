@@ -653,15 +653,90 @@ repairing the slots. Writable sync repaired the slots without changing
 the chosen inventory or receipt. Log SHA-256:
 `e868a5042c7851deea4f5ef46509c2381bd28b3f3da7e6f84282c3216ea41f3e`.
 
-This verifies receipt reachability, not joint publication of a new
-range and root. For the first implementation, check whether the ordinary
-inventory can keep the workspace excluded across the entire attempt
-while the existing Pool root alone selects the exact completed mapping.
-Import would still have to verify that mapping and restore the hold
-before admitting any allocator. If selection instead needs to move the
-range into another inventory, the current independent repairs do not
-prove that transition. Leave replayable replies disabled in either case
-until a real carrier verifies the new contract.
+#### Publish reachability before choosing the completed root
+
+At `tidefs/tidefs@f796dc10f`, `scan_block_device_for_index` starts with
+the selected inventory and adds records from its recovered spans.
+`apply_raw_receipt_selection` finds the named receipt birth in that
+history before doing an exact frame read. It fails if the birth is
+absent or retired. Neither it nor the strict Pool root reader searches
+an excluded range for a plausible receipt. The regression above is the
+control: the old inventory cannot open with the new receipt selected,
+even when all receipt selector copies agree. Keeping that inventory
+unchanged and pointing the existing selector at an excluded receipt
+does not work. Don't add a side lookup or a second choosing record to
+make it work.
+
+For the first private trial, use the existing selectors in order. Let
+`I0` be the predecessor inventory, `I1` an inventory that adds the sealed
+completion, and `R0` and `R1` the exact predecessor and completion
+receipt choices. `I1` changes reachability, not the logical choice:
+
+1. Select the assignment before acknowledging the interval. From that
+   exact predecessor, bound the successor inventory, its descriptor,
+   the new frames, and the space to retire the completed interval. Bind
+   the Store frame numbers as well as the Pool receipt generation. Start
+   with one protected singleton. Once the assignment is selected, keep
+   both cleanup queues stopped and block ordinary appends and unrelated
+   span changes until retirement. The separately funded head must not
+   advance the ordinary append frontier or consume an assigned birth.
+   Do not return a serving owner while `I1` makes unselected records
+   reachable. Refuse if the plan cannot stage the full inventory and
+   frames outside every surviving predecessor view's append window and
+   live ranges. A virgin append window that reaches the end of the member
+   may need to be narrowed and settled before the assignment can be
+   selected. Keep the new frames outside `I1`'s append window as retained
+   births. Reuse staged payload births that already meet final placement;
+   don't reserve or write a duplicate payload just to publish reachability.
+2. With `I0/R0` still settled, write the deterministic prepare, seal it,
+   and reread the exact frames and inventory. Install `I1` through the
+   existing span selector. Preserve every birth needed by `R0`, including
+   the assignment and all its operands. Use fresh keys for new dependencies;
+   a second physical birth under an old dependency's key is not enough.
+   In `I1/R0`, the strict reader must still return the old composition.
+   The successor root frame can shadow the old indexed root only if the
+   existing receipt-bound read still resolves `R0` and the protected
+   opener checks the exact predecessor birth and dependency closure.
+   Equal payload bytes alone do not satisfy that check.
+3. Before writing even the `R1` witness, verify both span selector copies
+   name `I1` and that the recovered view can resolve the exact `R1` prepare.
+   Then use the existing receipt selector to choose `R1`. On cold `I1/R0`,
+   never rewrite the now-indexed frames; authenticate the installed
+   candidate and proceed only with that selection. On `I1/R1`, retire
+   only, using the exact assignment and coverage carried by the selected
+   completion. On `I0/R1`, refuse rather than completing a guessed inventory
+   or rolling back the receipt. Before proceeding from a repairable
+   partial choice, validate the exact surviving view and its references,
+   use only its existing mate repair, and verify convergence. Do not repair
+   past an unresolved or contradictory pair and do not rewrite an
+   inventory or frame still reachable from any surviving selector.
+
+An external payload pointer would not solve this on its own: a control
+root and receipt would still have to reach selection, and retrying an
+ordinary control append spends a fresh prefix. The ordered trial reserves
+addresses for the control frames too.
+
+The ordered publication model below permits `I1/R0` only for an inventory
+that preserves the entire predecessor closure and contains the exact
+completion. Different selector generations prove neither. This is a
+candidate, not a claim that today's public API implements the transition.
+In particular, it does not yet bound a repeatable retirement after
+`I1/R1` or establish that a cramped singleton has room to stage `I1`.
+Do not acknowledge on the strength of the prepare protocol alone.
+
+Cut the first carrier before and between the span selector writes,
+between span readback and the receipt witness, during receipt selection,
+and before retirement, with both cleanup queues pending. Check exact
+predecessor and successor closures, including an equal-body wrong birth
+and an unrelated guard. A retry must not grow the ordinary frontier or
+receipt ceiling between attempts. Installing `I1` may consume the
+assigned Store sequence numbers once; it must not allocate a new set on
+retry. A recovered `I1/R0` retry must not rewrite installed records. A
+newer receipt with `I0` must refuse without cleanup. Reject
+this candidate if it needs another root choice or cannot recover those
+cuts within the original reservation. After the receipt witness write,
+erase each span selector copy in a separate arm. The survivor must still
+name `I1`, whichever receipt wins.
 
 [IngestCompletionWorkspace.v](../../proofs/local-root/IngestCompletionWorkspace.v)
 checks that any number of torn rewrites preserves the predecessor, cursor,
@@ -685,14 +760,18 @@ that the final case retires without rewriting the selected slot. Recover
 the exact old or new root and guard on each cut; no new acknowledgment is
 valid merely because reopen worked.
 
-**Is this good enough?** Start with one bounded completion interval and
-one verified assignment, not a second selector or a generation allocator
-per writer. Count both its one-time publication and the full drain in the
-comparison. If that publication costs another barrier on each small
-checkpoint, prefer direct placement on inexpensive hosts. Large streams
-must amortize the assignment over bounded useful work without making
-import scan history or letting a slow interval block unrelated Pools.
-This design alone does not establish an equal-guarantee performance gain.
+**Is this good enough?** Keep direct placement for small syncs and for
+members with tight headroom. The candidate pays to encode and verify a
+member-wide inventory (up to 32 MiB today) and settle its selector pair
+before root selection. Do not pay that bill on every file or checkpoint.
+Consider it only where enough already-protected payload can amortize the
+inventory, extra barriers, exclusive interval, and retirement against
+direct TideFS and matched OpenZFS/Ceph. Use the existing inventory size
+limit and a single bounded workspace, not a growing reserve per writer.
+A wide Pool cannot serialize its checkpoint workload behind a singleton
+drain or encode all members' inventories for each stream. Limit the trial
+to one owner and compare the entire interval through recovery and
+retirement. This design establishes no equal-guarantee performance gain.
 
 ## Check the recovery boundary on the carrier
 
