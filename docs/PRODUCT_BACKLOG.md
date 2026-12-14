@@ -5657,6 +5657,12 @@ same mount and after reimport.
 | Stock copy and rename trace analysis | `503d74a004d09f2e1f04a62b9f432d627e62802c793c8f1165a8f5fcca7cd195` |
 | Copy-chain rename shape analysis | `8d819a3fca2f9ccf9e7684545dd45120890441f4b9e7d23ca13d717362c4200a` |
 
+**Taken — session nine, clustered Linux ublk writer host preflight.**
+Check the fixed ublk profile before `block attach-writer` or `block handoff`
+starts a holder or asks quorum for a grant or ticket. Test a known-incompatible
+host against live voters and check that another writer can still attach. This
+does not change guest block attachment, late allocation, or drain requirements.
+
 **Landed — return the unused grant after a late Linux ublk refusal.**
 If the managed peer reader fails before attempting device allocation, it
 releases its unused queue pin, drops the cache and its host reservation,
