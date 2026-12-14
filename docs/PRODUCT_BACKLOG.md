@@ -4815,10 +4815,6 @@ snapshot. Offline and live creation now refuse; offline refusal leaves the
 member unchanged. Clearing `access.readonly` allows the same 8 MiB snapshot
 to be created. Filesystem and clustered snapshot creation remain unchanged.
 
-**Taken — session e384, honor read-only source access on ordinary volume snapshot deletion.**
-Exercise direct and inherited read-only access on the exported Pool. Refusal
-must precede member writes and preserve the retained snapshot.
-
 **Ordinary volume resize honors read-only access.** Linux offline resize
 previously shrank a read-only volume from 8 MiB to 4 MiB. Offline grow and
 shrink now refuse without writing the member, and live resize leaves the
