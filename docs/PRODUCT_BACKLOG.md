@@ -37961,6 +37961,33 @@ copies restored the exact view. This is not a loaded-module test or a
 cutover on current master. Logs:
 `35035fffec672f5eb524f055ffe8ee0c5ec74be1f0782676531cff8eaf3034ce`.
 
+**Loaded-module and whole-VM checks, private format only.** On Linux
+7.3.8, the native block module read all 8 MiB directly from both near-full
+fixtures. On separate 3 MiB filesystem fixtures, native VFS and block
+read the exact files, guard, modes and volume. Both matrices accepted an
+intact normal copy, refused witness-only selection and damaged selected
+inventory or body, and reopened the exact media after restoration. These
+read-only runs did not change the member. Splitting receipt admission
+from replay and VFS decode fixed the observed kernel stack faults. The
+near-full Strict VFS fixture still refuses at its existing 32 MiB
+resident-content bound; this does not change the VFS owner's scope.
+
+The matched private userspace writer also passed six whole-QEMU cuts
+across Strict and Writeback. Before either normal write, both old normals
+survived with a new witness; after the acknowledged flush, all three new
+copies survived. A fresh read-only FUSE mount and named direct attachment
+read the exact selected files, guard and volume without changing the
+interrupted image. This did not observe a durable first normal with an
+old second normal or physical power loss. Keep the paired format off
+master until the ordinary writer integration and equal-durability
+performance gates pass; native writes on this format still refuse.
+Evidence SHA-256: native block
+`dafb6954c53320c6fcb135f27a2690e7cc06179dfc2f0c41665bab9623bcdf63`,
+compact native VFS and block
+`f40d028ea2b3c7ee29e836394b513bf52ce68372f7a18a3912184338738ef3f9`,
+and userspace cuts
+`92660a238c791233640383424185cf2e67c7114cc05493ea69fd5d543cdc742d`.
+
 **Taken — session three, preserve first fill with detached body placement.**
 On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
