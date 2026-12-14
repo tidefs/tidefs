@@ -193,6 +193,43 @@ marker, so guest cut timing is not matched. OpenZFS used `sync=standard`;
 this comparison applies at the final explicit sync, not across identical
 ordinary-close guarantees.
 
+### Separate positioned I/O from the close barrier
+
+A follow-up 8,192-file diagnostic also recorded libc positioned calls on
+TideFS's exact raw member. The parser joined them to completed callbacks
+on the same thread. Both fresh writable verification guests passed both
+exact readbacks after final sync and the guest cut. The checker killed the
+exact TideFS owner at the acknowledged boundary, before exporting the trace and
+cutting the guest. The verifier checked the same 8,597 paths, inode-stat
+fields, symlink target, and 31,239,519 file bytes. The paired times through
+final sync were 48.161306 s for TideFS and 1.728816 s for OpenZFS. The
+preload was active only for the TideFS write owner.
+
+| Inside 8,192 TideFS `FLUSH` callbacks during extraction | Calls | Union (s) |
+| --- | ---: | ---: |
+| `pread64` | 32,801 | 0.150063 |
+| `pwrite64` | 8,208 | 2.798635 |
+| `fsync` and `fdatasync` | 8,206 | 16.654562 |
+| All measured member calls | 49,215 | 19.603259 |
+| Whole callbacks | 8,192 | 23.648639 |
+
+An additional 17,218 positioned reads, seven positioned writes, and 11
+sync calls in the extraction window did not join the selected callbacks.
+They are not charged to close. The intervals include time preempted in
+libc calls but do not measure physical device time, other workers' work,
+or client, kernel, and scheduler costs outside the callback. Timing changed
+across traced runs; compare shares only within this run. Even eliminating
+all measured close-time positioned reads would save at most 0.15 s of
+these callback intervals. Do not trade away the pre-barrier stop check or
+post-barrier verification to reduce that count. The barrier remains the
+largest measured member wait inside `FLUSH`.
+
+| Diagnostic result | SHA-256 |
+| --- | --- |
+| 64-file smoke log | `81447d57dd75e8fe8b02ea98e2e9c06b0f81ae0966435ffe28f71364e3852a54` |
+| 8,192-file paired log | `cd8bf604bd4a3a44afbe84ed8ae40e399749e0cca84cf5590aece29c09380c6f` |
+| TideFS write trace | `258c1fa167c90fba1808ff35736881b8288616f588da5378e528da7924762009` |
+
 ### Full archive controls and trace failures
 
 In the two uninstrumented full runs above, guest whole-carrier flushes

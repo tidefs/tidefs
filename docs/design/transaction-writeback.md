@@ -631,7 +631,10 @@ The two full trace attempts did not establish that time. A candidate that
 removes one of the observed waits must still return the same close error,
 preserve acknowledged file and directory syncs, and pass the same loss
 tests. CPU and copying work can proceed separately without changing that
-boundary.
+boundary. The [positioned I/O repeat](../../validation/source-tree-slice/linux-7.0-full-owner-cut-comparison.md#separate-positioned-io-from-the-close-barrier)
+joined 0.15 s of positioned reads, 2.80 s of positioned writes, and
+16.65 s of sync calls inside the close callbacks. Removing a positioned
+read is not a substitute for reducing the serial durability wait.
 
 The [mounted close controls](../../validation/mounted-close-member-write-failure/README.md)
 persisted both a complete append and a torn prefix, then killed the
