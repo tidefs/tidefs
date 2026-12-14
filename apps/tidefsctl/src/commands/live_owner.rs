@@ -1532,7 +1532,8 @@ fn print_live_owner_response(
         write_live_report_json_or_exit(route, &value, "repair", Some(&summary));
         return Ok(exit_code);
     }
-    let device_state_json = route.json && is_device_state_route(route);
+    let device_state = is_device_state_route(route);
+    let device_state_json = route.json && device_state;
     if device_state_json {
         if exit_code == 0 {
             let value = parse_live_device_state_receipt(&response.body, route)?;
@@ -1873,7 +1874,7 @@ fn print_live_owner_response(
         }
         LivePoolAdminResponseBody::Text(text)
             if !route.json && (is_scrub_route(route) || is_pool_check_route(route)
-                || (filesystem_carrier && exit_code == 0)) =>
+                || ((filesystem_carrier || device_state) && exit_code == 0)) =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();

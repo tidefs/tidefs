@@ -1766,6 +1766,16 @@ Qed.
 
 Print Assumptions live_device_state_receipt_requires_exact_pool_member_and_transition.
 
+(* The owner has completed the transition before reporting the member state.
+   A failed text write or flush retains the original member confirmation. *)
+Theorem live_device_state_text_output_failure_preserves_confirmation
+    {Receipt : Type} (receipt : Receipt) written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery receipt 0 written flushed = (1, Some receipt).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_device_state_text_output_failure_preserves_confirmation.
+
 Definition live_device_state_refusal expected reply member reported_member operation reported_operation refused :=
   lists_pool true expected reply && Nat.eqb member reported_member &&
   Nat.eqb operation reported_operation && refused.
