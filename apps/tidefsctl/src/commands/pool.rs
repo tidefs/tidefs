@@ -1284,7 +1284,7 @@ fn handle_pool_import(
     if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
         // The live owner does not open the requester's paths. Check the
         // reopened roster before returning a receipt.
-        tidefs_pool_import::verify_live_selected_members(&config, &selected)
+        tidefs_pool_import::verify_live_filesystem_members(&config, &selected)
             .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
         let mut owner_args = live_args;
         if let Some(path) = &mountpoint {

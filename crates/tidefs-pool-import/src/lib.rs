@@ -2110,12 +2110,32 @@ pub fn verify_live_selected_members(
     config: &PoolConfig,
     selected: &tidefs_pool_scan::SelectedLabels,
 ) -> Result<(), ImportError> {
+    verify_live_members(config, selected, false)
+}
+
+/// Also enforce the userspace filesystem transform rule on the reopened labels.
+pub fn verify_live_filesystem_members(
+    config: &PoolConfig,
+    selected: &tidefs_pool_scan::SelectedLabels,
+) -> Result<(), ImportError> {
+    verify_live_members(config, selected, true)
+}
+
+fn verify_live_members(
+    config: &PoolConfig,
+    selected: &tidefs_pool_scan::SelectedLabels,
+    filesystem: bool,
+) -> Result<(), ImportError> {
     let mut members = open_admitted_members(&config.device_tree, &selected.offsets, true)?;
     verify_opened_member_capacities(&config.device_tree, &mut members)?;
     let report = build_label_agreement_report_for_devices(&mut members, false)?;
     verify_opened_roster(config, &report)?;
     verify_opened_pool_name(config, &report)?;
     verify_member_label_agreement(&report)?;
+    if filesystem {
+        // The nonempty report now agrees on its incompatible feature word.
+        verify_filesystem_label_transform(report.members[0].features_incompat)?;
+    }
     for member in &report.members {
         if let Some(bytes) = &member.device_layout_v1 {
             let (offset, size) = member.committed_root_extent;

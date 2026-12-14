@@ -998,7 +998,7 @@ fn read_snapshot_pool_config(
         .map_err(|error| error.to_string())?;
     // The owner answers from its own handles. Check that the labels on the
     // handles measured here still match the selected members.
-    tidefs_pool_import::verify_live_selected_members(&config, &selected)
+    tidefs_pool_import::verify_live_filesystem_members(&config, &selected)
         .map_err(|error| error.to_string())?;
     Ok(config)
 }

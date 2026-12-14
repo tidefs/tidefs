@@ -475,6 +475,17 @@ Proof. unfold selected_filesystem_features_supported. now rewrite andb_false_r. 
 Print Assumptions unsupported_selected_feature_denies_launch.
 Print Assumptions encrypted_selected_feature_denies_launch.
 
+(* Generic member agreement does not imply a supported filesystem
+   transform. Filesystem dispatch requires both on the reopened labels. *)
+Definition reopened_filesystem_dispatch member_admitted encrypted :=
+  member_admitted && negb encrypted.
+
+Theorem encrypted_reopened_member_denies_filesystem_dispatch admitted :
+  reopened_filesystem_dispatch admitted true = false.
+Proof. apply andb_false_r. Qed.
+
+Print Assumptions encrypted_reopened_member_denies_filesystem_dispatch.
+
 (* A present layout must decode, describe the selected member capacity,
    match the layout produced by its declared policy, and contain the
    selected label's nonempty committed-root extent in its system area.
