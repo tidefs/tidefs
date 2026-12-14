@@ -7,7 +7,7 @@ from litedram.phy.model import SDRAMPHYModel
 from litex.gen import LiteXModule
 from migen import ResetInserter, Signal
 
-from virtio import VirtioCard
+from board import BoardCard
 
 
 class _Ddr3(LiteXModule):
@@ -23,7 +23,7 @@ class _Ddr3(LiteXModule):
         self.crossbar = LiteDRAMCrossbar(ctrl.interface)
 
 
-class DdrSim(VirtioCard):
+class DdrSim(BoardCard):
     def __init__(self, data_width=32):
         super().__init__()
         self.memory = ResetInserter()(_Ddr3(data_width))

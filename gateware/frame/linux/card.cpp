@@ -285,7 +285,7 @@ struct Board {
     unsigned file_at_fence = 0, block_at_fence = 0;
     Endpoint block{false}, fs{true};
     Mac net, file;
-    static constexpr unsigned region = 511, base = region << 15;
+    static constexpr unsigned region = 511, base = region << 15, mgmt_origin = 0x20000000;
     Ddr volume{base + 7*4096, 4096}, hip{base, 4224}, ordinary{base + 8192, 4224};
 
     // Transport-only fault injection: lose the response, not the transaction.
@@ -316,7 +316,7 @@ struct Board {
     // One Wishbone Classic transaction. Sample the result before the
     // terminating edge. A rejected operation must not return any data.
     tidefs_result manage(bool write, unsigned address, uint32_t data, uint32_t &result) {
-        c.mgmt_adr = address; c.mgmt_we = write; c.mgmt_dat_w = data;
+        c.mgmt_adr = (mgmt_origin >> 2) + address; c.mgmt_we = write; c.mgmt_dat_w = data;
         c.mgmt_cyc = c.mgmt_stb = 1;
         tick();
         bool terminated = c.mgmt_ack != c.mgmt_err;
@@ -350,7 +350,7 @@ struct Board {
         return map;
     }
     void cold_reset() {
-        c.net_online = c.file_online = 0;
+        c.net_online = c.file_online = c.ddr_admitted = 0;
         c.bar_reply_ready = 1;
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 1;
         for (int level : {0, 1, 0}) {
@@ -358,6 +358,7 @@ struct Board {
             c.eval();
         }
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 0;
+        c.ddr_admitted = 1; // The DDR model needs no PHY calibration.
     }
     void power_on(uint32_t timeout = 32768) {
         auto map = resources(timeout);

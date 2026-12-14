@@ -115,6 +115,25 @@ static void management_faults(Board &b) {
         b.enable_calls = 0;
         return tidefs_boot(&b.bus, &map, &block, &file);
     };
+    b.cold_reset();
+    b.c.ddr_admitted = 0;
+    require(tidefs_boot(&b.bus, &map, &block, &file) == TIDEFS_REFUSED,
+            "boot consumed a grant before DDR admission");
+    offline();
+    b.c.ddr_admitted = 1;
+    uint32_t reply = 0;
+    require(b.manage(true, 128, map.region, reply) == TIDEFS_REFUSED,
+            "management address aliased the reserved region register");
+    require(b.manage(false, 128 + 31, 0, reply) == TIDEFS_REFUSED,
+            "management status leaked through an alias");
+    auto region = map.region;
+    map.region ^= 1;
+    require(tidefs_boot(&b.bus, &map, &block, &file) == TIDEFS_REFUSED,
+            "boot reached a DDR aperture not reserved for this card");
+    offline();
+    map.region = region;
+    require(tidefs_boot(&b.bus, &map, &block, &file) == TIDEFS_ACK && b.enable_calls == 2,
+            "pre-admission rejection changed board state");
     map.tag[0] = 0;
     require(boot() == TIDEFS_REFUSED, "invalid map accepted");
     offline();
