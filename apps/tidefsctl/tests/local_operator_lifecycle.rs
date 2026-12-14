@@ -5087,6 +5087,7 @@ fn offline_strategy_edits_the_selected_named_filesystem_without_bootstrapping_ro
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_filesystem_upgrade_preserves_reports_when_stdout_fails() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "live-upgrade-receipt");
@@ -5135,7 +5136,6 @@ fn live_filesystem_upgrade_preserves_reports_when_stdout_fails() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_upgrade_targets_a_named_only_pool() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-named-upgrade");
