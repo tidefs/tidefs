@@ -53717,11 +53717,17 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: recover an unresolved SUME admission.**
-After a lost admission reply, fence the prior board and DMA before cold
-recovery. Reopen only the exact retired sessions and confirmed Pool roots
-through the serial management path. Verify guest data, durable handback and
-refusal of stale approvals on both functions.
+**Taken — FPGA gateware maintainer: launch the SUME owners from a deployment configuration.**
+Wire the private frame, history, root-key and serial inputs into one
+trusted host launcher. Require explicit platform fencing and recovery
+approval; don't infer either from process exit. Exercise that launcher
+against the existing Linux card carrier before using a physical board.
+
+[SUME cold recovery](../gateware/frame/README.md#recover-a-busy-attachment)
+now runs after a lost block admission reply on the same Pool members.
+Linux verified both writes from immediately before the cut and an older
+untouched block. Exact successor sessions returned cleanly; stale sessions
+and wrong roots produced neither grants nor changes to either Pool.
 
 [Live replacement over SUME management](../gateware/frame/README.md#provision-sume-from-named-storage-owners)
 requires the old owner's durable report and the same enrolled attachment.
