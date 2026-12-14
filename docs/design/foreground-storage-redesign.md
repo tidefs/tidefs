@@ -3382,6 +3382,42 @@ checks using memory-backed members. That run does not show that the hint
 moves disk I/O or improves throughput. Keep it opt-in until the block
 trace and matched comparison can run on qualified backing storage.
 
+#### Leave advisory writeback disabled after the disk-backed trial
+
+The hint moved the I/O but made the timed workload slower. In three
+mounted cuts with the hint, the guest issued all 256 KiB of staged body
+writes before the witness write. In three controls, it issued none before
+that point. The guest issued two flushes in every cut, both after the
+cut point. That trace records block issue, not persistence. Each cut
+completed and reopened the live pair and the original retained bytes.
+
+The untraced comparison used two clients and matched member lengths on
+dedicated guest ext4 over a Proxmox ZFS zvol. Each size and arm ran three
+times in rotated order, with 384 timed writes per run. All 18 runs passed
+exact live and retained reopen. The earlier failed OpenZFS batch remains
+excluded. As in the earlier complete batch, the comparison measures the
+explicit sync loop, not an ordinary WRITE reply on both systems.
+
+| Body arena size in grains | Compact control (MiB/s) | Compact with hint (MiB/s) | OpenZFS standard (MiB/s) |
+| --- | ---: | ---: | ---: |
+| 64 | 18.75 | 12.78 | 15.17 |
+| 256 | 21.33 | 17.14 | 13.02 |
+
+Across the instrumented runs, the median worker interval rose from
+0.429 to 0.534 ms at 64 grains and from 0.509 to 0.536 ms at 256.
+The 256-grain witness interval fell in the traced runs, but the
+untraced batch did not reproduce a throughput gain. Both TideFS arms
+kept both publisher barriers. Guest disk counters recorded 768 or 769
+flushes per timed run; those counters include the rest of the device.
+No physical power cut was tested.
+
+The unhinted prototype led OpenZFS on this backing, whereas OpenZFS led
+in the earlier complete batch. This does not qualify either backing as
+a general performance win. Keep the hint off by default and the runtime
+off `master`. Use the unhinted two-barrier control for the next design
+trial. A different authority representation needs its own recovery
+proof and matched comparison; earlier block issue alone is not enough.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3451,6 +3487,8 @@ trace and matched comparison can run on qualified backing storage.
 | Incomplete matched run, failure and guest recovery manifest | `2e297f0effa29e043da99415cbebd3bfbc0d35a876f4140bdee79d88e4083e63` |
 | Advisory writeback trial and mounted oracle | `b0bd3b163bd25c2fd76365c60aebb6f1a2be6f1b` |
 | Mounted Linux writeback and unchanged compact proof manifest | `fd58bd40f0a36c39773e92ba0d28d6fb8640124efb572290c1e6aa43f2daa7ba` |
+| Disk-backed block request and comparison harness | `6fa96e05e498c970b4a3477a5238668d56c85894` |
+| Disk-backed writeback and complete matched OpenZFS manifest | `c9080547ff886a6bc3ae69eecb032bde5aea717b700070e0448fa4782ff899c1` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
