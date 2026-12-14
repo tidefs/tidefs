@@ -1951,6 +1951,9 @@ fn prepare_mount(
             }
             open_owner(effective_mode, open_recovery_policy)?
         };
+        if mount && effective_mode.read_only && !config.mount_authority.is_cluster_authorized() {
+            lfs.require_empty_read_only_mount_intent_prefix().map_err(|error| error.to_string())?;
+        }
         lfs.configure_write_workers(config.runtime.node_write_workers);
         lfs.configure_parity_workers(config.runtime.node_parity_workers);
 

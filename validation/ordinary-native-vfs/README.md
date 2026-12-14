@@ -182,3 +182,9 @@ checks the actual read-only mount flags and refusal to create a file.
 Clean FUSE and writable FUSE followed by both read-only carriers serve
 as controls. The row fails after collecting the controls if FUSE exposes
 the older committed bytes. This is a VM kill, not a physical power cut.
+
+`--read-only-prefix-refusal-only` checks the narrower safety boundary:
+both FUSE opens of the pending filesystem must refuse activation with
+the intent-recovery diagnostic, with no child mount published. The
+clean and post-fold controls must still mount and serve the correct
+bytes. Refusal does not pass the read-only prefix recovery row.

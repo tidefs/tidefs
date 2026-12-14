@@ -482,7 +482,17 @@ fuseview)
         i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 72; fi
         $bb sleep 0.05
     done
-    tidefsctl filesystem mount "$target" /child --read-only
+    if ! tidefsctl filesystem mount "$target" /child --read-only >/attach.log 2>&1; then
+        $bb cat /attach.log
+        $bb grep -F 'selected filesystem intents require recovery before a read-only mount' /attach.log
+        ! $bb grep -Eq ' /child .* - fuse' /proc/self/mountinfo
+        tidefsctl pool export "$p"
+        wait "$pid"
+        $bb sha256sum -c /before
+        printf '%s\n' 'M3:readonly-fuse-bytes=refused'
+        echo M3:ordinary-named-fuseview-verified
+        exit 0
+    fi
     for path in mnt child; do
         $bb grep -E " /$path ro.* - fuse[^ ]* " /proc/self/mountinfo
     done

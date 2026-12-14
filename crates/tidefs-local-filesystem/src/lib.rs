@@ -4961,6 +4961,21 @@ impl PoolDatasetOwner {
         &self.filesystem.mounted_dataset_path
     }
 
+    /// Admit a mounted read-only view that can serve only committed content.
+    /// Call while holding the selected owner, before exposing the carrier.
+    /// Offline committed-root inspection does not use this gate.
+    pub fn require_empty_read_only_mount_intent_prefix(&self) -> Result<()> {
+        // Assembly decoded every entry selected by the raw head or failed
+        // the open. Do not equate an unreadable prefix with an empty one.
+        if !self.filesystem.intent_log.is_empty() {
+            return Err(FileSystemError::Unsupported {
+                operation: "mount committed-only read-only filesystem",
+                reason: "selected filesystem intents require recovery before a read-only mount",
+            });
+        }
+        Ok(())
+    }
+
     /// Resolve whether the selected dataset's canonical property ancestry
     /// requires a read-only mounted owner.
     pub fn mounted_access_readonly(&self) -> Result<bool> {

@@ -15,11 +15,12 @@ from pathlib import Path
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
-read_only_prefix_only = sys.argv[-1] == '--read-only-prefix-only'
+read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
+read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
 if cross_only or link_only or unlink_only or read_only_prefix_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -1280,8 +1281,9 @@ def read_only_fuse_prefix():
         f'before={hashlib.sha256(before).hexdigest()} pending={hashlib.sha256(after).hexdigest()} '
         f'folded={digest(disk)}\n')
 
-    if seen != ['acknowledged'] * 2:
-        raise SystemExit('M3 recovery failed: read-only FUSE returned the predecessor of an acknowledged prefix')
+    expected = 'refused' if read_only_refusal_only else 'acknowledged'
+    if seen != [expected] * 2:
+        raise SystemExit(f'M3 read-only FUSE: expected {expected}, observed {seen[0]} for the acknowledged prefix')
 
 
 if read_only_prefix_only:
