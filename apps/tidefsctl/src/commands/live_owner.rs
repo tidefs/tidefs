@@ -4045,6 +4045,55 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_property_report_does_not_publish_values_after_failure() {
+        use serde_json::json;
+
+        let refusal = "snapshot 'saved' not found";
+        let replies = [
+            (LivePoolAdminResponse::command_report_machine_json(1, json!({
+                "ok": true, "property": "state.generation", "value": 3,
+            }).to_string()), true),
+            (LivePoolAdminResponse::error_machine_json(1, refusal, json!({
+                "items": [{"property": "state.generation", "value": 3}],
+            }).to_string()), true),
+            (LivePoolAdminResponse::error_machine_json(1, refusal, json!({"ok": true}).to_string()), true),
+            (LivePoolAdminResponse::error_machine_json(1, refusal, json!({"display_value": "3"}).to_string()), true),
+            (LivePoolAdminResponse::error_machine_json(1, refusal, "[]"), true),
+            (LivePoolAdminResponse::error_machine_json(1, refusal, json!({"kind": "missing_snapshot"}).to_string()), false),
+            (LivePoolAdminResponse::error(1, refusal), false),
+        ];
+        for (reply, malformed) in replies {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("owner.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            write_owner_manifest(dir.path(), &socket);
+            let owner = spawn_owner_response(listener, reply);
+            let route = LivePoolRoute {
+                command: "snapshot",
+                operation: "get",
+                pool: "tank",
+                pool_uuid: Some([0x42; 16]),
+                json: true,
+                args: live_admin_args([
+                    ("target", LivePoolAdminArg::String("root@saved".into())),
+                    ("property", LivePoolAdminArg::String("state.generation".into())),
+                ]),
+            };
+            let result = send_live_owner_request_at(dir.path(), &route);
+            let request = owner.join().unwrap();
+            assert_eq!(request.command, LivePoolAdminCommand::SnapshotGet);
+            if malformed {
+                assert!(matches!(result, Err(LiveOwnerRequestError::Owner { ref message, ref detail, .. })
+                    if message.contains("failed live snapshot get must carry an error")
+                        && detail.as_ref().is_none_or(|value| value.get("items").is_none() && value.get("value").is_none())), "{result:?}");
+            } else {
+                assert!(matches!(result, Err(LiveOwnerRequestError::Owner { exit_code: 1, ref message, .. })
+                    if message == refusal), "{result:?}");
+            }
+        }
+    }
+
+    #[test]
     fn snapshot_property_report_requires_the_requested_selection() {
         use serde_json::json;
 
