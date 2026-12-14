@@ -295,7 +295,8 @@ struct Board {
     tidefs_bus bus{this, transfer, enable};
 
     int serial = -1, fences = -1, supervisor = -1;
-    bool cut_retirement_reply = false, cut_rebind_reply = false;
+    bool cut_retirement_reply = false, cut_rebind_reply = false, bridge_loss = false;
+    bool refused_ambiguous_return = false;
     tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {}, {}};
     static int read_serial(void *context) {
         auto &board = *static_cast<Board *>(context);
@@ -308,6 +309,8 @@ struct Board {
         auto &board = *static_cast<Board *>(context);
         bool retired = board.cut_retirement_reply && board.provisioning.retired[0];
         bool admitted = board.cut_rebind_reply && bytes[12] == 4 && bytes[13] == TIDEFS_ACK;
+        if (board.bridge_loss && bytes[12] == 2 && bytes[13] == TIDEFS_BAD_STATE)
+            board.refused_ambiguous_return = true;
         if (admitted)
             require(!board.provisioning.retired[0] && board.c.net_online && board.c.file_online,
                     "reply cut before block replacement took effect");
@@ -484,9 +487,9 @@ struct Board {
         c.clk = 1; c.eval();
         require(!(c.file_online && c.file_fenced && !resetting_file), "filesystem fenced");
         if (c.net_online && c.net_fenced) {
-            require(net.grants == 1 && net.withheld == 2, "unexpected volume fence");
+            require(bridge_loss || (net.grants == 1 && net.withheld == 2), "unexpected volume fence");
             if (!saw_fence) {
-                require(file.sync_returned, "no file sync during volume timeout");
+                if (!bridge_loss) require(file.sync_returned, "no file sync during volume timeout");
                 file_at_fence = file.packets;
                 block_at_fence = net.packets;
                 saw_fence = true;
@@ -583,7 +586,16 @@ struct Board {
             // Linux's driver unbind can leave ACKNOWLEDGE set. After
             // proxy disconnect, explicitly reset and drain each function
             // before certifying retirement and the owners' handback.
-            for (bool files : {false, true}) {
+            if (bridge_loss) {
+                require(saw_fence && file.packets > file_at_fence && net.sent.size() == 2 &&
+                        net.sent[0] == net.sent[1] && net.sent[0][62] == 1 && net.sent[0][48] == 32,
+                        "missing isolated timeout or original block write retry");
+                // The bridge, not this model, dropped both replies. Release
+                // the test scoreboard only after seeing the hardware fence.
+                net.sent.clear();
+            }
+            for (bool order : {false, true}) {
+                bool files = order != bridge_loss;
                 enable(this, files, false);
                 reset(files, true);
                 if (serial < 0) {
@@ -593,12 +605,17 @@ struct Board {
                     require(port.drained(), "platform fence before MAC drain");
                     require(write(fences, files ? "F" : "B", 1) == 1, "lost platform fence");
                     bool accepted = tidefs_provision_once(&provisioning);
-                    require(provisioning.retired[files], "serial command did not retire the selected device");
+                    if (bridge_loss && !files) {
+                        require(!accepted && !provisioning.retired[0] && refused_ambiguous_return,
+                                "ambiguous block operation received clean retirement");
+                    } else {
+                        require(provisioning.retired[files], "serial command did not retire the selected device");
+                    }
                     if (cut_retirement_reply) {
                         require(!accepted && !files && c.file_online, "bad retirement reply cut");
                         return;
                     }
-                    require(accepted, "serial retirement stopped");
+                    require(accepted || (bridge_loss && !files), "serial retirement stopped");
                 }
             }
         } else {
@@ -656,7 +673,8 @@ int main(int argc, char **argv) try {
     bool cut_retirement_reply = argc == 8 && string(argv[7]) == "--cut-retirement-reply";
     bool cut_rebind_reply = argc == 9 && string(argv[7]) == "--cut-rebind-reply";
     bool live_provision = cut_rebind_reply || (argc == 9 && string(argv[7]) == "--replace");
-    bool provision = live_provision || cut_retirement_reply || (argc == 8 && string(argv[7]) == "--provision");
+    bool bridge_loss = argc == 8 && string(argv[7]) == "--bridge-loss";
+    bool provision = live_provision || cut_retirement_reply || bridge_loss || (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
@@ -664,6 +682,7 @@ int main(int argc, char **argv) try {
     board.net.connect(stoi(argv[3]), provision ? -1 : stoi(argv[5]));
     board.file.connect(stoi(argv[4]), provision ? -1 : stoi(argv[6]));
     if (provision) {
+        board.bridge_loss = bridge_loss;
         board.cut_retirement_reply = cut_retirement_reply;
         board.cut_rebind_reply = cut_rebind_reply;
         if (live_provision) board.supervisor = stoi(argv[8]);

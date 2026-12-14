@@ -323,6 +323,21 @@ forwarding. Use the same isolated TAP pairs described below. The fixture
 rejects an unbound or swapped owner port before sending a board command,
 then writes, syncs and reads both devices across cold handback.
 
+Run `--bridge-loss` in that same private namespace with a fresh rule
+dropping stable block write replies for sector 32 on the card-facing TAP:
+
+```sh
+tc qdisc add dev blkcard clsact
+tc filter add dev blkcard egress protocol 0x88b5 prio 1 u32 \
+    match u16 0x2000 0xffff at 34 match u16 0x0103 0xfffb at 48 action drop
+```
+
+These offsets follow the block frame layout below, measured after the
+Ethernet header. The kernel must drop both the original stable reply and
+the retry reply. Linux sees an I/O error on block, syncs a file through
+the other bridge, and reopens both devices. Only the block successor
+needs explicit recovery approval after the old card and DMA are gone.
+
 By default each link carries one Ethernet frame per local `SOCK_SEQPACKET`
 message. To exercise Linux Ethernet forwarding, run the same command with
 `--tap` before the kernel path. First have the test supervisor create a

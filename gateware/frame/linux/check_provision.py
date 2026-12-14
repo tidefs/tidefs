@@ -293,6 +293,35 @@ def shrink_volume(cli, attachment, member, discarded=False):
             'safe shrink did not publish the exact size without changing attachment history')
 
 
+def bridge_drops():
+    report = json.loads(sp.check_output(['tc', '-j', '-s', 'filter', 'show', 'dev', 'blkcard', 'egress'],
+                                        stdin=sp.DEVNULL, timeout=10))
+    drops = [action['stats']['drops'] for rule in report
+             for action in rule.get('options', {}).get('actions', [])
+             if action['control_action']['type'] == 'drop']
+    require(len(drops) == 1, 'expected one block reply drop rule')
+    return drops[0]
+
+
+def recover_bridge(kernel, initrd, card, peer, live, members, raw):
+    require(bridge_drops() == 0, 'block reply drop rule must be unused')
+    run_guest(kernel, initrd, card, peer, live, 'bridge-loss', 1,
+              b'PASSED Linux synced virtio-fs after the block path fenced',
+              board_map=raw, configured=True, tap=True)
+    require(bridge_drops() == 2, 'expected both stable block replies to hit the bridge drop rule')
+    selection, _, history, _ = live[1]
+    with history.open('rb') as state:
+        require(resume(state.fileno(), binding(selection), None)[0] == 2,
+                'healthy file attachment did not return cleanly')
+    recovered = [approve(peer, *live[0][:3], members[0], 1), live[1]]
+    print('PASSED two stable block replies dropped, block handback refused and file returned cleanly', flush=True)
+    run_guest(kernel, initrd, card, peer, recovered, 'bridge-recover', 2,
+              b'PASSED Linux recovered the block write and sibling file',
+              board_map=raw, configured=True, tap=True)
+    require(bridge_drops() == 2, 'unexpected drop in successor')
+    print('PASSED verified block successor read the write whose stable replies were lost')
+
+
 def run(kernel, initrd, card, peer, cli, mode=None):
     with tempfile.TemporaryDirectory() as work:
         live, members = [], []
@@ -307,6 +336,9 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--bridge-loss':
+            recover_bridge(kernel, initrd, card, peer, live, members, raw)
+            return
         if mode == '--provision-tap':
             refuse_taps(peer, raw, live, members)
             run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,

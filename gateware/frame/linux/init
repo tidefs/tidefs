@@ -76,6 +76,26 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux recovered both devices after lost serial admission'
     exit 0 ;;
+*\ tidefs-bridge-loss\ *|*\ tidefs-bridge-recover\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    if $bb grep -qw tidefs-bridge-loss /proc/cmdline; then
+        $bb dd if=/expected of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+        /bin/probe bridge-loss
+        $bb cp /expected /mnt/recovered
+        $bb sync /mnt/recovered
+        $bb sync /mnt
+        finish_pair
+        echo 'PASSED Linux synced virtio-fs after the block path fenced'
+    else
+        /bin/probe bridge-recover
+        $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+        $bb cmp /expected /observed
+        $bb cmp /expected /mnt/recovered
+        finish_pair
+        echo 'PASSED Linux recovered the block write and sibling file'
+    fi
+    exit 0 ;;
 *\ tidefs-sparse-seed\ *|*\ tidefs-sparse-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1

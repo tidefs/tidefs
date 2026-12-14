@@ -67,6 +67,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
               configured=False, block_ranges=None, tap=False):
     require(not tap or (configured and board_map is not None), 'TAP requires the configured launcher')
+    bridge_loss = mode == 'bridge-loss'
+    require(not bridge_loss or tap, 'bridge loss requires TAP')
     sessions = (session, session) if isinstance(session, int) else session
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
@@ -116,6 +118,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
         model_mode = '--single-session'
         if board_map is not None:
             model_mode = '--cut-retirement-reply' if cut_retirement_reply else '--provision'
+        if bridge_loss:
+            model_mode = '--bridge-loss'
         model_args = [card, *map(str, fds), model_mode]
         if replace is not None:
             request, model_control = pair(socket.SOCK_SEQPACKET)
@@ -205,10 +209,12 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                     require(vm.returncode == 0 and passed in data, f'guest {mode} failed')
                     if configured:
                         fences.settimeout(120)
-                        for device in (b'B', b'F'):
+                        order = (b'F', b'B') if bridge_loss else (b'B', b'F')
+                        for device in order:
                             require(fences.recv(1) == device, 'wrong model fence receipt')
                             fence_input.sendall(device)
-                        require(broker.wait(timeout=120) == 0, 'configured management failed')
+                        require((broker.wait(timeout=120) != 0) == bridge_loss,
+                                'wrong configured management outcome')
                         fences.close()  # Keep the MAC descriptors live until the owners return.
                     require(model.wait(timeout=120) == 0, 'replacement card did not drain')
                     if cut_retirement_reply:
@@ -219,14 +225,16 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             errors.seek(0)
                             require(b'missing card drain' in errors.read(), 'unexpected handback refusal')
                         break
-                    if broker:
+                    if broker and not configured:
                         require(broker.wait(timeout=120) == 0, 'serial management failed')
                     if configured:
                         actual = [json.loads(line) for line in os.pread(reports.fileno(), 4096, 0).splitlines()]
-                        require(len(actual) == 3 and actual[0] == dict(event='admitted',
+                        require(len(actual) == 3 - int(bridge_loss) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')
+                        first = int(bridge_loss)
                         for name, report, successor, (*_, token) in zip(
-                                ('block', 'file'), actual[1:], sessions, attachments, strict=True):
+                                ('block', 'file')[first:], actual[1:], sessions[first:], attachments[first:],
+                                strict=True):
                             floor = ROOT.unpack(token)[0] if token is not None else 1
                             require(report['event'] == 'handback' and report['device'] == name and
                                     report['session'] == successor and report['closed'] >= report['opened'] >= floor,

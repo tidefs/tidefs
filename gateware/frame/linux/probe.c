@@ -142,6 +142,24 @@ static void sparse_file(int seed) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "bridge-loss") || !strcmp(argv[1], "bridge-recover"))) {
+        enum { SECTOR = 512, AT = 16384 };
+        unsigned char bytes[SECTOR] __attribute__((aligned(4096)));
+        int recovering = !strcmp(argv[1], "bridge-recover");
+        int disk = open("/dev/vda", (recovering ? O_RDONLY : O_RDWR) | O_DIRECT);
+        CHECK(disk >= 0);
+        memset(bytes, 0xa6, sizeof bytes);
+        if (recovering) {
+            memset(bytes, 0, sizeof bytes);
+            CHECK(pread(disk, bytes, sizeof bytes, AT) == sizeof bytes);
+            for (size_t i = 0; i < sizeof bytes; i++) CHECK(bytes[i] == 0xa6);
+        } else {
+            CHECK(pwrite(disk, bytes, sizeof bytes, AT) == -1 && errno == EIO);
+            CHECK(pread(disk, bytes, sizeof bytes, 4096) == -1 && errno == EIO);
+        }
+        CHECK(close(disk) == 0);
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "sparse-seed") || !strcmp(argv[1], "sparse-read"))) {
         sparse_file(!strcmp(argv[1], "sparse-seed"));
         return 0;
