@@ -6761,11 +6761,12 @@ logging-only Linux build caught the source's higher, uncommitted vote in
 the retained leader's AppendEntries reply path. The leader stepped down;
 the rejoin failed when the read reached the gap and passed when the next
 election completed in time. Keep real votes and read barriers intact.
-Prevent isolated voters from campaigning without first checking that a
-quorum would vote for them; do not extend holder lookup deadlines to hide
-the transition. The original source failure after TLS still lacks a
-voter-stage diagnosis. Standby and signed qualification are outside this
-slice. Repeat with the [source Raft split](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff).
+Session nine owns the [native pre-vote cutover](../openspec/changes/design-verified-tidefs/cluster-protocol.md#prevent-a-minority-campaign-from-interrupting-rejoin)
+in `tidefs-pool-log`, including the shared voter transport and preservation
+of the block replacement and filesystem voting rules. Do not extend holder
+lookup deadlines to hide the transition. The original source failure after
+TLS still lacks a voter-stage diagnosis. Standby and signed qualification
+are outside this slice. Repeat with the [source Raft split](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff).
 
 **Fixed — OpenRaft 0.9 commit-quorum and membership fixes.** `tidefs-pool-log`
 uses OpenRaft 0.9.26 without changing the TideFS journal, wire codec or read

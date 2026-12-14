@@ -1105,6 +1105,42 @@ p95, space withheld and replay time against the current carrier. Follow the
 [cluster comparison](../../../docs/design/foreground-storage-redesign.md#succession-design-and-acceptance)
 for CephFS at equal failure tolerance; a local mirror is not that comparison.
 
+### Prevent a minority campaign from interrupting rejoin
+
+In the canonical block rejoin test, the isolated source advanced its term
+without another vote. The existing leader and a third voter served the warm
+read. On reconnect, the source's higher vote in an append reply made the
+leader step down. The first cold read reached the gap and returned `EIO`.
+Keeping the cut through the first cold read worked. A second holder roster
+pass did not reliably cover the gap and is not part of the fix.
+
+Use the Raft engine's native pre-vote. Before it increments its term, an
+eligible candidate must collect matching, authenticated indications from its
+election quorum. Recipients check the currently effective voting membership,
+leader lease and log freshness without recording a vote. Pre-vote is not a
+read barrier, a replication acknowledgement, or a real vote. A missing reply
+does not count; a genuine higher vote still reaches Raft unchanged. Use the
+existing TLS voter identity and bounded election connection lane, with a
+separate message for pre-vote. Do not ship with the network trait's default
+affirmative pre-vote response. An extra election round affects leader-loss
+recovery but does not add a quorum round to ordinary I/O.
+
+The OpenRaft 0.10 port must keep single-term leaders, exact journal fields,
+and the existing block transition through a committed joint configuration
+under the same maintenance hold. Do not use any uniform one-step shortcut
+for replacement. Preserve storage sync and applied-publication ordering when
+changing the apply callback. Start the new voters together on the existing
+journals; reject mixed consensus protocols instead of running an old election
+path. No rolling upgrade or downgrade guarantee follows from this design.
+
+Reject the change unless the installed Linux carrier gives exact first-cold
+bytes over RXE on the same descriptor in the rejoin test, after real minority
+refusal. Also check that a fully isolated voter does not advance its durable
+term, an actual leader loss still elects a successor, original journals reopen,
+and the old-only quorum cannot finish a joint replacement. The shared voter
+must also pass mounted filesystem recovery. Do not qualify physical RDMA
+from an RXE result.
+
 ### Implemented fixed voting quorum
 
 The [pool-log voter](../../../crates/tidefs-pool-log/src/voter.rs) embeds
