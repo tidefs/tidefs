@@ -1398,6 +1398,42 @@ This run exercised `brd`, not `zram`, physical power loss or throughput.
 | Fixed write console | `18b2df153daf14b113769ece62555963eb6442e96dffffec9481cf02e64a3c04` |
 | Fixed cold console | `5d9e761b6f890c679e2567c87d7ea39f67b0167779483b9edcbd30dcb08f16f9` |
 
+### Refuse Linux null block pack backing
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL null-blk-backing` and
+`null-blk-named-backing` on Linux/KVM. The stock CLI from
+`tidefs/tidefs@b6e8e0736` selected a 64 KiB pack on ext4 over dm-linear
+with memory-backed `null_blk`, under both `nullb0` and `tidevolatile`.
+The original ublk descriptor read the moved bytes. After the runner
+killed QEMU, recreating the RAM disk did not restore the sealed pack.
+Cold attach refused because its bytes were missing.
+
+The shared backing check identifies `null_blk` by the registered block
+major, not the disk name. Both fixtures refuse direct and stacked RAM
+backing, then move a pack to persistent ext4 and sync new bytes through
+the original descriptor (disk sequence 12). On a separate boot, the
+fixtures copy the persistent filesystem to RAM, with the selected pack
+and seal intact. Cold attach refuses without creating a ublk device
+or changing the raw Pool member hash. With persistent backing restored,
+new attachments verify the full 64 MiB live and 64 MiB snapshot images
+and refuse the previous attachment instance.
+
+The release build from `tidefs/tidefs@f7151fd89` passed both modes on
+Linux `7.0.0-44-generic`. The `brd`, device-mapper snapshot and ordinary
+persistent placement controls passed on the same CLI. The checked
+`VolumeHandleRetirement.admitted_pack_roster_excludes_disallowed_nodes`
+rule assumes a complete, stable graph and faithful kernel observations.
+This prevents new selection on the refused devices; it cannot recover
+missing packs and does not qualify physical power loss or throughput.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock CLI | `6af9dd0e720b7a7270e8440ad26bfd91010f17a7ae79aa5791c85bedae16dfd2` |
+| Stock default-name cold console | `13f22d3f95fde3533ec9fc9bbccf9dce1c873d1b0481aae601cc152601da58f8` |
+| Stock custom-name cold console | `f22c3d1719b66eb45df52e7373c3ac7888f635fb10127e6e74fdcfb3a5d0a12c` |
+| Fixed CLI | `637b0694493270afb5550062ff1cd46d9c19ce28969a656022cd57d4fccb7790` |
+| Five live/cold runs | `775b350c48bbbccb1d6e5cbd7dba3ef32572ceedd2caf5126a41b6657b7a8cb2` |
+
 ## Share RAM with replayable frame images
 
 Compare `tidefs/tidefs@277a3f685` with `tidefs/tidefs@055fe8bec` on

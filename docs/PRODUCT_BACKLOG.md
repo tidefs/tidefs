@@ -22,11 +22,11 @@ filesystem hosting a loop image. After restoring barriers, the original
 live descriptor can move a pack; separate guest cuts recover exact live
 and snapshot images. See the [direct and loop checks](../validation/pack-power/README.md#require-ext4-write-barriers-for-local-pack-custody).
 
-**Taken — session 926a: refuse Linux null block devices for named pack custody.**
-Check an ext4 filesystem on memory-backed `null_blk` through device mapper on
-the installed local ublk path. Refuse selection while the raw volume and its
-snapshot stay usable; check that independent durable ext4 remains eligible.
-No format, authority, or foreground timing change.
+**Local ublk packs refuse Linux null block devices.** Live placement and
+cold attach reject an ext4 filesystem on `null_blk`, including a custom
+configfs name or a device-mapper layer. Persistent ext4 still supports
+live moves on the original descriptor and exact cold recovery. See the
+[Linux null block checks](../validation/pack-power/README.md#refuse-linux-null-block-pack-backing).
 
 **Local packs refuse RAM-backed block devices.** Both live configuration
 and cold ublk attach reject a known RAM-backed leaf, even behind a stacked
