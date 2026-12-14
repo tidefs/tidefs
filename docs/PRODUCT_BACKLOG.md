@@ -4432,10 +4432,12 @@ mount preparation or member writes. The refusal leaves the member unchanged.
 A 255-byte UTF-8 name survived discovery and reopened under its exact name.
 This changes neither the label format nor the canonical Pool ID path.
 
-**Taken — snajpagent 065d, full-length Pool names in qualified userspace commands.**
-Accept the on-disk byte limit in the shared qualified target parser without
-changing its syntax or native kernel limits. Verify actual offline volume
-and snapshot commands on a Pool created with a 255-byte ASCII name.
+**Qualified userspace commands accept full-length Pool names.**
+On Linux, ordinary Pool creation stored a 255-byte ASCII name, but volume
+creation rejected it at 63 bytes. The shared parser now uses the label's
+byte limit. Volume and snapshot commands selected the exact Pool, and a
+256-byte selector still failed before writes. Name syntax and native kernel
+limits are unchanged.
 
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
