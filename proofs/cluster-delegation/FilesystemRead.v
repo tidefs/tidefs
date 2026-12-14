@@ -266,7 +266,7 @@ Definition root_frames_paired (adjacent complete : bool)
 
 Definition root_frames_acquire adjacent complete allocator catalog :=
   match root_frames_paired adjacent complete allocator catalog with
-  | Some pair => Some pair
+  | Some verified => Some verified
   | None => root_frames_single allocator catalog
   end.
 
