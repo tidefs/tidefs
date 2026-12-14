@@ -49390,6 +49390,11 @@ a new offer from the limiting voter could fund at most one extra edit
 and only after catch-up. Losing 27 frames before the offer rules out any
 increase above the original limit. No renewal protocol was added.
 
+**Taken — session 6952, clustered FUSE cold replay cut identity.**
+Stop the current leader after completed-window reopen, not the voter
+named by an earlier readiness message. Keep the recovered small voter
+in the surviving pair and verify the exact bytes and grant return.
+
 **Clustered FUSE reclaimable replay peak.** The current flat profile
 passed the [18-frame refusal and 19-frame replay checks](../validation/clustered-filesystem/README.md#follower-replay-capacity).
 The fixture now stops the leader named in the current journals rather
