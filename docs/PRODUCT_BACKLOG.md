@@ -29730,6 +29730,10 @@ the sole live disk reader blocked maintenance. After exact return and
 voter replacement, a fresh reader received a disk allowance through the
 successor quorum. No runtime change landed.
 
+**Taken — Pool cache delivery: preflight local disk before ordering cluster credit.**
+Check that a reader with no node disk allowance can serve from its peer
+without taking the only cluster disk allowance from a healthy reader.
+
 **Experimental — order a separate disk allowance for each clustered dataset.**
 In the [Linux ublk replay trial](../validation/clustered-ublk-cut/README.md#order-disk-credit-with-the-read-grant),
 one 64 KiB disk allowance survived reader loss and a restart of all three
