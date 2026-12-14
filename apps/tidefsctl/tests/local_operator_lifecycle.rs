@@ -10412,6 +10412,37 @@ impl Drop for TestTmpfs<'_> {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn automatic_child_mount_refuses_a_duplicate_before_preparing_directories() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "duplicate-auto-child");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let nested = format!("{}/root/data", pool.name);
+    let original = json(ctl().args(["filesystem", "create", &nested, "--no-mount"]));
+    let namespace = pool.mount.join("root");
+    assert!(!namespace.exists(), "unmounted create prepared {namespace:?}");
+
+    let refusal = ctl().args(["filesystem", "create", &nested, "--json"]).output().unwrap();
+    assert_eq!(refusal.status.code(), Some(1), "{refusal:?}");
+    assert!(refusal.stderr.is_empty(), "{refusal:?}");
+    let report: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert!(report["error"].as_str().unwrap().contains("object 'root/data' already exists in the catalog"), "{report}");
+    assert!(!namespace.exists(), "duplicate create prepared {namespace:?}");
+
+    let child = format!("{}/data", pool.name);
+    let created = json(ctl().args(["filesystem", "create", &child]));
+    assert_eq!(created["mountpoint"], serde_json::json!(pool.mount.join("data")), "{created}");
+    assert_ne!(created["id"], original["id"], "{created}");
+    let catalog = json(ctl().args(["filesystem", "list", "--pool", &pool.name]));
+    let row = catalog["items"].as_array().unwrap().iter()
+        .find(|row| row["name"] == nested).unwrap_or_else(|| panic!("{catalog}"));
+    assert_eq!(row["id"], original["id"], "{row}");
+    assert!(row["mountpoint"].is_null(), "{row}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn automatic_child_mount_refuses_a_covered_parent_before_create() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "covered-auto-child");
