@@ -1413,6 +1413,19 @@ fn print_live_owner_response(
             )));
         }
     }
+    let snapshot_list_json = route.json && (route.command, route.operation) == ("snapshot", "list");
+    if snapshot_list_json {
+        if exit_code == 0 {
+            let value = parse_live_snapshot_inventory(&response.body, route)?;
+            println!("{value:#}");
+            return Ok(exit_code);
+        }
+        if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+            return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                "failed live snapshot list must carry an error, not inventory rows",
+            )));
+        }
+    }
     let dataset_list_json = route.json && (route.command, route.operation) == ("dataset", "list");
     if dataset_list_json {
         if exit_code == 0 {
@@ -1514,20 +1527,10 @@ fn print_live_owner_response(
             )));
         }
     }
-    if exit_code == 0 {
-        match (route.command, route.operation) {
-            ("snapshot", "get") if route.json => {
-                let value = parse_live_snapshot_property_report(&response.body, route)?;
-                println!("{value:#}");
-                return Ok(exit_code);
-            }
-            ("snapshot", "list") if route.json => {
-                let value = parse_live_snapshot_inventory(&response.body, route)?;
-                println!("{value:#}");
-                return Ok(exit_code);
-            }
-            _ => {}
-        }
+    if exit_code == 0 && route.json && (route.command, route.operation) == ("snapshot", "get") {
+        let value = parse_live_snapshot_property_report(&response.body, route)?;
+        println!("{value:#}");
+        return Ok(exit_code);
     }
     let identified_status = matches!((route.command, route.operation), ("pool" | "device", "status"));
     if identified_status && exit_code != 0
@@ -1666,6 +1669,14 @@ fn print_live_owner_response(
             }) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "typed volume scrub error must not carry scan findings",
+                )));
+            }
+            if snapshot_list_json && detail.as_ref().is_some_and(|value| {
+                value.get("snapshots").is_some() || value.get("volume_snapshots").is_some()
+                    || value["ok"].as_bool() == Some(true)
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "failed live snapshot list must carry an error, not inventory rows",
                 )));
             }
             if dataset_list_json && detail.as_ref().is_some_and(|value| value.get("items").is_some()) {
@@ -2394,10 +2405,43 @@ fn parse_live_snapshot_inventory(
     if !reply_confirms_pool(&value, route) {
         return Err(malformed("live snapshot inventory did not confirm the requested Pool name and UUID"));
     }
-    if !value["snapshots"].is_array() || !value["volume_snapshots"].is_array() {
+    let (Some(filesystems), Some(volumes)) = (value["snapshots"].as_array(), value["volume_snapshots"].as_array()) else {
         return Err(malformed("live snapshot inventory is missing its row arrays"));
+    };
+    if !filesystems.iter().all(valid_live_filesystem_snapshot_row) {
+        return Err(malformed("live snapshot inventory contains an invalid filesystem snapshot row"));
+    }
+    if !volumes.iter().all(valid_live_volume_snapshot_row) {
+        return Err(malformed("live snapshot inventory contains an invalid volume snapshot row"));
     }
     Ok(value)
+}
+
+fn valid_live_filesystem_snapshot_row(row: &serde_json::Value) -> bool {
+    let named = |name: &str| !name.is_empty() && !name.contains('\0');
+    row["name"].as_str().is_some_and(named)
+        && matches!(row["kind"].as_str(), Some("snapshot" | "clone" | "bookmark"))
+        && row.get("origin").is_some_and(|origin| origin.is_null() || origin.as_str().is_some_and(named))
+        && row["hold_count"].as_u64().is_some_and(|count| u32::try_from(count).is_ok())
+        && ["source_transaction_id", "source_generation", "created_at_generation"].iter()
+            .all(|field| row[*field].is_u64())
+}
+
+fn valid_live_volume_snapshot_row(row: &serde_json::Value) -> bool {
+    let target_matches = row["path"].as_str().and_then(|path| path.rsplit_once('@'))
+        .is_some_and(|(source, leaf)| {
+            row["source"].as_str() == Some(source) && !source.contains('@')
+                && !source.contains('\0') && source.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                && !leaf.is_empty() && !leaf.contains(['/', '\0']) && !matches!(leaf, "." | "..")
+        });
+    let geometry_matches = row["size"].as_u64()
+        .and_then(|size| tidefs_pool_runtime::VolumeGeometry::new(size).ok())
+        .is_some_and(|geometry| row["block_size"].as_u64() == Some(u64::from(geometry.block_size_bytes)));
+    target_matches && row["source_kind"].as_str() == Some("volume")
+        && valid_live_dataset_id(&row["id"]) && valid_live_dataset_id(&row["source_id"])
+        && row["id"] != row["source_id"] && row["source_generation"].is_u64()
+        && row["snapshot_generation"].as_u64().is_some_and(|generation| generation > 0)
+        && geometry_matches
 }
 
 fn parse_live_snapshot_property_report(

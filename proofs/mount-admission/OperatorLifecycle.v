@@ -1419,6 +1419,27 @@ Qed.
 
 Print Assumptions live_snapshot_inventory_requires_identity_and_both_arrays.
 
+Definition live_snapshot_rows success expected reply filesystem_array volume_array
+    (valid_filesystem valid_volume : nat -> bool) filesystems volumes :=
+  success && live_snapshot_inventory expected reply filesystem_array volume_array &&
+  forallb valid_filesystem filesystems && forallb valid_volume volumes.
+
+Theorem live_snapshot_rows_require_success_and_every_row
+    success expected reply filesystem_array volume_array
+    valid_filesystem valid_volume filesystems volumes :
+  live_snapshot_rows success expected reply filesystem_array volume_array
+    valid_filesystem valid_volume filesystems volumes = true ->
+  success = true /\ reply = Some expected /\ filesystem_array = true /\ volume_array = true /\
+  (forall row, In row filesystems -> valid_filesystem row = true) /\
+  (forall row, In row volumes -> valid_volume row = true).
+Proof.
+  unfold live_snapshot_rows. rewrite !andb_true_iff, !forallb_forall.
+  intros [[[Success Inventory] Filesystems] Volumes].
+  apply live_snapshot_inventory_requires_identity_and_both_arrays in Inventory. tauto.
+Qed.
+
+Print Assumptions live_snapshot_rows_require_success_and_every_row.
+
 (* The complete batch must pass before any row is merged. An empty matching
    inventory is valid; a matching envelope does not vouch for a foreign row. *)
 Definition live_dataset_inventory success expected reply items_array (row_in_scope : nat -> bool) rows :=
