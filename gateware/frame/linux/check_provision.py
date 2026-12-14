@@ -18,6 +18,7 @@ from pathlib import Path
 
 from boot import stop
 from manager import REPORT, ROOT, binding, enroll, receive, resume
+from tap import open_tap
 from recovery import approve, launch_config, run_guest
 from storage import command, manager, member_state, provision, refused, require
 
@@ -130,6 +131,29 @@ def refuse_launch(peer, board_map, approvals, members):
                     'unsafe launcher did not refuse at the intended boundary')
             require(not select.select([master], [], [], 0)[0], 'refused launcher sent a board command')
         require(state() == before, 'refused launcher changed a history or Pool member')
+
+
+def refuse_taps(peer, board_map, live, members):
+    before = [(entry[2].read_bytes(), member_state(member))
+              for entry, member in zip(live, members, strict=True)]
+    for swapped in (False, True):
+        with ExitStack() as stack:
+            master, slave = pty.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            block = open_tap(stack, 'blkpool')
+            file = (open_tap(stack, 'fspool') if swapped else
+                    stack.enter_context(open('/dev/net/tun', 'r+b', buffering=0)))
+            links = (file, block) if swapped else (block, file)
+            args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, live, links, tap=True)
+            result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=30)
+            require(result.returncode != 0 and not result.stdout and
+                    b'expected a distinct bound TAP' in result.stderr, 'wrong TAP admission outcome')
+            require(not select.select([master], [], [], 0)[0], 'TAP refusal sent a board command')
+        require(before == [(entry[2].read_bytes(), member_state(member))
+                           for entry, member in zip(live, members, strict=True)],
+                'TAP refusal changed a history or Pool member')
+    print('PASSED unbound and swapped TAP ports refused before admission', flush=True)
 
 
 def refuse_degraded(peer, selection, root, history, primary, absent):
@@ -283,6 +307,15 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--provision-tap':
+            refuse_taps(peer, raw, live, members)
+            run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
+                      b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True, tap=True)
+            run_guest(kernel, initrd, card, peer, live, 'bridge-read', 2,
+                      b'PASSED Linux read both retained payloads through Ethernet bridges', board_map=raw,
+                      configured=True, tap=True)
+            print('PASSED Ethernet bridges carried both devices across cold handback')
+            return
         if mode == '--sparse':
             for session, method in enumerate(('sparse-seed', 'sparse-read'), start=1):
                 run_guest(kernel, initrd, card, peer, live, method, session,

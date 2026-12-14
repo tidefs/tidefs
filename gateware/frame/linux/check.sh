@@ -9,6 +9,7 @@ case ${1:-} in
     --recovery) boot=recovery.py; shift ;;
     --snapshots) boot=snapshots.py; shift ;;
     --provision) boot=check_provision.py; shift ;;
+    --provision-tap) boot=check_provision.py; mode=--provision-tap; shift ;;
     --replace) boot=check_provision.py; mode=--replace; shift ;;
     --mirrors) boot=check_provision.py; mode=--mirrors; shift ;;
     --rebuild-mirrors) boot=check_provision.py; mode=--rebuild-mirrors; shift ;;
@@ -18,7 +19,7 @@ case ${1:-} in
     --sparse) boot=check_provision.py; mode=--sparse; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--replace|--mirrors|--rebuild-mirrors|--shrink|--discard|--zeroes|--sparse] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--provision-tap|--replace|--mirrors|--rebuild-mirrors|--shrink|--discard|--zeroes|--sparse] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 }
 wide=

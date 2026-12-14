@@ -16,6 +16,11 @@ from pathlib import Path
 from boot import launch_guest, stop
 from manager import REPORT, ROOT, enroll, receive
 from storage import manager, member_state, provision, refused, require
+from tap import open_tap
+
+
+OWNER_TAPS = ('blkpool', 'fspool')
+CARD_TAPS = ('blkcard', 'fscard')
 
 
 CUT = b'RECOVERY: both commits acknowledged'
@@ -33,13 +38,15 @@ def kill_owner(child):
         os.close(pidfd)
 
 
-def launch_config(stack, peer, serial, board_map, attachments, links):
+def launch_config(stack, peer, serial, board_map, attachments, links, tap=False):
     config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'deployment.json'
     spec = dict(peer=peer, serial=serial, map=json.loads(board_map))
     fds = tuple(sock.fileno() for sock in links)
     for name, (selection, root, history, token), frame_fd in zip(
             ('block', 'file'), attachments, fds, strict=True):
         port = dict(selection=selection, history=str(history), frame_fd=frame_fd)
+        if tap:
+            port['frame_tap'] = OWNER_TAPS[name == 'file']
         if token is not None:
             generation, digest = ROOT.unpack(token)
             port['approved_root'] = dict(generation=generation, digest=digest.hex())
@@ -58,7 +65,8 @@ def launch_config(stack, peer, serial, board_map, attachments, links):
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
-              configured=False, block_ranges=None):
+              configured=False, block_ranges=None, tap=False):
+    require(not tap or (configured and board_map is not None), 'TAP requires the configured launcher')
     sessions = (session, session) if isinstance(session, int) else session
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
@@ -70,9 +78,13 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             return child
 
         ports, owners, links = [], [], []
-        for selection, root, history, token in attachments:
+        for index, (selection, root, history, token) in enumerate(attachments):
             proxy, pci = pair()
-            mac, ethernet = pair(socket.SOCK_SEQPACKET)
+            if tap:
+                mac = open_tap(stack, CARD_TAPS[index])
+                ethernet = open_tap(stack, OWNER_TAPS[index])
+            else:
+                mac, ethernet = pair(socket.SOCK_SEQPACKET)
             links.append(ethernet)
             if configured:
                 ports.append((proxy, pci, mac))
@@ -123,7 +135,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             fences.settimeout(None)
             reports = None
             if configured:
-                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links)
+                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, tap=tap)
                 reports = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
