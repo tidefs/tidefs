@@ -1459,6 +1459,27 @@ Qed.
 
 Print Assumptions live_snapshot_extract_requires_visible_source.
 
+(* Defrag may dispatch an unmatched name for a diagnostic but may only edit
+   the exact filesystem on a visible writable mount. *)
+Definition live_defrag_admits source carrier running writable expected observed covers :=
+  writable && match live_snapshot_extract_carrier source carrier running expected observed covers with
+  | Some _ => true
+  | None => false
+  end.
+
+Theorem live_defrag_requires_visible_writable_carrier
+    source carrier running writable expected observed covers :
+  live_defrag_admits source carrier running writable expected observed covers = true ->
+  source = carrier /\ running = true /\ writable = true /\ observed = Some expected /\ ~ In true covers.
+Proof.
+  unfold live_defrag_admits. rewrite andb_true_iff.
+  destruct (live_snapshot_extract_carrier source carrier running expected observed covers)
+    as [path|] eqn:Mount; [| intuition discriminate].
+  intros [Writable _]. apply live_snapshot_extract_requires_visible_source in Mount. tauto.
+Qed.
+
+Print Assumptions live_defrag_requires_visible_writable_carrier.
+
 (* Explicit mountpoint reuse needs the same visible root as status. A
    resolved path may exist on a cover rather than on the mounted Pool. *)
 Definition explicit_root_import_reuse resolved running expected observed covers :=

@@ -4328,23 +4328,33 @@ fn mounted_filesystem_request(
             (owner.dataset_catalog().lookup(name).ok(), owner.mounted_dataset_id())
         };
         let snapshot_scrub = request.command == LivePoolAdminCommand::SnapshotScrub;
+        let not_mounted = || {
+            if snapshot_scrub {
+                filesystem_snapshot_unmounted(name)
+            } else {
+                let target = tidefs_dataset_lifecycle::qualified_dataset_name(&request.pool, name);
+                LivePoolAdminResponse::error(1, format!("filesystem '{target}' is not mounted"))
+            }
+        };
         if let Some(mount) = mounts.mounts.iter().find(|mount| {
             id.as_ref().is_some_and(|id| id.as_bytes() == &mount.dataset_id)
         }) {
             if mount.session.guard.is_finished() {
                 return LivePoolAdminResponse::error(1, "filesystem is no longer mounted");
             }
-            if snapshot_scrub && !mount.unmount.is_visible_for_report() {
-                return filesystem_snapshot_unmounted(name);
+            if !mount.unmount.is_visible_for_report() {
+                return not_mounted();
             }
             return dispatch_to_filesystem_engine(&mount.engine, request);
         }
-        if snapshot_scrub && (!id.is_some_and(|id| *id.as_bytes() == primary_id)
-            || !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible_for_report))
+        let is_primary = id.is_some_and(|id| *id.as_bytes() == primary_id);
+        if (is_primary && !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible_for_report))
+            || (snapshot_scrub && !is_primary)
         {
-            return filesystem_snapshot_unmounted(name);
+            return not_mounted();
         }
-        // Keep the mount inventory lock until the selected primary finishes.
+        // For unmatched defrag targets the engine still distinguishes missing,
+        // unmounted, and non-filesystem datasets. Keep the registry lock held.
         return delegate_admin_request(request, admin);
     }
     #[cfg(not(target_os = "linux"))]
