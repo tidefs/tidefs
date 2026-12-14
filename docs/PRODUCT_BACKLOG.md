@@ -4848,6 +4848,11 @@ removed the unretained one; cold reopen verified the retained snapshot,
 the source and clone bytes, and exported labels. Clone commands and live
 snapshot operations are separate.
 
+**Taken — session e384, validate the retained map before volume snapshot deletion.**
+Build the bounded reclaim candidate set during offline preflight and again in
+the writer, so a damaged retained map refuses before activation. Preserve the
+snapshot and source volume on refusal.
+
 **Offline volume snapshot destroy checks the admitted identity after recovery.**
 In Linux QA, a recreated snapshot at the same name survived the refused
 deletion and reopen without a generation change. A fresh admission deleted
