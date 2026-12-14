@@ -16519,6 +16519,49 @@ fn live_two_operand_snapshot_holds_require_the_visible_root() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_hold_receipts_survive_failed_stdout() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "hold-receipt");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &child]));
+    let root_snapshot = format!("{}@saved", pool.name);
+    let child_snapshot = format!("{child}@saved");
+    for target in [&root_snapshot, &child_snapshot] {
+        success(ctl().args(["snapshot", "create", target]).output().unwrap());
+    }
+    let delivery = [
+        (&[pool.name.as_str(), "saved"][..], "saved", true),
+        (&[child_snapshot.as_str()][..], "child@saved", false),
+    ].map(|(operands, snapshot, explicit)| {
+        [("hold", 1, "held"), ("release", 0, "released")].map(|(operation, count, outcome)| {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let command = |operation: &str| {
+                let mut cmd = ctl();
+                cmd.args(["snapshot", operation]).args(operands);
+                if explicit {
+                    cmd.arg("--devices").arg(&pool.member);
+                }
+                cmd
+            };
+            let output = command(operation).stdout(Stdio::from(full)).output().unwrap();
+            let expected = format!("snapshot hold '{snapshot}' kind=snapshot holds={count}");
+            let inspected = success(command("holds").output().unwrap());
+            assert_eq!(inspected, format!("{expected}\n").as_bytes());
+            (format!("{expected} {outcome}"), output)
+        })
+    });
+    for (receipt, output) in delivery.iter().flatten() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{delivery:?}");
+        assert!(stderr.contains("failed to write live hold report to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("Pool '{}' confirmed: {receipt}", pool.name)), "{stderr}");
+        assert!(!stderr.contains("panicked") && !stderr.contains("refused request"), "{stderr}");
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     let work = tempfile::tempdir().unwrap();
