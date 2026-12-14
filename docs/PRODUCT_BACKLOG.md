@@ -6210,10 +6210,12 @@ the existing JSON refusal on stdout. Text `get` and `list-props` keep their
 error on stderr. Linux checked that neither member bytes nor import claims
 changed. Live routing and successful property reports are unchanged.
 
-**Taken — snajpagent ba0690, preserve offline Pool property read and claim release errors.**
-When a property read fails inside the admitted read-only Store and the
-diagnostic claim cannot be released, `pool get` and `list-props` report
-both errors without property rows. Leave the setter and live routing alone.
+**Offline Pool property reads report inspection and claim release failures together.**
+Linux verified that `pool get --json` and text `list-props` report both a
+missing authentication key and a claim-removal failure without property rows.
+A release-only failure also withholds rows. After clearing the retained test
+claim, a clean retry returned the expected property without changing the
+member image. The setter and live routing are unchanged.
 
 **Dataset commands refuse unused paths before contacting the owner.**
 On Linux, `volume create --devices` previously created a volume even with an

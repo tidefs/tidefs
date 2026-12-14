@@ -852,6 +852,80 @@ fn offline_pool_property_setup_refusals_use_the_requested_format() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_pool_property_reads_preserve_errors_when_claim_release_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let name = "property-claim-release";
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let ctl = || Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    let created = ctl()
+        .args(["pool", "create", name, "--no-mount", "--file-devices", "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let created = ctl().env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+        .args(["filesystem", "create", &format!("{name}/data"), "--json", "--devices"])
+        .arg(&member).output().unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let library = import_claim_unlink_fault(work.path());
+    let before = digest(&member);
+    let get = |operation, json, key: Option<String>, fail_release| {
+        let mut command = ctl();
+        command.args(["pool", operation, name]);
+        if operation == "get" {
+            command.arg("members.present");
+        }
+        if json {
+            command.arg("--json");
+        }
+        command.env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX");
+        if let Some(key) = key {
+            command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", key);
+        }
+        if fail_release {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        command.arg("--devices").arg(&member).output().unwrap()
+    };
+
+    for (operation, json, missing_key, fail_release) in [
+        ("get", true, true, false),
+        ("get", true, true, true),
+        ("list-props", false, true, true),
+        ("get", true, false, true),
+    ] {
+        let output = get(operation, json, (!missing_key).then(|| "42".repeat(32)), fail_release);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        if fail_release {
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+        } else {
+            assert!(!claim.exists());
+        }
+        let error = if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let error = report["error"].as_str().unwrap();
+            assert_eq!(report, serde_json::json!({"ok": false, "operation": operation, "error": error}));
+            error.to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert_eq!(error.contains("root authentication key is required"), missing_key, "{error}");
+        assert_eq!(error.contains("release import lock"), fail_release, "{error}");
+    }
+    let retry = get("get", true, Some("42".repeat(32)), false);
+    assert!(retry.status.success() && retry.stderr.is_empty(), "{retry:?}");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&retry.stdout).unwrap()["value"], 1);
+    assert!(!claim.exists());
+    assert_eq!(digest(&member), before);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_refuses_conflicting_selected_pool_names() {
     let work = tempfile::tempdir().unwrap();
     let (members, roster, pool) = fixture(work.path(), false);
