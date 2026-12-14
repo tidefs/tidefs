@@ -347,13 +347,26 @@ Proof. apply Nat.eqb_neq. Qed.
 
 Print Assumptions different_selected_commit_groups_deny_launch.
 
-Definition may_reuse_feature_words owner incompat_agrees ro_agrees compat_agrees :=
-  owner && incompat_agrees && ro_agrees && compat_agrees.
+Definition selected_feature_words_agree incompat ro compat := incompat && ro && compat.
+
+Definition may_reuse_feature_words owner incompat ro compat :=
+  owner && selected_feature_words_agree incompat ro compat.
+
+Theorem disagreeing_selected_feature_word_denies_launch incompat ro compat :
+  incompat = false \/ ro = false \/ compat = false ->
+  selected_feature_words_agree incompat ro compat = false.
+Proof. destruct incompat, ro, compat; cbn; intuition discriminate. Qed.
 
 Theorem disagreeing_selected_feature_word_denies_reuse owner incompat ro compat :
   incompat = false \/ ro = false \/ compat = false ->
   may_reuse_feature_words owner incompat ro compat = false.
-Proof. destruct owner, incompat, ro, compat; cbn; intuition discriminate. Qed.
+Proof.
+  intro H. unfold may_reuse_feature_words.
+  rewrite (disagreeing_selected_feature_word_denies_launch incompat ro compat H).
+  now rewrite andb_false_r.
+Qed.
+
+Print Assumptions disagreeing_selected_feature_word_denies_launch.
 
 (* Device class is read from the selected label, not inferred from the path. *)
 Definition may_reuse_device_classes owner first rest :=
