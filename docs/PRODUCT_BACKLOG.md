@@ -650,6 +650,12 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
+**Taken — session nine, report published block deployments when stdout fails.**
+The installed Linux `volume-create-deployment` publishes a valid public
+bundle before panicking on full stdout. An exact retry refuses the existing
+name. Report the published deployment path and safe next step without
+replacing the bundle or changing its validation.
+
 **Fixed — saving the block successor route reports a failed receipt write.**
 In the [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter),
 `/dev/full` made the old CLI panic after it saved the route. The candidate
