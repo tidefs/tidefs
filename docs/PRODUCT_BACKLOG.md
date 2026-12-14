@@ -3666,10 +3666,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, preserve the complete offline snapshot prune report.**
-If stdout fails, keep the already-computed names of pruned, retained, and
-held snapshots on stderr along with the existing result. Do not change
-prune selection, export, or live and scheduled reporting.
+**Local offline prune preserves the complete report when stdout fails.**
+The CLI keeps the deletion or no-op diagnostic and writes the names of
+pruned, retained, and skipped held snapshots to stderr. Linux QA verified
+the full report after a deletion, identical ordinary and fallback reports
+for a no-op, and no member writes during the no-op.
 
 **Linux upgrade tests now select the right carrier.**
 The offline upgrade regression runs by default. The live upgrade regression
