@@ -41426,6 +41426,23 @@ not accept a write under a quote for a different publication route.
 | Combined, pinned native block exact recovery and damage refusal | `c6cc3f4880961edfffd18cc1e59ecd3d47da642d1d76695cc5d0f730f6aa7683` |
 | Combined, pinned native VFS refused fixture | `19aff48c97c2fdf4537bd55d88a7814ae4dd05989637ce44e5030d4a5be85b27` |
 
+Settling staged work before new growth allowed the harness to exercise all five refills
+and recover exactly at default and 512 KiB grain, but every refill still
+left short files. The 512 KiB arm met first fill at 266,338,304 bytes and
+completed 2,437 overlapping named flushes. Including more predecessor
+metadata in the truncate selector or changing to best-fit allocation
+regressed the first refill to 27 and 22 full files, respectively. Test a
+bounded reclaim turn after the truncate has selected, under the same
+owned scope and unchanged gate; no runtime candidate from this comparison
+was merged.
+
+| Additional Strict comparison | Log SHA-256 |
+| --- | --- |
+| Pending group settled before growth, default grain | `d4446e96b726fd2d34a1047ac378d2d407033e8c3319a7e88b8d84c1f801625e` |
+| Pending group settled before growth, 512 KiB grain | `42ede14d6528abc0ade226d984eca82b6bf156be212bbe7483a81433063e3608` |
+| Additional predecessor metadata in the selector | `7e7084f032b726385f6d7cbf84714f9e53bff6c920ede8add9e5bf443ae35f56` |
+| Best-fit gap allocation | `729e041b35e8ef2e029721bc545c7a5f00a8654ba71f6c603878f43d6d3bd7d7` |
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and

@@ -67,6 +67,27 @@ corrupt or aliased run rejection in both readers, and a one-run fast-path
 check. Extra reads and placements must be bounded and measured; this
 proposal does not resolve the existing equal-durability OpenZFS deficit.
 
+**Give reclaim a bounded turn after a selected truncate.** At default grain,
+settling an already-staged file group before admitting more growth let all
+five refills run and recover, but it lowered first fill and left short
+files. At 512 KiB, first fill met the target, but every refill still lost
+file length. Eagerly adding predecessor metadata to the same selection and
+always choosing the smallest fitting gap both made first-refill progress
+worse. Exact page reuse alone did not open the first truncate.
+
+Test the existing authenticated reclaim path after the old EOF has been
+selected and before the next write holds its claim. This places bounded
+work in the interval with the old file's newly released space, rather than
+adding a large retirement set to the truncate closure or spending the next
+file's reserve. The filesystem supplies selected and retained roots; Pool
+and Store verify and select exact current pairs. A clean refusal leaves
+persistent reclaim debt for later; an uncertain I/O result fences reuse
+and cannot roll back the completed truncate. No extra global reserve,
+read fallback, or change to the named flush contract. Limit this trial to
+the owned ordinary mapped root and bound its walk, retirement batch and
+extra barriers. Reject it on the gates above or if the added turn does not
+actually release future whole sectors. Separately measure the added I/O.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
