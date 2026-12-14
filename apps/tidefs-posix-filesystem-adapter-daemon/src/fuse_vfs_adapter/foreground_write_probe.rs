@@ -29,7 +29,8 @@ pub(super) struct Probe {
     owner: SharedPoolDatasetOwner,
     inode: InodeId,
     endpoint: PathBuf,
-    mode: WriteProbe,
+    next_mode: WriteProbe,
+    submitted: Option<std::sync::mpsc::SyncSender<fuser::AbortHandle>>,
     cut: MaterializationCut,
     quarantined: bool,
     pending: Option<Pending>,
@@ -187,7 +188,7 @@ impl Probe {
                         reservation,
                         &write.data,
                         contract.codec(),
-                        self.mode,
+                        self.next_mode,
                     )
                     .map_err(|error| {
                         eprintln!("write submit: {error}");
@@ -197,6 +198,10 @@ impl Probe {
                 })();
                 match request {
                     Ok((job, contract)) => {
+                        self.next_mode = WriteProbe::Run;
+                        if let Some(submitted) = self.submitted.take() {
+                            let _ = submitted.try_send(write.abort.clone());
+                        }
                         self.pending = Some(Pending::Codec(job, contract, write))
                     }
                     Err(errno) => write.reply.reply_errno(errno),

@@ -22,6 +22,7 @@ pub enum WriteProbe {
     Run,
     Hold,
     Damage,
+    HoldAfterReplyLoss,
 }
 
 #[derive(Clone, Copy)]
@@ -104,8 +105,15 @@ pub fn serve_writes(
     serve_bounded(path, clients, |peer, slot| {
         let (request, mut files) = receive::<REQUEST>(peer.as_fd(), 1, RecvFlags::empty())?;
         let bytes = read_sealed(File::from(files.pop().unwrap()), WRITE_BYTES)?;
-        if bytes.len() != WRITE_BYTES || request[0] > WriteProbe::Damage as u8 {
+        if bytes.len() != WRITE_BYTES || request[0] > WriteProbe::HoldAfterReplyLoss as u8 {
             return Err(invalid("invalid write request"));
+        }
+        if request[0] == WriteProbe::HoldAfterReplyLoss as u8 {
+            rustix::net::shutdown(&peer, rustix::net::Shutdown::Write)?;
+            // EOF at the client cannot reclaim a slot held by this worker.
+            hold()?;
+            drop(bytes);
+            return Ok(());
         }
         if request[0] == WriteProbe::Hold as u8 {
             hold()?;
