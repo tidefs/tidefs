@@ -1001,6 +1001,16 @@ Qed.
 
 Print Assumptions late_inventory_reply_preserves_rows_and_records_error.
 
+Definition live_inventory_json_success no_owner_errors written flushed :=
+  no_owner_errors && written && flushed.
+
+Theorem live_inventory_json_success_requires_finished_stdout no_owner_errors written flushed :
+  live_inventory_json_success no_owner_errors written flushed = true ->
+  no_owner_errors = true /\ written = true /\ flushed = true.
+Proof. unfold live_inventory_json_success. rewrite !andb_true_iff. tauto. Qed.
+
+Print Assumptions live_inventory_json_success_requires_finished_stdout.
+
 Definition live_direct_status_available now deadline identified :=
   Nat.ltb now deadline && identified.
 

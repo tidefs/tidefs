@@ -992,10 +992,18 @@ pub(crate) fn report_inventory(
         } else {
             "pools"
         };
-        println!(
-            "{}",
-            serde_json::json!({"ok": errors.is_empty(), (key): rows, "errors": errors})
-        );
+        let report = serde_json::json!({"ok": errors.is_empty(), (key): rows, "errors": errors});
+        let output = {
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+        };
+        if let Err(error) = output {
+            eprintln!("tidefsctl {command} {operation}: failed to write live inventory JSON to stdout: {error}");
+            for error in &errors {
+                eprintln!("tidefsctl {command} {operation}: {error}");
+            }
+            process::exit(1);
+        }
     } else {
         if !found && errors.is_empty() {
             println!("No live pools.");
