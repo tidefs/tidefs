@@ -3779,9 +3779,10 @@ input orders, a blank member still listed in place, and refusal when one
 member's checked labels disagreed on its Pool UUID. The command still reports
 discovery labels, not import authority. Import admission is unchanged.
 
-**Taken — snajpagent ba0690, restore the diagnostics unit-test build.**
-Move the active-label assertions off the superseded summary interface and
-onto the existing Linux CLI evidence test. Do not change runtime behavior.
+**The diagnostics unit-test build is restored.** The active-label test used
+the old summary interface and stopped the binary's test target from compiling.
+The Linux CLI test now checks that a selected active label requires a live
+owner and reports no root evidence. Runtime behavior is unchanged.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

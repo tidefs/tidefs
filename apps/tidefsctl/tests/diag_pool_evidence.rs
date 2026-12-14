@@ -374,7 +374,12 @@ fn unrelated_pool_does_not_change_diagnostic_topology_selection() {
 
     let alone = diag(&[&member]);
     let selected = &alone["entries"][0];
+    assert_eq!(alone["availability"], "limited", "{alone}");
+    assert_eq!(selected["source"], "offline-device-scan");
     assert_eq!(selected["fact_set"], "imported-active-label-only", "{alone}");
+    assert_eq!(selected["live_owner_required"], true);
+    assert_eq!(selected["committed_root_count"], 0);
+    assert!(selected["latest_txg"].is_null());
     for members in [
         [member.as_path(), other.as_path()],
         [other.as_path(), member.as_path()],

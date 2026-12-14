@@ -443,47 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn active_label_scan_reports_label_only_live_owner_required() {
-        let pool_guid = [0x42; 16];
-        let entry = tidefs_pool_scan::DeviceScanEntry {
-            device_path: PathBuf::from("/redacted/device"),
-            size_bytes: 0,
-            kind: tidefs_pool_scan::DeviceKind::Unknown,
-            device_backing: None,
-            discard_capability: tidefs_pool_scan::DiscardCapability::Unknown,
-            model: None,
-            serial: None,
-            has_tidefs_label: true,
-            pool_guid: Some(pool_guid),
-            pool_name: Some("tank".to_string()),
-            pool_state: Some(PoolState::Active),
-            device_guid: Some([0x24; 16]),
-            label_valid: true,
-            label_status: "valid".to_string(),
-            device_index: Some(0),
-            device_count: Some(1),
-            topology_generation: None,
-            device_class: None,
-            device_capacity_bytes: None,
-            device_health: None,
-            device_read_errors: None,
-            device_write_errors: None,
-            device_checksum_errors: None,
-            redundancy_policy: None,
-            completed_evacuations: vec![],
-        };
-
-        let (summary, availability) = pool_summary_from_label_group(pool_guid, &[entry]);
-
-        assert_eq!(availability, EvidenceAvailability::Limited);
-        assert_eq!(summary.source, EvidenceSource::OfflineDeviceScan);
-        assert_eq!(summary.fact_set, "imported-active-label-only");
-        assert!(summary.live_owner_required);
-        assert_eq!(summary.committed_root_count, 0);
-        assert_eq!(summary.latest_txg, None);
-    }
-
-    #[test]
     fn command_registry_digest_is_stable_across_calls() {
         let digest_a = super::super::classification::compute_command_registry_digest();
         let digest_b = super::super::classification::compute_command_registry_digest();
