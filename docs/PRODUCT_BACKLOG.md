@@ -40826,6 +40826,11 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
+**Taken — session e384, measure named mirror refill after child rollback.**
+Trace the original 16 MiB file through idle reclaim on a complete mirror,
+then refill from the parent. Compare with unlink and keep without inferring
+physical reuse from receipt omission alone.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
