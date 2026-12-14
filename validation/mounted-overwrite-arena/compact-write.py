@@ -35,10 +35,11 @@ except OSError as e:
 
 
 class Case:
-    def __init__(self, path, bins, shim, wire, pair, overlap=False, write_trace=False):
+    def __init__(self, path, bins, shim, wire, pair, overlap=False, write_trace=False, writeback=False):
         self.path, self.bins, self.shim, self.wire, self.pair = path, bins, shim, wire, pair
         self.overlap = overlap
         self.write_trace = write_trace
+        self.writeback = writeback
         self.sockets, self.locks = [path / name for name in ("sockets", "locks")]
         for directory in (self.sockets, self.locks):
             directory.mkdir(mode=0o700)
@@ -62,7 +63,7 @@ class Case:
             proc.stdin = None
         return proc
 
-    def lane(self, lane, hold=False, stage=None):
+    def lane(self, lane, hold=False, stage=None, hint_error=False):
         # The first writable epoch leaves grain 3 as the first free row.
         gate = (*self.ids[0][:2], 3, self.path) if hold else ()
         cap = 1 if self.pair and not self.overlap and lane == "write" else 2
@@ -70,6 +71,11 @@ class Case:
         if lane == "write" and self.write_trace:
             env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_WRITE_TRACE=str(self.path / "write.rows"),
                        TIDEFS_COMPACT_QA_ADMISSION_TRACE="1")
+        if lane == "write" and self.writeback:
+            env = dict(self.cut_env(0, stage or "writeback") if env is None else env,
+                       TIDEFS_COMPACT_QA_WRITEBACK="1", TIDEFS_ARENA_QA_WRITEBACK_LOG=str(self.path / "hints"))
+            if hint_error:
+                env["TIDEFS_ARENA_QA_WRITEBACK_FAIL"] = "1"
         worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gate, env=env)
         until(lambda: (self.sockets / f"arena-{lane}.sock").exists(), f"{lane} lane startup")
         return worker
@@ -329,6 +335,8 @@ def short_second(case):
     fails(case.write(0, "alpha", 0xc1, 2 * GRAIN, right=0xc2), errno.EIO)
     case.check_wire(0, [2 * GRAIN])
     case.grain(0, 3, 0xc1)
+    if case.writeback:
+        assert not (case.path / "hints").exists(), "hint issued for incomplete pair"
     with case.members[0].open("rb", buffering=0) as f:
         assert os.pread(f.fileno(), GRAIN, DATA + 4 * GRAIN) == b"\xc2" * (GRAIN // 2) + bytes(GRAIN // 2)
     assert case.choices(0) == before
@@ -585,6 +593,37 @@ def stale_import_owner(case):
     case.stop(0, owner)
     print("PASS WRITE broker rechecks the owner start after prior success; exact old bytes reopen", flush=True)
 
+
+def writeback_hint(case, fail):
+    case.lane("read")
+    case.lane("write", hint_error=fail)
+    stage = "normal-stable" if fail else "before-witness"
+    owner = case.mount(0, cut=stage)
+    old = case.choices(0)
+    (case.path / "arm").touch()
+    writer = case.alpha(0, ord("X"))
+    until(lambda: (case.path / "cut-ready").exists(), f"missing {stage} cut after the hint")
+    assert writer.poll() is None
+    assert (case.path / "hints").read_text().splitlines() == [f"{DATA + 3 * GRAIN} {2 * GRAIN} 2"]
+    case.grain(0, 3, ord("X"))
+    case.grain(0, 4, ord("X") + 32)
+    if fail:
+        assert all(a != b for a, b in zip(case.choices(0), old))
+        (case.path / "cut-release").touch()
+        exact(writer, b"")
+        case.kill(0, owner)
+    else:
+        assert case.choices(0) == old
+        case.kill(0, owner)
+        writer.communicate(timeout=4)
+        assert writer.returncode != 0
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("X" if fail else "A"), selected=fail)
+    for i, orig in enumerate(b"ABC"):
+        case.grain(0, i, orig)
+    case.stop(0, owner)
+    print(f"PASS writeback {'EIO still requires normal sync' if fail else 'cannot authorize selection'}", flush=True)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
@@ -594,12 +633,15 @@ def main():
     parser.add_argument("--authority", action="store_true", help="exercise failed barriers and exact cold authority")
     parser.add_argument("--closure", action="store_true", help="damage old and new metadata before selection")
     parser.add_argument("--write-trace", action="store_true", help="validate broker rows with the held pair fixture")
+    parser.add_argument("--writeback", action="store_true", help="exercise advisory staged-body writeback")
     args = parser.parse_args()
+    if args.writeback and any((args.overlap, args.authority, args.closure, args.write_trace)):
+        parser.error("--writeback selects its own cases")
     if args.write_trace and any((args.overlap, args.authority, args.closure)):
         parser.error("--write-trace runs only the pair progress fixture")
     if sum((args.overlap, args.authority, args.closure)) > 1:
         parser.error("--authority, --closure and --overlap select different runs")
-    if args.overlap or args.authority or args.closure or args.write_trace:
+    if args.overlap or args.authority or args.closure or args.write_trace or args.writeback:
         args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
@@ -621,10 +663,12 @@ def main():
             entries = ("new-delta", "prior-delta", "checkpoint", "retained", "fold-leaf")
         if args.write_trace:
             entries = ("progress", "stale-import-owner")
+        if args.writeback:
+            entries = ("hint-before-witness", "hint-error", "short-second", "staged-damage", "witness", "one-normal")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
-            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap, args.write_trace)
+            case = Case(scratch, args.bin_dir.resolve(), shim, wire, args.pair, args.overlap, args.write_trace, args.writeback)
             try:
                 if args.closure:
                     damage_metadata(case, entry)
@@ -645,6 +689,8 @@ def main():
                     else:
                         stage = "witness" if entry.endswith("witness") else "one-normal"
                         overlap(case, stage, 4 if entry.startswith("first-") else 5, die=True)
+                elif entry.startswith("hint-"):
+                    writeback_hint(case, fail=entry == "hint-error")
                 elif entry == "progress":
                     progress(case)
                 elif entry == "stale-import-owner":

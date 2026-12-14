@@ -91,6 +91,20 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     return written;
 }
 
+int sync_file_range(int fd, off64_t offset, off64_t len, unsigned int flags)
+{
+    int (*real)(int, off64_t, off64_t, unsigned int) = dlsym(RTLD_NEXT, "sync_file_range");
+    if (!real) _exit(194);
+    const char *member = getenv("TIDEFS_ARENA_QA_MEMBER");
+    const char *log = getenv("TIDEFS_ARENA_QA_WRITEBACK_LOG");
+    if (!member || !log || !selected_member(fd, member)) return real(fd, offset, len, flags);
+    int out = open(log, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (out < 0 || dprintf(out, "%lld %lld %u\n", (long long)offset, (long long)len, flags) < 0 || close(out))
+        _exit(195);
+    if (getenv("TIDEFS_ARENA_QA_WRITEBACK_FAIL")) { errno = EIO; return -1; }
+    return real(fd, offset, len, flags);
+}
+
 int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");

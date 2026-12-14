@@ -277,3 +277,13 @@ separates packet decode, custody of the exact import record, record
 read and decode, broker scope refresh, owner start lookup, and credit
 accounting. `compact-write.py --write-trace` checks that the broker
 rejects a stale process start after accepting the same peer once.
+
+`compact-write.py --writeback` exercises an optional body writeback hint
+on the compact WRITE service. It checks the hinted range and flags, a
+hint that fails, an interrupted pair, and exact recovery at the existing
+selector cuts. It does not qualify persistence on tmpfs.
+
+Use `compare.py --compare-compact writeback-phase --compact-trace <library>`
+to compare worker and publication intervals with and without the hint.
+On qualified ext4 backing, use `writeback-matched` for the untraced
+control, hint and OpenZFS arms. Both TideFS arms retain both syncs.
