@@ -1394,6 +1394,34 @@ fn prepare_mountpoint_directory(mountpoint: &std::path::Path) -> std::io::Result
     }
 }
 
+#[cfg(target_os = "linux")]
+fn prepare_snapshot_export_mountpoint(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let path = std::path::absolute(path)
+        .map_err(|error| format!("resolve snapshot export mountpoint: {error}"))?;
+    let not_plain = || format!("mount path is not a plain directory: {}", path.display());
+    if path.components().any(|part| part == std::path::Component::ParentDir) {
+        return Err(not_plain());
+    }
+    // Missing components are fine, but creating them must not follow a
+    // symlink in the existing prefix that the final mount check would reject.
+    for ancestor in path.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if !metadata.is_dir() || ancestor.canonicalize().map_err(|e| e.to_string())? != ancestor {
+                    return Err(not_plain());
+                }
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("inspect {}: {error}", ancestor.display())),
+        }
+    }
+    prepare_mountpoint_directory(&path)
+        .map_err(|error| format!("create mountpoint {}: {error}", path.display()))?;
+    live_owner::inspect_mount_directory(&path, true)?;
+    Ok(path)
+}
+
 fn fuse_mount_options_for_mode(
     mount_options: &mount_options::MountOptions,
     read_only: bool,
@@ -1791,6 +1819,7 @@ fn prepare_mount(
         let admission = read_cache_budget.mounted_read_cache_host_status();
         let session = filesystem.into_snapshot_export(snapshot_name, read_cache_budget)
             .map_err(|error| format!("open snapshot export `{snapshot_name}`: {error}"))?;
+        #[cfg(not(target_os = "linux"))]
         if mount {
             prepare_mountpoint_directory(&config.mountpoint)
                 .map_err(|e| format!("create mountpoint {}: {e}", config.mountpoint.display()))?;
@@ -2248,9 +2277,7 @@ fn start_mount(
         let snapshot_mountpoint;
         #[cfg(target_os = "linux")]
         let mountpoint = if snapshot_export {
-            snapshot_mountpoint = std::path::absolute(mountpoint)
-                .map_err(|error| format!("resolve snapshot export mountpoint: {error}"))?;
-            live_owner::inspect_mount_directory(&snapshot_mountpoint, true)?;
+            snapshot_mountpoint = prepare_snapshot_export_mountpoint(mountpoint)?;
             snapshot_mountpoint.as_path()
         } else {
             mountpoint

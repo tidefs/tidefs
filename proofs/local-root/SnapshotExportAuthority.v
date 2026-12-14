@@ -22,3 +22,16 @@ Proof. destruct entry; simpl; intuition discriminate. Qed.
 
 Print Assumptions bookmark_refuses_before_loading_root.
 Print Assumptions loading_requires_matching_retained_authority.
+
+(* A missing mountpoint may be created only after checking the source and
+   the existing prefix of the path. This models admission, not a path pin. *)
+Definition may_create_mountpoint (source_verified plain_prefix : bool) : bool :=
+  source_verified && plain_prefix.
+
+Theorem nonplain_prefix_never_creates_mountpoint verified :
+  may_create_mountpoint verified false = false.
+Proof. destruct verified; reflexivity. Qed.
+
+Theorem mountpoint_creation_requires_verified_source plain :
+  may_create_mountpoint false plain = false.
+Proof. reflexivity. Qed.
