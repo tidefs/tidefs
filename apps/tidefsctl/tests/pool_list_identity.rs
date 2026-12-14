@@ -799,6 +799,81 @@ fn pool_status_refuses_a_mismatched_live_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_device_replacement_json_checks_both_paths_and_detach() {
+    let old = "/dev/old-test-member";
+    let new = "/dev/new-test-member";
+    let completed = json!({
+        "pool_name": "exact", "pool_uuid": EXACT, "operation": "replace",
+        "status": "completed", "old_device_path": old, "new_device_path": new,
+        "old_device_guid": "11111111111111111111111111111111",
+        "new_device_guid": "22222222222222222222222222222222",
+        "topology_committed": true, "old_device_detach_allowed": true, "objects_failed": 0,
+        "media_privacy_claimed": false, "secure_erase_claimed": false,
+        "sanitization_claimed": false, "decommissioning_claimed": false,
+    });
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(
+            root.path(), "exact", EXACT, LivePoolAdminCommand::DeviceReplace,
+            LivePoolAdminOutput::MachineJson, response,
+        );
+        let output = run_command(root.path(), &["device", "replace", "exact", old, new], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    for (field, wrong, reason) in [
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool name and UUID"),
+        ("old_device_path", json!(new), "both requested paths and operation"),
+        ("new_device_path", json!(old), "both requested paths and operation"),
+        ("old_device_detach_allowed", json!(false), "outcome matching the exit code"),
+        ("topology_committed", json!(false), "outcome matching the exit code"),
+        ("new_device_guid", completed["old_device_guid"].clone(), "outcome matching the exit code"),
+        ("secure_erase_claimed", json!(true), "outcome matching the exit code"),
+    ] {
+        let mut reply = completed.clone();
+        reply[field] = wrong;
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("old_device_detach_allowed").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::ok_machine_json(completed.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, completed);
+
+    let mut refused = completed.clone();
+    refused["status"] = json!("refused");
+    refused["topology_committed"] = json!(false);
+    refused["old_device_detach_allowed"] = json!(false);
+    let mut incomplete = refused.clone();
+    incomplete["status"] = json!("incomplete");
+    incomplete["objects_failed"] = json!(1);
+    incomplete.as_object_mut().unwrap().remove("secure_erase_claimed");
+    for detail in [&refused, &incomplete] {
+        let (output, report) = run(LivePoolAdminResponse::error_machine_json(1, "replacement did not finish", detail.to_string()));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report["error"], "replacement did not finish", "{report}");
+        for (field, expected) in detail.as_object().unwrap() {
+            assert_eq!(&report[field], expected, "{report}");
+        }
+    }
+    for failed in [
+        LivePoolAdminResponse::command_report_machine_json(1, completed.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "replacement did not finish", completed.to_string()),
+    ] {
+        let (output, report) = run(failed);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("old_device_detach_allowed").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::error(1, "owner is read-only"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "owner is read-only", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_removal_json_checks_identity_and_committed_outcome() {
     let path = "/dev/requested-member";
     let completed = json!({

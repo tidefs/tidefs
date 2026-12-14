@@ -1380,6 +1380,10 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
     let result: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("parse replacement result JSON");
     assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["pool_name"], pool_name, "{result}");
+    assert_eq!(result["pool_uuid"], hex_guid(&pool_uuid), "{result}");
+    assert_eq!(result["operation"], "replace", "{result}");
+    assert_eq!(result["old_device_path"], devices[0].to_str().unwrap(), "{result}");
     assert_eq!(
         result["new_device_path"],
         replacement.to_str().unwrap(),
@@ -1407,6 +1411,24 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
     assert_eq!(status["replacement"]["state"], "completed");
     assert_eq!(status["replacement"]["complete"], true);
     assert_eq!(status["replacement"]["old_device_detach_allowed"], true);
+
+    // The completed replacement is still visible in status. A refused
+    // request for a different pair must not report that earlier evidence.
+    let other = fixture.path().join("different-destination.img");
+    let refused = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["device", "replace", &pool_name])
+        .arg(&devices[0]).arg(&other).arg("--json")
+        .output().expect("run a replacement for a different destination");
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["pool_uuid"], hex_guid(&pool_uuid), "{report}");
+    assert_eq!(report["status"], "refused", "{report}");
+    assert_eq!(report["new_device_path"], other.to_str().unwrap(), "{report}");
+    assert!(report["old_device_guid"].is_null() && report["new_device_guid"].is_null(), "{report}");
+    assert!(report["topology_generation"].is_null(), "{report}");
+    assert_eq!(report["old_device_detach_allowed"], false, "{report}");
+    assert!(!other.exists());
 
     {
         let mut filesystem = shared_pool_owner.borrow_mut();
