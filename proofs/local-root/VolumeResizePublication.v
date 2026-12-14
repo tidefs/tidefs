@@ -47,6 +47,18 @@ Qed.
 
 Print Assumptions invalid_offline_resize_geometry_never_opens_writer.
 
+(* Writable recovery may select a different committed catalog. Each view
+   must allow writes before moving to the next phase. *)
+Definition admits_resize (valid read_only : bool) := valid && negb read_only.
+
+Theorem read_only_refuses_resize valid : admits_resize valid true = false.
+Proof. destruct valid; reflexivity. Qed.
+
+Theorem resize_requires_both_writable_views valid inspected recovered :
+  admits_resize (admits_resize valid inspected) recovered = true ->
+  inspected = false /\ recovered = false.
+Proof. destruct valid, inspected, recovered; simpl; intuition discriminate. Qed.
+
 Lemma unfunded_resize_does_not_append credit protected maps semantic root ready selected :
   credit < protected + maps + semantic + root ->
   appended (step credit protected maps semantic root ready selected) = false.

@@ -2360,6 +2360,9 @@ impl PoolRuntime {
         let geometry = VolumeGeometry::new(capacity_bytes)?;
         let volume = self.open_volume(path)?;
         self.ensure_volume_not_exported(volume.dataset_id, "resizing the volume")?;
+        if volume_read_only_from_catalog(&self.root.catalog, path)? {
+            return Err(PoolRuntimeError::InvalidVolume("volume is read-only"));
+        }
         if geometry.capacity_bytes == volume.root.geometry.capacity_bytes {
             return Err(PoolRuntimeError::InvalidVolume(
                 "requested capacity already matches committed capacity",
