@@ -17655,11 +17655,12 @@ identity, and no output or import claim left after a write failure. The
 read-only claim still covers all source I/O; the destination needs space for
 the complete stream. VFSSEND2 and transport do not use the stage.
 
-**Taken — snajpagent a013, remove the encoded buffer from live VFSSEND2 file sends.**
-Write the canonical full and incremental VFSSEND2 plan to a private file
-without allocating a second copy of the encoded stream. Preserve lineage,
-checkpoint bytes, no-clobber publication, and same-mount behavior. Record
-planning still collects payloads; offline VFSSEND2 and transport are out of scope.
+**Live VFSSEND2 file sends no longer collect the encoded stream.**
+On Linux, a 113 MiB full send raised the old owner's peak RSS by about
+339 MiB and the staged writer's by about 227 MiB. The incremental file
+matched the collecting encoder, including explicit header IDs. Same-mount
+publication, no-clobber, and out-of-space cleanup passed. Record planning
+still collects payloads. Offline VFSSEND2 and transport use their existing paths.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
