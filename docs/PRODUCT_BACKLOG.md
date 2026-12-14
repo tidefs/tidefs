@@ -5067,6 +5067,11 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
+**Taken — snajpagent bb61, validate the offline strategy inspection key before custody.**
+Reject missing and malformed keys without taking the diagnostic import claim
+for `filesystem set-strategy --list` or a strategy request without edits.
+Keep authentication of the selected root under custody and live routing unchanged.
+
 **Filesystem retention follows the Pool-selected feature pointer.**
 Previously the retention plan omitted the selected feature trees when the
 raw primary member lacked its pointer copy, even though Pool reads recovered
