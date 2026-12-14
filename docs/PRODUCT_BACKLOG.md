@@ -5367,9 +5367,11 @@ member writes when a child or snapshot blocked deletion, even under
 `--force`. Wrong keys and held claims still refuse, and a durable target
 intent requires recovery before destruction. Live destruction is unchanged.
 
-**Taken — session e384, validate detached filesystem roots before live destruction.**
-Exercise the mounted Pool owner deleting an unmounted named filesystem. Keep
-the target selected if its authenticated root cannot be read.
+**Live filesystem destroy verifies an unmounted target before removing it.**
+On Linux, `filesystem destroy --force` previously deleted a named filesystem
+whose selected root was unreadable. The mounted owner now uses the same
+preflight as offline deletion. It refused the damaged target, kept the live
+filesystem readable, and deleted the requested target after repair.
 
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target
