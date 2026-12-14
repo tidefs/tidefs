@@ -463,7 +463,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole, late_clean_flush, reserved_history_fault):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader, disjoint_pair_read, short_mirror_map, terminal_hole, late_clean_flush, reserved_history_fault, foreground_history_fault):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -481,7 +481,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     image = images[0]
     for path in images:
         with path.open("xb") as f:
-            f.truncate((16 if exhaust_while_pinned else 256) << 20)
+            f.truncate((16 if exhaust_while_pinned or foreground_history_fault else 256) << 20)
     pool = "qastand" + secrets.token_hex(4)
     volumes = ("primary", "sibling", "guard") if flush_pair else ("primary", "sibling")
     if expired_turn or late_clean_flush:
@@ -739,6 +739,61 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
+        if foreground_history_fault:
+            fault_arm = row / 'foreground-arm'
+            fault_hit = row / 'foreground-hit'
+            fault_again = row / 'foreground-arm-again'
+            hit_again = row / 'foreground-hit-again'
+            probed_env.update(TIDEFS_QA_FOREGROUND_TRANSFER='1', TIDEFS_TEST_STALL_MANIFEST='history',
+                              TIDEFS_TEST_RESERVED_HISTORY_FAULT=str(fault_arm),
+                              TIDEFS_TEST_RESERVED_HISTORY_HIT=str(fault_hit),
+                              TIDEFS_TEST_RESERVED_HISTORY_FAULT_AGAIN=str(fault_again),
+                              TIDEFS_TEST_RESERVED_HISTORY_HIT_AGAIN=str(hit_again))
+            devices = attach(probed_env, 'probe')
+            sibling = devices['sibling']
+            expected = payload('sibling')
+            refuse = foreground_history_fault != 'resume'
+            fd = os.open(sibling, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
+            try:
+                with mmap.mmap(-1, ALLOCATION) as buf:
+                    for i in range(512):
+                        buf[:] = churn_payload(i)
+                        before = raw_selector(image)
+                        fault_arm.touch(exist_ok=False)
+                        if foreground_history_fault == 'exhaust':
+                            fault_again.touch(exist_ok=False)
+                        try:
+                            assert os.pwritev(fd, [buf], 0) == ALLOCATION
+                        except OSError as error:
+                            assert error.errno == errno.EIO and refuse and fault_hit.exists(), (i, error)
+                        else:
+                            assert not (refuse and fault_hit.exists()), 'write accepted despite transfer failure'
+                            os.fsync(fd)
+                            expected = churn_payload(i)
+                        finally:
+                            fault_arm.unlink(missing_ok=True)
+                            fault_again.unlink(missing_ok=True)
+                        if fault_hit.exists():
+                            assert hit_again.exists() == (foreground_history_fault == 'exhaust')
+                            now = raw_selector(image)
+                            if refuse:
+                                assert now == before, (before, now)
+                            else:
+                                assert before is not None and now is not None and now[1] and now[0] > before[0], (before, now)
+                            break
+                    else:
+                        raise AssertionError('foreground retirement never read a historical receipt header')
+            finally:
+                os.close(fd)
+            direct_check(sibling, expected)
+            stop(devices)
+            devices = attach(env, 'reopen')
+            direct_check(devices['primary'], payload('primary'))
+            direct_check(devices['sibling'], expected)
+            direct_check(devices['sibling'], bytes(BLOCK), ALLOCATION)
+            stop(devices)
+            print(f'foreground retirement {foreground_history_fault} at write {i + 1}; exact reopen', flush=True)
+            return
         if pending_read:
             del probed_env['TIDEFS_TEST_STALL_READ']
             devices = attach(probed_env, 'probe')
@@ -2085,6 +2140,8 @@ if __name__ == "__main__":
                             help='hold a woken checkpoint while a hole or a data read resumes')
         parser.add_argument('--reserved-history-fault', choices=('refuse', 'resume', 'exhaust'),
                             help='inject one or two historical receipt read errors at a reserved checkpoint')
+        parser.add_argument('--foreground-history-fault', choices=('refuse', 'resume', 'exhaust'),
+                            help='inject historical receipt errors during foreground retirement before a write')
         parser.add_argument('--late-clean-flush', choices=('admit', 'defer'),
                             help='compare clean FLUSH before and after the last pin of a reserved checkpoint')
         parser.add_argument('--terminal-cross-hole', action='store_true',
@@ -2158,6 +2215,11 @@ if __name__ == "__main__":
         parser.add_argument('--first-follower-during-sync', action='store_true',
                             help='hold the empty-map follower with flush-pack-follower instrumentation')
         args = parser.parse_args()
+        if args.foreground_history_fault and any(
+            value != parser.get_default(name) for name, value in vars(args).items()
+            if name not in ('cli', 'scratch', 'foreground_history_fault')
+        ):
+            parser.error('--foreground-history-fault is a standalone probe; omit other options')
         mirror_read = (args.pair_mirror and (args.hold_volume_map or args.hold_volume_leaf)
                        and not (args.flush_primary or args.edit_primary))
         if args.first_follower_during_sync and not (args.encode_during_sync and args.first_flush_pair):
@@ -2422,4 +2484,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole, args.late_clean_flush, args.reserved_history_fault)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader, args.disjoint_pair_read, args.short_mirror_map, args.terminal_hole, args.late_clean_flush, args.reserved_history_fault, args.foreground_history_fault)

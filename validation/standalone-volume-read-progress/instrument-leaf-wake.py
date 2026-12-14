@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Mark a reserved turn and hold leaf decoding in a disposable source copy."""
+"""Instrument standalone checkpoint probes in a disposable source copy."""
 from pathlib import Path
 import sys
 
@@ -13,6 +13,14 @@ def insert(path, target, hook):
 
 source = Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else 'edit'
+if mode == 'foreground-transfer':
+    path = source / 'apps/tidefsctl/src/commands/block.rs'
+    text = path.read_text()
+    target = 'if read_only || retire.recv().is_err() {'
+    assert text.count(target) == 1, path
+    path.write_text(text.replace(target, 'if read_only || retire.recv().is_err()'
+                                 ' || std::env::var_os("TIDEFS_QA_FOREGROUND_TRANSFER").is_some() {'))
+    sys.exit(0)
 assert mode in ('edit', 'read', 'payload', 'deadline', 'terminal-hole')
 insert(source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs',
        '        turn.wait(event, remaining);', '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
