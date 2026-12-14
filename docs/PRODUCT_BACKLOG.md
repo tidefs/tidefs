@@ -28523,6 +28523,10 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery: locate the warm sibling stall.**
+Correlate the ublk read window with guest wake lateness and passive switch
+observations. Leave the voter, transport, and cache admission unchanged.
+
 **Measured — paced range reuse still did not qualify for sibling latency isolation.**
 At 40 offered 32 KiB reads per second, [17 of 18 overlap windows](../validation/clustered-ublk-cut/README.md#pace-the-competing-range-reader)
 completed at least 95% of scheduled load. The other stream window
