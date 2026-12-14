@@ -72,6 +72,18 @@ Theorem unreadable_captured_manifest_refuses_filesystem_delete_activation catalo
   may_activate_filesystem_snapshot_delete catalog_valid false = false.
 Proof. unfold may_activate_filesystem_snapshot_delete. apply andb_false_r. Qed.
 
+(* On a mounted owner the same preflight precedes the deleting selection,
+   not the later reclaim handoff. *)
+Definition live_filesystem_snapshot_retained catalog_valid manifest_readable selected :=
+  negb (may_activate_filesystem_snapshot_delete catalog_valid manifest_readable && selected).
+
+Theorem unreadable_captured_manifest_keeps_live_filesystem_snapshot catalog_valid selected :
+  live_filesystem_snapshot_retained catalog_valid false selected = true.
+Proof.
+  unfold live_filesystem_snapshot_retained.
+  now rewrite unreadable_captured_manifest_refuses_filesystem_delete_activation.
+Qed.
+
 (* Ordinary volume removal adds a catalog admission check before the same
    reclaim plan. Either refusal prevents opening the offline writer. *)
 Definition admits_offline_volume_destroy catalog_valid graph_valid candidates limit :=

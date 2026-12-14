@@ -11038,7 +11038,7 @@ impl PoolDatasetOwner {
     }
 
     /// Check a retained snapshot's catalog dependencies and authenticated
-    /// manifest before an offline writer can activate the Pool.
+    /// manifest without writing to the Pool.
     pub fn check_snapshot_delete(&self, name: &str) -> Result<()> {
         let (_, record) = self.snapshot_for_deletion(name)?;
         self.ensure_snapshot_authority_consistent()?;
