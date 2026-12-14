@@ -57,6 +57,17 @@ static void check_large(int fd, off_t length)
     CHECK(pread(fd, actual, 1, length) == 0);
 }
 
+static int full_sync;
+
+static void stamp(int fd, const char *event)
+{
+    struct stat attr;
+    CHECK(fstat(fd, &attr) == 0);
+    printf("M3:grow-times-%s=%lld.%09ld:%lld.%09ld\n", event,
+           (long long)attr.st_mtim.tv_sec, attr.st_mtim.tv_nsec,
+           (long long)attr.st_ctim.tv_sec, attr.st_ctim.tv_nsec);
+}
+
 static void large(int dir, const char *phase, int arm)
 {
     const off_t prior = arm == 3 ? 471040 : before_cut;
@@ -76,7 +87,7 @@ static void large(int dir, const char *phase, int arm)
         }
         CHECK(fsync(fd) == 0 && close(fd) == 0);
     } else if (!strcmp(phase, "growlive") || !strcmp(phase, "growfault")) {
-        int fd = openat(dir, "subdir/grow", O_RDWR);
+        int fd = openat(dir, "subdir/grow", O_RDWR | (full_sync ? O_SYNC : 0));
         CHECK(fd >= 0);
         check_large(fd, prior);
         CHECK(lseek(fd, 0, SEEK_END) == prior);
@@ -100,7 +111,8 @@ static void large(int dir, const char *phase, int arm)
             CHECK(written == (ssize_t)added);
             CHECK(lseek(fd, 0, SEEK_CUR) == prior + (off_t)added);
             check_large(fd, prior + (off_t)added);
-            CHECK(fsync(fd) == 0);
+            if (full_sync) stamp(fd, "ack");
+            else CHECK(fsync(fd) == 0);
             if (arm == 3) {
                 // The new append cursor must also serve the next graph.
                 int next = openat(dir, "subdir/after-window", O_CREAT | O_EXCL | O_WRONLY, 0644);
@@ -112,13 +124,15 @@ static void large(int dir, const char *phase, int arm)
         int fd = openat(dir, "subdir/grow", O_RDONLY);
         CHECK(fd >= 0);
         check_large(fd, !strcmp(phase, "growold") || !strcmp(phase, "growspanfuse") ? prior : prior + (off_t)added);
+        if (full_sync) stamp(fd, "cold");
         CHECK(close(fd) == 0);
     }
 }
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4);
+    CHECK(argc == 4 || (argc == 5 && !strcmp(argv[4], "osync")));
+    full_sync = argc == 5;
     const char *phase = argv[1];
     const int old = atoi(argv[3]);
     CHECK(old >= 0 && old <= 3);
@@ -131,7 +145,7 @@ int main(int argc, char **argv)
     } else if (!strcmp(phase, "growlive") || !strcmp(phase, "growfault")) {
         struct stat st;
         char byte;
-        int fd = openat(dir, "subdir/grow", O_RDWR);
+        int fd = openat(dir, "subdir/grow", O_RDWR | (full_sync ? O_SYNC : 0));
         int keep = openat(dir, "subdir/ordinary", O_RDONLY);
         CHECK(fd >= 0 && keep >= 0);
         check_file(fd, old);
@@ -152,7 +166,8 @@ int main(int argc, char **argv)
             CHECK(write(fd, data, len) == (ssize_t)len);
             CHECK(lseek(fd, 0, SEEK_CUR) == pos + (off_t)len);
             check_file(fd, old + 1);
-            CHECK(fsync(fd) == 0);
+            if (full_sync) stamp(fd, "ack");
+            else CHECK(fsync(fd) == 0);
             CHECK(pread(keep, &byte, 1, 0) == 1 && byte == 'o');
         }
         CHECK(close(fd) == 0 && close(keep) == 0);
@@ -160,6 +175,7 @@ int main(int argc, char **argv)
         int fd = openat(dir, "subdir/grow", O_RDONLY);
         CHECK(fd >= 0);
         check_file(fd, !strcmp(phase, "growold") ? old : old + 1);
+        if (full_sync) stamp(fd, "cold");
         CHECK(close(fd) == 0);
     }
     CHECK(close(dir) == 0);

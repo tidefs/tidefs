@@ -15,14 +15,15 @@ from pathlib import Path
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
+sync_growth_only = sys.argv[-1] == '--sync-growth-only'
 full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only:
+if cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -462,6 +463,53 @@ def native_create(seed, kind, fill=0):
 
     if fill or kind in ('replace', 'rmdir'):
         seed.unlink()
+
+
+def native_sync_growth(seed):
+    slots = (282624, 286720, 290816)
+
+    def select(path):
+        with path.open('rb') as f:
+            return [os.pread(f.fileno(), 80, at) for at in slots]
+
+    def stamps(log, event):
+        values = re.findall(rf'^M3:grow-times-{event}=(-?\d+\.\d{{9}}:-?\d+\.\d{{9}})$', log, re.M)
+        assert values and all(a == b for a, b in (value.split(':') for value in values)), values
+        return values
+
+    def run(path, phase, label, old, fault=None):
+        return boot(path, 'inline', phase, f'sync-grow-{label}', fault=fault,
+                    extra=f'tidefs_growth_old={old} tidefs_growth_sync=1')
+
+    for old in (0, 2):
+        image = work / f'sync-grow-{old}.raw'
+        sp.run(['cp', '--sparse=always', seed, image], check=True)
+        run(image, 'growseed', f'seed-{old}', old)
+        prior = select(image)
+        assert prior == [prior[0]] * 3
+        generation = u64(prior[0], 0) + 1
+        failed = work / f'sync-grow-fault-{old}.raw'
+        sp.run(['cp', '--sparse=always', image, failed], check=True)
+        live = stamps(run(image, 'growlive', f'live-{old}', old), 'ack')
+        assert len(live) == 1
+        selected = select(image)
+        assert selected == [selected[2]] * 3 and u64(selected[2], 0) == generation
+        assert stamps(run(image, 'growhandoff', f'handoff-{old}', old), 'cold') == live * 2
+        assert select(image) == selected
+        conf = evidence / f'sync-grow-fault-{old}.conf'
+        conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                        f'sector = "{slots[generation & 1] // 512}"\n')
+        out = run(failed, 'growfault', f'fault-{old}', old, fault=f'blkdebug:{conf}:{failed}')
+        assert 'I/O error, dev vda' in out and 'Structure needs cleaning' in out
+        pending = select(failed)
+        assert pending[:2] == prior[:2] and u64(pending[2], 0) == generation
+        out = run(failed, 'growold', f'old-{old}', old)
+        assert select(failed) == pending
+        stamp = stamps(run(failed, 'growrepair', f'repair-{old}', old), 'cold')
+        assert len(stamp) == 1 and select(failed) == [pending[2]] * 3
+        assert stamps(run(failed, 'growhandoff', f'recovered-{old}', old), 'cold') == stamp * 2
+        failed.unlink()
+        image.unlink()
 
 
 def native_growth(seed):
@@ -1362,6 +1410,15 @@ def read_only_fuse_prefix():
     expected = 'refused' if read_only_refusal_only else 'acknowledged'
     if seen != [expected] * 2:
         raise SystemExit(f'M3 read-only FUSE: expected {expected}, observed {seen[0]} for the acknowledged prefix')
+
+
+if sync_growth_only:
+    disk = work / 'sync-growth.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    native_sync_growth(disk)
+    raise SystemExit(0)
 
 
 if full_sync_only:

@@ -602,11 +602,13 @@ dirold|dirrepair|dirhandoff|dirinvalid)
 growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid|growspanfuse)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     old=$($bb sed -n 's/.* tidefs_growth_old=\([0123]\).*/\1/p' /proc/cmdline)
+    sync_arg=
+    if $bb grep -qw tidefs_growth_sync=1 /proc/cmdline; then sync_arg=osync; fi
     access=range-writes
     case "$phase" in growold|growhandoff) access=read-only;; esac
     if [ "$phase" = growspanfuse ]; then
         import
-        /bin/check-growth growspanfuse /child "$old"
+        /bin/check-growth growspanfuse /child "$old" ${sync_arg:+"$sync_arg"}
         export_pool
         echo "M3:ordinary-named-$phase-verified"
         exit 0
@@ -621,7 +623,7 @@ growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid|growspanf
     else
         tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
         $bb dmesg -n 1
-        /bin/check-growth "$phase" /native "$old"
+        /bin/check-growth "$phase" /native "$old" ${sync_arg:+"$sync_arg"}
         case "$phase" in
         growfault)
             if [ "$old" != 3 ]; then
@@ -640,7 +642,7 @@ growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid|growspanf
     tidefsctl pool export "$p" --owner kernel
     if [ "$phase" = growhandoff ]; then
         import
-        /bin/check-growth growfuse /child "$old"
+        /bin/check-growth growfuse /child "$old" ${sync_arg:+"$sync_arg"}
         export_pool
     fi
     echo "M3:ordinary-named-$phase-verified";;
