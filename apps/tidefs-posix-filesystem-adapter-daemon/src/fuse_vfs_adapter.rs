@@ -38,7 +38,7 @@ use crate::mmap_coherency::MmapCoherency;
 use crate::read_cache::FillTicket;
 use crate::{
     getattr_cache::GetattrCache,
-    read_cache::{ReadCache, ReadProbe},
+    read_cache::{PendingFixedRead, ReadCache, ReadProbe},
 };
 use crate::reply::{LookupEntryAttr, LookupEntryReply};
 use crate::workers_meta::{
@@ -3836,12 +3836,6 @@ impl FuseVfsAdapter {
         {
             return None;
         }
-        if let Some(done) = self.fixed_read_completion.as_mut() {
-            if matches!(done.get_mut().ok()?.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
-                return None;
-            }
-            self.fixed_read_completion = None;
-        }
         let (handle, fuse_flags) = self.file_handles.lock().ok()?
             .resolve_with_flags(ino, fh, lock_owner.unwrap_or(0)).ok()?;
         if fuse_flags & fuser::consts::FOPEN_DIRECT_IO == 0
@@ -3851,7 +3845,22 @@ impl FuseVfsAdapter {
         {
             return None;
         }
-        self.engine.lock().ok()?.prepare_fixed_direct_read(&handle, offset as u64, size)
+        if let Some(done) = self.fixed_read_completion.as_mut() {
+            if matches!(done.get_mut().ok()?.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                if let Ok(mut cache) = self.page_cache.lock() {
+                    cache.record_fixed_read_inline(true);
+                }
+                return None;
+            }
+            self.fixed_read_completion = None;
+        }
+        let start = self.engine.lock().ok()?.prepare_fixed_direct_read(&handle, offset as u64, size);
+        if start.is_none() {
+            if let Ok(mut cache) = self.page_cache.lock() {
+                cache.record_fixed_read_inline(false);
+            }
+        }
+        start
     }
 
     fn getattr_reply_ttl(&self) -> Duration {
@@ -10267,7 +10276,9 @@ impl Filesystem for FuseVfsAdapter {
                 let (done, completion) = std::sync::mpsc::channel::<()>();
                 self.fixed_read_completion = Some(Mutex::new(completion));
                 let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
+                let pending = PendingFixedRead::start(Arc::clone(&self.page_cache));
                 start(Box::new(move |result| {
+                    drop(pending);
                     match result {
                         Ok(bytes) => reply.data(&bytes),
                         Err(error) => reply.reply_errno(error),

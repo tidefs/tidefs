@@ -765,6 +765,23 @@ direct reply, fallback, and export/reopen. Use a matched OpenZFS volume
 or filesystem only where the direct/no-cache and hold boundaries match;
 report this stall witness as progress, not parity or throughput.
 
+### Report fixed direct-read dispatch by Pool
+
+For a valid fixed Linux direct request, count one disposition near
+handoff: admitted to the worker, kept inline because the session is
+busy, or kept inline because the engine declined. Engine refusal covers
+missing credit, an unavailable view, and unsupported requests. It is not
+a count of exhausted worker slots. Invalid handles and other mount modes
+do not count as dispatch attempts.
+
+Count pending work from handoff until the worker returns a result to the
+carrier. Do not retain that gauge in the Pool's retired-mount totals.
+Keep the choice and pending gauge under the existing mount-cache lock;
+ordinary warmed buffered probes do no additional work. Report the
+fields in text and JSON for the Pool and for the mount's dataset. A
+mount with no charged payload must still show pending or past fixed
+read activity, without claiming resident cache bytes.
+
 ### Resolve the read handle and its cache flags together
 
 At `tidefs/tidefs@e737dcb33`, read dispatch took the handle-table lock

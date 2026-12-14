@@ -1683,6 +1683,19 @@ Print Assumptions pending_view_is_not_replaced.
 Print Assumptions no_credit_starts_no_read.
 Print Assumptions mutable_view_starts_no_read.
 
+(* Dispatch accounting is separate from cached bytes. Traffic that
+   remains inline cannot create or retire a pending worker. *)
+Inductive fixed_disposition := FixedDeferred | FixedInlineBusy | FixedInlineUnavailable.
+Definition fixed_pending (pending : bool) (disposition : fixed_disposition) :=
+  match disposition with FixedDeferred => true | _ => pending end.
+Theorem inline_keeps_fixed_worker_gauge pending d : d <> FixedDeferred ->
+  fixed_pending pending d = pending.
+Proof. destruct d; simpl; congruence. Qed.
+Theorem deferred_has_live_gauge pending : fixed_pending pending FixedDeferred = true.
+Proof. reflexivity. Qed.
+Print Assumptions inline_keeps_fixed_worker_gauge.
+Print Assumptions deferred_has_live_gauge.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.

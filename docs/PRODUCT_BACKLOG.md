@@ -27022,10 +27022,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, show fixed direct-read dispatch in Pool cache status.**
-Expose admitted deferrals, inline refusals and pending work for the Pool
-and its mounted dataset, even before the first charged cache fill. Verify
-this through the same held FUSE read without changing read authority.
+**Pool cache status shows fixed direct-read dispatch.**
+Pool and dataset reports distinguish worker dispatch, a busy session and
+engine refusal. Pending work clears on completion, and direct-only activity
+appears without charging payload bytes. The [mounted check](../validation/local-read-progress/README.md#verify-fixed-read-activity-in-pool-status)
+verified both output formats during a held read, after release, and with
+worker credit disabled.
 
 **A fixed Linux FUSE mount can serve a cached read during a direct read.**
 With optional Pool and host worker credit, one pinned singleton direct read

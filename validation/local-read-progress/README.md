@@ -51,6 +51,21 @@ boundary inside those filesystem carriers. The 155 focused adapter and
 four local filesystem tests passed. Clippy passed with existing warnings,
 and Rocq checked `CachedWholeFileRead.v`.
 
+### Verify fixed-read activity in Pool status
+
+Add `--check-activity` to `progress` and `without-credit` to check Pool
+and dataset status in text and JSON. During a held read, `progress`
+requires one deferred read and one pending job. A second read on the
+same direct handle takes the inline path and increments
+`fixed_reads_inline_busy`. After release, the pending count returns to
+zero while the activity counts remain. With worker credit disabled,
+`without-credit` increments only `fixed_reads_inline_unavailable`.
+
+Add `--direct-only` to `progress --check-activity` to skip the buffered
+payload fill. The dataset appears under `uncharged_history` in JSON
+while its worker runs and after it completes. The read does not create
+a resident payload entry. Both files must still reopen with exact bytes.
+
 ## Overlap across mounted datasets
 
 The fixture first commits exact content and exports normally. After a cold

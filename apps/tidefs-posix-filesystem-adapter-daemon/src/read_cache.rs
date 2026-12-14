@@ -9,7 +9,7 @@
 //!
 use hashbrown::HashMap;
 use std::num::NonZeroU32;
-use std::sync::{Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
@@ -344,6 +344,29 @@ impl Drop for FillTicket<'_> {
     }
 }
 
+/// Live optional work, not a payload fill. The worker drops this before
+/// sending the result; dropping an unused reply also clears the gauge.
+pub(super) struct PendingFixedRead(Arc<Mutex<ReadCache>>);
+
+impl PendingFixedRead {
+    pub(super) fn start(cache: Arc<Mutex<ReadCache>>) -> Self {
+        if let Ok(mut state) = cache.lock() {
+            debug_assert!(!state.fixed_read_pending);
+            state.fixed_read_pending = true;
+            state.stats.fixed_reads_deferred = state.stats.fixed_reads_deferred.saturating_add(1);
+        }
+        Self(cache)
+    }
+}
+
+impl Drop for PendingFixedRead {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.fixed_read_pending = false;
+        }
+    }
+}
+
 /// Bounded non-authoritative clock cache keyed by inode ID.
 ///
 /// Each inode holds a whole file or verified windows at one generation.
@@ -359,6 +382,7 @@ impl Drop for FillTicket<'_> {
 #[derive(Debug)]
 pub struct ReadCache {
     pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
+    fixed_read_pending: bool,
     data: Entries,
     order: VecDeque<u64>,
     bound: usize,
@@ -385,6 +409,9 @@ pub(crate) struct ReadCacheStats {
     misses: u64,
     fill_tickets_full: u64,
     fill_tickets_revoked: u64,
+    fixed_reads_deferred: u64,
+    fixed_reads_inline_busy: u64,
+    fixed_reads_inline_unavailable: u64,
     hit_probe_ns: u64,
     miss_probe_ns: u64,
     hit_bytes: u64,
@@ -432,6 +459,9 @@ impl ReadCacheStats {
             misses: self.misses.saturating_add(other.misses),
             fill_tickets_full: self.fill_tickets_full.saturating_add(other.fill_tickets_full),
             fill_tickets_revoked: self.fill_tickets_revoked.saturating_add(other.fill_tickets_revoked),
+            fixed_reads_deferred: self.fixed_reads_deferred.saturating_add(other.fixed_reads_deferred),
+            fixed_reads_inline_busy: self.fixed_reads_inline_busy.saturating_add(other.fixed_reads_inline_busy),
+            fixed_reads_inline_unavailable: self.fixed_reads_inline_unavailable.saturating_add(other.fixed_reads_inline_unavailable),
             hit_probe_ns: self.hit_probe_ns.saturating_add(other.hit_probe_ns),
             miss_probe_ns: self.miss_probe_ns.saturating_add(other.miss_probe_ns),
             hit_bytes: self.hit_bytes.saturating_add(other.hit_bytes),
@@ -477,6 +507,8 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_history_misses={} window_displacements={}",
             self.window_history_misses, self.window_displacements)?;
         write!(f, " fill_tickets_full={} fill_tickets_revoked={}", self.fill_tickets_full, self.fill_tickets_revoked)?;
+        write!(f, " fixed_reads_deferred={} fixed_reads_inline_busy={} fixed_reads_inline_unavailable={}",
+            self.fixed_reads_deferred, self.fixed_reads_inline_busy, self.fixed_reads_inline_unavailable)?;
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
@@ -489,10 +521,11 @@ impl fmt::Display for ReadCacheStats {
     }
 }
 
-/// Fixed miss history can be occupied before the first charged fill.
+/// Fixed read state can exist before the first charged fill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ReadCacheHistory {
     pending_fills: u64,
+    fixed_reads_pending: u64,
     detailed_files: u64,
     summary_files: u64,
     summary_slots: u64,
@@ -507,7 +540,7 @@ impl fmt::Display for ReadCacheHistory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "detailed_files={} summary_files={} summary_slots={} summary_capacity={}",
             self.detailed_files, self.summary_files, self.summary_slots, self.summary_capacity)?;
-        write!(f, " pending_fills={}", self.pending_fills)?;
+        write!(f, " pending_fills={} fixed_reads_pending={}", self.pending_fills, self.fixed_reads_pending)?;
         write!(f, " refused_files={} refused_windows={} refusal_groups={} refusal_capacity={}",
             self.refused_files, self.refused_windows, self.refusal_groups, self.refusal_capacity)
     }
@@ -578,7 +611,12 @@ impl ReadCacheReport {
     ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
         self.by_dataset.iter().filter_map(move |(key, sample)| {
             let h = &sample.history;
-            if h.pending_fills == 0 && h.detailed_files == 0 && h.summary_files == 0 && h.refusal_groups == 0 {
+            let a = &sample.activity;
+            if h.pending_fills == 0 && h.fixed_reads_pending == 0
+                && h.detailed_files == 0 && h.summary_files == 0 && h.refusal_groups == 0
+                && a.fixed_reads_deferred == 0 && a.fixed_reads_inline_busy == 0
+                && a.fixed_reads_inline_unavailable == 0
+            {
                 return None;
             }
             charges.binary_search_by(|row| row.partition.as_bytes().cmp(key))
@@ -600,6 +638,7 @@ impl ReadCacheSample {
         self.dataset = None;
         self.activity = self.activity.plus(mount.activity);
         self.history.pending_fills += mount.history.pending_fills;
+        self.history.fixed_reads_pending += mount.history.fixed_reads_pending;
         self.history.detailed_files += mount.history.detailed_files;
         self.history.summary_files += mount.history.summary_files;
         self.history.summary_slots += mount.history.summary_slots;
@@ -1377,6 +1416,7 @@ impl ReadCache {
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
             pending_fills: [None; FILL_TICKET_CAPACITY],
+            fixed_read_pending: false,
             data: Entries::default(),
             order: VecDeque::new(),
             bound,
@@ -1467,6 +1507,15 @@ impl ReadCache {
     }
 
     // Keep timing and counts under the same lock. Bypasses record neither.
+    pub(super) fn record_fixed_read_inline(&mut self, session_busy: bool) {
+        let count = if session_busy {
+            &mut self.stats.fixed_reads_inline_busy
+        } else {
+            &mut self.stats.fixed_reads_inline_unavailable
+        };
+        *count = count.saturating_add(1);
+    }
+
     pub(crate) fn record_probe_time(&mut self, hit: bool, elapsed: std::time::Duration) {
         let total = if hit { &mut self.stats.hit_probe_ns } else { &mut self.stats.miss_probe_ns };
         *total = total.saturating_add(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
@@ -1535,6 +1584,7 @@ impl ReadCache {
         }
         let mut history = ReadCacheHistory {
             pending_fills: self.pending_fills.iter().flatten().count() as u64,
+            fixed_reads_pending: u64::from(self.fixed_read_pending),
             detailed_files: self.window_misses.iter().flatten().count() as u64,
             summary_capacity: self.summaries.len() as u64,
             refusal_capacity: self.denied.0.len() as u64,
@@ -2483,6 +2533,36 @@ impl Drop for ReadCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_read_activity_survives_without_retaining_a_pending_gauge() {
+        let cache = Arc::new(Mutex::new(ReadCache::new(4)));
+        let pending = PendingFixedRead::start(Arc::clone(&cache));
+        let mut state = cache.lock().unwrap();
+        state.record_fixed_read_inline(true);
+        state.record_fixed_read_inline(false);
+        let mut sample = state.sample();
+        assert_eq!(sample.history.fixed_reads_pending, 1);
+        assert_eq!(sample.activity.fixed_reads_deferred, 1);
+        assert_eq!(sample.activity.fixed_reads_inline_busy, 1);
+        assert_eq!(sample.activity.fixed_reads_inline_unavailable, 1);
+        assert_eq!(state.used_bytes(), 0);
+        drop(state);
+        drop(pending);
+        sample.history = cache.lock().unwrap().sample().history;
+        assert_eq!(sample.history.fixed_reads_pending, 0);
+        sample.dataset = Some([7; 16].into());
+        let mut report = ReadCacheReport::default();
+        report.include(sample);
+        let (key, row) = report.uncharged_history(&[]).next().unwrap();
+        assert_eq!(key, [7; 16].into());
+        assert_eq!(row.activity.fixed_reads_deferred, 1);
+        assert_eq!(row.history.fixed_reads_pending, 0);
+        let retired = sample.activity.plus(sample.activity);
+        assert_eq!(retired.fixed_reads_deferred, 2);
+        assert_eq!(retired.fixed_reads_inline_busy, 2);
+        assert_eq!(retired.fixed_reads_inline_unavailable, 2);
+    }
 
     #[test]
     fn pending_fills_appear_for_an_uncharged_dataset() {
