@@ -4408,10 +4408,11 @@ still requires the kernel owner. Linux checks with and without explicit
 members verified exit status 1, no owner receipt, and unchanged media and
 live owner. The plain-text diagnostic is unchanged.
 
-**Taken — snajpagent bb61, reject conflicting kernel access flags.**
-Kernel `pool import` and `filesystem mount` must refuse the combination of
-`--read-only` and `--range-writes` before opening the member or mountpoint.
-Keep text and JSON refusals and preserve both single-mode routes.
+**Kernel access-mode conflicts preserve JSON output.**
+Kernel `pool import` and `filesystem mount` reject `--read-only` combined with
+`--range-writes` before opening the member or mountpoint. With `--json`, the
+refusal identifies the kernel owner and requested target. Linux checks also
+confirmed that each flag alone reaches the existing native route.
 
 **Background Pool import refuses unused paths before owner reuse.** On
 Linux, a live member plus a blank image used to return `already_owned: true`.
