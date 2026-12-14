@@ -499,7 +499,8 @@ fn run_client(args: ClientArgs) -> ! {
     };
     match result {
         Err(e) => {
-            eprintln!("client error: {e}");
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr().lock(), "client error: {e}");
             std::process::exit(1);
         }
         Ok(()) => std::process::exit(0),

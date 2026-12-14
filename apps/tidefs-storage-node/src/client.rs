@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Storage node client: connect and issue put/get/delete/list/stats/send/receive commands.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, io::Write as _};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tidefs_transport::{NodeInfo, SessionCloseReason, Transport, TransportError};
@@ -328,7 +328,15 @@ pub fn receive(
         _ => return Err("usage: receive [--file <path>]; configure the root key at the receiver".into()),
     };
     match request_with_transport(transport, server_node_id, server_addr, Frame::Receive { export })? {
-        Frame::ReceiveResponse { report } => print!("{}", render_receive_response(&report)),
+        Frame::ReceiveResponse { report } => {
+            let report = render_receive_response(&report);
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(report.as_bytes()).and_then(|()| stdout.flush())
+                .map_err(|error| format!(
+                    "receive committed at {server_addr}, but failed to write receipt to stdout: {error}\n{}",
+                    report.trim_end_matches('\n'),
+                ))?;
+        }
         Frame::Error { message } => return Err(format!("server error: {message}")),
         other => return Err(format!("unexpected response: {other:?}")),
     }
