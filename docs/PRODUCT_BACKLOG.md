@@ -13259,6 +13259,18 @@ and the [foreign-namespace FUSE drain retry](../validation/mounted-volume-prepar
 on Linux `7.0.0-44-generic`. Combined log SHA-256:
 `2b19e43136123ef65de8c35328a92e81982f5c0da45c9445f83b354a705991f3`.
 
+**Taken — session three, bound clean native read-only payload retention.**
+The native filesystem mount limits resident verified content to 32 MiB,
+so a clean ordinary file exceeding that total can fail admission. On the
+existing clean read-only path, keep checked extent identity and verify
+one bounded payload at a time instead of retaining the whole file set.
+Verify the exact selected object again before returning uncached bytes.
+Check a real FUSE-created filesystem above the old limit, with sparse
+reads and damage refusal before mount and during a later uncached read.
+Preserve the writable and active intent paths, namespace, and xattr
+admission. Coordinate those adjacent paths with session b851; no new
+on-disk layout or consumer is part of this slice.
+
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
 listed a 161-entry directory created by host FUSE, opened files across its
