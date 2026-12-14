@@ -1312,3 +1312,42 @@ This test does not qualify performance. The runtime stays experimental.
 | Shared test suite | `feac3450f49909aed01f6ccbddbab07a49f8ed4fdd093edc1f55e0a99eca1242` |
 | Control console | `24822f3a7282c4fcce4803c5e448bbb61163b76dda98cfd3da2e5374d0b3ba53` |
 | Candidate console | `187e82529072a3d92fd4f3ade8943850e9dc7a2c65b5117aec062c983390700a` |
+
+## Isolate replayable frame images by dataset
+
+Compare the previous Pool-wide build from `tidefs/tidefs@98f8013f6`
+with `experiment/replayable-dataset-images` at `tidefs/tidefs@d27c41c99`.
+Use the initrd procedure above with the experiment's `canonical_block`
+test suite and `point=replayable-dataset-images` on Linux `7.0.0-44-generic`.
+Use fresh guest images for both arms.
+
+The candidate charges one 128 KiB host cell per authenticated dataset
+that retains verification images, with up to 16 sectors per cell. It
+still caps the member at 2,048 images. Pool catalog, lifecycle, and
+allocator frames are verified without retaining templates. All checks
+still read the current sector; a cached image only avoids rehashing an
+exact match. With no configured policy the global image ceiling remains,
+but there is no separate per-dataset ceiling.
+
+The fixture seeded two volumes in one replayable Pool, then held the
+first volume's allowance while writing to the second over Linux ublk.
+The candidate reserved the second volume's own cell, bypassed retention
+for the first volume while its allowance was occupied, and left room
+for an unrelated claim. The previous build completed the writes but
+failed the dataset-specific reservation assertion. Clean detach released
+the reservations. A fresh read-only member view recovered the first
+volume, the second volume's writes, and its hole. The earlier full-node
+bypass trial also passed with the candidate.
+
+The focused member tests and the Rocq image authentication and dataset
+accounting checks passed. This is a node-local correctness result, not a
+performance qualification or a cluster-wide budget.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Pool-wide CLI | `200fcad52afb3e5bf911d37820e5f4246e61ba6f2bab0b38be701eafadd0900a` |
+| Per-dataset CLI | `9d37d167e67b9608cd83fc349e9277aa439f6e4f77bb4e200df92e3e2bde0ddc` |
+| Shared test suite | `5942da4339831033e5f2caf5850f05e192499830db01f6d7ba1e8fa6b5ad1879` |
+| Pool-wide console | `1fee5560b6d582fe19ce9f19c12cdc07b524b3edaa1c71116e343dd6518d02b2` |
+| Per-dataset console | `53739d0bc781b902660cbc70bda6e475ec4ce227c84b200b0ac328ca1a9d30ca` |
+| Full-node bypass console | `3af7bd5a3e6e9d9dbf88ab617ff261c7439c9ef1436dfbe95b54237cb8e00869` |
