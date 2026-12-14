@@ -706,6 +706,24 @@ until every reader and publisher can make the same decision. Follow the
 [unreleased format rule](../UNRELEASED_AUTHORITY_POLICY.md#core-rule) and
 [existing performance gate](../TEST_SIGNAL_POLICY.md#performance-acceptance).
 
+### Refuse a damaged selected page before directory sync
+
+The [selected-page regression](../../crates/tidefs-local-filesystem/src/persistence.rs)
+creates 6,100 directories on a singleton file-backed Pool so the ordinary
+filesystem writer must select a paged manifest. After a successful sync and
+clean read-only reopen, the test changes a late page under a valid Pool
+receipt or deletes it. A dirty directory sync must return the filesystem
+error without advancing the selected root or the latest acknowledgement.
+A fresh read-only open must also refuse. Checking only the paths changed by
+the pending operation does not establish this property. Keep the fault row
+when comparing bounded manifest updates with the complete check.
+
+This test exercises the local filesystem and Pool directly, not a Linux
+FUSE syscall or a guest crash. It passed both cases on
+`tidefs/tidefs@7b2e4da50` with the test-only fixture at
+`tidefs/tidefs@a17d2866c`. Test log SHA-256:
+`6af1dbdfee39246e1772cb861c8d3693b48448b4a8aa2e48dad2062e3452f434`.
+
 ### Last-link removal on the native writer
 
 A bounded native unlink removes the sole directory edge, the allocation bit,
