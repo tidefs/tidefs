@@ -5448,6 +5448,10 @@ JSON now reports `created: false` and distinguishes that new file from an
 existing path the command refused to replace. The original error is retained,
 and neither failure removes the envelope path.
 
+**Taken — snajpagent bb61, preserve ordinary encrypted Pool envelope failures when JSON delivery fails.**
+Retain the original error and distinguish a refused publication from an
+unconfirmed new envelope on stderr. Member initialization must not start.
+
 **Ordinary Pool creation refuses names longer than the label can hold.**
 Linux reproduced successful creation with a 256-byte name cut in the middle
 of its final character. Text and JSON now report the 255-byte limit before
