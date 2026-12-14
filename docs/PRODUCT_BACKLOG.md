@@ -1296,6 +1296,11 @@ evidence that it used combined file preparation.
      the runtime ledger work. Repeat while a volume spends unrelated
      space. Preserve the remaining file grant on import.
      **A size cap alone misses [the 80 MiB case](../validation/local-fuse-quota/README.md#where-the-second-copy-went).**
+     **Taken — session six:** choose distinct targets for fresh two-copy
+     raw Data in Pool without spending both small tails when the largest
+     can take a copy. Check `--file-grant uneven` beside the live ublk
+     source and its clone. Preserve existing receipts and keep the Runtime
+     grant ledger with session two.
      The uneven Pool stopped at 73 MiB. Both copies of 1,326 chunks
      occupied small members. Track the cost outside the largest member
      through each conversion, including receipts and publication. Refuse
