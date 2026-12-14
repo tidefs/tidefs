@@ -7740,6 +7740,46 @@ impl Pool {
         )
     }
 
+    // The batch already charged every receipt. A single copy can spend
+    // the most open tail. For two copies, depart from the ring only if
+    // one tail covers all the others combined. Skipping it would consume
+    // two copies outside that member instead of one (MixedSpace.dominant_mirror).
+    fn fresh_data_targets(
+        &self,
+        candidates: &[usize],
+        devices: &[DeviceHealthCapacity],
+        credit: &BTreeMap<usize, u64>,
+        required: usize,
+        part: u64,
+    ) -> Option<Vec<u64>> {
+        let mirror = self.properties.redundancy_policy == PoolRedundancyPolicy::replicated(2)
+            && self.properties.failure_domain_level == FailureDomainLevel::Device;
+        if devices.len() <= required
+            || (required != 1 && !mirror)
+            || !candidates.iter().all(|i| credit.contains_key(i))
+        {
+            return None;
+        }
+        let eligible = devices.iter().enumerate().filter(|(_, d)| d.can_accept_bytes(part));
+        let rank = |(_, d): &(usize, &DeviceHealthCapacity)| {
+            (d.available_bytes(), std::cmp::Reverse(d.device_id))
+        };
+        let (i, first) = eligible.clone().max_by_key(rank)?;
+        if required == 1 {
+            return Some(vec![first.device_id]);
+        }
+        // Compare full balances, not balances minus one frame per member.
+        // Including any ineligible authorities here only narrows the shortcut.
+        let total: u128 = credit.values().copied().map(u128::from).sum();
+        if 2 * u128::from(credit[&candidates[i]]) < total {
+            return None;
+        }
+        let (_, second) = eligible
+            .filter(|(_, d)| d.device_id != first.device_id)
+            .max_by_key(rank)?;
+        Some(vec![first.device_id, second.device_id])
+    }
+
     fn plan_pool_wide_placement_with_credit(
         &self,
         class: IoClass,
@@ -7787,31 +7827,13 @@ impl Pool {
         }
         let (object_id, placement_key) = placement_key_pair(key);
         let request = AllocationRequest::new(object_id, payload_len as u64, placement_key);
-        // A fresh single-copy object already has a receipt budgeted on every
-        // raw authority member. Spend the payload on the most open eligible
-        // tail, independent of original device sizes; leave more shared
-        // receipt credit on the least open tail. Retained placement and
-        // multi-target domain separation still use the ring.
-        let open_tail = (fresh_data
-            && required == 1
-            && devices.len() > 1
-            && candidates.iter().all(|i| credit.contains_key(i)))
-        .then(|| {
-            devices
-                .iter()
-                .filter(|device| device.can_accept_bytes(part))
-                .max_by_key(|device| {
-                    (
-                        device.available_bytes(),
-                        std::cmp::Reverse(device.device_id),
-                    )
-                })
-        })
-        .flatten();
-        let decision = if let Some(device) = open_tail {
+        let targets = fresh_data
+            .then(|| self.fresh_data_targets(&candidates, &devices, credit, required, part))
+            .flatten();
+        let decision = if let Some(targets) = targets {
             PlacementDecision::new(
-                vec![device.device_id],
-                1,
+                targets,
+                required,
                 true,
                 self.placement_epoch,
                 object_id,
@@ -36246,6 +36268,44 @@ mod tests {
     }
 
     #[test]
+    fn prepublication_mirror_spends_only_one_copy_outside_a_dominant_tail() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = two_regular_file_pool_config(root.path());
+        config.devices.push(regular_file_device_config(root.path().join("pool2.img")));
+        create_regular_file_device_with_size(&config.devices[1].path, 16 << 20);
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..Default::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let entries: Vec<_> = (0_u64..8)
+            .map(|n| (ObjectKey::from_name(&n.to_le_bytes()), vec![n as u8; 64 << 10]))
+            .collect();
+        let receipts = pool.put_prepublication_data_batch(&entries).unwrap();
+        let mut copies = [0; 3];
+        for receipt in &receipts {
+            assert_eq!(receipt.targets.len(), 2);
+            assert_ne!(receipt.targets[0].device_guid, receipt.targets[1].device_guid);
+            for target in &receipt.targets {
+                copies[target.device_index as usize] += 1;
+            }
+        }
+        assert_eq!(copies, [4, 8, 4]);
+        drop(pool);
+        let mut reopened = Pool::open(config, properties, &options).unwrap();
+        let before = reopened.raw_member_next_records();
+        assert_eq!(reopened.put_prepublication_data_batch(&entries).unwrap(), receipts);
+        assert_eq!(reopened.raw_member_next_records(), before);
+        for ((key, bytes), receipt) in entries.into_iter().zip(receipts) {
+            assert_eq!(
+                reopened.get_with_current_receipt(IoClass::Data, key).unwrap(),
+                Some((bytes, receipt))
+            );
+        }
+    }
+
+    #[test]
     fn prepublication_spends_fresh_payload_on_unequal_raw_tails() {
         let root = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(root.path());
@@ -39795,22 +39855,20 @@ mod tests {
         let available_before = pool.pool_stats().available_bytes;
         pool.properties.low_watermark_bytes =
             available_before.saturating_sub(watermark_batch[0].1.len() as u64);
+        let generation = pool.next_placement_receipt_generation;
         assert!(matches!(
             pool.put_prepublication_data_batch(&watermark_batch),
             Err(StoreError::NoSpace)
         ));
-        assert!(
-            pool.get_with_current_receipt(IoClass::Data, watermark_first)
-                .expect("strictly read admitted batch prefix")
-                .is_some(),
-            "the first entry should consume the remaining admitted capacity"
-        );
-        assert_eq!(
-            pool.get_with_current_receipt(IoClass::Data, watermark_second)
-                .expect("strictly establish watermark-refused key absence"),
-            None,
-            "later batch entries must recheck the evolving low watermark"
-        );
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(pool.pool_stats().available_bytes, available_before);
+        for (key, _) in watermark_batch {
+            assert_eq!(
+                pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+                None,
+                "the watermark must refuse the whole batch before any append"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

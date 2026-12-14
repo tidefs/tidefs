@@ -194,6 +194,19 @@ Proof.
   repeat rewrite joint_limit. unfold largest, space. cbn [fold_right]. lia.
 Qed.
 
+(* One row can cover every other row combined. Spending n on it and
+   any one other row preserves every feasible suffix, even if n > 1.
+   Skipping it would spend twice as much outside that row. *)
+Theorem dominant_mirror n a b rest singles pairs :
+  n + b + space rest <= n + a ->
+  feasible (n + a :: n + b :: rest) singles (n + pairs) ->
+  feasible (a :: b :: rest) singles pairs.
+Proof.
+  pose proof (largest_bound rest).
+  repeat rewrite joint_limit. unfold largest, space in *. cbn [fold_right]. lia.
+Qed.
+Print Assumptions dominant_mirror.
+
 (* Split at most this many unrestricted choices among workers, not this
    many per worker. They still need distinct slots and request rights. *)
 Theorem independent_choices before after singles pairs s m :

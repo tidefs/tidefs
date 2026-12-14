@@ -75,7 +75,16 @@ must then remain empty with zero blocks through both imports. The volume
 and clone checks still run. A refusal alone does not establish that the
 allocator used all available space.
 
-Both installed builds granted 80 MiB on both layouts. The second run used
+**Uneven members with the new target choice.** On Linux `7.0.0-44-generic`
+with a Rust 1.88 dev build of `tidefsctl` and `block-volume`, `dc8723d68`
+granted 80 MiB but returned `ENOSPC` after 66 MiB. The last import found
+66 MiB exact and 14 MiB zero. With [one copy on the dominant tail](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable),
+`--file-grant uneven` returned, synced and recovered all 83,886,080 bytes.
+Both runs recovered the overwrite and the clone's original page. This
+checks a 4 KiB volume overwrite and 1 MiB file syncs. It does not cover
+the [shorter sync intervals](#change-only-the-file-sync-interval) below.
+
+Both earlier installed builds granted 80 MiB on both layouts. The second run used
 the default offline Nix package and fixture from the same commit, `67ef41f22`.
 
 | Build | Members (MiB) | First `pwrite` error (byte offset) | Verified after final import |

@@ -1112,7 +1112,7 @@ and enumeration. It does not prove that the walks visit every dependency.
 The [planner](../crates/tidefs-placement-planner/src/lib.rs) currently builds
 and sorts a ring of up to 4,096 positions per eligible device in `build_ring`.
 The [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs) also has a
-short path for a fresh single target. Keep the cheap case. For the general
+short path for fresh single copies and [uneven mirrors](#which-targets-keep-the-remaining-grants-payable). For the general
 case, separate **can this assignment work?** from **which legal assignment
 do we prefer?** The following is the target algorithm for new placements,
 not a different reader or a claim about current cluster support.
@@ -2026,8 +2026,24 @@ Count each unit once, whether it needs one copy or two.
   for fencing and recovery. No allowance left means rejoin the owner for a
   combined check or use preassigned targets, not `ENOSPC`.
 
-At `d87a582c7` the [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
-prefers an open tail for some fresh singles and uses the ring for mirrors.
+**One member can hold as much as all others combined.** On `8, 1, 1`,
+using both small members for the first pair loses the second. For fresh
+two-copy Data the [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+now puts one copy on the dominant member and one on the most open other
+member. It compares spendable tails after reserves, markers and batch
+receipts, not device sizes. It ranks by space after framing, breaks ties
+by device ID and checks again after each debit. The eligible roster and
+receipt format do not change. Exact retries keep their original targets.
+
+This preference requires raw credit for every candidate, device separation
+and more candidates than copies. With no dominant tail, keep the ring:
+always picking the two largest could concentrate traffic on two disks when
+other pairs work. The shortcut scans existing balances without building
+a ring or another index. Credit lookups still cost `O(log D)` per candidate.
+[`MixedSpace.dominant_mirror`](../proofs/local-root/TargetBatch.v) proves
+the step preserves any feasible remainder in the interchangeable-slot model.
+It does not price future syncs, different framing costs or pinned ranges.
+
 Keep ranking as a preference inside `plan_pool_wide_placement_with_credit`.
 Check the proposed debit before fixing targets. Never redirect a retained
 receipt. On a small roster scan once for the three largest `(balance, ID)`
