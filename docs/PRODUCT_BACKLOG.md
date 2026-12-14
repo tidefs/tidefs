@@ -4918,6 +4918,10 @@ same Pool claim and export cleanly. After deleting the original snapshot, a
 fresh read confirmed the promoted volume's capacity and the deleted clone's
 absence. Clone creation and live routing retain their existing behavior.
 
+**Taken — session e384, validate reclaim candidates before offline volume clone deletion.**
+Refuse unreadable clone data before writer activation while preserving the
+source snapshot and the existing promotion path.
+
 **An uncertain offline volume clone mutation hands back its import claim.**
 Linux QA injected a selector failure during clone creation. The command
 removed the local claim without changing the `ACTIVE` labels or reporting a
