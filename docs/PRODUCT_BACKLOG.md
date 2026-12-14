@@ -31541,6 +31541,11 @@ the no-credit control waited for release. The worker preserves exact EOF
 and can fill the daemon cache with a complete file. Writable buffered
 reads still use the existing path.
 
+**Taken — session 1550, reuse manifests on fixed buffered read workers.**
+Use the existing charged pinned manifest on the fixed local Linux read
+worker. Check exact member-read savings, bytes and Pool visibility without
+changing writable buffered reads or claiming a throughput win.
+
 **Warm FUSE window hits still trail OpenZFS when the owner must reply.**
 In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
 TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
