@@ -51185,6 +51185,11 @@ in-flight turn and grant-return ordering under its synchronous-turn model.
 | Rust suite | `6bae3208f43b76820c0d6e52fde1aaa473f9d8a751bc477ac61c388641bcc953` |
 | Delegation and virtiofs proof suites | `43cef49345f07fa79630e8c19d1eb43342b101115a498f3673cae7ac50363ed4` |
 
+**Taken — session 6952, clustered FUSE blocked-writer status after recall.**
+Reopen copies of the saved survivor member and journal pairs. Distinguish
+the committed Busy verdict from the read-only status call. Preserve
+the refusal and do not infer a grant from an unverified response.
+
 **Clustered FUSE grant return with pre-vote.** The
 [mounted handback](../validation/clustered-filesystem/README.md#handback-with-pre-vote)
 passed after leader loss. After holder death with the recall reply
