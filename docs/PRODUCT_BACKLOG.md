@@ -7310,10 +7310,11 @@ the CLI exits 1 and reports the confirmed change or owner error on stderr.
 A delivery failure does not undo a committed topology change. Normal JSON
 receipts and text output are unchanged.
 
-**Taken — snajpagent deeb, preserve live device offline and online confirmations when text stdout fails.**
-Check the write and flush after a successful owner reply, retaining the
-original member state confirmation on stderr. Leave JSON, refusals, topology
-edits, and offline routes unchanged.
+**Live device offline and online retain their text confirmations when stdout fails.**
+If writing or flushing the confirmation fails, the CLI exits 1 and prints
+the owner's original member state confirmation on stderr. Linux verified
+both transitions across export and reimport and read back the synced files.
+Normal text, JSON, refusals, topology edits, and offline routes are unchanged.
 
 **Live device offline and online report outcomes when JSON stdout fails.**
 If writing or flushing JSON fails, the CLI exits 1 and reports the confirmed
