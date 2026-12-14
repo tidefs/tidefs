@@ -21368,6 +21368,11 @@ It refuses further intent writes, fsync and commit until reopen. In the
 Linux file and loop-device tests, reopen replayed the surviving prefix.
 No new freeze record or acknowledgement mode is enabled.
 
+**Taken — snajpagent: check selected versus unselected ingest terminal damage.**
+Exercise the existing closed Pool receipt and Runtime envelope on the
+same damaged raw terminal before and after selection. No native replay
+change, new selector, or serving freeze publisher.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
