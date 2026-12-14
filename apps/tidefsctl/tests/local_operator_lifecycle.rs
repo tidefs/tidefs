@@ -2896,6 +2896,45 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
 }
 
 #[test]
+fn kernel_access_flags_conflict_is_reported_in_the_requested_format() {
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("not-opened");
+    let path = path.to_str().unwrap();
+    let reason = "--read-only and --range-writes cannot be used together";
+    for (surface, subject_field, subject, argv) in [
+        ("pool import", "pool_name", "exact", vec!["pool", "import", "exact", "--no-mount", "--devices", path]),
+        ("filesystem mount", "target", "exact/root", vec!["filesystem", "mount", "exact/root", path]),
+    ] {
+        for machine in [true, false] {
+            let result = ctl().args(&argv).args(["--owner", "kernel", "--read-only", "--range-writes"])
+                .args(machine.then_some("--json")).output().unwrap();
+            assert!(!result.status.success(), "{result:?}");
+            if machine {
+                assert!(result.stderr.is_empty(), "{result:?}");
+                let report: Value = serde_json::from_slice(&result.stdout)
+                    .unwrap_or_else(|error| panic!("expected a JSON refusal: {error}: {result:?}"));
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["owner"], "kernel", "{report}");
+                assert_eq!(report[subject_field], subject, "{report}");
+                assert_eq!(report["error"], reason, "{report}");
+                assert!(report.get("read_only").is_none(), "{report}");
+            } else {
+                assert!(result.stdout.is_empty(), "{result:?}");
+                assert!(String::from_utf8_lossy(&result.stderr).starts_with(&format!("tidefsctl {surface}: {reason}")), "{result:?}");
+            }
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+        }
+        for mode in ["--read-only", "--range-writes"] {
+            let result = ctl().args(&argv).args(["--owner", "kernel", mode, "--json"]).output().unwrap();
+            let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report["error"].as_str().unwrap().contains("No such file or directory"), "{report}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn kernel_import_refuses_before_changing_exported_or_live_pool() {
     let work = tempfile::tempdir().unwrap();
