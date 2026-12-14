@@ -16111,6 +16111,11 @@ Linux checks preserved valid descriptor and pathname truncation, directory
 timestamp updates, and exact file bytes after an owner kill and reopen.
 Metadata-only handle resolution was not changed.
 
+**Taken — snajpagent a013, current `O_APPEND` on local Linux FUSE writes.**
+Compare explicit-offset writes before and after toggling `O_APPEND` on the
+same descriptor. Preserve atomic append placement and absolute kernel
+writeback offsets. Clustered and guest append policy are separate.
+
 **Open — Linux FUSE can omit the ctime update for `chown(-1, -1)`.**
 On Linux `6.8.0-147-generic`, ext4 advanced ctime for path and descriptor
 calls on files and directories. Local FUSE advanced it for regular files
