@@ -974,6 +974,22 @@ Proof. destruct qualified, requested, reported as [[|]|]; simpl; intuition congr
 
 Print Assumptions launched_pool_access_reports_only_allowed_owner_mode.
 
+(* The same effective mode selects the FUSE mount flags and the receipt.
+   An unsuccessful mount has no mode to report. *)
+Definition explicit_mount_access (ready requested pool_read_only dataset_read_only : bool) :=
+  if ready then Some (requested || pool_read_only || dataset_read_only) else None.
+
+Theorem explicit_mount_receipt_matches_access ready requested pool_read_only dataset_read_only mode :
+  explicit_mount_access ready requested pool_read_only dataset_read_only = Some mode ->
+  ready = true /\ (mode = true <->
+    requested = true \/ pool_read_only = true \/ dataset_read_only = true).
+Proof.
+  destruct ready; [| discriminate]. cbn. intros [= <-].
+  rewrite !orb_true_iff. tauto.
+Qed.
+
+Print Assumptions explicit_mount_receipt_matches_access.
+
 (* Progress on a socket does not create a new deadline. A complete reply
    received or qualified at the deadline cannot establish readiness. *)
 Definition timely_pool_ready qualified now deadline :=

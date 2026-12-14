@@ -133,7 +133,7 @@ impl LiveOwnerHandle {
         // Normal external unmount may leave a managed owner available;
         // a failed root session always requires teardown.
         if mounts.mounts.iter().any(|mount| {
-            mount.primary_read_only.is_some()
+            mount.primary
                 && (mount.session.carrier_failed() || (mounts.exit_on_unmount && mount.session.guard.is_finished()))
         }) {
             self.shutdown.store(true, Ordering::Release);
@@ -687,7 +687,8 @@ struct SecondaryFilesystemMount {
     #[cfg(target_os = "linux")]
     unmount: FuseExportUnmount,
     dataset: String,
-    primary_read_only: Option<bool>,
+    primary: bool,
+    read_only: bool,
     dataset_replacement: crate::fuse_vfs_adapter::DatasetReplacementHandle,
 }
 
@@ -795,7 +796,8 @@ impl SecondaryFilesystemMount {
                     session,
                     unmount,
                     dataset: dataset.to_string(),
-                    primary_read_only: root.then_some(read_only),
+                    primary: root,
+                    read_only,
                     dataset_replacement,
                 })
             }
@@ -840,10 +842,10 @@ impl SecondaryFilesystemMount {
             .map(|(previous, last)| previous.plus(last.activity));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
-        let close = if let Some(read_only) = self.primary_read_only {
+        let close = if self.primary {
             let mut root = self.owner.borrow_mut();
             root.release_all_locks_for_mount();
-            let drained = if read_only {
+            let drained = if self.read_only {
                 Ok(())
             } else {
                 root.drain_joined_root_carrier().map_err(|error| error.to_string())
@@ -1002,7 +1004,8 @@ impl SecondaryFilesystemMounts {
     fn sole_writable_root_is_serving(&self) -> bool {
         let [root] = self.mounts.as_slice() else { return false };
         self.first_close_error.is_none()
-            && root.primary_read_only == Some(false)
+            && root.primary
+            && !root.read_only
             && !root.session.guard.is_finished()
             && root.unmount.is_visible()
     }
@@ -1052,7 +1055,7 @@ impl SecondaryFilesystemMounts {
     }
 
     fn restore_on_pool_mount(&mut self, manifest: &LiveOwnerManifest) -> Result<(), String> {
-        if manifest.rebuild_only || (self.primary_mount.is_none() && !self.mounts.iter().any(|mount| mount.primary_read_only.is_some())) {
+        if manifest.rebuild_only || (self.primary_mount.is_none() && !self.mounts.iter().any(|mount| mount.primary)) {
             return Ok(());
         }
         let paths: Vec<_> = {
@@ -1115,7 +1118,7 @@ impl SecondaryFilesystemMounts {
             mount.prepare_close(wait_until)?;
             let mount = self.mounts.pop().expect("secondary mount just checked");
             let dataset = mount.dataset.clone();
-            let carrier = if mount.primary_read_only.is_some() { "root" } else { "secondary" };
+            let carrier = if mount.primary { "root" } else { "secondary" };
             if let Err(error) = mount.close(&self.primary, &mut self.retired) {
                 self.first_close_error.get_or_insert_with(|| {
                     format!("close {carrier} filesystem '{dataset}': {error}")
@@ -1142,7 +1145,7 @@ impl SecondaryFilesystemMounts {
     ) -> Result<(), String> {
         self.close_result()?;
         let index = if root {
-            self.mounts.iter().position(|mount| mount.primary_read_only.is_some())
+            self.mounts.iter().position(|mount| mount.primary)
         } else {
             let id = self.primary.borrow().dataset_catalog().mount_lookup(dataset).ok();
             id.and_then(|id| self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes()))
@@ -1240,7 +1243,8 @@ pub(crate) fn start_local_fuse_owner(
                     session,
                     unmount,
                     dataset: "root".into(),
-                    primary_read_only: Some(config.read_only),
+                    primary: true,
+                    read_only: config.read_only,
                     dataset_replacement: dataset_replacement.clone(),
                 })
             } else {
@@ -1788,7 +1792,7 @@ fn dispatch_request(
                     mounts.root_profile.map(|_| {
                         let mut current = manifest.clone();
                         current.mountpoint = mounts.mounts.iter()
-                            .find(|mount| mount.primary_read_only.is_some() && !mount.session.guard.is_finished())
+                            .find(|mount| mount.primary && !mount.session.guard.is_finished())
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
                         current
                     })
@@ -4400,12 +4404,20 @@ fn mount_secondary_filesystem_request(
         ) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
+                let read_only = mount.read_only;
                 mounts.attach(mount);
                 if request.output.wants_json() {
-                    LivePoolAdminResponse::ok_machine_json(json!({"ok": true, "pool_name": manifest.pool_name, "dataset": dataset, "mountpoint": path}).to_string())
+                    LivePoolAdminResponse::ok_machine_json(json!({
+                        "ok": true,
+                        "pool_name": manifest.pool_name,
+                        "dataset": dataset,
+                        "mountpoint": path,
+                        "read_only": read_only,
+                    }).to_string())
                 } else {
+                    let access = if read_only { "read-only" } else { "read-write" };
                     LivePoolAdminResponse::ok_text(format!(
-                        "Mounted {} at {path}",
+                        "Mounted {} at {path} ({access})",
                         tidefs_dataset_lifecycle::qualified_dataset_name(
                             &manifest.pool_name,
                             dataset
