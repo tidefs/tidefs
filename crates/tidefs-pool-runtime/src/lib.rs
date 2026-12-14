@@ -13429,7 +13429,7 @@ mod tests {
         ).unwrap();
         let boundary = 1_u64 << 60;
         let start = boundary / BLOCK as u64 - 1;
-        pool.create_volume("vol", DatasetId::from_bytes([5; 16]), boundary + 2 * BLOCK as u64,
+        pool.create_volume("vol", DatasetId::from_bytes([5; 16]), boundary + 3 * BLOCK as u64,
                            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = pool.open_volume_export("vol").unwrap();
         volume.write_blocks(&pool, start, &[3; BLOCK]).unwrap();
@@ -13457,14 +13457,16 @@ mod tests {
 
         for (start, count, expected) in [
             (start, 3, [[3; BLOCK], [0; BLOCK], [5; BLOCK]].concat()),
-            (start - 1, 4, [[0; BLOCK], [3; BLOCK], [0; BLOCK], [5; BLOCK]].concat()),
+            (start - 1, 5, [[0; BLOCK], [3; BLOCK], [0; BLOCK], [5; BLOCK], [0; BLOCK]].concat()),
         ] {
-            let map = volume.prepare_volume_map_read(&pool, start, count, true)
-                .unwrap().unwrap().read().unwrap();
-            match (count, map.finish(&pool, true).unwrap().unwrap()) {
-                (3, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
-                (4, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
-                _ => panic!("wrong route for the cross-leaf pair"),
+            for standalone in [true, false] {
+                let map = volume.prepare_volume_map_read(&pool, start, count, standalone)
+                    .unwrap().unwrap().read().unwrap();
+                match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
+                    (true, LocalExportBlockRead::Detached(read)) => assert_eq!(read.read().unwrap().unwrap(), expected),
+                    (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
+                    _ => panic!("wrong route for the cross-leaf pair"),
+                }
             }
         }
 

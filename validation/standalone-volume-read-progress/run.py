@@ -73,6 +73,10 @@ def shared_padding_prefix(shape):
 
 
 def mapped_padding_allocations(length, shape):
+    if shape in ('short-padded-pair', 'cross-short-padded-pair', 'short-padded-wide-gap'):
+        yield BLOCK, payload('primary')[:BLOCK]
+        yield length - 2 * BLOCK, payload('padding-right')[:BLOCK]
+        return
     if shape in ('many-shared', 'many-two', 'cross-many-two', 'cross-short'):
         yield 0, shared_padding_prefix(shape)[BLOCK:]
         yield 4 * BLOCK, payload('padding-middle')[:BLOCK]
@@ -2287,6 +2291,8 @@ if __name__ == "__main__":
                                   help='hold the second receipt of three sparse spans across two leaves')
         receipt_pair.add_argument('--short-cross-leaf-scatter', action='store_const', const='cross-short', dest='mapped_padding',
                                   help='hold the second receipt of a sparse 48 KiB read across two leaves')
+        receipt_pair.add_argument('--short-padded-pair', choices=('same', 'cross', 'wide-gap'),
+                                  help='hold the second receipt of a bounded pair with outside holes')
         receipt_pair.add_argument('--short-sparse-pair', action='store_const', const='short-two', dest='mapped_padding',
                                   help='hold the second receipt of a sparse 24 KiB read within one leaf')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
@@ -2516,9 +2522,14 @@ if __name__ == "__main__":
             parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
         if args.flush_pair == 'fault-one' and not args.pair_mirror:
             parser.error('--flush-pair fault-one requires --pair-mirror')
+        if args.short_padded_pair:
+            if not args.pair_mirror:
+                parser.error('--short-padded-pair requires --pair-mirror')
+            args.mapped_padding = {'same': 'short-padded-pair', 'cross': 'cross-short-padded-pair',
+                                   'wide-gap': 'short-padded-wide-gap'}[args.short_padded_pair]
         mirror_receipt = args.pair_mirror and args.hold_allocation_receipt
         if mirror_receipt and (not args.write_sibling or args.staged_receipt
-                               or not (args.mapped_padding == 'small' or args.absent_neighbor
+                               or not (args.mapped_padding == 'small' or args.short_padded_pair or args.absent_neighbor
                                        or args.same_leaf_receipt or args.cross_leaf_receipt)):
             parser.error('mirror receipt holds need --write-sibling with a padded, adjacent-hole or two-allocation read')
         if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary
@@ -2656,7 +2667,9 @@ if __name__ == "__main__":
             offset = ABSENT_LEAF - BLOCK
         if pair_boundary:
             offset = pair_boundary - BLOCK
-        if args.mapped_padding == 'cross-short':
+        if args.short_padded_pair:
+            offset = ABSENT_LEAF - 3 * BLOCK if args.short_padded_pair == 'cross' else BLOCK
+        elif args.mapped_padding == 'cross-short':
             offset = ABSENT_LEAF - 6 * BLOCK
         elif args.mapped_padding and args.mapped_padding.startswith('cross'):
             offset = ABSENT_LEAF // 2
@@ -2666,7 +2679,8 @@ if __name__ == "__main__":
             offset = BLOCK
         elif args.mapped_padding:
             offset = 0 if args.mapped_padding == 'small' else ABSENT_LEAF
-        primary_blocks = (12 if args.mapped_padding == 'cross-short' else
+        primary_blocks = (6 if args.short_padded_pair == 'wide-gap' else 5 if args.short_padded_pair else
+                          12 if args.mapped_padding == 'cross-short' else
                           6 if args.mapped_padding in ('short-shared', 'short-two') else
                           ABSENT_LEAF // (2 * BLOCK) if args.mapped_padding in ('many-shared', 'many-two') else
                           ABSENT_LEAF // BLOCK if args.mapped_padding and args.mapped_padding != 'small' else
