@@ -6686,19 +6686,37 @@ fn snapshot_rollback_pre_publish_failure_restores_previous_live_state() {
 
 #[test]
 fn singleton_snapshot_rollback_selects_discarded_payload_with_its_queue() {
+    check_snapshot_rollback_selects_discarded_payload(1);
+}
+
+#[test]
+fn mirror_snapshot_rollback_selects_discarded_payload_with_its_queue() {
+    check_snapshot_rollback_selects_discarded_payload(2);
+}
+
+fn check_snapshot_rollback_selects_discarded_payload(copies: u8) {
     let work = tempfile::tempdir().unwrap();
-    let member = work.path().join("member.img");
-    std::fs::File::create(&member)
-        .unwrap()
-        .set_len(64 << 20)
-        .unwrap();
-    let members = [member];
+    let members: Vec<_> = (0..copies)
+        .map(|index| {
+            let member = work.path().join(format!("member-{index}.img"));
+            std::fs::File::create(&member)
+                .unwrap()
+                .set_len(64 << 20)
+                .unwrap();
+            member
+        })
+        .collect();
+    let redundancy = if copies == 1 {
+        PoolRedundancyPolicy::default()
+    } else {
+        PoolRedundancyPolicy::replicated(copies)
+    };
     let open = |policy| {
         let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
             work.path(),
             &members,
             "tidefs",
-            Default::default(),
+            redundancy,
             StoreOptions::default(),
             RootAuthenticationKey::demo_key(),
             policy,
@@ -6708,8 +6726,13 @@ fn singleton_snapshot_rollback_selects_discarded_payload_with_its_queue() {
         fs
     };
     let mut fs = open(RecoveryPolicy::default());
-    assert!(checkpoint_retirement_enabled(fs.store.pool()));
-    assert!(fs.store.can_protect_ordinary_root());
+    if copies == 1 {
+        assert!(checkpoint_retirement_enabled(fs.store.pool()));
+        assert!(fs.store.can_protect_ordinary_root());
+    } else {
+        assert!(fs.store.pool().has_complete_raw_protection_mirror());
+        assert!(fs.store.can_protect_coupled_raw_root());
+    }
     assert!(!fs.filesystem.dedup_enabled);
     // Keep this small fixture's queue under the selected root, without a
     // synchronous drain consuming it before the cold inspection.
@@ -6748,14 +6771,13 @@ fn singleton_snapshot_rollback_selects_discarded_payload_with_its_queue() {
         ("pinned", pinned),
         ("discarded", discarded),
     ] {
-        assert!(
-            fs.store
-                .pool()
-                .get_with_current_receipt(DeviceIoClass::Data, key)
-                .unwrap()
-                .is_some(),
-            "{path} content receipt absent: {key:?}"
-        );
+        let (_, receipt) = fs
+            .store
+            .pool()
+            .get_with_current_receipt(DeviceIoClass::Data, key)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{path} content receipt absent: {key:?}"));
+        assert_eq!(receipt.targets.len(), usize::from(copies));
     }
     let selected_queue =
         |fs: &LocalFileSystem| reclaim_persistence::load(&fs.store, keyspace).unwrap();
