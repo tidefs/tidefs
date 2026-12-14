@@ -214,6 +214,18 @@ refills, idle and overlapping named flushes, both selector cuts, exact
 cold reads, damage refusal and equal-durability I/O. Extra prefix
 publications cost real barriers and must count against the OpenZFS gate.
 
+**Result: not shipped.** Selecting prefixes once they reached 1 MiB
+kept first fill above the 266,338,304-byte floor. On the first refill,
+the named writer had no room for its first 4 KiB overwrite, and the
+filesystem fell from 266,469,376 to 263,323,648 bytes. The run stopped
+on a metadata mismatch before cold verification. The bound reduced
+how much file payload a late append had to stage, not how much room the
+selected file chunks, receipts and tree consumed together. Preserve
+this distinction: a cheaper late append is no guarantee of progress
+for the next owner at the selected-space floor. This failure does not
+establish whether a different mapping or a publish-only-on-refusal
+policy could pass.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates

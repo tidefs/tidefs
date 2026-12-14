@@ -42498,14 +42498,14 @@ fill passed at 266,469,376 bytes; all five refills stayed short despite
 `6e77b3efd556480fd40c30fd356b0fdf04a427287ddce4d691abd040236a2441` and
 `7441f03c19f91a71fde4c36cd590c04a25c3cd318f59bf5050b23c3984acf33b`.
 
-**Taken — session three, bound staging for a mapped dense file append.**
-Try retaining authenticated, whole predecessor chunks and quoting only
-one bounded suffix plus its exact signed closure. Select a bounded dirty
-prefix only when needed to preserve forward progress; reprice the new
-write against that selected prefix before accepting it. No change to
-shared admission, the Store format, serial or mirrored carriers. The
-mixed Strict and Writeback gates still require unchanged capacity and
-named progress, exact cold images and matched performance.
+**Rejected — proactively select a bounded prefix for mapped dense append.**
+The private trial kept authenticated, whole predecessor chunks and
+staged only the new suffix and signed closure. Strict with the same
+1 MiB content setting filled 266,469,376 bytes on Linux, but the first
+refill fell to 263,323,648 bytes. The first named `pwrite` got `ENOSPC`;
+the fixture then detected differing replacement metadata on `blob-000`
+and stopped before cold recovery. Keep the existing path. Linux evidence:
+`c7d28ec6709ef804ec4dc3b8e269ebd22e2b41870631e7e1ddbc0a941073d19b`.
 
 **Rejected — pack a mapped detached-body tail with its metadata.**
 On Linux Strict, the packed quote often charged one fewer sector. It
