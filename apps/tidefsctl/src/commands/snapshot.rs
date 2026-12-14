@@ -1556,18 +1556,31 @@ fn handle_scrub(args: SnapshotScrubArgs) {
         }
     } else {
         match &result {
-            Ok(OfflineSnapshotScrub::Filesystem(summary)) => println!(
+            Ok(OfflineSnapshotScrub::Filesystem(summary)) => write_snapshot_scrub_text(&selector, format_args!(
                 "snapshot scrub: {selector} verified on exported Pool (transaction {}, generation {}); no repair attempted",
                 summary.source_transaction_id, summary.source_generation,
-            ),
-            Ok(OfflineSnapshotScrub::Volume(summary)) => println!(
+            )),
+            Ok(OfflineSnapshotScrub::Volume(summary)) => write_snapshot_scrub_text(&selector, format_args!(
                 "snapshot scrub: {selector} verified on exported Pool (retained volume generation {}; {} map nodes, {} span leaves, {} payload references); no repair attempted",
                 summary.volume_generation, summary.map_nodes, summary.span_leaves, summary.payloads,
-            ),
+            )),
             Err(error) => eprintln!("snapshot scrub: {selector} failed: {error}"),
         }
     }
     if result.is_err() {
+        process::exit(1);
+    }
+}
+
+fn write_snapshot_scrub_text(selector: &str, report: std::fmt::Arguments<'_>) {
+    let delivery = {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{report}").and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivery {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "snapshot scrub: {selector}: failed to write text report to stdout: {error}");
+        let _ = writeln!(stderr, "{report}");
         process::exit(1);
     }
 }

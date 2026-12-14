@@ -124,6 +124,32 @@ Proof. reflexivity. Qed.
 Print Assumptions offline_integrity_success_requires_verdict_release_and_delivery.
 Print Assumptions offline_integrity_output_failure_preserves_verdict_and_release.
 
+(* The scrub report is available only after successful verification and
+   claim release. Failed text delivery retains the same report on stderr. *)
+Definition offline_snapshot_scrub_text {Report : Type}
+    (verified : option Report) (released written flushed : bool) :=
+  match verified with
+  | Some report =>
+      if released then
+        if written && flushed then (true, None) else (false, Some report)
+      else (false, None)
+  | None => (false, None)
+  end.
+
+Theorem offline_snapshot_scrub_text_failure_keeps_verified_report {Report : Type}
+    (report : Report) written flushed :
+  written = false \/ flushed = false ->
+  offline_snapshot_scrub_text (Some report) true written flushed = (false, Some report).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Theorem offline_snapshot_scrub_text_refuses_confirmation_without_release {Report : Type}
+    (verified : option Report) written flushed :
+  offline_snapshot_scrub_text verified false written flushed = (false, None).
+Proof. now destruct verified. Qed.
+
+Print Assumptions offline_snapshot_scrub_text_failure_keeps_verified_report.
+Print Assumptions offline_snapshot_scrub_text_refuses_confirmation_without_release.
+
 (* The canonical text report carries the exact selected stamp and copy
    finding. A failed stream retains both and cannot deliver a passing exit. *)
 Definition canonical_integrity_text_delivery {Stamp Copies : Type}
