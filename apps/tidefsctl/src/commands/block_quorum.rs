@@ -4,7 +4,10 @@
 use super::super::quorum_holder::{
     acquire, acquire_reader, paired_gids, return_grant, routing_error, wait_for_handoff,
 };
-use crate::commands::cluster::quorum::{block_deployment::HolderArgs, read_der};
+use crate::commands::cluster::{
+    cluster_message,
+    quorum::{block_deployment::HolderArgs, read_der},
+};
 use serde::Deserialize;
 use std::{
     io,
@@ -208,10 +211,10 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                         io::Error::other(format!("cache admission: {error:?}"))
                     })?;
                 }
-                eprintln!(
+                cluster_message(format_args!(
                     "cluster block attach-reader: cache host admission {}",
                     admission.status()
-                );
+                ));
             }
             reservation = host_cell;
             match endpoint.run_peer_reader(
@@ -234,7 +237,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             ) {
                 Ok(()) => (),
                 Err(ManagedStop::Unused(error)) => {
-                    eprintln!("cluster block attach-reader: refused before ublk allocation");
+                    cluster_message(format_args!("cluster block attach-reader: refused before ublk allocation"));
                     admission = Err(error);
                 }
                 Err(ManagedStop::Unconfirmed(error)) => return Err(error),
@@ -247,14 +250,14 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         }
         drop(cache);
         drop(reservation);
-        eprintln!("cluster block attach-reader: cache drained before grant return");
+        cluster_message(format_args!("cluster block attach-reader: cache drained before grant return"));
         residency
             .complete()
             .map_err(|error| io::Error::other(format!("reader cache drain: {error:?}")))?;
         let committed = rt.block_on(return_grant(&client, &holder, offer, first))?;
-        eprintln!(
+        cluster_message(format_args!(
             "cluster block attach-reader: reader grant returned at committed index {committed}"
-        );
+        ));
         admission
     })();
     signal.finish();

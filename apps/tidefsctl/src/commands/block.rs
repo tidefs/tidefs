@@ -323,7 +323,7 @@ pub fn handle_block(cmd: BlockCommand) {
         BlockCommand::AttachReader(reader) => {
             let _guard = super::authz::require_local_only("block attach-reader");
             if let Err(e) = quorum::attach_reader(reader) {
-                eprintln!("tidefsctl block attach-reader: {e}");
+                super::cluster::cluster_message(format_args!("tidefsctl block attach-reader: {e}"));
                 process::exit(1);
             }
         }

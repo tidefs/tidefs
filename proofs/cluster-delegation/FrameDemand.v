@@ -102,6 +102,17 @@ Theorem full_source_pipe_preserves_checked_steps staged recovered granted stoppe
   after_source_message (drained && returned) output = (drained && returned).
 Proof. destruct staged; repeat split; reflexivity. Qed.
 
+(* Refusing attachment before a device exists still requires the residency
+   pin to complete and the checkpoint and exact return to be confirmed. *)
+Definition reader_refusal_clears_grant pin_completed checkpoint returned output :=
+  after_source_message (pin_completed && checkpoint && returned) output.
+
+Theorem full_reader_pipe_preserves_exact_unused_return staged pin_completed checkpoint returned :
+  reader_refusal_clears_grant pin_completed checkpoint returned (QueueRecall.pipe_progress staged false) =
+  (pin_completed && checkpoint && returned).
+Proof. now destruct staged. Qed.
+
+Print Assumptions full_reader_pipe_preserves_exact_unused_return.
 Print Assumptions full_source_pipe_preserves_checked_steps.
 Print Assumptions demand_ingress_requires_current_pair.
 Print Assumptions only_checked_pair_can_enter_tls.
