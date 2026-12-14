@@ -5325,16 +5325,18 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, bounded connected owner exchanges in aggregate inventory.**
-Give each connected owner a deadline during aggregate Pool and dataset
-inventory. Keep verified rows and report a timed-out owner as an error.
-Do not change deadlines for direct operator commands.
+**Aggregate inventory stops waiting for a stalled connected owner.**
+The old `pool list` stalled on a partial reply and never queried a later
+healthy owner. It now gives each connected exchange five seconds, reports
+timed-out Pools as errors, and keeps verified rows from other owners. A real
+headless owner still passed Pool list, aggregate Pool status, and dataset
+list. Direct operator commands are unchanged.
 
 **Linux aggregate inventory reports a full owner socket queue without waiting.**
 The old `pool list` stalled before querying the healthy owner. It now reports
 the busy Pool and retains verified rows from other owners in text and JSON.
 Pool list, aggregate Pool status, and dataset list still work with a real
-headless owner. This does not change how inventory waits for a connected reply.
+headless owner. This check covers the connection attempt.
 
 **Linux Pool startup does not wait on a full readiness socket queue.**
 The old readiness probe blocked in `connect` while the listener queue was
