@@ -12020,9 +12020,12 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
     let peer = work.path().join("resize-peer.img");
     File::create(&peer).unwrap().set_len(256 << 20).unwrap();
     let members = [pool.member.clone(), peer];
-    assert_eq!(json(pool.create().arg(&members[1]).args([
+    let created = json(pool.create().arg(&members[1]).args([
         "--redundancy", "replicated=2", "--no-mount",
-    ]))["state"], "EXPORTED");
+    ]));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
     pool.mount_again_on(&[], &[&members[1]]);
     let filesystem = format!("{}/child", pool.name);
     json(ctl().args(["filesystem", "create", &filesystem, "--no-mount"]));
@@ -12032,7 +12035,8 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
     let missing = format!("{}/missing", pool.name);
     let offline = |args: &[&str]| {
         let mut command = ctl();
-        command.args(args).arg("--devices").args(&members).env_remove(KEY);
+        command.args(args).arg("--devices").args(&members).env_remove(KEY)
+            .env("TMPDIR", work.path());
         command
     };
     json(&mut offline(&["volume", "create", &volume, "--size", "8MiB"]));
@@ -12040,6 +12044,34 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
         blake3::Hasher::new().update_reader(File::open(member).unwrap()).unwrap().finalize()
     }).collect::<Vec<_>>();
     let before = digest();
+    let blocked = work.path().join("resize-metadata-blocked");
+    File::create_new(&blocked).unwrap();
+    let metadata = blocked.join("tidefs-offline-pools").join(&uuid);
+    assert!(!claim.exists(), "{}", claim.display());
+    for machine in [true, false] {
+        let output = offline(&["volume", "resize", &volume, "--size", "16MiB"])
+            .env("TMPDIR", &blocked).args(machine.then_some("--json"))
+            .output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!claim.exists(), "resize left claim {}: {output:?}", claim.display());
+        let error = if machine {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["command"], "volume resize", "{report}");
+            assert_eq!(report["operation"], "resize", "{report}");
+            assert!(report.get("size").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(error.starts_with("tidefsctl volume resize: "), "{error}");
+            error
+        };
+        assert!(error.contains("cannot create offline pool metadata dir"), "{error}");
+        assert!(error.contains(metadata.to_str().unwrap()), "{error}");
+    }
+    assert_eq!(digest(), before);
     for (target, size, detail) in [
         (&missing, "16MiB", "does not exist"),
         (&filesystem, "16MiB", "not a volume"),
@@ -12070,6 +12102,7 @@ fn offline_volume_resize_rejects_invalid_targets_before_writing() {
     assert_eq!(resized["size"], 16 << 20);
     assert_eq!(json(&mut offline(&["volume", "get", &volume, "space.capacity"]))["value"], 16 << 20);
     assert_eq!(json(&mut offline(&["pool", "status", &pool.name]))["state"], "EXPORTED");
+    assert!(!claim.exists(), "{}", claim.display());
 }
 
 #[test]
