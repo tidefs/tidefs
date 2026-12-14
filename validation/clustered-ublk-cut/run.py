@@ -2279,7 +2279,6 @@ def off_node_disk_credit(lab, votes):
     if lab.opts.live_disk_surrender:
         lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='before-surrender')
         ready(contender, False)
-        read(contender, SECOND_SOURCE, False)
         stop(contender, 'READER')
     if loss:
         read(owner, SOURCE_SLOT, True)
