@@ -82,3 +82,26 @@ Qed.
 Print Assumptions retry_skip_keeps_debt.
 Print Assumptions retry_does_not_skip_unbounded.
 Print Assumptions retry_reads_again_after_skips.
+
+(* One idle slice may read the next inline envelope without the owner. It
+   changes the protection cursor only, never the selected debt or root. *)
+Definition admit_idle_envelope (generation cursor superblock manifest authenticated : bool) :=
+  generation && cursor && superblock && manifest && authenticated.
+
+Theorem idle_envelope_refuses_stale_or_unverified generation cursor superblock manifest authenticated :
+  generation = false \/ cursor = false \/ superblock = false \/ manifest = false \/ authenticated = false ->
+  admit_idle_envelope generation cursor superblock manifest authenticated = false.
+Proof. destruct generation, cursor, superblock, manifest, authenticated; cbn; intuition discriminate. Qed.
+
+Definition finish_idle_envelope {A : Type} (admitted : bool) (old next : A) (debt : list nat) :=
+  (if admitted then next else old, debt).
+
+Theorem idle_envelope_keeps_debt {A : Type} admitted (old next : A) debt :
+  snd (finish_idle_envelope admitted old next debt) = debt.
+Proof. reflexivity. Qed.
+
+Theorem stale_idle_envelope_cannot_advance {A : Type} generation cursor superblock manifest authenticated
+    (old next : A) debt :
+  generation = false \/ cursor = false \/ superblock = false \/ manifest = false \/ authenticated = false ->
+  finish_idle_envelope (admit_idle_envelope generation cursor superblock manifest authenticated) old next debt = (old, debt).
+Proof. intro Stale. now rewrite (idle_envelope_refuses_stale_or_unverified _ _ _ _ _ Stale). Qed.

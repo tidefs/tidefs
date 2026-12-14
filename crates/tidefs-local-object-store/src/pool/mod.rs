@@ -2860,48 +2860,63 @@ impl PinnedMemberNodeReader {
 
 /// A bounded singleton manifest and its sole receipt location. Neither
 /// indexed location authorizes use until the leased reads verify both.
-pub struct PreparedMemberMetadata {
-    key: ObjectKey,
+pub struct PreparedMemberMetadata<const N: usize = 1> {
     device_guid: [u8; 16],
     epoch: u64,
     lease: crate::store::RawReadLease,
     accounting: Arc<crate::device::SingleReadAccounting>,
+    slots: [PreparedMemberMetadataSlot; N],
+}
+
+struct PreparedMemberMetadataSlot {
+    key: ObjectKey,
     payload: crate::store::LeasedRawRecord,
     copy: crate::store::LeasedRawRecord,
 }
 
 impl PreparedMemberMetadata {
     pub fn read(self) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
-        self.read_inner(false)
+        self.read_slot(&self.slots[0], false)
     }
 
     /// Strict callers confirm the receipt again after the payload read.
     pub fn read_with_receipt_confirmation(self) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
-        self.read_inner(true)
+        self.read_slot(&self.slots[0], true)
     }
+}
 
-    fn read_inner(self, confirm_receipt: bool) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
-        let Some(raw) = self.accounting.observe(self.lease.read(&self.copy))? else {
+impl PreparedMemberMetadata<2> {
+    pub fn read_pair(self) -> Result<Option<[Vec<u8>; 2]>> {
+        let [first, second] = &self.slots;
+        let Some((a, _)) = self.read_slot(first, true)? else { return Ok(None); };
+        let Some((b, _)) = self.read_slot(second, true)? else { return Ok(None); };
+        Ok(Some([a, b]))
+    }
+}
+
+impl<const N: usize> PreparedMemberMetadata<N> {
+    fn read_slot(&self, slot: &PreparedMemberMetadataSlot, confirm_receipt: bool) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        let Some(raw) = self.accounting.observe(self.lease.read(&slot.copy))? else {
             return Ok(None);
         };
-        let receipt = decode_strict_receipt(&raw, self.key)?;
+        let receipt = decode_strict_receipt(&raw, slot.key)?;
         let [target] = receipt.targets.as_slice() else { return Ok(None); };
         if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
             || receipt.epoch != self.epoch
             || target.device_guid != self.device_guid
-            || receipt.payload_len != self.payload.stored_len()
+            || receipt.payload_len != slot.payload.stored_len()
         {
             return Ok(None);
         }
-        let Some(bytes) = self.accounting.observe(self.lease.read(&self.payload))? else {
+        let Some(bytes) = self.accounting.observe(self.lease.read(&slot.payload))? else {
             return Ok(None);
         };
         verify_detached_payload(&bytes, &receipt)?;
         if confirm_receipt {
-            let Some(current) = self.accounting.observe(self.lease.read(&self.copy))? else {
+            let Some(current) = self.accounting.observe(self.lease.read(&slot.copy))? else {
                 return Ok(None);
             };
-            if current != raw && decode_strict_receipt(&current, self.key)? != receipt {
+            if current != raw && decode_strict_receipt(&current, slot.key)? != receipt {
                 return Ok(None);
             }
         }
@@ -13511,20 +13526,40 @@ impl Pool {
         &self,
         key: ObjectKey,
     ) -> Result<Option<(RawReceiptIdentity, PreparedMemberMetadata)>> {
-        let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+        Ok(self.prepare_current_member_metadata_slots([key])?.map(|([birth], read)| (birth, read)))
+    }
+
+    /// Capture two small metadata records using only one shared raw pin.
+    /// Both receipts and payloads must verify before the caller can use either.
+    pub fn prepare_current_member_metadata_pair(
+        &self, keys: [ObjectKey; 2],
+    ) -> Result<Option<([RawReceiptIdentity; 2], PreparedMemberMetadata<2>)>> {
+        self.prepare_current_member_metadata_slots(keys)
+    }
+
+    fn prepare_current_member_metadata_slots<const N: usize>(
+        &self, keys: [ObjectKey; N],
+    ) -> Result<Option<([RawReceiptIdentity; N], PreparedMemberMetadata<N>)>> {
         let [Device::Single(single)] = self.devices.as_slice() else { return Ok(None); };
         let member = self.devices[0].store();
-        let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
-        let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
-        if payload.stored_len() > DETACHED_MEMBER_METADATA_LIMIT
-            || copy.stored_len() > 4096 || !payload.precedes(&copy)
-        {
-            return Ok(None);
+        let mut births = [None; N];
+        let mut slots = std::array::from_fn(|_| None);
+        for (index, key) in keys.into_iter().enumerate() {
+            let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+            let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+            let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+            if payload.stored_len() > DETACHED_MEMBER_METADATA_LIMIT
+                || copy.stored_len() > 4096 || !payload.precedes(&copy)
+            {
+                return Ok(None);
+            }
+            births[index] = Some(birth);
+            slots[index] = Some(PreparedMemberMetadataSlot { key, payload, copy });
         }
         let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
-        Ok(Some((birth, PreparedMemberMetadata {
-            key, device_guid: self.device_guids[0], epoch: self.placement_epoch,
-            lease, accounting: single.read_accounting(), payload, copy,
+        Ok(Some((births.map(Option::unwrap), PreparedMemberMetadata {
+            device_guid: self.device_guids[0], epoch: self.placement_epoch,
+            lease, accounting: single.read_accounting(), slots: slots.map(Option::unwrap),
         })))
     }
 

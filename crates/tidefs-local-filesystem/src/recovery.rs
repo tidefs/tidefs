@@ -1863,14 +1863,35 @@ impl CanonicalReclaimWalk {
             authentication_key,
             keyspace,
         )?;
-        keys.insert(keyspace.transaction_superblock(root.transaction_id));
-        keys.insert(keyspace.transaction_manifest(root.transaction_id));
         keys.extend(pages);
-        Ok(Self {
-            root,
-            keyspace,
-            entries: manifest.entries.into_iter(),
-        })
+        let walk = Self { root, keyspace, entries: manifest.entries.into_iter() };
+        walk.protect_envelope(keys);
+        Ok(walk)
+    }
+
+    pub(crate) fn from_inline_envelope(
+        summary: &CommittedRootSummary, keyspace: FilesystemObjectKeyspace,
+        key: RootAuthenticationKey, [superblock, manifest]: [Vec<u8>; 2],
+    ) -> Option<Self> {
+        if !manifest.starts_with(&TRANSACTION_MANIFEST_MAGIC) {
+            return None;
+        }
+        let root = root_commit_from_summary(summary);
+        let mut superblock = Some(superblock);
+        let mut manifest = Some(manifest);
+        let (_, manifest, _) = read_authenticated_transaction_envelope(&root, key, keyspace, |part, _| {
+            Ok(match part {
+                TransactionEnvelopePart::Superblock => superblock.take(),
+                TransactionEnvelopePart::Manifest => manifest.take(),
+                TransactionEnvelopePart::Page => None,
+            })
+        }).ok()?;
+        Some(Self { root, keyspace, entries: manifest.entries.into_iter() })
+    }
+
+    pub(crate) fn protect_envelope(&self, keys: &mut HashSet<ObjectKey>) {
+        keys.insert(self.keyspace.transaction_superblock(self.root.transaction_id));
+        keys.insert(self.keyspace.transaction_manifest(self.root.transaction_id));
     }
 
     /// Check one edge. A cache miss consumes the strict-check budget;

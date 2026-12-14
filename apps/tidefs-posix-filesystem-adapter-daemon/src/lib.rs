@@ -1555,9 +1555,6 @@ impl BackgroundService for MountedIdleReclaim {
     }
 
     fn tick(&mut self, budget: &ServiceBudget) -> Result<TickReport, ServiceError> {
-        let Some(mut owner) = self.owner.try_borrow_mut() else {
-            return Ok(TickReport::default());
-        };
         // Each entry can require synchronous receipt I/O. Use a much smaller
         // slice than the pressure path; do not loop over protected entries.
         let limit = if budget.max_items == 0 {
@@ -1565,8 +1562,8 @@ impl BackgroundService for MountedIdleReclaim {
         } else {
             budget.max_items.min(16)
         };
-        let slice = owner
-            .idle_reclaim_pool_slice(
+        let Some((slice, work_pending)) = self.owner
+            .try_idle_reclaim_pool_slice(
                 &mut self.after,
                 limit as usize,
                 if budget.max_items == 0 {
@@ -1583,7 +1580,10 @@ impl BackgroundService for MountedIdleReclaim {
             .map_err(|_| ServiceError::Internal {
                 service: "mounted-reclaim",
                 message: "durable reclaim handoff failed",
-            })?;
+            })?
+        else {
+            return Ok(TickReport::default());
+        };
         let drained = slice.entries_drained as u64;
         // Yield the owner between chunks of planning I/O; don't impose the
         // slower handoff interval on each of many read-only planning slices.
@@ -1602,7 +1602,7 @@ impl BackgroundService for MountedIdleReclaim {
                 drained + u64::from(slice.checkpoint_bytes != 0)
             },
             bytes_consumed: slice.checkpoint_bytes,
-            has_more: owner.has_pool_idle_reclaim_work(),
+            has_more: work_pending,
         })
     }
 }
