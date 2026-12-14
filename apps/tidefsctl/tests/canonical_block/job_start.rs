@@ -4,6 +4,78 @@ use std::os::unix::{
     fs::{FileTypeExt, MetadataExt},
     net::UnixListener,
 };
+use std::process::Stdio;
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn reclaim_stdout_failure_keeps_confirmed_change_on_the_same_attachment() {
+    let (f, initial) = Fixture::with_slots(192, Some(2));
+    let (owner, dev, direct) = f.attach(
+        initial["generation"].as_u64().unwrap(),
+        initial["root_digest"].as_str().unwrap(),
+    );
+    let before = f.job("status", None);
+    assert_eq!(before["paused"], false);
+    let instance = before["instance"].as_str().unwrap();
+    let invoke = |action: &str, token: Option<&str>, json: bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let full = File::options().write(true).open("/dev/full").unwrap();
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["block", "reclaim", action, "--socket"]).arg(&f.sock);
+            if let Some(token) = token {
+                command.args(["--instance", token]);
+            }
+            if json {
+                command.arg("--json");
+            }
+            let result = command.stdout(Stdio::from(full)).output().unwrap();
+            if !String::from_utf8_lossy(&result.stderr).contains("live writer busy") {
+                break result;
+            }
+            assert!(Instant::now() < deadline, "{result:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let status = invoke("status", None, false);
+    let pause = invoke("pause", Some(instance), false);
+    let paused = f.job("status", None);
+    let refusal = invoke("resume", Some(&"00".repeat(16)), true);
+    let still_paused = f.job("status", None);
+    let resume = invoke("resume", Some(instance), true);
+    let resumed = f.job("status", None);
+    drop(direct);
+    drop(dev);
+    stop_export(owner);
+
+    for (observation, expected) in [(&paused, true), (&still_paused, true), (&resumed, false)] {
+        assert_eq!(observation["paused"], expected, "{observation}");
+        for field in ["pool_id", "member_id", "volume_id", "instance", "generation", "owner_pid"] {
+            assert_eq!(observation[field], before[field], "{field}: {observation}");
+        }
+    }
+    for (output, required) in [
+        (status, "failed to write live reclaim status to stdout"),
+        (refusal, "stale attachment instance"),
+        (pause, "owner confirmed pause"),
+        (resume, "owner confirmed resume"),
+    ] {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{required}: {stderr}");
+        assert!(stderr.contains(required) && !stderr.contains("panicked"), "{stderr}");
+        let confirmed = required.starts_with("owner confirmed");
+        assert_eq!(stderr.contains("inspect `block reclaim status` on the same socket before retrying"), confirmed, "{stderr}");
+        if confirmed {
+            for identity in ["pool_id", "member_id", "volume_id", "instance"] {
+                assert!(stderr.contains(before[identity].as_str().unwrap()), "{identity}: {stderr}");
+            }
+            assert!(stderr.contains(&format!("generation {}", before["generation"])), "{stderr}");
+            assert!(stderr.contains(if required.ends_with("pause") { "paused: true" } else { "paused: false" }), "{stderr}");
+        } else {
+            assert!(!stderr.contains("owner confirmed"), "{stderr}");
+        }
+    }
+}
 
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
