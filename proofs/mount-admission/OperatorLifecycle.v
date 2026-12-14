@@ -1034,6 +1034,27 @@ Qed.
 
 Print Assumptions explicit_mount_receipt_matches_access.
 
+(* Owner status may survive a covered or detached root. Report the path
+   only if the running root still has its exact unambiguous mount record. *)
+Definition managed_root_status_path (running : bool) (expected : nat)
+    (observed : option nat) :=
+  if running then
+    match observed with
+    | Some found => if Nat.eqb found expected then Some found else None
+    | None => None
+    end
+  else None.
+
+Theorem managed_root_status_path_requires_running_and_matching_mount running expected observed path :
+  managed_root_status_path running expected observed = Some path ->
+  running = true /\ observed = Some expected /\ path = expected.
+Proof.
+  destruct running, observed as [found|]; cbn; try discriminate.
+  destruct (Nat.eqb_spec found expected); intuition congruence.
+Qed.
+
+Print Assumptions managed_root_status_path_requires_running_and_matching_mount.
+
 (* Progress on a socket does not create a new deadline. A complete reply
    received or qualified at the deadline cannot establish readiness. *)
 Definition timely_pool_ready qualified now deadline :=

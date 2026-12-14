@@ -1819,8 +1819,12 @@ fn dispatch_request(
                     }
                     mounts.root_profile.map(|_| {
                         let mut current = manifest.clone();
+                        // A carrier can still be running after Linux detaches
+                        // or covers its path. Status must not report it there.
+                        let verify_visibility = request.command == LivePoolAdminCommand::PoolStatus;
                         current.mountpoint = mounts.mounts.iter()
-                            .find(|mount| mount.primary && !mount.session.guard.is_finished())
+                            .find(|mount| mount.primary && !mount.session.guard.is_finished()
+                                && (!verify_visibility || mount.unmount.is_visible()))
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
                         current
                     })
