@@ -34,9 +34,23 @@ attach_loop() {
     printf '%s\n' "$loop_node"
 }
 case "$pack_case" in
+    xfs-*-log)
+        [ "$(cat /sys/block/vdc/serial)" = tidefs-pack-xfs-data ]
+        [ "$(cat /sys/block/vdd/serial)" = tidefs-pack-xfs-log ]
+        insmod /xfs.ko
+        ;;
     ext4-*-journal) [ "$(cat /sys/block/vdc/serial)" = tidefs-pack-journal ];;
 esac
-if [ "$pack_case" = ext4-independent-journal ]; then
+if [ "$pack_case" = xfs-independent-log ]; then
+    mkdir /xfsbase
+    mount -t xfs -o logdev=/dev/vdd /dev/vdc /xfsbase || { dmesg | tail -40; exit 70; }
+    if [ "$mode" = write ]; then
+        cp /xfs-loop.raw /xfsbase/backing.img
+        sync
+    fi
+    mount -t ext4 "$(attach_loop /xfsbase/backing.img)" /backing
+    echo PACK-XFS-LOG-INDEPENDENT
+elif [ "$pack_case" = ext4-independent-journal ]; then
     if [ "$mode" = write ]; then
         /bin/tfs-mke2fs -q -b 4096 -O journal_dev -E nodiscard /dev/vdc 4096
         /bin/tfs-mke2fs -q -F -t ext4 -b 4096 -O verity -m 0 -E nodiscard,lazy_itable_init=0 -J device=/dev/vdc /dev/vdb
@@ -92,9 +106,13 @@ case "$mode" in
 write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
-    ctl volume create "$target" --size 67108864 --devices /dev/vda1
+    volume_bytes=67108864
     case "$pack_case" in
-    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal) ;;
+        xfs-self-log|xfs-loop-log) volume_bytes=134217728;;
+    esac
+    ctl volume create "$target" --size "$volume_bytes" --devices /dev/vda1
+    case "$pack_case" in
+    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -244,6 +262,48 @@ write)
         packs status | grep -q '"directory":[[:space:]]*null'
         echo PACK-EXT4-JOURNAL-REFUSED
     fi
+    case "$pack_case" in
+        xfs-self-log|xfs-loop-log)
+            # Write only the external log through the serving device.
+            move_chunk=80
+            dd if=/dev/vdd of=/dev/ublkb0 bs=1048576 count=64 conv=fsync
+            mkdir /xfsbase /xfs-alias
+            for disk in vdc vdd ublkb0; do
+                printf 'PACK-XFS-SECTOR %s ' "$disk"
+                cat "/sys/block/$disk/queue/logical_block_size"
+            done
+            mount -t xfs -o logdev=/dev/ublkb0 /dev/vdc /xfsbase || { dmesg | tail -40; exit 70; }
+            xfs_packs=/xfsbase/packs
+            if [ "$pack_case" = xfs-loop-log ]; then
+                mkdir /xfsloop
+                cp /xfs-loop.raw /xfsbase/backing.img
+                sync
+                xfs_loop=$(attach_loop /xfsbase/backing.img)
+                mount -t ext4 "$xfs_loop" /xfsloop
+                xfs_packs=/xfsloop/packs
+            fi
+            mkdir -m 700 "$xfs_packs"
+            mount -o bind "$xfs_packs" /xfs-alias
+            echo "PACK-XFS-LOG-TRY $pack_case"
+            for candidate in "$xfs_packs" /xfs-alias; do
+                if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
+                    cat /tmp/refused
+                    exit 69
+                fi
+                cat /tmp/refused
+                grep -q 'pack directory depends on the serving ublk attachment' /tmp/refused
+            done
+            [ -z "$(ls -A "$xfs_packs")" ]
+            packs status | grep -q '"directory":[[:space:]]*null'
+            echo PACK-XFS-LOG-REFUSED
+            umount /xfs-alias
+            if [ "$pack_case" = xfs-loop-log ]; then
+                umount /xfsloop
+                losetup -d "$xfs_loop"
+            fi
+            umount /xfsbase
+            ;;
+    esac
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
@@ -293,7 +353,8 @@ cold)
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
     if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
-            [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ]; then
+            [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-loop-journal ] || [ "$pack_case" = ext4-independent-journal ] ||
+            [ "$pack_case" = xfs-self-log ] || [ "$pack_case" = xfs-loop-log ] || [ "$pack_case" = xfs-independent-log ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
