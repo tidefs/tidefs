@@ -4597,7 +4597,11 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
     assert_eq!(row("anchor")["kind"], "bookmark");
     assert_eq!(row("anchor")["origin"], "saved");
     assert_eq!(row("first@saved")["hold_count"], 1);
-    assert_eq!(live_json["volume_snapshots"][0]["path"], "vol@saved");
+    let captured = &live_json["volume_snapshots"][0];
+    assert_eq!(captured["path"], "vol@saved", "{captured}");
+    assert_eq!(captured["source"], "vol", "{captured}");
+    assert_eq!(captured["size"], 1 << 20, "{captured}");
+    assert_eq!(captured["block_size"], 4096, "{captured}");
 
     let check = |explicit: bool, names: &[&str]| {
         let mut list = ctl();

@@ -1950,6 +1950,60 @@ fn pool_get_json_requires_the_exact_pool_and_property() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_snapshot_list_requires_valid_rows_and_success() {
+    let run = |response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::SnapshotList,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &["snapshot", "list", "exact"], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, value)
+    };
+    let complete = json!({
+        "pool_name": "exact", "pool_uuid": EXACT,
+        "snapshots": [{"name": "first@saved", "kind": "snapshot", "origin": null, "hold_count": 1,
+            "source_transaction_id": 4, "source_generation": 7, "created_at_generation": 8}],
+        "volume_snapshots": [{"path": "parent/vol@saved", "source": "parent/vol", "source_kind": "volume",
+            "id": "11111111-2222-3333-4444-555555555555", "source_id": "11111111-2222-3333-4444-666666666666",
+            "source_generation": 5, "snapshot_generation": 2, "size": 8192, "block_size": 4096}],
+    });
+    for (column, field, wrong, reason) in [
+        ("snapshots", "kind", json!("volume"), "filesystem snapshot row"),
+        ("snapshots", "hold_count", json!(-1), "filesystem snapshot row"),
+        ("volume_snapshots", "source", json!("sibling/vol"), "volume snapshot row"),
+        ("volume_snapshots", "block_size", json!(512), "volume snapshot row"),
+        ("volume_snapshots", "id", json!("invalid"), "volume snapshot row"),
+    ] {
+        let mut reply = complete.clone();
+        reply[column][0][field] = wrong;
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
+    }
+    let empty = json!({"pool_name": "exact", "pool_uuid": EXACT, "snapshots": [], "volume_snapshots": []});
+    for valid in [&complete, &empty] {
+        let (output, report) = run(LivePoolAdminResponse::ok_machine_json(valid.to_string()));
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(&report, valid);
+    }
+    for response in [
+        LivePoolAdminResponse::command_report_machine_json(1, complete.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "list failed", complete.to_string()),
+    ] {
+        let (output, report) = run(response);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("snapshots").is_none() && report.get("volume_snapshots").is_none(), "{report}");
+    }
+    let (output, report) = run(LivePoolAdminResponse::error(1, "inventory unavailable"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "inventory unavailable", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_pool_get_only_prints_complete_properties_on_success() {
     let run = |selector, response| {
         let root = tempfile::tempdir().unwrap();
