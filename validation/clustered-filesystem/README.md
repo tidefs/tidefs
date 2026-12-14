@@ -1733,6 +1733,38 @@ an election-time bound or qualify a fix.
 | Stop voter 1 | 2, 3 | `1ac16ddf703acb5fda8c6e0f8256d6ce4fdbf72bcbfc2dc81da34587b1adbce1` |
 | Stop voter 3 | 3, 4 | `89b308fa4b1c3d7c6bc611d624a7673b349a501d9393593e49a02abf86fc6462` |
 
+#### Signed candidate overwrite and resize after two split terms
+
+On Linux `6.8.0-147-generic`, a timed variant of the leader-cut fixture
+reopened the Raft routes at 2.781–2.782 seconds. Two runs on the signed
+baseline `tidefs/tidefs@963aab361` still returned `EIO` before reopening
+(2.510 and 2.506 seconds). The fixture checked the command history,
+including the uncommitted suffix, before restoring those routes.
+Neither baseline refusal submitted an edit.
+
+With the same cuts, the disconnected signed candidate `tidefs/tidefs@63ed57ab2`
+completed the first `pwrite` in 4.044 and 4.037 seconds, and the first
+`ftruncate` in 4.202 and 4.026 seconds. Both survivors voted for themselves
+in the same two successive terms before the routes reopened. The original
+call succeeded on the retained descriptor after a new term reached quorum.
+Each arm checked sync, minority refusal, exact cold bytes, and committed
+grant return after all three voters restarted. The candidate adds one
+bounded read-only inode check before an edit is submitted. The Rocq
+model checks the bound and the fresh-inode requirement, not election
+timing or hardware failure domains.
+
+A separate observation-only cut lasting 4.75 seconds still refused the
+write before submission in 4.044 seconds (15 new connections), leaving
+the journal and bytes unchanged. The same descriptor then overwrote
+successfully with a 3.78-second cut and synced with the existing
+2.2-second cut. These are candidate results, not shipped-head or
+sustained performance acceptance.
+
+| Evidence | Log SHA-256 |
+| --- | --- |
+| Matched baseline and candidate election cuts | `1bf2bb4be27f37d36ce9bcdf1fb1db0f6fd90dcd74399608c50e126a8832b98b` |
+| Bounded observation cuts | `18d430136aed5fc29bb46de6e7ab32afae052d7910593d03b8e01ba996a07b47` |
+
 <a id="late-observation-on-offline-5466ee2c"></a>
 
 Two independent mounted trials used the [disconnected installed CLI
