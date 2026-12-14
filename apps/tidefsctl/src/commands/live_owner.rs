@@ -1921,7 +1921,8 @@ fn print_live_owner_response(
             Ok(exit_code)
         }
         LivePoolAdminResponseBody::Text(text)
-            if !route.json && (is_property_read_route(route) || is_scoped_inventory_route(route)) =>
+            if !route.json && (is_property_read_route(route) || is_scoped_inventory_route(route)
+                || matches!((command, operation), ("pool" | "dataset", "list-props"))) =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();
