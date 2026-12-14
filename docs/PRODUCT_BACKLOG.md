@@ -29288,9 +29288,11 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
-**Taken — reuse exact graph checks in fresh clustered filesystem barriers.**
-Try a bounded, authenticated placement receipt. A hit must still recheck
-the retained root set and reread and authenticate every named frame.
+**Measured — placement receipts for fresh clustered filesystem barriers.**
+The [prototype](../validation/clustered-filesystem/README.md#reread-exact-barrier-placements)
+cut member pread calls by 39% for held directory listings. It refused sibling
+damage and quorum loss without changing authority. Timing variation exceeded
+5%; keep the runtime change on the experiment branch.
 
 **Measured — fresh confirmations dominate warm clustered FUSE namespace time.**
 [Two Linux traces](../validation/clustered-filesystem/README.md#attribute-warm-namespace-confirmations)

@@ -2637,3 +2637,56 @@ does not qualify performance or change the prior CephFS comparison.
 | Trace 1 console | `086cc749099b4b18f3876ccbab5bb81864e631000dc8afae947336724663adfc` |
 | Trace 2 console | `46be8510d5ffd2251c0b4872129e51a52db185435173f4ef6b208fe3dd407c06` |
 | Time 2 console | `4aa9eb403d57b31ca773ab8a21646533a43692a487f8d0376d9b21c34d56fdca` |
+
+### Reread exact barrier placements
+
+The candidate at `tidefs/tidefs@4c6d987a6` keeps a receipt with at most
+64 frame placements and four retained roots per attached voter. Only the
+full verifier can fill the receipt. Before reusing it, the voter runs a
+fresh root scan, matches the enrollment, retained roots and copy verdicts,
+and rereads and authenticates each named frame. If any check fails, the
+full walker decides the result from that scan. The receipt contains no
+payloads and supplies no quorum or grant authority. It does not change
+file lookup, edits, on-disk recovery or the transport.
+
+Use the candidate's `voter.py CLI NEW_WORK_DIR --mounted --overwrite
+--read-siblings 13 --measure-read trace --barrier-receipt-probe` in private
+Linux mount and network namespaces with a fresh `/run`. Use
+`--measure-read time` for timing runs without the trace shim. The control CLI is from
+`tidefs/tidefs@3e3a86f3b`. Both ran on Linux `6.8.0-147-generic` in the same
+VM. Both rejected a warm listing after deliberate sibling data corruption
+on all three voters and again with only one voter. The original directory
+handle served exact names after repair and after all voters restarted.
+The holder returned its grant, and cold readback and committed handback
+passed. The Linux voter suite covered retained-predecessor corruption after
+warming the barrier. The cluster-delegation Rocq audit passed.
+
+| Workload, 64 operations per build | Control preads | Candidate preads | Control bytes | Candidate bytes |
+| --- | ---: | ---: | ---: | ---: |
+| List an open directory | 5,376 | 3,264 | 23,592,960 | 24,379,392 |
+| Open, list, and close a directory | 8,960 | 6,144 | 39,321,600 | 40,370,176 |
+| Retained file read | 1,792 | 1,792 | 7,864,320 | 7,864,320 |
+
+Grouped reads lowered syscall counts at the cost of reading about 3% more
+bytes for listings; these are not physical media I/O counts. Each untraced
+run measured 512 repetitions per operation. The three pairs ran in
+control/candidate, candidate/control, control/candidate order.
+
+| Workload | Control median ops/s | Candidate median ops/s | Control median p95 (ms) | Candidate median p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| List an open directory | 253.3 | 343.1 | 5.374 | 4.083 |
+| Open, list, and close a directory | 156.3 | 167.8 | 7.930 | 7.245 |
+
+Variation exceeded the 5% gate in both arms. One pair also regressed on
+pathname stat p95 and sync p95. This diagnostic is not qualification
+against OpenZFS or CephFS. No runtime change landed on `master`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `4b7826b53f8793924410b5f00b9f94a2bbea5de5b88986cef1f12793948b2890` |
+| Candidate CLI | `0e00c9c91f63fd887e839886b3582338ca4f0e46e0b4339efaef10151a5f9075` |
+| Runner | `42122a16b98300f09d2dc1b4697d83888e03cafe275582bed0730db602125e35` |
+| Control trace console | `23c2c2c417cc6044ec9805423297d2b7d9fceb06f51890ae4accf70a799169d0` |
+| Candidate trace console | `e9f476d39d710a117b2cbd4ad74b31f062076d26b81e2b5b78fe5e2d21a40686` |
+| Linux voter tests | `3df4ead8b84e77231778fcabd8ee233b79ff2a70653511641f57459962dcf69f` |
+| Rocq audit | `adec21d477068558822cad049a32fd7233a3032b8faf32107f72c925e761175c` |
