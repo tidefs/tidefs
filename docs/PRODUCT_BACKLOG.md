@@ -5563,16 +5563,17 @@ later healthy owner. It now checks the opened file, reports the invalid
 record, and keeps the healthy Pool row. A real headless owner still passed
 inventory and export.
 
-**Taken — snajpagent deeb, one local live-owner request read deadline.**
-Use the existing five-second budget for the complete incoming frame, not
-for each read. Verify partial progress cannot extend it on a headless Pool.
-Do not time out admitted operations or change their reply sizes.
+**The live owner gives each incoming request frame five seconds.**
+A real headless owner previously kept reading after partial progress reset
+its socket timeout. It now reports a deadline error without dispatching
+the incomplete request. Normal status and export still work; admitted
+operations and their replies are not subject to this receive deadline.
 
 **Local live-owner request frames have a 1 MiB limit.**
 The daemon accepts an exact fit including the newline and rejects one byte
 more before decoding. The CLI checks the same limit before it sends any
 request bytes. A real headless owner still answers status and exports.
-Reply limits and socket deadlines are unchanged.
+This limit covers request bytes only.
 
 **Live owners dispatch only complete newline-delimited requests.**
 A real headless owner previously handled a valid status request followed by
