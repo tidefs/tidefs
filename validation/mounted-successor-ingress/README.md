@@ -1034,3 +1034,33 @@ simultaneous use of the experimental shared read and write services.
 | Six mounted ordering and cancellation cases | `ae1a21880facdd004c51945436b34c02cce0a9a10c2646c1760e94723b910ae9` |
 | Out-of-order admission control | `a9cdba4ea84c2c3bbd4da6f9061518e090585ba02aecd898c065e2d982ca7028` |
 | Thirty paired write and nine paired read/sync regressions | `540529d714ec8a029e5803da073f969036bbbfa89e3471e10b56108f1c51eecc` |
+
+## Preserve an acknowledged write after service death
+
+In three Linux runs, the first buffered overwrite completed and its
+actual `fsync` returned success. A separate read-only import confirmed
+that overwrite was selected. At that point the second write was still
+waiting on the codec worker. The runner killed the exact codec-service
+child with `SIGKILL` and waited for its exit. It did not kill either the
+mount or the Pool owner.
+
+The pending `pwrite` returned `EIO`. Another `pwrite` on each
+already-open file also returned `EIO`, including on the channel that
+had been idle at the time of the kill. The mount did not switch to a
+local codec path. Reads of both files and their peer returned the
+expected bytes, and the mounted handles still accepted `fsync`.
+Read-only import and repair-enabled reopen recovered only the earlier
+overwrite, with its exact selected encoding and untouched tails and
+peer data. The same binary passed three healthy and three kernel
+interrupt cases from the two-write fixture.
+
+This test covers service death while a write is outside the owner. It
+establishes no reconnect or replay behavior and does not cover death of
+the Pool owner or power loss during publication.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `33e3de9137539e1cbfa327b6f8651ef2bf38e258` |
+| Linux adapter executable with `data-policy` | `778ae995dbce29b3a7759e93eb30990c673c63f9697ba804afdaadbd5816a75b` |
+| Nine mounted cases, including three service deaths | `af9e817f16201ad3d5bac4c4ae34826a03524b465a829089a8257318a67d99c5` |
+| Isolated Linux runner | `95f8c3e85139ea08d73ab69dd785e007dd371618810b6b941f0a1d5d698224e2` |

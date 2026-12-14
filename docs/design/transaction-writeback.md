@@ -332,9 +332,12 @@ kept two writes to different files outstanding on one mount. The later
 result arrived first, but the owner admitted it only after the earlier
 write was selected. In a separate run, kernel interruption discarded
 that ready result without changing the selected prefix. This is a
-clean-owner fixture with one `fsync` per write. Next, preserve the same
-prefix across service loss and exercise bounded successors without
-requiring each caller to sync before the next write can be admitted.
+clean-owner fixture with one `fsync` per write. In the [service-death trial](../../validation/mounted-successor-ingress/README.md#preserve-an-acknowledged-write-after-service-death),
+losing the codec process after that `fsync` preserved the selected
+prefix. The pending write and retries on dead channels returned `EIO`.
+Next, exercise bounded successors without requiring each caller to sync
+before the next write can be admitted. Reconnect and request replay
+need a separate contract and test.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
