@@ -5852,6 +5852,134 @@ fn offline_pool_properties_read_a_block_only_catalog() {
 }
 
 #[test]
+#[ignore = "requires Linux procfs and writable TideFS runtime directories"]
+fn offline_read_only_pool_preserves_a_dead_owners_record() {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "readonly-custody");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap();
+    let volume = format!("{}/vol", pool.name);
+    let snapshot = format!("{volume}@saved");
+    for args in [
+        vec!["filesystem", "create", &pool.name],
+        vec!["volume", "create", &volume, "--size", "8MiB"],
+        vec!["snapshot", "create", &snapshot],
+    ] {
+        success(
+            ctl()
+                .args(args)
+                .arg("--devices")
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+    }
+    let request = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    let pool_get = ["pool", "get", &pool.name, "members.present"];
+    let fs_get = ["filesystem", "get", &pool.name, "access.readonly"];
+    let list = ["snapshot", "list", &pool.name];
+    #[cfg(feature = "replication-io")]
+    let stream = work.path().join("source.vfs");
+    #[cfg(feature = "replication-io")]
+    let send = || {
+        let mut command = request(&["snapshot", "send", &pool.name]);
+        command.arg("--output").arg(&stream);
+        command
+    };
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let claim = Path::new("/run/tidefs/import").join(uuid.replace('-', ""));
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    // Same observation scope, with a PID above Linux's pid_max.
+    let record = format!(
+        "{} 1 {} {} {}\n",
+        i32::MAX,
+        boot.trim(),
+        fs::metadata("/proc/self/ns/pid").unwrap().ino(),
+        fs::metadata("/proc/self/ns/time").unwrap().ino()
+    );
+    let mut file = File::create_new(&claim).unwrap();
+    file.write_all(record.as_bytes()).unwrap();
+    let inode = file.metadata().unwrap().ino();
+    drop(file);
+
+    let refused = [pool_get.as_slice(), fs_get.as_slice(), list.as_slice()]
+        .map(|args| request(args).arg("--json").output().unwrap());
+    #[cfg(feature = "replication-io")]
+    let refused_send = send().output().unwrap();
+    let retained = fs::read_to_string(&claim).ok();
+    let retained_inode = fs::metadata(&claim).ok().map(|metadata| metadata.ino());
+    if retained_inode == Some(inode) {
+        fs::remove_file(&claim).unwrap();
+    }
+    assert_eq!(
+        retained.as_deref(),
+        Some(record.as_str()),
+        "{:?}",
+        refused[0]
+    );
+    assert_eq!(retained_inode, Some(inode));
+    assert_eq!(digest(), before);
+
+    let reason = "retains a dead import owner's record";
+    for output in refused {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(
+            report.get("value").is_none() && report.get("snapshots").is_none(),
+            "{report}"
+        );
+        assert!(
+            report["error"].as_str().unwrap().contains(reason),
+            "{report}"
+        );
+    }
+    #[cfg(feature = "replication-io")]
+    {
+        assert_eq!(refused_send.status.code(), Some(1), "{refused_send:?}");
+        assert!(
+            String::from_utf8_lossy(&refused_send.stderr).contains(reason),
+            "{refused_send:?}"
+        );
+        assert!(!stream.exists());
+    }
+
+    assert_eq!(json(&mut request(&pool_get))["value"], 1);
+    assert_eq!(json(&mut request(&fs_get))["value"], false);
+    let listed = json(&mut request(&list));
+    assert_eq!(
+        listed["volume_snapshots"].as_array().unwrap().len(),
+        1,
+        "{listed}"
+    );
+    assert_eq!(
+        listed["volume_snapshots"][0]["path"], "vol@saved",
+        "{listed}"
+    );
+    #[cfg(feature = "replication-io")]
+    {
+        success(send().output().unwrap());
+        assert!(fs::metadata(&stream).unwrap().len() > 0);
+    }
+    assert!(!claim.exists());
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn offline_pool_property_reads_honor_the_import_claim() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-read-claim");
