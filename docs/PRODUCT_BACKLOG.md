@@ -45483,6 +45483,11 @@ payloads between two receipt observations and then rechecks the exact births
 and live inode under the Pool owner. A refused plan uses guarded admission.
 The write buffer and ordered publication path are unchanged.
 
+**Taken — detach standalone mirror reads of one plain allocation beside holes (snajpagent).**
+Use the existing two-copy receipt verifier on a clean bounded range.
+Hold the exact allocation receipt on Linux and verify sibling sync and
+zero padding. Leave multiple allocations and packed data guarded.
+
 **Both receipts for one plain mirror allocation can read outside the Pool lock.**
 On mounted Linux, FUSE synced during the held peer receipt read; the
 matched baseline waited. The owner pins both exact slots without reading
