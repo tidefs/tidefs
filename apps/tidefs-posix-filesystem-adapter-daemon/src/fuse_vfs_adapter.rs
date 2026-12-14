@@ -3767,7 +3767,7 @@ impl FuseVfsAdapter {
             return;
         }
         let attr_out = crate::workers_meta::fuse_attr_out(ino, &attr.posix, attr.kind);
-        let attr_out = fuse_attr_out_with_ttl(attr_out, self.dentry_policy.positive_attr_ttl);
+        let attr_out = fuse_attr_out_with_ttl(attr_out, self.getattr_reply_ttl());
         self.getattr_cache
             .lock()
             .unwrap()
@@ -3921,10 +3921,29 @@ impl FuseVfsAdapter {
             && self.timestamp_policy == TimestampPolicy::NoAtime
     }
 
-    // Only the owner sees this lifetime. The kernel must still ask for
-    // the owner's atime even if a cached read changed its local copy.
+    // The owner can retain fixed attributes even for a transport that
+    // must revalidate the kernel's copy after each read.
     fn getattr_cache_ttl(&self) -> Duration {
         if self.fixed_local_metadata() {
+            self.base_dentry_policy.positive_attr_ttl
+        } else {
+            self.dentry_policy.positive_attr_ttl
+        }
+    }
+
+    // The local Linux mount builder forces both ro and noatime for this
+    // import. The guest controls its own mount flags, so exclude it.
+    fn fixed_host_reader(&self) -> bool {
+        cfg!(target_os = "linux")
+            && self.fixed_local_metadata()
+            && self.read_only
+            && !self.force_direct_io
+            && !self.writeback_cache_enabled
+            && !self.guest_transport
+    }
+
+    fn getattr_reply_ttl(&self) -> Duration {
+        if self.fixed_host_reader() {
             self.base_dentry_policy.positive_attr_ttl
         } else {
             self.dentry_policy.positive_attr_ttl
@@ -3934,8 +3953,7 @@ impl FuseVfsAdapter {
     fn lookup_reply_policy(&self) -> DentryPolicy {
         let mut policy = self.dentry_policy;
         if self.fixed_local_metadata() {
-            // Names are fixed for this import. Keep attr_valid at zero so
-            // stat still sees the owner's atime after a kernel page hit.
+            // Reuse the name. The first stat still needs GETATTR's projection.
             policy.positive_entry_ttl = self.base_dentry_policy.positive_entry_ttl;
         }
         policy
@@ -4119,12 +4137,7 @@ impl FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn can_use_kernel_reader_locks(&self, no_flush_supported: bool) -> bool {
-        no_flush_supported
-            && self.fixed_local_metadata()
-            && self.read_only
-            && !self.force_direct_io
-            && !self.writeback_cache_enabled
-            && !self.guest_transport
+        no_flush_supported && self.fixed_host_reader()
     }
 
     fn fuse_open_flags_with_read_state(
@@ -5244,7 +5257,7 @@ impl FuseVfsAdapter {
 
         let attr_out = fuse_attr_out_with_ttl(
             crate::workers_meta::fuse_attr_out(ino, &inode_attr.posix, inode_attr.kind),
-            self.dentry_policy.positive_attr_ttl,
+            self.getattr_reply_ttl(),
         );
         if !cache_ttl.is_zero() {
             self.getattr_cache.lock().unwrap().insert(ino, attr_out, cache_ttl, std::time::Instant::now());
@@ -37474,7 +37487,7 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_getattr_fixed_import_reuses_only_the_owner_reply() {
+    fn dispatch_getattr_fixed_import_shares_ttl_only_with_noatime_host() {
         use crate::coherency_profile::CoherencyProfile;
         let (adapter, root) = attr_test_adapter();
         let adapter = adapter.with_coherency_profile(CoherencyProfile::Nearline)
@@ -37485,14 +37498,27 @@ mod tests {
         assert_eq!(adapter.getattr_cache_ttl(), Duration::ZERO);
         adapter.dispatch_getattr(&ctx, 1, 200, None).unwrap();
         assert!(adapter.getattr_cache.lock().unwrap().is_empty());
-        let adapter = adapter.with_local_read_cache_retention(true);
+        let mut adapter = adapter.with_local_read_cache_retention(true)
+            .with_writeback_cache_disabled();
+        adapter.guest_transport = true;
+        assert_eq!(adapter.getattr_reply_ttl(), Duration::ZERO);
+        assert!(!adapter.getattr_cache_ttl().is_zero());
+        adapter.guest_transport = false;
+        let adapter = adapter.with_writeback_cache_enabled();
+        assert_eq!(adapter.getattr_reply_ttl(), Duration::ZERO);
+        let adapter = adapter.with_writeback_cache_disabled();
+        let expected = if cfg!(target_os = "linux") {
+            Duration::from_secs(5)
+        } else {
+            Duration::ZERO
+        };
         let first = adapter.dispatch_getattr(&ctx, 1, 201, None).unwrap();
-        assert_eq!(fuse_attr_out_ttl(&first), Duration::ZERO);
+        assert_eq!(fuse_attr_out_ttl(&first), expected);
         assert!(!adapter.getattr_cache_ttl().is_zero());
         let hit = adapter.dispatch_getattr_with_context(
             || -> &RequestCtx { panic!("a warm GETATTR resolved the caller") }, 1, 202, None,
         ).unwrap();
-        assert_eq!(fuse_attr_out_ttl(&hit), Duration::ZERO);
+        assert_eq!(fuse_attr_out_ttl(&hit), expected);
         assert_eq!(hit.attr.ino, first.attr.ino);
         assert_eq!(hit.attr.atime, first.attr.atime);
         let strict = adapter.with_coherency_profile(CoherencyProfile::Strict);

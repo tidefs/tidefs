@@ -387,6 +387,39 @@ one busy lock doesn't hide the other report. An entry can expire before
 a probe or sweep removes it. Report occupied slots without scanning for
 expiry, along with table bytes already charged to the inode budget.
 
+### Reuse a fixed GETATTR reply in Linux
+
+At `tidefs/tidefs@5964a9558` a buffered open, random 4 KiB read and
+close can hit in Linux yet still take three `GETATTR` round trips in
+addition to `OPEN` and `RELEASE`. A trace of the preceding close change
+counted 6,178 attribute requests for 2,056 opens including setup. Making
+the owner's reply table faster still sends those requests. Omitting
+`OPEN` would lose the owner's permission check and per-open I/O policy.
+
+Let Linux keep a successful `GETATTR` result for the existing profile
+lifetime on a fixed local read-only import. Require both the owner's
+`NoAtime` policy and the Linux mount's `ro,noatime` flags. The mount
+builder forces those flags on this path. A read through this mount
+cannot advance either copy of the access time. A read-only adapter
+alone gives no such guarantee. Exclude guest transport, child mounts,
+writeback and strict mode. Keep the zero attribute lifetime in `LOOKUP`:
+the first attribute refresh still uses the owner's `GETATTR` projection.
+Do not change writable policies, owner error replies or the `OPEN` checks.
+
+Use the kernel's existing inode cache. Allocate no new table, track no
+new handles and count only requests that reach the owner in Pool status.
+Kernel eviction and expiry can bring requests back sooner than expected.
+The owner table remains subject to its own charge and expiry. Export
+retires the mount. A new import gets its own view. This assumes no
+external remount or change to the backing media under the owner.
+
+Compare the whole reopen against the prior build and OpenZFS. Trace
+callbacks outside the timer. Reject if a read moves atime, a later caller
+can reuse the opener's privileges, a writable reimport sees stale bytes
+or a repeated warm stat still needs the owner. Check explicit refresh,
+expiry and mount replacement. Once attributes are warm, the remaining
+per-open work still crosses the owner and can limit concurrent readers.
+
 ### Reuse fixed attributes inside the owner
 
 At `tidefs/tidefs@510fdff27`, the read-only local owner repeated engine
@@ -394,10 +427,10 @@ work on every GETATTR because it also used the kernel's zero attribute
 lifetime inside the daemon. Separate the two lifetimes. On a fixed
 read-only local import with no atime updates, retain an attribute reply
 in the existing per-mount table for the profile's attribute lifetime.
-Charge the table to the existing Pool and dataset inode budgets. Return
-a zero attribute lifetime to Linux on both hits and misses. A read may
-change the kernel's idea of the access time, but the owner still returns
-the fixed time. Strict mode keeps zero lifetimes in both places.
+Charge the table to the existing Pool and dataset inode budgets. This
+change kept the wire lifetime at zero. Fixed Linux host mounts can now
+reuse the wire reply under the rule above. Strict mode keeps both
+lifetimes at zero.
 
 Check request admission before the probe. Resolve the caller only for
 an engine miss. Keep stale inode errors, write-side fences and the
@@ -414,10 +447,9 @@ read-only import fixes that name binding for the mount. On a successful
 lookup, let Linux keep the binding for the profile's existing entry
 lifetime. Strict mode keeps its zero lifetime.
 
-Keep the attribute lifetime at zero. Linux can move a cached access
-time on a read even though the read-only owner suppresses the update.
-A fresh stat must show the owner's time. Leave the daemon's lookup and
-attribute cache policy, negative replies and per-close lock release alone.
+Keep the `LOOKUP` attribute lifetime at zero. The first attribute
+refresh still uses the `GETATTR` projection. This change left the
+daemon's caches, negative replies and per-close lock release alone.
 
 ### Serve the last partial page on an attached filesystem
 

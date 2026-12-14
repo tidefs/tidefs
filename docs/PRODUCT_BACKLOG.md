@@ -26193,10 +26193,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, avoid repeated FUSE attribute requests on fixed local imports.**
-Check the Linux `noatime` mount contract before reusing attributes on
-read-only reopens. Keep owner permission checks and verify times, bytes,
-Pool counters and writable reimport against the previous close policy.
+**Fixed Linux host mounts can reuse GETATTR replies.**
+[Warm reopens](../validation/mounted-ram-admission/README.md#reuse-fixed-attributes-on-warm-reopens)
+cut FUSE attribute requests from 6,178 to two, with bytes, times,
+permissions, and the writable control preserved. In the paired TideFS
+run, median throughput rose from 1,768 to 5,085.5 reopens/s. The run
+alongside OpenZFS showed no throughput gain or latency improvement.
 
 **Fixed local readers can close without a synchronous FUSE flush.**
 Linux handled advisory locks and skipped 2,056 clean flushes without

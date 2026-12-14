@@ -697,8 +697,11 @@ inode-related caches; the lookup counters cover only the inode ARC.
 On an explicit read-only local import with `noatime`, the owner can
 reuse a `GETATTR` reply for the profile's attribute lifetime. The table
 shares the inode budget. A hit here doesn't reach the inode ARC or add
-to its counters. Linux still checks attributes with the owner so `stat`
-shows the owner's access time after a read. Strict mode skips this cache.
+to its counters. On this fixed Linux host mount, the kernel can also
+reuse the reply for the profile's attribute lifetime. Neither copy
+advances access time. A kernel hit adds nothing to the owner's counters.
+Strict mode skips both caches. Writable imports and guest mounts keep
+their existing attribute policies.
 
 Check `mounted_inode_cache.getattr` for the Pool's attribute reply cache.
 In text output, look for `GETATTR replies:`. The `activity` counters run

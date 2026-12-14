@@ -675,6 +675,38 @@ Print Assumptions fixed_attr_matches_engine.
 Print Assumptions fixed_attr_miss.
 Print Assumptions other_import_attr_ttl.
 
+(* A name alone cannot authorize an attribute hit. Only a GETATTR on
+   the fixed local host mount derives a lifetime from both noatime
+   policies. Export creates a new mount without the previous reply. *)
+Definition host_attr_ttl (fixed owner_passive kernel_passive : bool) (profile : nat) :=
+  if fixed && owner_passive && kernel_passive then profile else 0.
+Definition stat_after_read fixed owner_passive kernel_passive profile age
+    (same_mount : bool) (saved advanced live : nat) :=
+  if same_mount && (age <? host_attr_ttl fixed owner_passive kernel_passive profile)
+  then if kernel_passive then saved else advanced
+  else live.
+Theorem host_stat_preserves_owner_time fixed owner_passive kernel_passive profile age
+    same_mount saved advanced live :
+  (same_mount = true -> fixed = true -> owner_passive = true -> saved = live) ->
+  stat_after_read fixed owner_passive kernel_passive profile age
+    same_mount saved advanced live = live.
+Proof.
+  intro Stable. unfold stat_after_read, host_attr_ttl.
+  destruct same_mount, fixed, owner_passive, kernel_passive; simpl; try reflexivity.
+  destruct (age <? profile); auto.
+Qed.
+Theorem host_stat_expired_or_replaced fixed passive kernel profile age same saved moved live :
+  (same = false \/ profile <= age) ->
+  stat_after_read fixed passive kernel profile age same saved moved live = live.
+Proof.
+  unfold stat_after_read, host_attr_ttl.
+  intros [->|H]; [reflexivity|].
+  apply Nat.ltb_ge in H. destruct (_ && _ && _); simpl; try rewrite H;
+    now rewrite andb_false_r.
+Qed.
+Print Assumptions host_stat_preserves_owner_time.
+Print Assumptions host_stat_expired_or_replaced.
+
 (* GETATTR reply probes use the same per-mount pool_sample fold as payloads.
    Expiry is a subset of misses. No probe on a disabled table. *)
 Definition attr_probe (enabled : bool) (age : option nat) (ttl : nat) :=

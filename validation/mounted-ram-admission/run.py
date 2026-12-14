@@ -2466,6 +2466,9 @@ def joined_root_inode_credit(cli, scratch, mode):
                 assert before_payload[ROOT] >= len(pool.payload), before_payload
             assert os.getxattr(pool.file, attribute) == b'r' * 32768
             if mode == 'released-ro':
+                # Force owner probes even when Linux can reuse the fixed reply.
+                for _ in range(2):
+                    sp.check_output(['stat', '--cached=never', '-c', '%i', pool.file], timeout=5)
                 attrs_before = pool.status()['mounted_inode_cache']['getattr']
                 assert attrs_before['activity']['hits'] > 0, attrs_before
             before = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)

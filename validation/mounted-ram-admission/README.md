@@ -739,6 +739,50 @@ reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
 | Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
 | After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
 
+### Reuse fixed attributes on warm reopens
+
+With Linux `6.8.0-147-generic`, a trace counted two `GETATTR` requests
+instead of 6,178 across 2,056 cached open and close cycles. Both builds
+sent all 2,056 `OPEN` and `RELEASE` requests. The writable reimport
+still sent 19 `GETATTR` requests, 19 flushes and 18 reads on both builds.
+
+Use the release CLI at `tidefs/tidefs@5964a9558` and with attribute
+reuse, with the [local reopen fixture](#read-only-local-reopens).
+
+1. Run `warm-reads.py --reopen fixed-stat-before` and `--reopen fixed-stat`
+   respectively. Both check Linux's `ro,noatime` flags, exact bytes and
+   timestamps, refusal of a second caller's open, and mode, size and
+   data after a writable reimport. Of 64 warm checks, 64 reached the
+   old owner and none reached the new one. `stat --cached=never` reached
+   both owners. An `fstat` after the five-second expiry reached each
+   owner once. The writable control kept all write and sync checks.
+2. Trace `--reopen kernel` separately from timing, as in the
+   [clean close procedure](#clean-close-on-a-fixed-local-import).
+   Compare `GETATTR` (opcode 3), including setup and all four batches.
+3. For the paired check, keep separate read-only Pools with identical
+   files mounted on both TideFS builds. Alternate build order over
+   eight pairs of 512 reopens after warmup. Then run `--reopen kernel`
+   alongside OpenZFS `2.2.2-0ubuntu9.5`, in build order before, after,
+   after, before, four batches per invocation. Both builds served every
+   timed read from Linux with no new owner payload reads.
+
+In the paired TideFS runs, median throughput rose from 1,768 to
+5,085.5 reopens/s and median batch p95 fell from 835 to 351 µs. Runs
+alongside OpenZFS varied and did not show a speedup: TideFS went from
+1,824.5 to 1,779 reopens/s and p95 worsened from 793 to 1,892 µs.
+OpenZFS alongside the new build reached 13,196.5 reopens/s at 117 µs
+p95. The paired improvement does not establish a general speedup or
+parity with OpenZFS.
+
+| Series | Build | Filesystem | Median reopens/s | Median p95 µs | Reopens/s per batch | p95 µs per batch |
+|---|---|---|---:|---:|---|---|
+| Paired TideFS | Before | TideFS FUSE | 1,768.0 | 835.0 | 2121, 1885, 1344, 1651, 2023, 1938, 1267, 1107 | 766.382, 856.563, 1325.633, 892.566, 750.352, 757.727, 813.367, 1491.739 |
+| Paired TideFS | After | TideFS FUSE | 5,085.5 | 350.9 | 5227, 5213, 1638, 4178, 5294, 5202, 3784, 4969 | 275.317, 363.760, 751.718, 340.723, 264.154, 291.162, 671.141, 361.065 |
+| Alongside OpenZFS | Before | TideFS FUSE | 1,824.5 | 793.4 | 1190, 2149, 2253, 2027, 1205, 1747, 1696, 1902 | 729.757, 664.511, 645.335, 725.886, 1314.441, 923.265, 1002.089, 856.962 |
+| Alongside OpenZFS | Before | OpenZFS | 15,232.5 | 101.4 | 18202, 20478, 20250, 21318, 7151, 8959, 11291, 12263 | 97.013, 73.915, 64.824, 69.846, 202.723, 206.581, 116.428, 105.803 |
+| Alongside OpenZFS | After | TideFS FUSE | 1,779.0 | 1,892.0 | 5161, 2022, 2953, 1590, 1045, 365, 1282, 1968 | 377.856, 1137.596, 798.620, 1893.715, 2626.656, 8846.535, 2401.008, 1890.368 |
+| Alongside OpenZFS | After | OpenZFS | 13,196.5 | 117.5 | 9825, 10313, 15217, 16041, 9641, 11176, 17832, 16521 | 122.630, 144.148, 110.725, 112.315, 128.785, 128.621, 80.182, 106.386 |
+
 ### Clean close on a fixed local import
 
 Linux skipped 2,056 synchronous `FLUSH` requests on 2,056 cached file

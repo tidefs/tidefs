@@ -621,9 +621,64 @@ with open(sys.argv[1], 'rb', buffering=0) as f:
     print('record lock released on dup close; flock held through final close', flush=True)
 
 
+def check_fixed_stat(pool, mode):
+    flags = os.statvfs(pool.mnt).f_flag
+    assert flags & os.ST_RDONLY and flags & os.ST_NOATIME, flags
+    def attrs():
+        return pool.status()['mounted_inode_cache']['getattr']['activity']
+
+    with pool.file.open('rb', buffering=0) as f:
+        initial = os.fstat(f.fileno())
+        assert initial.st_atime_ns == 946684800000000001
+        assert initial.st_mode & 0o777 == 0o600
+        fields = ('st_ino', 'st_mode', 'st_size', 'st_atime_ns', 'st_mtime_ns', 'st_ctime_ns')
+        expected = tuple(getattr(initial, field) for field in fields)
+        before = attrs()
+        for _ in range(64):
+            assert os.pread(f.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
+            current = os.fstat(f.fileno())
+            assert tuple(getattr(current, field) for field in fields) == expected
+        after = attrs()
+        calls = sum(after[k] - before[k] for k in ('hits', 'misses'))
+        assert calls == (64 if mode == 'fixed-stat-before' else 0), (before, after)
+        print('GETATTR requests for 64 warm checks:', calls, flush=True)
+        fresh_ino = sp.check_output(['stat', '--cached=never', '-c', '%i', pool.file],
+                                    text=True, timeout=5).strip()
+        assert int(fresh_ino) == initial.st_ino
+        fresh = attrs()
+        refresh_calls = sum(fresh[k] - after[k] for k in ('hits', 'misses'))
+        assert refresh_calls > 0, (after, fresh)
+        time.sleep(5.1)  # nearline has a five-second attribute lifetime
+        assert os.fstat(f.fileno()).st_atime_ns == initial.st_atime_ns
+        expired = attrs()
+        assert sum(expired[k] - fresh[k] for k in ('hits', 'misses')) == 1, (fresh, expired)
+        print(f'GETATTR requests after forced refresh: {refresh_calls}; after expiry: 1', flush=True)
+
+    # Use the mount's directory FD so the nobody user can reach the
+    # mounted path even if the private harness lives under /root.
+    parent = os.open(pool.mnt, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with reader_identity(True):
+            assert os.stat(pool.file.name, dir_fd=parent).st_ino == initial.st_ino
+            try:
+                fd = os.open(pool.file.name, os.O_RDONLY, dir_fd=parent)
+            except OSError as error:
+                assert error.errno == errno.EACCES, error
+            else:
+                os.close(fd)
+                raise AssertionError('warm stat let a second caller read a private file')
+    finally:
+        os.close(parent)
+    print('warm attributes did not bypass the owner open check', flush=True)
+
+
 def compare_reopens(pool, other, mode):
-    pool.mount('read-only', '--read-only')
+    fixed_stat = mode in ('fixed-stat-before', 'fixed-stat')
+    options = ('--coherency', 'nearline', '--options', 'allow_other') if fixed_stat else ()
+    pool.mount('read-only', '--read-only', *options)
     initial = pool.file.stat()
+    if fixed_stat:
+        check_fixed_stat(pool, mode)
     if mode == 'clean':
         check_clean_close(pool.file)
     if mode in ('attrs-before', 'attrs', 'getattr'):
@@ -717,10 +772,15 @@ def compare_reopens(pool, other, mode):
     with pool.file.open('rb', buffering=0) as reader:
         assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == b'new' + EXPECTED[0][3:]
     os.truncate(pool.file, OFFSETS[0] + 3)
+    if fixed_stat:
+        pool.file.chmod(0o644)
     changed = PAYLOAD[:OFFSETS[0]] + b'new'
     assert pool.file.read_bytes() == changed
     pool.export()
     pool.mount('new-view', '--read-only')
+    if fixed_stat:
+        current = pool.file.stat()
+        assert current.st_mode & 0o777 == 0o644 and current.st_size == len(changed)
     for _ in range(2):
         assert pool.file.read_bytes() == changed
     pool.export()
@@ -741,6 +801,11 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
         stack.callback(pool.close)
         pool.payload = PAYLOAD
         pool.seed()
+        if reopen in ('fixed-stat-before', 'fixed-stat'):
+            pool.mount('private')
+            pool.file.chmod(0o600)
+            os.utime(pool.file, ns=(946684800000000001, 946684800000000002))
+            pool.export()
         neighbor = reopen == 'unrelated'
         if neighbor:
             pool.mount('neighbor')
@@ -786,7 +851,7 @@ if __name__ == '__main__':
                                           'rotate-group-history', 'rotate-offset-before', 'rotate-offset'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'held', 'unrelated', 'clean', 'attrs-before', 'attrs',
-                                          'getattr', 'metadata-before', 'metadata'),
+                                          'getattr', 'metadata-before', 'metadata', 'fixed-stat-before', 'fixed-stat'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()
