@@ -3783,9 +3783,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, launch a storage node from JSON without duplicate flags.**
-Use the JSON file as the sole configuration source. Reject mixed launch modes
-rather than silently ignoring command-line settings.
+**Storage-node JSON launch uses the file as its only configuration source.**
+Linux loopback verified that `server --config PATH` uses the address and trust
+settings from the file and reopens the exact snapshot data. Combining `--config`
+with other server flags, including `--node-id` or `--bind`, fails before the
+server starts. Flag-only launch still requires both endpoint flags.
+See the [loopback test](../validation/remote-snapshot-receipt/README.md).
 
 **Storage-node snapshot receive preserves its receipt when stdout fails.**
 On Linux loopback, the receiver reopened the exact data after the client's
