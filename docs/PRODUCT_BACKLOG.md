@@ -5175,6 +5175,10 @@ a cold catalog read found the surviving volume and filesystem but not
 the destroyed volume. Live routing, filesystem destroy, and resize are
 unchanged by this slice.
 
+**Taken — session e384, validate reclaim candidates before offline volume destroy.**
+Refuse unreadable volume data before the command opens a writer. Preserve the
+admitted identity check and the existing live reclaim path.
+
 **Uncertain offline dataset creation releases the stopped import claim.**
 A failed selector write on the second mirror member returned an error asking
 for reopen, removed the claim, and left both labels `ACTIVE`. Read-only
