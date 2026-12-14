@@ -992,6 +992,39 @@ mod tests {
     use tidefs_canonical_frame::{DatasetId, Kind, ObjectId, HEADER_BYTES};
 
     #[test]
+    fn frame_image_credit_bounds_retention_but_not_fresh_authentication() {
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([3; 16]),
+            version: 1,
+            ordinal: 0,
+            dataset: DatasetId([4; 16]),
+        };
+        let mut bytes = [0; FRAME_BYTES];
+        let frame = encode_into(key, b"verified data", &mut bytes).unwrap();
+        let first = FramePlacement {
+            identity: MemberIdentity { pool: [1; 16], member: [2; 16] },
+            offset: LABEL_AREA_BYTES,
+            allocation_generation: NonZeroU64::MIN,
+            frame,
+        };
+        let second = FramePlacement { offset: first.offset + BLOCK, ..first };
+        let mut images = FrameImages::default();
+        images.verify(&first, &bytes, 0).unwrap();
+        assert!(images.slots.is_empty());
+        images.verify(&first, &bytes, 1).unwrap();
+        images.verify(&second, &bytes, 1).unwrap();
+        assert_eq!(images.slots.len(), 1);
+        assert!(images.slots.contains_key(&first.offset));
+        bytes[HEADER_BYTES] ^= 1;
+        for p in [first, second] {
+            assert!(matches!(images.verify(&p, &bytes, 1), Err(Error::Frame(FrameError::DigestMismatch))));
+        }
+        assert!(matches!(FrameImages::default().verify(&first, &bytes, 0),
+            Err(Error::Frame(FrameError::DigestMismatch))));
+    }
+
+    #[test]
     fn single_frame_writeback_refuses_corruption_after_backing_sync() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("member");
