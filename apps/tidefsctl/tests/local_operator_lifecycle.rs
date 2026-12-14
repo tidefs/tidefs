@@ -11531,10 +11531,14 @@ fn pool_create_reports_created_identity_after_mount_and_stdout_fail() {
 
 #[test]
 #[ignore = "requires /dev/full, /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn pool_create_reports_completed_creation_when_json_stdout_fails() {
+fn pool_create_reports_completed_creation_when_stdout_fails() {
     let work = tempfile::tempdir().unwrap();
-    for mounted in [false, true] {
-        let pool = Pool::new(work.path(), if mounted { "stdout-mounted" } else { "stdout-exported" });
+    for (mounted, json_receipt, suffix) in [
+        (false, true, "json-exported"),
+        (true, true, "json-mounted"),
+        (true, false, "text-mounted"),
+    ] {
+        let pool = Pool::new(work.path(), suffix);
         let mut command = pool.create();
         if mounted {
             command.arg("--mountpoint").arg(&pool.mount);
@@ -11542,7 +11546,10 @@ fn pool_create_reports_completed_creation_when_json_stdout_fails() {
             command.arg("--no-mount");
         }
         let full = File::options().write(true).open("/dev/full").unwrap();
-        let output = command.arg("--json").stdout(Stdio::from(full)).output().unwrap();
+        if json_receipt {
+            command.arg("--json");
+        }
+        let output = command.stdout(Stdio::from(full)).output().unwrap();
         let scan = json(ctl().args(["pool", "scan", "--devices"]).arg(&pool.member));
         assert_eq!(scan["devices"][0]["pool_name"], pool.name, "{scan}");
         let guid = scan["devices"][0]["pool_guid"].as_str().unwrap();
@@ -11550,7 +11557,8 @@ fn pool_create_reports_completed_creation_when_json_stdout_fails() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let state = if mounted { "ACTIVE" } else { "EXPORTED" };
         assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("failed to write JSON receipt to stdout:"), "{stderr}");
+        let format = if json_receipt { "JSON" } else { "text" };
+        assert!(stderr.contains(&format!("failed to write {format} receipt to stdout:")), "{stderr}");
         assert!(stderr.contains("No space left on device") && !stderr.contains("panicked"), "{stderr}");
         assert!(stderr.contains(&format!("Pool '{}' ({guid}) was created; state: {state}", pool.name)), "{stderr}");
         if mounted {

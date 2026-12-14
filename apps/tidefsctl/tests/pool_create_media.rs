@@ -444,6 +444,42 @@ fn pool_encryption_requires_an_exact_feature_flag() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn encrypted_create_preserves_the_text_receipt_when_stdout_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use tidefs_local_object_store::encrypt::{PoolEncryptionKey, SealedPoolKeyEnvelope};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let envelope = dir.path().join("key.envelope");
+    let _member = member(&path);
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let out = create_command("text-receipt", &[&path], false)
+        .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+        .args(["--feature-flags", "encryption", "--encryption-envelope"])
+        .arg(&envelope).stdout(Stdio::from(full)).output().unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "scan", "--json", "--devices"]).arg(&path).output().unwrap();
+    assert!(scan.status.success(), "{scan:?}");
+    let labels: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let label = &labels["devices"][0];
+    assert_eq!(label["pool_name"], "text-receipt", "{label}");
+    let guid = label["pool_guid"].as_str().unwrap();
+    assert_eq!(envelope.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let sealed = SealedPoolKeyEnvelope::read_from_file(&envelope).unwrap();
+    let key = PoolEncryptionKey::unseal(&sealed, &[0x42; 32]).unwrap();
+    let fingerprint = blake3::keyed_hash(key.as_bytes(), b"tidefs-enc-fp").to_hex();
+
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(&format!("Pool 'text-receipt' ({guid}) was created; state: EXPORTED")), "{stderr}");
+    assert!(stderr.contains(&format!("encryption envelope: {envelope:?}")), "{stderr}");
+    assert!(stderr.contains(&format!("encryption key fingerprint: {}", &fingerprint[..16])), "{stderr}");
+    assert!(stderr.contains("failed to write text receipt to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn encrypted_create_refuses_a_new_key_for_retained_labels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member.img");
