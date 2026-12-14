@@ -23496,6 +23496,8 @@ mod tests {
         let pending = pool.pending_deletion_for_subject(IoClass::Data, deleted).unwrap();
         let mut r1 = pool.plan_pool_wide_placement(IoClass::Data, root, new.as_bytes().len(), &[0]).unwrap();
         r1.generation = pool.allocate_placement_receipt_generation().unwrap();
+        #[cfg(target_os = "linux")]
+        let receipt_plan = r1.encode().unwrap();
         r1.payload_digest = digest32(new.as_bytes());
         let wire = pool.prepare_single_raw_checkpoint(&mut r1, Some(&r0)).unwrap();
         pool.sync_all().unwrap();
@@ -23562,7 +23564,7 @@ mod tests {
             landing: new_root.record_offset..r1_location.record_offset + 4096,
             metadata: metadata.clone(), window: window.clone(),
             root_birth: old_frontier, receipt_birth: old_frontier + 1,
-            root: new.as_bytes(), receipt: &wire,
+            root: new.as_bytes(), receipt_plan: &receipt_plan,
         };
         #[cfg(not(target_os = "linux"))]
         let _ = (metadata, window);
@@ -23591,6 +23593,7 @@ mod tests {
                     assert_eq!(bytes, old.as_bytes());
                     let verify = |expected| closed.verify_ingest_installed_prepare(predecessor, &expected);
                     if slots == i1 {
+                        assert_eq!(closed.derive_ingest_receipt(r0.generation, new.as_bytes(), &receipt_plan).unwrap(), wire);
                         verify(assignment()).unwrap();
                         let mut wrong = assignment();
                         wrong.metadata.end += align;
@@ -23602,9 +23605,19 @@ mod tests {
                         wrong.root_birth -= 1;
                         assert!(verify(wrong).is_err());
                         assert!(verify(IngestInstalledPrepare { root: old.as_bytes(), ..assignment() }).is_err());
-                        let mut wrong_wire = wire.clone();
-                        wrong_wire[0] ^= 1;
-                        assert!(verify(IngestInstalledPrepare { receipt: &wrong_wire, ..assignment() }).is_err());
+                        // Neither the final wire nor a plan for a different
+                        // generation is the assigned zero-digest plan.
+                        assert_invalid_options_reason_contains(
+                            verify(IngestInstalledPrepare { receipt_plan: &wire, ..assignment() }),
+                            "invalid frozen ingest receipt plan",
+                        );
+                        let mut wrong_plan = PlacementReceipt::decode(&receipt_plan).unwrap();
+                        wrong_plan.generation = r0.generation;
+                        let wrong_plan = wrong_plan.encode().unwrap();
+                        assert_invalid_options_reason_contains(
+                            verify(IngestInstalledPrepare { receipt_plan: &wrong_plan, ..assignment() }),
+                            "invalid frozen ingest receipt plan",
+                        );
                         assert_eq!(closed.read_ingest_startup_root().unwrap().1, predecessor);
                     } else {
                         assert!(verify(assignment()).is_err());

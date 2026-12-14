@@ -1127,9 +1127,13 @@ the parent does not authenticate the assigned successor geometry or
 either prepared frame, and the reader does not follow the older pointer.
 
 At the closed Pool boundary, the installed-pair check takes an independently
-expected root and receipt, both assigned births, and the exact successor
-metadata and append ranges. It checks every retained frame that intersects
-the two landing slots. Only the exact pair can reach bounded frame readback,
+derived root, the frozen receipt plan, both assigned births, and the exact
+successor metadata and append ranges. The plan uses the existing strict
+receipt encoding with its two payload digests zeroed. Pool fills both
+digests from the derived root, without rerunning the placement planner or
+reading candidate data to construct the expectation. It checks every
+retained frame that intersects the two landing slots. Only the exact pair
+can reach bounded frame readback,
 strict receipt verification, and the fixed-selector recheck. The observation
 does not select the successor. The closed Runtime still refuses an installed
 successor: it does not yet derive these expectations from the frozen assignment
