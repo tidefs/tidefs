@@ -13146,6 +13146,32 @@ mod tests {
         assert_eq!(sent["json"]["roots"], decoded.roots.len());
         assert_eq!(sent["json"]["records"], decoded.total_records);
         assert_eq!(sent["json"]["payload_bytes"], decoded.payload_bytes);
+
+        let output = root.path().join("live-incremental-v2.vfs");
+        let sent = live_snapshot_admin(
+            &engine,
+            "send",
+            json!({
+                "output": output,
+                "format": "vfssend2",
+                "incremental": true,
+                "from_root": live_from_root_hex(&baseline_root),
+                "pool_id": "11111111111111111111111111111111",
+                "dataset_id": "22222222222222222222222222222222",
+            }),
+            true,
+        );
+        assert_eq!(sent["ok"], true, "incremental VFSSEND2 response: {sent}");
+        let written = std::fs::read(output).expect("read incremental VFSSEND2 file");
+        let collected = crate::vfssend2_bridge::export_incremental_vfssend2_from_changed_records(
+            &expected, [0x11; 16], [0x22; 16],
+        ).expect("collect incremental VFSSEND2 bytes");
+        assert_eq!(written, collected);
+        let (header, _) = tidefs_send_stream::decode_stream(&written).expect("verify VFSSEND2 frames");
+        assert_eq!(header.source_pool_id, [0x11; 16]);
+        assert_eq!(header.source_dataset_id, [0x22; 16]);
+        assert_eq!(sent["json"]["bytes"], written.len());
+        assert_eq!(sent["json"]["records"], expected.total_records);
     }
 
     #[cfg(feature = "replication-io")]

@@ -2382,6 +2382,78 @@ fn live_full_vfssend1_does_not_buffer_the_stream() {
 #[cfg(feature = "replication-io")]
 #[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
+fn live_vfssend2_writes_without_collecting_encoded_bytes() {
+    use std::io::{Read, Write};
+
+    const MIB: usize = 1 << 20;
+    const PAYLOAD: usize = 56 * MIB;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-v2-send-stage");
+    File::options().write(true).open(&pool.member).unwrap().set_len(512 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    {
+        let mut data = File::create(pool.mount.join("data")).unwrap();
+        let mut chunk = vec![0; MIB];
+        for i in 0..(PAYLOAD / MIB) {
+            blake3::Hasher::new().update(&i.to_le_bytes()).finalize_xof().fill(&mut chunk);
+            data.write_all(&chunk).unwrap();
+            data.sync_all().unwrap();
+        }
+    }
+    let snapshot = format!("{}@retained", pool.name);
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+    let witness = pool.mount.join("current");
+    fs::write(&witness, b"live VFSSEND2 witness").unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    pool.export();
+    pool.mount_again(&[]);
+
+    let proc = PathBuf::from(format!("/proc/{}", pool.child.as_ref().unwrap().id()));
+    let peak = || -> u64 {
+        let status = fs::read_to_string(proc.join("status")).unwrap();
+        status.lines().find_map(|line| line.strip_prefix("VmHWM:"))
+            .unwrap().split_whitespace().next().unwrap().parse().unwrap()
+    };
+    fs::write(proc.join("clear_refs"), b"5").unwrap();
+    let before = peak();
+    let send = |dest: &Path| bounded_mount_ctl(
+        &pool.mount, &["snapshot", "send", &pool.name, "--format", "vfssend2",
+            "--output", dest.to_str().unwrap()],
+    );
+    let host = work.path().join("stream.vfs");
+    success(send(&host));
+    let after = peak();
+    let bytes = fs::metadata(&host).unwrap().len();
+    assert!(bytes >= (2 * PAYLOAD) as u64, "retained root or current payload missing: {bytes}");
+    let mut magic = [0; 8];
+    File::open(&host).unwrap().read_exact(&mut magic).unwrap();
+    assert_eq!(&magic, b"VFSSEND2");
+    let growth_kib = after.saturating_sub(before);
+    eprintln!("live VFSSEND2: {bytes} bytes, peak RSS {before} -> {after} KiB");
+    assert!(growth_kib < 288 * 1024, "live owner buffered the encoded VFSSEND2 stream");
+
+    let output_dir = work.path().join("small-output");
+    fs::create_dir(&output_dir).unwrap();
+    let _mount = TestTmpfs::mount(&output_dir, "2m");
+    let refused = send(&output_dir.join("no-space.vfs"));
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("No space left on device"), "{refused:?}");
+    assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
+    let same_mount = pool.mount.join("stream.vfs");
+    success(send(&same_mount));
+    let digest = |path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    assert_eq!(digest(&same_mount), digest(&host));
+    let refused = send(&same_mount);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert_eq!(digest(&same_mount), digest(&host));
+    assert_eq!(fs::read(witness).unwrap(), b"live VFSSEND2 witness");
+    pool.export();
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn live_incremental_vfssend1_does_not_buffer_the_stream() {
     use std::io::Write;
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};

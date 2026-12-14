@@ -3414,6 +3414,33 @@ mod tests {
     }
 
     #[test]
+    fn write_to_preserves_checkpoint_frames_and_propagates_write_failure() {
+        let mut header = header();
+        header.checkpoint_interval_records = 3;
+        header.max_record_payload = 4;
+        let mut snapshot = SnapshotDelta::new(id(3), "snap-a", 7);
+        snapshot.objects.push(object(10, b"abcdefghijkl"));
+        snapshot.objects.push(object(11, b"goodbye"));
+        let builder = SendBuilder::full(header, vec![snapshot]).unwrap();
+        assert!(builder.stats().resume_points > 0);
+        let encoded = builder.encode().unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        assert_eq!(builder.write_to(&mut file).unwrap(), encoded.len() as u64);
+        use std::io::{Read, Seek};
+        file.rewind().unwrap();
+        let mut written = Vec::new();
+        file.read_to_end(&mut written).unwrap();
+        assert_eq!(written, encoded);
+        assert_eq!(decode_stream(&written).unwrap().1.len(), builder.records().len() + 1);
+
+        // A short write followed by an error must not be reported complete.
+        let mut short = [0; 128];
+        let mut writer = &mut short[..];
+        assert_eq!(builder.write_to(&mut writer).unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+        assert_eq!(short.as_slice(), &encoded[..short.len()]);
+    }
+
+    #[test]
     fn receive_full_send_reconstructs_dataset() {
         let mut snapshot = SnapshotDelta::new(id(3), "snap-a", 7);
         snapshot.objects.push(object(10, b"hello world"));
