@@ -20069,12 +20069,13 @@ prepare, selection, and final sync took a combined median 4.32 ms of a
 encoding alone cannot close the OpenZFS gap. No runtime or replay change.
 
 **Taken — session b851, M3 read-only FUSE observation of acknowledged native file ranges.**
-After the packaged native VFS acknowledges `O_DSYNC`/`fdatasync`, stop
-its VM without a fold. Compare read-only native and read-only FUSE
-opens of the exact member, with hash checks proving neither changes
-it. Pin the selected head and bytes; keep writable FUSE recovery as a
-positive control. This scope is the existing filesystem overwrite log,
-not the new write format, Pool replayable block, or fresh-file admission.
+Fix activation of the ordinary local FUSE filesystem on a member with a
+selected, unfolded filesystem intent prefix. A mounted view must not
+return predecessor bytes for an acknowledged in-place overwrite. First
+make the read-only admission fail closed if the prefix cannot be served;
+then check exact non-mutating observation against the installed native
+carrier. Keep offline committed-root inspection, writable recovery,
+format, clustered FUSE read completion, and new intent kinds separate.
 
 **M3 fails: FUSE read-only mounts expose stale bytes after acknowledged native overwrites.**
 The independently installed QA package at `dad0a4a7e30b35eeea6266add4f523c64444ffef`
