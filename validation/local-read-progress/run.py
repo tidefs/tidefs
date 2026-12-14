@@ -44,6 +44,8 @@ OVERWRITE_ADMISSION = {
     "overwrite-buffered-within-chunk": MANIFEST_PATCH,
     "overwrite-buffered-within-chunk-small": MANIFEST_PATCH[:2048],
     "overwrite-eof": MANIFEST_PATCH,
+    "overwrite-eof-crossing-tail": MANIFEST_PATCH,
+    "overwrite-eof-earlier-chunk": MANIFEST_PATCH,
     "overwrite-eof-gap": MANIFEST_PATCH,
     "overwrite-eof-gap-crossing": MANIFEST_PATCH,
     "overwrite-eof-gap-new-chunk": MANIFEST_PATCH,
@@ -379,6 +381,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         offset -= 1024
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         offset += CHUNK // 2
+    elif overwrite_admission in ("overwrite-eof-crossing-tail", "overwrite-eof-earlier-chunk"):
+        offset += CHUNK - len(MANIFEST_PATCH) // 2
     elif overwrite_admission == "overwrite-eof-gap-crossing":
         # Same 4 KiB gap, but the write extends beyond the old EOF chunk.
         offset += CHUNK - len(MANIFEST_PATCH) // 2
@@ -525,8 +529,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             if overwrite_admission in ("shrink-cold-removed", SHRINK_OWNER_LOSS):
                 tail_start += CHUNK
             readable = readable[:tail_start] + SHRINK_TAIL_WITNESS + readable[tail_start + len(SHRINK_TAIL_WITNESS):]
-        if overwrite_admission == "overwrite-eof":
+        if overwrite_admission in ("overwrite-eof", "overwrite-eof-crossing-tail"):
             readable = readable[:offset + 4096]
+        elif overwrite_admission == "overwrite-eof-earlier-chunk":
+            readable = readable[:offset + len(MANIFEST_PATCH) // 2 + 4096]
         elif overwrite_admission in ("overwrite-eof-gap", "overwrite-eof-gap-crossing"):
             readable = readable[:offset - 4096]
         elif overwrite_admission == "overwrite-eof-gap-new-chunk":
@@ -1409,7 +1415,8 @@ if __name__ == "__main__":
         if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
             parser.error("--view-policy requires an attached child read during a held writer")
         if args.mirror and args.overwrite_admission not in ("overwrite-admission", *BUFFERED_OVERWRITE,
-                                                          "overwrite-eof-gap", "overwrite-eof-gap-crossing",
+                                                          "overwrite-eof", "overwrite-eof-crossing-tail",
+                                                          "overwrite-eof-earlier-chunk", "overwrite-eof-gap", "overwrite-eof-gap-crossing",
                                                           "overwrite-eof-gap-new-chunk", *SYNC_OVERWRITE,
                                                           *MIRROR_APPEND_CASES):
             parser.error("--mirror requires a supported overwrite, sync or append case")
