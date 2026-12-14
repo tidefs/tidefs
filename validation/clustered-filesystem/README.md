@@ -533,7 +533,19 @@ cluster-delegation Rocq audit passed. The experiment bounds retained
 listings on one node; it does not qualify performance, total memory, or
 cluster-wide accounting.
 
-| Artifact | SHA-256 |
+The limit is now in the Linux clustered mount. For the landed behavior,
+run `--directory-ram-pressure bounded` as above, then run `--mounted
+--shared-directories` in another private namespace without a host policy.
+The current-base replay passed both runs and the full Rocq audit.
+
+| Current-base artifact | SHA-256 |
+| --- | --- |
+| Full CLI | `894b0f9626ade331f27fdc23a9833335b2f3c95d08d8ff0b8b70442b1d2fcc5b` |
+| Full-slot recovery console | `c3a9f75bb89c4d6c38f2833bfe19cd1383f23d8f5a2cf9a671a4544916297556` |
+| No-policy console | `47289afe2aa2cf5f2cb12f2e193c1cf4c58d4bc33e85e1eb789ad35e0b97c585` |
+| Rocq audit | `60aacf52e51a343b4e36b152340af7442dbe969d99ac48cd54b04e7718359fb6` |
+
+| Original experimental artifact | SHA-256 |
 | --- | --- |
 | Control CLI | `f2a7213a3dfd73a53f1032661321c8cf53a68932dd5379072a357d6379fafb97` |
 | Candidate CLI | `aa3dbcf290fd98b605a900f0237ed288f4685181737ad32fbf1b919c2ff7adfc` |

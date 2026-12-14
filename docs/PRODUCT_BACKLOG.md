@@ -29858,10 +29858,11 @@ Both mounts exported cleanly and the replacement reopened with exact
 bytes. The two missing-member rebuild interruption tests also passed.
 This changes local retention, not rebuild custody or cluster-wide limits.
 
-**Taken — snajpagent cache goal: enforce configured node RAM on clustered FUSE directory captures.**
-Integrate the verified hard-limit fix on current master; full node RAM
-must not block sync-only recovery or permit stale listings. This is a
-resource-bound correction, not a performance or cluster-budget claim.
+**Integrated — clustered FUSE directory captures respect configured node RAM.**
+[Linux FUSE checks](../validation/clustered-filesystem/README.md#recover-a-pending-edit-without-directory-ram)
+refused a new listing when the host limit was full. A sync-only handle
+recovered a committed edit without publishing it twice. The last close
+released the dataset's charge. This does not add a cluster-wide budget.
 
 **Verified experimentally — local snapshots and clustered directory captures share one node limit.**
 [Both Linux FUSE runs](../validation/clustered-filesystem/README.md#share-the-last-node-ram-cell)
