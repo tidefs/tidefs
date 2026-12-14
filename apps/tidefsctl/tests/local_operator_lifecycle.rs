@@ -2022,6 +2022,69 @@ fn headless_owner_requires_a_complete_status_request() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn live_import_keeps_explicit_member_paths_off_the_owner_request() {
+    use std::ffi::OsStr;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixStream};
+    use tidefs_vfs_engine::{
+        LivePoolAdminArg, LivePoolAdminCommand, LivePoolAdminOutput, LivePoolAdminRequest,
+        LivePoolAdminResponse, LivePoolAdminResponseBody,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "headless-local-member-path");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let import = |member: &Path| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(member);
+        command
+    };
+    let owner = json(&mut import(&pool.member));
+    let uuid = owner["pool_uuid"].as_str().unwrap();
+    let alias = work.path().join(OsStr::from_bytes(b"selected-\xff.img"));
+    symlink(&pool.member, &alias).unwrap();
+    let reused = json(&mut import(&alias));
+    let blank = work.path().join(OsStr::from_bytes(b"selected-\xfe.img"));
+    File::create(&blank).unwrap().set_len(fs::metadata(&pool.member).unwrap().len()).unwrap();
+    let refused = import(&blank).arg("--json").output().unwrap();
+
+    // The running daemon rejects the retired field. Successful reuse above
+    // therefore cannot depend on sending either path over the owner socket.
+    let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::PoolImport, &pool.name);
+    request.pool_uuid = Some(uuid.to_owned());
+    request.output = LivePoolAdminOutput::MachineJson;
+    request.args.0.insert("no_mount".into(), LivePoolAdminArg::Bool(true));
+    request.args.0.insert("devices".into(), LivePoolAdminArg::Array(vec![
+        LivePoolAdminArg::String(pool.member.to_str().unwrap().to_owned()),
+    ]));
+    let socket = Path::new("/run/tidefs/pools").join(uuid).join("owner.sock");
+    let mut stream = UnixStream::connect(socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(8))).unwrap();
+    writeln!(stream, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).unwrap();
+    assert!(reply.ends_with('\n'), "{reply:?}");
+    let rejected: LivePoolAdminResponse = serde_json::from_str(&reply).unwrap();
+    pool.export();
+
+    assert_eq!(reused["pid"], owner["pid"]);
+    assert_eq!(reused["pool_uuid"], uuid);
+    assert_eq!(reused["already_owned"], true);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("already_owned").is_none(), "{report}");
+    assert_eq!(rejected.exit_code, 2, "{rejected:?}");
+    let LivePoolAdminResponseBody::Error { message, .. } = rejected.body else {
+        panic!("expected a malformed request error: {rejected:?}");
+    };
+    assert!(message.contains("unsupported argument 'devices'"), "{message}");
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "headless");
