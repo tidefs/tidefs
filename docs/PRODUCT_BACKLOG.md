@@ -7896,6 +7896,11 @@ RAM-backed ext4 fixture recovered the exact snapshot bytes after clean detach
 for both text and JSON output failures. A duplicate request still refused
 without advancing the generation. This does not test power-loss durability.
 
+**Taken — snajpagent 326b, inspect a timed-out live block snapshot.** Query
+the exact snapshot on the same canonical ublk attachment without reopening
+the member, mutating the held writer, or retrying the capture. An observation
+reports verified presence or absence at the held root, not an earlier reply.
+
 **Live block snapshot replies have a separate ten-second deadline.** The
 one-second request framing and reclaim deadlines are unchanged. In a matched
 disk-backed Linux ublk test, delaying one real member sync made the old
