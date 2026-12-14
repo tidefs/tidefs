@@ -96,6 +96,7 @@ SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LO
 SHRINK_COLD_SEAL = "shrink-cold-seal"
 SHRINK_WARM_SEAL = "shrink-warm-seal"
 SHRINK_ALIGNED_MANIFEST = ("shrink-aligned-warm-seal", "shrink-aligned-cold-seal")
+MIRROR_SHRINK = (*SHRINK_ALIGNED_MANIFEST, SHRINK_WARM_SEAL)
 SHRINK_ZERO_BATCH = "shrink-zero-cold-batch"
 SHRINK_ZERO_MANIFEST = ("shrink-zero-warm-seal", "shrink-zero-cold-seal", SHRINK_ZERO_BATCH)
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
@@ -665,6 +666,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
         if mirror:
             child_env["TIDEFS_TEST_STALL_MEMBER"] = str(members[1])
+            if overwrite_admission in MIRROR_SHRINK:
+                # Hold the peer's first payload, whether the verifier is
+                # detached or the ordinary path reads it under the owner.
+                child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
         if overwrite_admission in SYNC_OVERWRITE and overwrite_admission != "overwrite-sync-whole":
             # Find this exact old chunk on the peer after exporting the seed.
             # A large read elsewhere in the operation does not count.
@@ -953,7 +958,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         else:
             # Allow the peer-range writer to reach its real fsync on a busy
             # guest. Both arms still wait less than the interposer's 15 s gate.
-            timeout = 5 if mirror and overwrite_admission in (*MIRROR_RANGE_EDITS, *SPARSE_SEEK) else 1.5
+            timeout = 5 if mirror and overwrite_admission in (*MIRROR_RANGE_EDITS, *SPARSE_SEEK, *MIRROR_SHRINK) else 1.5
             completed = bool(select([second.stdout], [], [], timeout)[0])
         if completed and not pressure:
             assert second.stdout.readline() == b"verified\n"
@@ -1459,8 +1464,9 @@ if __name__ == "__main__":
                                                           "overwrite-eof", "overwrite-eof-crossing-tail",
                                                           "overwrite-eof-earlier-chunk", "overwrite-eof-gap", "overwrite-eof-gap-crossing",
                                                           "overwrite-eof-gap-new-chunk", *SYNC_OVERWRITE,
-                                                          *MIRROR_APPEND_CASES, *MIRROR_RANGE_EDITS, *SPARSE_SEEK):
-            parser.error("--mirror requires a supported overwrite, sync, append, range-edit or sparse seek case")
+                                                          *MIRROR_APPEND_CASES, *MIRROR_RANGE_EDITS, *SPARSE_SEEK,
+                                                          *MIRROR_SHRINK):
+            parser.error("--mirror requires a supported overwrite, sync, append, range-edit, sparse seek or shrink case")
         if args.overwrite_admission == "append-mirror-conflict" and not (args.mirror and args.require_overlap):
             parser.error("append-mirror-conflict requires --mirror and --require-overlap")
         if args.overwrite_admission in SYNC_OVERWRITE and not args.mirror:
