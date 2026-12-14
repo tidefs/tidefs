@@ -3,7 +3,7 @@
 use rustix::fs::{fstatfs, openat2, Mode, OFlags, ResolveFlags};
 use std::{fs::File, io, os::unix::fs::{FileExt, MetadataExt}, path::Path};
 use tidefs_canonical_frame::{encode_into, verify, FrameRef, FRAME_BYTES};
-use tidefs_local_member::{PackDirectory, PackQuotaCeilings, PackQuotaIdentity};
+use tidefs_local_member::{DisposableFrames, PackDirectory, PackQuotaCeilings, PackQuotaIdentity};
 
 const SLOTS: usize = 16;
 const BYTES: u64 = (SLOTS * FRAME_BYTES) as u64;
@@ -11,8 +11,7 @@ const BYTES: u64 = (SLOTS * FRAME_BYTES) as u64;
 struct Sector([u8; FRAME_BYTES]);
 
 pub(super) struct DiskFrames {
-    file: File,
-    _quota: PackDirectory,
+    extent: DisposableFrames,
     populated: u16,
     hits: u64,
     rejected: u64,
@@ -38,12 +37,12 @@ impl DiskFrames {
         if !matches!(driver.file_name().and_then(|n| n.to_str()), Some("virtio_blk" | "nvme")) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        let (file, quota) = PackDirectory::reserve_disposable_frames(dir, scope.pool, scope.dataset,
+        let extent = PackDirectory::reserve_disposable_frames(dir, scope.pool, scope.dataset,
             identity, ceilings, BYTES).map_err(|e| match e {
                 tidefs_local_member::Error::Io(e) => e,
                 other => io::Error::other(other),
             })?;
-        Ok(Self { file, _quota: quota, populated: 0, hits: 0, rejected: 0, fills: 0 })
+        Ok(Self { extent, populated: 0, hits: 0, rejected: 0, fills: 0 })
     }
 
     fn location(reference: FrameRef) -> (u16, u64) {
@@ -55,7 +54,7 @@ impl DiskFrames {
         let (bit, offset) = Self::location(reference);
         if self.populated & bit == 0 { return false; }
         let mut sector = Sector([0; FRAME_BYTES]);
-        if self.file.read_at(&mut sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
+        if self.extent.file().read_at(&mut sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
             if let Ok(bytes) = verify(&reference, &sector.0) {
                 dst.copy_from_slice(bytes);
                 self.hits = self.hits.saturating_add(1);
@@ -72,7 +71,7 @@ impl DiskFrames {
         let mut sector = Sector([0; FRAME_BYTES]);
         if encode_into(reference.key, bytes, &mut sector.0) != Ok(reference) { return; }
         self.populated &= !bit;
-        if self.file.write_at(&sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
+        if self.extent.file().write_at(&sector.0, offset).is_ok_and(|n| n == FRAME_BYTES) {
             self.populated |= bit;
             self.fills = self.fills.saturating_add(1);
         }

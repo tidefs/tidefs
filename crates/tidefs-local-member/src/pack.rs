@@ -92,6 +92,22 @@ pub struct PackDirectory {
     quota_owner: Option<QuotaOwnerMarker>,
 }
 
+/// One anonymous extent with disk quota and node page custody. Close the
+/// inode before releasing the range, then release the directory last.
+#[cfg(target_os = "linux")]
+pub struct DisposableFrames {
+    file: File,
+    _pages: node_custody::Lease,
+    _directory: PackDirectory,
+}
+
+#[cfg(target_os = "linux")]
+impl DisposableFrames {
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+}
+
 /// Expected Linux quota identities, not a declaration of active limits.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
@@ -456,14 +472,16 @@ impl PackDirectory {
     }
 
     /// Reserve an anonymous cache extent on the pinned backing admitted by
-    /// the caller. No name or receipt is published. Retain the returned
-    /// directory guard until the file closes; writes may only overwrite the
-    /// preallocated extent. Provisioning must not change while it is in use.
+    /// the caller. No name or receipt is published. Writes may only overwrite
+    /// the preallocated extent. Provisioning must not change while it is in use.
     #[cfg(target_os = "linux")]
     pub fn reserve_disposable_frames(
         dir: File, pool: [u8; 16], volume: [u8; 16], identity: PackQuotaIdentity,
         ceilings: PackQuotaCeilings, bytes: u64,
-    ) -> Result<(File, Self), Error> {
+    ) -> Result<DisposableFrames, Error> {
+        if bytes == 0 || bytes % BLOCK != 0 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+        }
         let meta = dir.metadata()?;
         if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
@@ -471,7 +489,12 @@ impl PackDirectory {
         import::local_backing(&dir)?;
         import::lock(&dir, true)?;
         let custody = Self::from_quota_directory(dir, pool, volume, Some(identity), Some(ceilings), None, true)?;
-        let (file, custody) = std::thread::Builder::new().name("tidefs-cache-reserve".into()).spawn(move || {
+        let budget = node_custody::Budget::open()?;
+        if !budget.configured() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "auxiliary pack node custody policy required").into());
+        }
+        let pages = budget.reserve(bytes)?;
+        std::thread::Builder::new().name("tidefs-cache-reserve".into()).spawn(move || {
             respect_local_quota().map_err(io::Error::from)?;
             custody.check_directory_quota()?;
             let file = File::from(openat(&custody.dir, ".", OFlags::CLOEXEC | OFlags::TMPFILE |
@@ -480,9 +503,8 @@ impl PackDirectory {
             rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes).map_err(io::Error::from)?;
             custody.check_directory_quota()?;
             identity.check(&file, false)?;
-            Ok::<_, Error>((file, custody))
-        })?.join().map_err(|_| io::Error::other("disposable cache reservation thread stopped"))??;
-        Ok((file, custody))
+            Ok(DisposableFrames { file, _pages: pages, _directory: custody })
+        })?.join().map_err(|_| io::Error::other("disposable cache reservation thread stopped"))?
     }
 
     #[cfg(target_os = "linux")]
