@@ -1090,6 +1090,61 @@ hold the voter's Pool owner longer than the detached 4 KiB read. Measure
 sibling p95 before promotion. This does not qualify 128 KiB minority
 refusal, physical RDMA, or a new node or cluster limit.
 
+### Compare warm 128 KiB reads with kernel RBD
+
+The 32 KiB range reduced ublk request count, but its warm 128 KiB read
+still took 13.2× the kernel RBD p95 and delivered 7.2% of its throughput
+in this comparison. The runtime remains experimental.
+
+Use the two runners at `tidefs/tidefs@50a08cd81`
+(`experiment/clustered-range-rbd`). Use an empty scratch directory per arm.
+The TideFS CLI from `tidefs/tidefs@09b85b058` had SHA-256
+`8b17e7bb5941e6ab40526ed9a2b36d8c80c5efafb830c5f42526cb5ed5da4d03`.
+
+```sh
+python3 validation/ceph-rbd-reference/nested.py \
+  "$kernel" /usr/bin/busybox validation/clustered-ublk-cut/consumer.c \
+  "$new_rbd_scratch" --release 7.0.0-44-generic --modules-root "$modules_root" --wide
+python3 validation/clustered-ublk-cut/run.py \
+  "$cli" "$kernel" /usr/bin/busybox "$ublk_module" "$new_tidefs_scratch" \
+  --member-mib 2048 --rxe-root "$rxe_root" --blocks 2 --warm-minority-read \
+  --read-window-order wide-first --read-window-queue range --read-window-timing
+```
+
+Both carriers used Linux `7.0.0-44-generic`, four guests during timing
+(two vCPUs and 1,152 MiB each), 2 GiB raw backing disks, and a 64 MiB block
+export on one host. The same QD1 `O_DIRECT` consumer verified two seeded
+blocks and 30 holes at the same aligned offset, with one 128 KiB syscall
+per sample. Both arms primed the exact range before timing. Kernel RBD
+used Ceph `19.2.3`, three clean BlueStore replicas, CephX, and secure
+Messenger v2. TideFS used software RXE and fresh voter checks. This
+matches the offered read workload, not durability, fencing, backend
+cache occupancy, or physical networking.
+
+Each run measured three batches of 64 reads. The table gives the median
+batch p95 and throughput for each run. Each batch p95 is the 61st sorted
+syscall time. Batch throughput includes byte verification but excludes
+attachment and priming. `WIDE-SAMPLES` retains each syscall duration.
+
+| Arm (execution order) | p95 (ms) | MiB/s | Log SHA-256 |
+| --- | ---: | ---: | --- |
+| 1 — RBD | 2.398 | 59.905 | `ff6e86bc9c33c45887bc1bfca5916b8be7a3a49ce2f3e6104f5094acfa1bb137` |
+| 1 — TideFS | 37.227 | 3.820 | `1fb75be5a42e78ad40b112827efbdab7b0d6c7df038a2c921215114650595852` |
+| 2 — TideFS | 36.412 | 3.953 | `600e33b1762cd0f7e6ebd51af23b1809560dea54ac54812e88d56bb5a8e0fcc8` |
+| 2 — RBD | 11.937 | 24.127 | `a7ac65f90a13b1b8366903de1275815df56ff6c1b00c97352927da8891d578d8` |
+| 3 — RBD | 2.761 | 54.743 | `a84cabd09cbd5a89d3e0b9feb8c1211a10a56559f05844fe6ba1033a96a7bc9e` |
+| 3 — TideFS | 34.060 | 4.199 | `cf3b15f68131be9411c6b369aca4b07c79fe20c47cc9d6efa88a8466588782b0` |
+
+RBD completed 64 kernel requests per batch and reported network traffic
+with no switch drops. TideFS completed 256 requests with voter traffic
+but no RXE payload, and all three TideFS runs refused a later warm
+32 KiB request in minority. Run spread (max minus min divided by median)
+was 8.7% in p95 and 9.6% in throughput on TideFS, and 345.5% and 65.4%
+on RBD. All exceed the 5% allowance. No run was discarded. Even the
+slowest RBD run beat the fastest TideFS run on both metrics. This does
+not isolate the cost of the voter check, Pool read, or TLS setup, and it
+does not qualify sibling latency or a larger cache policy.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from

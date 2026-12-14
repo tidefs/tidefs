@@ -27998,9 +27998,14 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
-**Taken — Pool cache delivery: compare the 128 KiB range witness with kernel RBD.**
-Use the same direct reads, verification, guest resources, and clean seed.
-Do not treat the previous 4 KiB comparison as evidence for wide requests.
+**Measured — the 128 KiB range witness misses the kernel RBD comparison.**
+In three paired runs on the same host, TideFS reached 3.95 MiB/s at
+36.41 ms p95, versus 54.74 MiB/s at 2.76 ms p95 for kernel RBD.
+TideFS sent no peer payload during timing. Across-run spread exceeded
+5% on both carriers. The [matched read workload](../validation/clustered-ublk-cut/README.md#compare-warm-128-kib-reads-with-kernel-rbd)
+does not qualify the runtime or more cluster cache policy. Attribute the
+warm cost to connection setup, the fresh voter check, or checked Pool
+selection before changing the read path.
 
 **Measured — an experimental range witness reduces warm managed ublk requests.**
 In three installed Linux RXE runs, the 32 KiB queue reduced a warm aligned
@@ -28010,8 +28015,8 @@ restoring the route fetched all four material fragments on the same disk.
 In minority one 32 KiB request returned `EIO` without changing the user
 buffer. The runtime remains off `master` at `tidefs/tidefs@d722102f5`.
 The [range-witness experiment](../validation/clustered-ublk-cut/README.md#try-a-bounded-witness-per-linux-request)
-needs a matched kernel RBD run and sibling latency under voter load before
-promotion. It does not change cache budgets.
+missed the kernel RBD comparison. Sibling latency under voter load also
+remains unqualified. The experiment does not change cache budgets.
 
 **Measured — Linux splits a warm 128 KiB managed read into 32 requests.**
 On three separate boots, one aligned 128 KiB direct read and 32 separate
