@@ -39119,6 +39119,33 @@ private until all release readers and durability/performance gates agree.
 This covers Store-backed standalone operator/FUSE/ublk, not native serial
 span admission or native writer changes.
 
+The private candidate now takes that path on an ordinary existing filesystem
+and on its first writable mount. The fresh member previously selected the
+layout and returned `EIO` on the first file `fsync`: it tried to append an
+empty quota table after freezing the serial replay frontier. The fix leaves
+verified absence alone, which already recovers as an empty table. It does
+not change existing quota updates or relax validation of a present table.
+Both profiles completed the first sync, a 225 MiB fill, interleaved file
+replacements and 96 named 4 KiB flushes, clean export, and exact file and
+volume reads from an unmodified cold member.
+
+Six nested Linux VM cuts on separate clones of ordinary serial members
+checked first mapped selection. Before either of the two normal writes,
+both persisted normals were still serial even though the mapped witness
+was present. After mounted sync returned, both normals and the witness
+agreed on a mapped successor. All six cold readers preserved the
+acknowledged file (including mode), the entire named volume, and the raw
+member hash across read-only import. These are VM loss tests, not physical
+power-loss qualification. Updated quota table writes, native writer and
+matched equal-durability performance are not established by this result.
+
+| Private VM evidence | SHA-256 |
+| --- | --- |
+| CLI `3e119a98a` | `ecaf3355351d0025c261ca8c1cdacdce8c8a65eaf09d522f0bcc365b4a63e293` |
+| Fresh Strict | `4d491b963e6581792de8acddd38a983efb114cda339da36a61dbc6e2e502b098` |
+| Fresh Writeback | `9d53ae8e29a739a9389801dbf4eecd51d206c0d9b11a8036f9b0fd0085f79a27` |
+| First placement cuts | `2af2d2852ee54a5e70d9a9846e5b1be2314d9b41157161ed124497b4ec843991` |
+
 **Taken — session three, mapped mounted reclaim index and page turnover.**
 The named warm workload stopped growing the placement graph, but three
 3 MiB FUSE replacements added roughly 90 live rows. Separate mounted
