@@ -18,7 +18,7 @@ This record decides the single membership epoch authority owner, the
 quorum-write dispatch model, the node-join and node-drain lifecycle
 integration with membership epoch and witness-set, and the
 membership/transport boundary. It names the single membership authority
-owner and maps follow-up implementation issues with expected write sets.
+owner and identifies the implementation work for each consumer.
 
 ## Evidence reviewed
 
@@ -327,17 +327,15 @@ This record preserves the membership side of their evidence boundary:
   witness-only, fenced, draining, partition-ambiguous, or bound to a different
   receipt epoch than the policy decision being evaluated.
 
-Open #901 and #902 are not prerequisites for this docs-only authority record to
-land: they remain focused storage-intent follow-up slices with their own write
-sets and validation. They consume and preserve the membership refs above instead
-of requiring this PR to implement storage-intent rollout or budget-isolation
-records.
+Policy rollout and tenant isolation each need their own validation. Both
+must preserve the membership references above. This decision does not
+implement either consumer.
 
-## Follow-up implementation issues
+## Membership implementation tasks
 
-This decision enables the following focused implementation issues. Each
-names a non-overlapping expected write set and does not edit this
-authority record except to update the follow-up list.
+Coordinate these tasks in the [product backlog](PRODUCT_BACKLOG.md#shared-storage-implementation).
+The paths below identify where to start. Check the current callers before
+claiming work and record the acceptance checks and results with the task.
 
 ### 1. membership-epoch: wire epoch-token validation into quorum-write dispatch
 
@@ -412,12 +410,6 @@ Write set: `crates/tidefs-membership-types/src/lib.rs`.
   authority, distributed transaction authority, cluster pool
   CLI/orchestrator alignment, RDMA hardware validation) remain open and
   are mapped in `docs/TRANSPORT_CLUSTER_AUTHORITY.md`.
-- This decision does not implement any of the follow-up issues above;
-  each requires its own GitHub issue with acceptance criteria and
-  validation evidence.
-- This decision does not edit membership, quorum, witness, or transport
-  runtime source; it is a documentation/design authority record only.
-- This decision does not create present-tense product claims about
-  end-to-end quorum correctness, distributed locking, or cluster drain.
-  Those claims require the follow-up implementation issues to be
-  completed with runtime validation evidence.
+- This decision does not implement the tasks above. Verify the affected
+  runtime paths before claiming end-to-end quorum correctness, distributed
+  locking or cluster drain.

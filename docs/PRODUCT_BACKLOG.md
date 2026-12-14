@@ -1652,6 +1652,11 @@ evidence that it used combined file preparation.
    current quorum authority and no stale apply. Check both file and block
    writers before splitting groups. Measure independent traffic and confirm
    the steady path does not involve the entire cluster on each write.
+   - **Membership:** [check the six epoch consumers](MEMBERSHIP_AUTHORITY.md#membership-implementation-tasks)
+     against the same committed roster. Hold a join, heartbeat and write
+     across a drain. Reject stale authority before bootstrap or dispatch.
+     A witness must not count as a data copy. Check recovery and retry
+     with the current epoch through both carriers.
    - **Pool publisher:** [separate the wait for a remote sibling](design/mixed-dataset-recovery.md#when-can-sync-finish-at-one-site).
      Stall a two-site volume FLUSH. Test a file sync with a common decision,
      a separate funded group and an exhausted local grant. Exchange the
@@ -51877,10 +51882,6 @@ CI runners are unchanged.
 | #2779 | Remove no-op legacy segment drain from local object store |
 
 ## Candidate code from closed pull requests
-
-**Taken — session six:** remove the obsolete `.github` ticket and pull
-request templates and route membership follow-ups through this backlog.
-Keep the candidate heads, prior obligations and CI jobs intact.
 
 Keep the original branches. For each candidate, compare its head to `master`
 and port only still-needed changes. Run the relevant carrier checks above.
