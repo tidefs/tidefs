@@ -11368,6 +11368,21 @@ impl PoolDatasetOwner {
         self.filesystem.write_buffers.clear();
         self.filesystem.buffered_space.clear();
         self.filesystem.buffered_write_base_records.clear();
+        // The replacement carries no open-unlinked inodes. Queue marker
+        // checks explicitly rather than waiting for last close or a scheduler
+        // scan. Only commit completion can retire them, and it rechecks the
+        // selected inode state, so a failed rollback cannot clear a live marker.
+        let marker_ids = self
+            .filesystem
+            .orphan_index
+            .lock()
+            .unwrap()
+            .collect_inode_ids();
+        self.filesystem
+            .pending_orphan_deletions
+            .lock()
+            .unwrap()
+            .extend(marker_ids);
         self.mark_all_state_dirty();
         self.commit_state_replacement(previous_state, report)
     }

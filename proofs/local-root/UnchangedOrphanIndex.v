@@ -70,3 +70,16 @@ Proof. destruct selected; reflexivity. Qed.
 Theorem empty_replicated_orphan_marker_uses_receipt_deletion :
   clear_marker true true true true = DeletePoolReceipt.
 Proof. reflexivity. Qed.
+
+(* Rollback can queue the current index before publication. A queued ID is
+   only a hint: the selected inode state still authorizes each removal. *)
+Definition retire_queued_marker (selected queued zero_link : bool) :=
+  selected && queued && negb zero_link.
+
+Theorem queued_rollback_cannot_remove_a_predecessor_orphan selected :
+  retire_queued_marker selected true true = false.
+Proof. destruct selected; reflexivity. Qed.
+
+Theorem queued_rollback_retires_an_obsolete_marker :
+  retire_queued_marker true true false = true.
+Proof. reflexivity. Qed.
