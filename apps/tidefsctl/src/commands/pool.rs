@@ -913,24 +913,31 @@ fn handle_pool_create(
                     } else {
                         "inspect the supplied members before retrying"
                     };
-                    if json {
-                        println!(
-                            "{}",
-                            serde_json::json!({
-                                "ok": false,
-                                "kind": "member_initialization_unconfirmed",
-                                "pool_name": pool_name,
-                                "attempted_pool_guid": pool_guid,
-                                "members_may_have_changed": true,
-                                "error": source.to_string(),
-                                "recovery": recovery,
-                            })
-                        );
+                    let output_error = if json {
+                        let report = serde_json::json!({
+                            "ok": false,
+                            "kind": "member_initialization_unconfirmed",
+                            "pool_name": pool_name,
+                            "attempted_pool_guid": pool_guid,
+                            "members_may_have_changed": true,
+                            "error": source.to_string(),
+                            "recovery": recovery,
+                        });
+                        let mut stdout = io::stdout().lock();
+                        writeln!(stdout, "{report}").and_then(|()| stdout.flush()).err()
                     } else {
-                        eprintln!("tidefsctl: pool create failed: {source}");
-                        eprintln!(
+                        None
+                    };
+                    if !json || output_error.is_some() {
+                        let mut stderr = io::stderr().lock();
+                        let _ = writeln!(stderr, "tidefsctl: pool create failed: {source}");
+                        let _ = writeln!(
+                            stderr,
                             "Pool '{pool_name}' ({pool_guid}) creation is unconfirmed; members may have changed; {recovery}"
                         );
+                        if let Some(error) = output_error {
+                            let _ = writeln!(stderr, "tidefsctl pool create: failed to write JSON report to stdout: {error}");
+                        }
                     }
                     process::exit(1);
                 }
