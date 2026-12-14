@@ -461,6 +461,51 @@ mod tests {
     use openraft::{storage::RaftLogStorageExt, CommittedLeaderId, EntryPayload, Membership};
     use std::collections::BTreeSet;
 
+    #[test]
+    fn surrender_requires_its_original_enrollment_for_records_and_reopen() {
+        use std::{fs, num::NonZeroU64 as Nz};
+        use tidefs_delegation_rpc::{authority::{EnrolledHolder, LogPosition, QueuePlan, Reservations}, Access, Scope};
+
+        let t = tempfile::tempdir().unwrap();
+        let old_dir = t.path().join("legacy");
+        let new_dir = t.path().join("surrender");
+        let legacy = Domain { peer_disk_slots: Some(1), ..crate::test_volume_domain() };
+        let enabled = Domain { disk_surrender: true, ..legacy.clone() };
+        assert!(!Domain { peer_disk_slots: Some(0), ..enabled.clone() }.valid_mode());
+        assert!(!Domain { peer_disk_slots: None, ..enabled.clone() }.valid_mode());
+        let mut table = Reservations::with_peer_cache_limits(legacy.pool, legacy.dataset, None, Some(1));
+        let holder = EnrolledHolder {
+            scope: Scope { pool: legacy.pool, dataset: legacy.dataset, holder: [7; 16], incarnation: Nz::MIN },
+            leaf: vec![7].into(),
+        };
+        let acquire = table.try_acquire_with_tiers(holder.clone(), Access::Read, Nz::MIN, CacheTiers::Disk).unwrap();
+        assert!(legacy.valid_reservation_payload(&acquire.log_payload()));
+        assert!(enabled.valid_reservation_payload(&acquire.log_payload()));
+        let origin = LogPosition { index: Nz::MIN, term: Nz::MIN, config: Nz::MIN };
+        let Decision::OfferedDisk(grant) = table.apply_committed(origin, legacy.root, Some(&acquire)).unwrap() else {
+            panic!("disk grant");
+        };
+        let Some(QueuePlan::Propose(surrender)) = table.surrender_disk(&holder, grant.serial) else { panic!("surrender") };
+        assert!(!legacy.valid_reservation_payload(&surrender.log_payload()));
+        assert!(enabled.valid_reservation_payload(&surrender.log_payload()));
+
+        let roster = [1; 32];
+        assert_ne!(crate::transport::wire::peer_root(&legacy, Some(roster)),
+                   crate::transport::wire::peer_root(&enabled, Some(roster)));
+        for (domain, dir, magic) in [(&legacy, &old_dir, b"TIDERA01"), (&enabled, &new_dir, b"TIDERA02")] {
+            let (store, original) = LogStore::create_volume(dir, domain.clone(), 1, roster).unwrap();
+            drop(store);
+            let image = fs::read(dir.join("image")).unwrap();
+            assert_eq!(&image[..8], magic);
+            let other = if domain.disk_surrender { &legacy } else { &enabled };
+            assert!(LogStore::reopen_volume(dir, other, 1, roster).is_err());
+            let (store, same) = LogStore::reopen_volume(dir, domain, 1, roster).unwrap();
+            assert_eq!(original, same);
+            drop(store);
+            assert_eq!(fs::read(dir.join("image")).unwrap(), image);
+        }
+    }
+
     #[tokio::test]
     async fn budget_is_bound_to_the_volume_journal_and_restored_on_replay() {
         use std::num::NonZeroU64 as Nz;
