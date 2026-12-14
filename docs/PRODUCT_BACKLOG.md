@@ -29143,10 +29143,16 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
-**Taken — snajpagent a013, current destination `O_APPEND` on local Linux FUSE copies.**
-Compare partial `copy_file_range` after setting and clearing append on the
-same destination descriptor. Preserve positioned copy semantics and leave
-the owned whole-file clone optimization unchanged.
+**Local Linux FUSE copies honor current destination `O_APPEND`.**
+Clearing `O_APPEND` after open previously left partial `copy_file_range`
+returning `EBADF`. The registered local path now uses the kernel's append
+check and keeps the supplied offset, including on an unlinked destination.
+The [mounted regression](../validation/fuse-zero-range-growth/README.md)
+matched ext4 with writeback on and off: adding append refused without
+mutation, clearing it copied the exact bytes at the requested offset, and a
+replacement at the old name survived reopen. Guest and clustered admission,
+the missing-handle fallback, and the whole-file clone implementation are
+unchanged.
 
 **Partial mounted copies honor source `O_NOATIME` at open.**
 On strict-atime Linux FUSE, partial `copy_file_range` previously advanced
