@@ -2468,9 +2468,24 @@ fn handle_pool_export(
             }), format_args!("Pool '{pool_name}' ({pool_uuid}) labels verified as Exported; import claim released"));
         }
         Ok(()) => {
-            println!("pool exported: {pool_name}");
-            if force {
-                println!("  (forced)");
+            let delivered = try_write_pool_stdout(|stdout| {
+                writeln!(stdout, "pool exported: {pool_name}")?;
+                if force {
+                    writeln!(stdout, "  (forced)")?;
+                }
+                Ok(())
+            });
+            if let Err(error) = delivered {
+                let pool_uuid = hex_guid(&config.pool_uuid).replace('-', "");
+                let mut stderr = io::stderr().lock();
+                let _ = writeln!(stderr,
+                    "Pool '{}' ({pool_uuid}) labels verified as Exported; import claim released",
+                    pool_name.escape_debug(),
+                );
+                let _ = writeln!(stderr,
+                    "tidefsctl pool export: failed to write text receipt to stdout: {error}",
+                );
+                process::exit(1);
             }
         }
         Err(tidefs_pool_import::ImportError::ExportedLabelsClaimRelease { release }) => {
