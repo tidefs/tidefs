@@ -843,7 +843,7 @@ complete 64 MiB volume and 64 MiB snapshot and refused the stale attachment
 instance. Plain placement, sibling ublk, NBD and stacked-device controls
 passed with the same binary. No on-disk format or write ordering changed.
 
-The checked `VolumeHandleRetirement.admitted_pack_roster_excludes_opaque_frontends`
+The checked `VolumeHandleRetirement.admitted_pack_roster_excludes_disallowed_nodes`
 rule requires a complete enumerated graph and faithful, stable kernel paths.
 It does not identify a target's storage or prove unrelated transport paths.
 This test does not qualify performance.

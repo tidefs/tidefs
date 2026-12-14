@@ -31,8 +31,8 @@ impl LinuxPackBacking {
         include!("named_pack_block_dependency.inc")
     }
 
-    /// The kernel does not expose the server's storage for these frontends.
-    /// A valid sealed pack on one of them does not establish independence.
+    /// Reject opaque frontends and devices known to lose their contents
+    /// on reboot. The kernel graph does not certify durability of hardware.
     pub fn verify_independent(&self) -> io::Result<()> {
         let dependencies = &self.dependencies;
         if include!("named_pack_ublk_dependency.inc") {
@@ -48,6 +48,11 @@ impl LinuxPackBacking {
         if include!("named_pack_iscsi_dependency.inc") {
             return Err(io::Error::other(
                 "pack directory depends on an unverified iSCSI attachment",
+            ));
+        }
+        if include!("named_pack_ram_dependency.inc") {
+            return Err(io::Error::other(
+                "pack directory depends on a volatile RAM block device",
             ));
         }
         Ok(())

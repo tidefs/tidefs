@@ -844,19 +844,23 @@ Print Assumptions completed_required_pack_log_is_observed.
    The iSCSI transport names its session device session%u and scans SCSI
    targets below it. The refinement requires stable canonical sysfs paths;
    a decimal session component is conservatively opaque even without opening
-   a device or enumerating the host's session list. *)
-Theorem admitted_pack_roster_excludes_opaque_frontends {Key : Type}
-    (opaque : Key -> bool) edges observed roots :
+   a device or enumerating the host's session list. RAM (brd and zram)
+   is also disallowed: it is locally visible but sync cannot make its
+   block contents survive a reboot. A zram writeback edge does not make
+   the device itself persistent. The same reachability proof applies to
+   each excluded class, including leaves below stacked devices. *)
+Theorem admitted_pack_roster_excludes_disallowed_nodes {Key : Type}
+    (disallowed : Key -> bool) edges observed roots :
   (forall key, In key roots -> In key observed) ->
   (forall key child, In key observed -> In child (edges key) -> In child observed) ->
-  existsb opaque observed = false ->
+  existsb disallowed observed = false ->
   forall root, In root roots ->
-    ~ reaches_serving Key (fun key => opaque key = true) edges root.
+    ~ reaches_serving Key (fun key => disallowed key = true) edges root.
 Proof.
   intros seeded closed clear.
   apply (admitted_pack_roster_excludes_dependency Key
-    (fun key => opaque key = true) edges (fun key => In key observed) roots seeded closed).
-  intros key blocked hit. assert (existsb opaque observed = true) as conflict.
+    (fun key => disallowed key = true) edges (fun key => In key observed) roots seeded closed).
+  intros key blocked hit. assert (existsb disallowed observed = true) as conflict.
   { apply existsb_exists. exists key; auto. }
   congruence.
 Qed.
@@ -870,7 +874,16 @@ Redirect "named-pack-iscsi-dependency" Eval vm_compute in
     part.as_os_str().as_encoded_bytes().strip_prefix(b""session"")
         .is_some_and(|id| !id.is_empty() && id.iter().all(u8::is_ascii_digit))
 }))"%string.
-Print Assumptions admitted_pack_roster_excludes_opaque_frontends.
+Redirect "named-pack-ram-dependency" Eval vm_compute in
+  "dependencies.iter().any(|node| {
+    node.parent() == Some(Path::new(""/sys/devices/virtual/block""))
+        && node.file_name().is_some_and(|name| {
+            let name = name.as_encoded_bytes();
+            name.strip_prefix(b""ram"").or_else(|| name.strip_prefix(b""zram""))
+                .is_some_and(|id| !id.is_empty() && id.iter().all(u8::is_ascii_digit))
+        })
+})"%string.
+Print Assumptions admitted_pack_roster_excludes_disallowed_nodes.
 
 Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(serving)"%string.
 Print Assumptions admitted_pack_walk_excludes_dependency.
