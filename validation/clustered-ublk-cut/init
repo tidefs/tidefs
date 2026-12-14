@@ -919,6 +919,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
     echo "CUT-UBLK-DRIVER $ublk_driver"
     if [ -n "${peer_disk:-}" ]; then
         mkdir /tier
+        if [ -f /quota_tree.ko ]; then
+            insmod /quota_tree.ko && insmod /quota_v2.ko || fail 'load matching quota modules'
+        fi
         mount -t ext4 -o prjquota,grpquota /dev/vdb /tier || fail 'mount independent cache tier'
         mkdir -m 700 /tier/private /tier/neighbor
         marker_pool=$pool

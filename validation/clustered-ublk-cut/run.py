@@ -145,6 +145,9 @@ def stage(opts, report, tmp):
     quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', '-static', HERE / 'consumer.c',
           '-o', base / 'bin/consumer')
     if opts.peer_disk:
+        if opts.tier_quota_modules:
+            for name in ('quota_tree.ko', 'quota_v2.ko'):
+                shutil.copyfile(opts.tier_quota_modules / name, base / name)
         for source, binary in ((HERE / 'tier-directory.c', 'tier-directory'),
                                (HERE.parent / 'auxiliary-project-quota/quota.c', 'tier-quota')):
             quiet('cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
@@ -3863,6 +3866,8 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--read-window-order', choices=['wide-first', 'split-first'],
                         help='compare one direct 128 KiB syscall with 32 direct 4 KiB syscalls')
+    parser.add_argument('--tier-quota-modules', type=Path,
+                        help='uncompressed matching quota_tree.ko and quota_v2.ko if modular')
     parser.add_argument('--peer-disk', choices=['control', 'disk', 'disk-only', 'isolated', 'project-full', 'group-full', 'wrong-owner'],
                         help='test an independent virtio ext4 tier after a peer RAM miss')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
