@@ -344,6 +344,8 @@ def shrink_volume(cli, attachment, member, discarded=False):
 
 
 def grow_volume(kernel, initrd, card, peer, cli, live, member, raw):
+    # Expose two sparse blocks beyond sector 2**32 without allocating 2 TiB.
+    size = (2 << 40) + (8 << 10)
     previous_close = None
 
     def expand(attachments, retired, closed):
@@ -354,8 +356,8 @@ def grow_volume(kernel, initrd, card, peer, cli, live, member, raw):
                     'block owner did not export before growth')
         before = history.read_bytes()
         target = selection['pool_name'] + '/' + selection['name']
-        report = command(cli, member, b'', 'volume', 'resize', target, '--size', '136KiB')
-        require(report['ok'] and report['size'] == 136 << 10 and history.read_bytes() == before,
+        report = command(cli, member, b'', 'volume', 'resize', target, '--size', f'{size}B')
+        require(report['ok'] and report['size'] == size and history.read_bytes() == before,
                 'offline growth did not publish the exact capacity')
         # Resize reports the volume generation. The replacement grant must
         # instead open strictly beyond the last closing Pool generation.

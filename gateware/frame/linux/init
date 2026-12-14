@@ -89,6 +89,12 @@ case " $cmdline " in
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
     $bb dd if=/bin/busybox of=/edge bs=4096 skip=1 count=1
+    # Block addresses for the tail starting at sector 2**32. A truncated
+    # final write would target block 1; keep a different payload there.
+    tail_block=$((1 << 29))
+    last_block=$((tail_block + 1))
+    eof_block=$((tail_block + 2))
+    sectors=$((eof_block * 8))
     if $bb grep -qw tidefs-grow-live /proc/cmdline; then
         [ "$( $bb cat /sys/block/vda/size )" = 256 ]
         $bb dd if=/prefix of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
@@ -100,27 +106,27 @@ case " $cmdline " in
         $bb sync /mnt
         step 'SERIAL: file wrote while block retired'
         attach bind 0
-        [ "$( $bb cat /sys/block/vda/size )" = 272 ]
+        [ "$( $bb cat /sys/block/vda/size )" = "$sectors" ]
         $bb dd if=/dev/zero of=/new-range bs=4096 count=2
-        $bb dd if=/dev/vda of=/observed bs=4096 skip=32 count=2 iflag=direct
+        $bb dd if=/dev/vda of=/observed bs=4096 skip="$tail_block" count=2 iflag=direct
         $bb cmp /new-range /observed
-        $bb dd if=/prefix of=/dev/vda bs=4096 seek=33 count=1 conv=fsync
+        $bb dd if=/edge of=/dev/vda bs=4096 seek="$last_block" count=1 conv=fsync
         finish_pair
         echo 'PASSED Linux reprobed only the grown block volume and synced its new end'
         exit 0
     fi
     $bb dd if=/dev/zero of=/hole bs=4096 count=1
-    [ "$( $bb cat /sys/block/vda/size )" = 272 ]
+    [ "$( $bb cat /sys/block/vda/size )" = "$sectors" ]
     $bb cmp /prefix /mnt/growth-witness
     $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1 iflag=direct
     $bb cmp /prefix /observed
     $bb dd if=/dev/vda of=/observed bs=4096 skip=31 count=1 iflag=direct
     $bb cmp /edge /observed
-    $bb dd if=/dev/vda of=/observed bs=4096 skip=32 count=1 iflag=direct
+    $bb dd if=/dev/vda of=/observed bs=4096 skip="$tail_block" count=1 iflag=direct
     $bb cmp /hole /observed
-    $bb dd if=/dev/vda of=/observed bs=4096 skip=33 count=1 iflag=direct
-    $bb cmp /prefix /observed
-    $bb dd if=/dev/vda of=/observed bs=4096 skip=34 count=1
+    $bb dd if=/dev/vda of=/observed bs=4096 skip="$last_block" count=1 iflag=direct
+    $bb cmp /edge /observed
+    $bb dd if=/dev/vda of=/observed bs=4096 skip="$eof_block" count=1
     [ ! -s /observed ]
     finish_pair
     echo 'PASSED Linux read the grown block volume and file witness after cold reopen'
