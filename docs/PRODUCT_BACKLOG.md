@@ -5902,9 +5902,11 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, exact live device removal JSON receipts.**
-Check the serving Pool, requested member path and committed removal before
-printing a completion receipt. Preserve typed incomplete and refusal reports.
+**Live device removal JSON confirms the Pool, member path, and outcome.**
+The CLI rejects mismatched or contradictory reports. A completed receipt
+confirms the survivor topology was committed, without claiming secure erase.
+Incomplete evacuation still reports that the member remains attached and
+allocation-fenced. Human output and the removal operation are unchanged.
 
 **Device offline and online JSON receipts identify the exact Pool and member.**
 The CLI rejects replies that disagree with the requested Pool, member, or
