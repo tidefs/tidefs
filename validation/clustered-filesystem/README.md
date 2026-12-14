@@ -2153,6 +2153,28 @@ unchanged. These process cuts do not establish an election time bound.
 | First sync failed after two split votes | `36eb5ae2b6d4ca6274d803a994a0a34e3f206f621e72ed48829d1fcb3a585161` |
 | Minority refusal and recovery | `a5e3c6e710bfea6905e4a1a6353a71119a4ff1fbb5da27212ed0f02e6d135968` |
 
+#### Recover a pending rename through directory sync
+
+After the fixture dropped the committed rename reply, directory `fsync`
+returned `EIO` with one voter. The mount still refused file reads and
+retained directory listings. The fixture restarted one follower and left
+the original leader offline. Once voters 2 and 3 committed a new term,
+`fsync` on the same directory descriptor confirmed the rename. The
+retained listing still showed the old name, and a fresh listing showed
+the new name.
+
+The confirmation did not change member bytes or append another edit.
+After all voters restarted, the exact file bytes and both listings
+remained available, and both writers returned their grants. The stopped
+holder reported `FSYNCDIR` at pending edit confirmation, not at the
+quorum barrier. All three stopped journals agreed on the single rename
+at index 3 and both releases. This test began the successful sync after
+the new term committed; it does not measure election time.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Pending rename through directory sync | `ab68722d7725bde531b8b0696d24f7fb2225dcf7e395d327585958dfedaf56b8` |
+
 ### Retry a failed file sync
 
 Use `--mounted --overwrite --sync-minority` to stop the leader and one
