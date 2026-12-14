@@ -2274,6 +2274,11 @@ def off_node_disk_credit(lab, votes):
     ready(owner, True)
     read(owner, SOURCE_SLOT, False)
     loss = lab.opts.nvme_loss_modules is not None
+    if lab.opts.live_disk_surrender:
+        lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='before-surrender')
+        ready(contender, False)
+        read(contender, SECOND_SOURCE, False)
+        stop(contender, 'READER')
     if loss:
         read(owner, SOURCE_SLOT, True)
         command(owner, 'REMOVE-CACHE')
@@ -2286,6 +2291,16 @@ def off_node_disk_credit(lab, votes):
                      lambda: lab.has(owner, 'CUT-NVME-NODE-PAGES'), 90)
             require(lab.has(owner, 'CUT-NVME-NODE-PAGES reused'),
                     'terminal disk failure left node pages held by the live reader')
+    if lab.opts.live_disk_surrender:
+        lab.take_down(SUCCESSOR_SOURCE, cut=True)
+        read(owner, SOURCE_SLOT, False, removed=True)
+        command(owner, 'CHECK-SURRENDER')
+        lab.wait('exact surrender status on the still-attached reader',
+                 lambda: lab.has(owner, 'CUT-DISK-SURRENDER '), 90)
+        reports = [line.split()[1] for line in lab.lines[owner] if line.startswith('CUT-DISK-SURRENDER ')]
+        second_credit = lab.opts.live_disk_surrender == 'reuse'
+        require(len(reports) == 1 and (reports[0].isdigit() if second_credit else reports[0] == 'none'),
+                f'wrong live surrender receipt: {reports}')
     lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='disk-contender')
     ready(contender, second_credit)
     read(contender, SECOND_SOURCE, False)
@@ -2295,7 +2310,8 @@ def off_node_disk_credit(lab, votes):
 
     # The independent voter is not a frame source yet. Stop its kernel while
     # both readers are live; neither reader may change its decided admission.
-    lab.take_down(SUCCESSOR_SOURCE, cut=True)
+    if not lab.opts.live_disk_surrender:
+        lab.take_down(SUCCESSOR_SOURCE, cut=True)
     read(contender, SECOND_SOURCE, second_credit)
     read(owner, SOURCE_SLOT, not loss, removed=loss)
     stop(owner, 'READER')
@@ -4186,6 +4202,8 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
+    parser.add_argument('--live-disk-surrender', choices=['held', 'reuse'],
+                        help='compare retained or reusable cluster credit after NVMe loss with the original reader live')
     parser.add_argument('--nvme-local-drain', choices=['reuse'],
                         help='prove the next read after NVMe removal releases its local node pages')
     parser.add_argument('--nvme-loss-modules', type=Path,
@@ -4485,6 +4503,9 @@ def main():
     if opts.off_node_preflight:
         require(opts.off_node_disk_credit == 1 and not opts.nvme_loss_modules,
                 '--off-node-preflight needs one disk credit and two virtio tiers')
+    if opts.live_disk_surrender:
+        require(opts.nvme_local_drain == 'reuse' and opts.nvme_loss_modules,
+                '--live-disk-surrender needs the matching NVMe loss and node drain fixture')
     if opts.nvme_local_drain:
         require(opts.nvme_loss_modules, '--nvme-local-drain needs --nvme-loss-modules')
     if opts.nvme_loss_modules:

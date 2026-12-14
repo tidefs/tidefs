@@ -1648,6 +1648,12 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
                         fail 'cache removal did not preserve the node reservation'
                     removed=1
                     echo CUT-NVME-CACHE-REMOVED;;
+                CHECK-SURRENDER)
+                    [ "$removed" = 1 ] && kill -0 "$pid" &&
+                        [ "$(cat "/sys/class/block/$peer_device/diskseq")" = "$seq" ] &&
+                        [ -z "$(ranges)" ] || fail 'surrender must preserve the drained live reader'
+                    receipts=$(busybox sed -n 's/^cluster frame disk: surrendered at committed index //p' /holder.log)
+                    echo "CUT-DISK-SURRENDER ${receipts:-none}";;
                 REUSE-NODE-PAGES)
                     [ "${nvme_local_drain:-0}" = 1 ] && [ "$removed" = 1 ] &&
                         kill -0 "$pid" && [ "$(cat "/sys/class/block/$peer_device/diskseq")" = "$seq" ] ||
