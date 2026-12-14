@@ -12299,6 +12299,11 @@ move. Implement native verification and recovery against the shared
 commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
+While the shared layout is pending, check the missing split at the first
+shared ancestor of two edits: reserve both staged paths and pack their
+children together, then propagate a split through the shared ancestors
+once. This is a fixed-slot model under authenticated inputs, not a byte
+layout, removal/rebalance rule, or runtime performance fix.
 
 **Checked retained payload and receipt bindings across a native append.**
 `NativeRetainedPairs.v` shows that a confirmed nonrotating append preserves
