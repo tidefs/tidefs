@@ -30376,10 +30376,30 @@ and returned the charge on unmount. The other budget partition was
 unchanged, and both files reopened with exact data. This does not bound
 transient write scratch or the retained snapshot union.
 
-**Taken — snajpagent cache goal: charge retained snapshot allocation summaries.**
-Close the existing uncharged retention path under the mounted dataset and Pool
-RAM limits. Preserve the current capacity check and exact receipt fallback;
-do not promote the experimental sorted union or claim a speedup.
+**Shipped — charge mounted snapshot allocation summaries to inode RAM.**
+The mounted dataset and Pool pay for the retained root list and verified
+allocation rows. When the RAM budget refuses retention, the storage-capacity
+check still uses freshly authenticated rows and the same max-per-object
+merge. Deleting the last name that keeps the root releases the charge;
+deleting a snapshot while a clone still keeps it does not.
+
+On Linux `6.8.0-147-generic` FUSE, a full budget did not let an over-capacity
+symlink through. With room for one root and row, the fill charged exactly
+232 bytes. A control with only that charge disabled failed the assertion by
+232 bytes. The clone kept the charge until deletion, then the symlink and
+file bytes reopened exactly. The sibling partition stayed at 31 bytes.
+Buffered synchronous capacity refusal and live allocation accounting also
+passed, as did the focused Rust and Rocq checks. This fixes uncharged
+retention; it does not bound transient scratch, ship the sorted union, or
+close the performance gap reported below.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Matched candidate FUSE executable | `fa9e9d45063064c8c016b62eaf765012a20857a68bfb0e3c57f94465e80ba3cb` |
+| Matched control FUSE executable | `a1c0dcac854aa1568e76f6e86d55188982b3581d2cf1626f686b3680da8447cc` |
+| Control refusal log | `056eb8482520924c183f3b54720af1120a883b90bebc7c070d16101438a0de6b` |
+| Rebased snapshot FUSE check | `1b2e9b5755f2918b7296456a4ce5c9bbe858be351fc06ac83c38ff895e1423e5` |
+| Rocq admission and disposal audit | `003974cb4fe114d51c7d2eed462e080514b2036c2028e95effd020fa8e9fb5fb` |
 
 **Experimental — charge mounted snapshot allocation summaries to inode RAM.**
 `tidefs/tidefs@7b686e662` on `experiment/mounted-retained-root-charge`
