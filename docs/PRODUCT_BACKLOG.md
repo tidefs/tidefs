@@ -22131,6 +22131,12 @@ without replanning or using the candidate as input. A populated digest
 or a stale receipt generation refused. Runtime still needs to authenticate
 the plan from its assignment and derive the successor composition.
 
+**Taken — snajpagent: bind the closed Runtime's installed-pair check to the frozen assignment.**
+Derive the candidate composition from the selected predecessor and an
+exact new typed filesystem root birth. Verify the raw pair without
+exposing the candidate as selected or granting writes. Signed graph
+validation and retirement remain separate.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
