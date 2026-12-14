@@ -625,8 +625,11 @@ tidefsctl cluster volume-learner --deployment "$deployment" replace \
   --applied "$applied" --root "$root"
 ```
 
-Exit `0` confirms a committed replacement, not current reachability. If the
-request exits `2` or the reply is lost, check `volume-maintenance status`:
+Exit `0` confirms a committed replacement, not current reachability. If
+stdout rejects a committed receipt, the command exits `1` and reports the
+exact intent and hold on stderr. Do not select another replacement or
+resume on the strength of the receipt. If the request exits `2` or the
+receipt could not be delivered, check `volume-maintenance status`:
 
 | Confirmed status | Action |
 | --- | --- |
@@ -638,6 +641,12 @@ request exits `2` or the reply is lost, check `volume-maintenance status`:
 
 Once the journal records the intent, only that replacement can advance it.
 The hold stays closed through both configurations.
+
+Run `--block-replace --replace-stdout-full --blocks 2 --member-mib 192`
+to reject the first final receipt with `/dev/full`. The status before retry
+must show the committed intent under the same hold. An exact retry must
+return the same intent. A conflicting replacement and the stale old quorum
+must still be refused.
 
 After confirmation, while an original holder-service endpoint is reachable,
 save the route on the Linux operator host. Use an absolute deployment path

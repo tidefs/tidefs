@@ -8064,10 +8064,21 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, deliver the final block voter-replacement receipt.**
-After the successor voting set commits, the CLI panics if stdout rejects
-the receipt. Report the exact committed intent and preserve the requirement
-for live quorum status before resuming the hold.
+**Fixed — final block voter replacement reports a failed receipt write.**
+In the [installed Linux replacement check](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter),
+the old CLI panicked when `/dev/full` rejected the final receipt. The
+candidate exited `1` and reported the exact committed intent and hold.
+Before retry, fresh status showed the same committed replacement under
+that hold. The exact retry returned the same intent, and a conflicting
+replacement was refused. After voter restart the old quorum could not
+resume; the successor quorum resumed and served exact block I/O. Ordinary
+replacement and the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `a5acd55fcfbf85a6d516aeab84eb4076d0a123377e391600dd8070a4526c4a45` |
+| Old CLI console and switch trace | `3168b889b49b234d794ef9b7f7c1a1c11fa23c1cd20c3a3da17d938dfcdd3583` |
+| Candidate Linux console and switch archive | `99e2915af9b5a6d89d0de97f9927ab7be534f35c740352f255f404fcf49df15c` |
 
 **Fixed — block maintenance reports a failed response write.**
 In the [installed Linux maintenance check](../validation/clustered-ublk-cut/README.md#hold-block-acquisition-for-planned-maintenance),

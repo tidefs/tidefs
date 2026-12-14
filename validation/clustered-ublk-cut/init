@@ -3239,6 +3239,19 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
             [ "$rc" = 3 ] && grep -Fq 'committed voter replacement still owns the hold' /joint-resume || fail 'no committed refusal to resume in joint configuration'
             echo 'CUT-REPLACEMENT-JOINT-HELD'
             action REPLACEMENT-RETRY
+            if [ "$replace_stdout_full" = 1 ]; then
+                [ -c /dev/full ] || fail 'missing full output device'
+                rc=0
+                retry_unconfirmed replace 3 >/dev/full 2>/replace-output.log || rc=$?
+                cat /replace-output.log
+                echo "CUT-REPLACEMENT-STDOUT-EXIT $rc"
+                retry_unconfirmed maintain status >/replace-status 2>&1 || { cat /replace-status; fail 'no final status after output failure'; }
+                cat /replace-status
+                grep -Fq "hold=$hold " /replace-status &&
+                    grep -Fq "replacement=committed intent=$joint_intent retired=3 incoming=4" /replace-status ||
+                    fail 'replacement was not committed under the same hold before the retry'
+                echo "CUT-REPLACEMENT-STDOUT-STATUS $joint_intent $hold"
+            fi
             i=0
             until replace 3 >/replaced 2>&1; do
                 i=$((i+1)); [ "$i" -lt 6 ] || { cat /replaced; fail 'exact replacement did not commit'; }

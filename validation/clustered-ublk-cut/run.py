@@ -465,6 +465,7 @@ def stage(opts, report, tmp):
                                       f'planned_recall_stdout_full={int(opts.planned_recall_stdout_full)}\n'
                                       f'retire_stdout_full={int(opts.retire_stdout_full)}\n'
                                       f'maintenance_stdout_full={int(opts.maintenance_stdout_full)}\n'
+                                      f'replace_stdout_full={int(opts.replace_stdout_full)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
@@ -1900,6 +1901,14 @@ def block_learner(lab, votes, elected, expiry_window):
                 'missing independent replacement kernel restart')
         if lab.opts.rebuild_promoted_member:
             print('PASS: after the interrupted member rebuild, exact I/O required the promoted voter with its original journal', flush=True)
+        if lab.opts.replace_stdout_full:
+            lines = lab.lines[4]
+            intent, hold = next(line.split()[1:] for line in lines if line.startswith('CUT-REPLACEMENT-STDOUT-STATUS '))
+            require(lab.has(4, 'CUT-REPLACEMENT-STDOUT-EXIT 1') and any(
+                f'voter replacement committed: retired=3 incoming=4 intent={intent} ' in line and
+                f'check live maintenance status before resuming hold={hold}' in line and
+                'could not deliver voter replacement receipt to stdout:' in line for line in lines),
+                'committed voter replacement did not report its exact receipt-delivery failure')
         print(f'PASS: stale old majority refused after full restart; the only successor majority served exact writes via guest {next(iter(served_by))}', flush=True)
         if lab.opts.replacement_reader:
             replacement_reader(lab)
@@ -4278,6 +4287,8 @@ def main():
                         help='check certificate dates and expiry refusal without starting any voter')
     parser.add_argument('--block-learner', action='store_true',
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
+    parser.add_argument('--replace-stdout-full', action='store_true',
+                        help='send the first final replacement receipt to /dev/full; requires plain --block-replace')
     parser.add_argument('--block-replace', action='store_true',
                         help='replace one held voter, then exercise old and successor majorities')
     parser.add_argument('--replacement-expiry', action='store_true',
@@ -4630,6 +4641,10 @@ def main():
             '--retire-stdout-full requires --holder-retirement')
     require(not opts.maintenance_stdout_full or opts.maintenance_hold,
             '--maintenance-stdout-full requires --maintenance-hold')
+    if opts.replace_stdout_full:
+        require(opts.block_replace and not any(value is True for name, value in vars(opts).items()
+                                               if name not in {'block_replace', 'replace_stdout_full'}),
+                '--replace-stdout-full requires plain --block-replace')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
                                             'consensus_expiry', 'service_expiry', 'service_reissue', 'live_consensus_expiry', 'live_consensus_leader_expiry',
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
@@ -4661,6 +4676,8 @@ def main():
             allowed.add('retire_stdout_full')
         if selected == 'maintenance_hold':
             allowed.add('maintenance_stdout_full')
+        if selected == 'block_replace':
+            allowed.add('replace_stdout_full')
 
         if selected in ('block_replace', 'member_rebuild'):
             allowed.add('rebuild_after_expiry')
