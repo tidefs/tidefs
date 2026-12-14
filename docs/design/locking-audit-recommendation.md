@@ -313,10 +313,10 @@ for clean reads of up to 64 KiB across up to two leaves, through up to
 five levels below the root. It drops both pins before taking the mounted
 owner again. A clean mounted singleton read of up to 64 KiB can
 verify up to two adjacent leaves through the same five levels with one
-pin. Revalidate each observed birth before using data or absence. An
-eligible pair still checks both payload receipts under the owner; a
-split that needs standalone padding or wider receipt admission falls
-back to the mounted path.
+pin. Revalidate each observed birth before using data or absence. For a
+mirror pair with no outer padding and at most one intervening hole block,
+reuse the bounded standalone verifier outside the owner. Keep the mounted
+fallback for padded pairs, wider gaps and unsupported allocations.
 
 If a clean mirror range fits inside one plain allocation of at most
 64 KiB, the owner pins the exact current receipt and allocation slots on
