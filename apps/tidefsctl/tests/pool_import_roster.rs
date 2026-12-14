@@ -1259,6 +1259,81 @@ fn offline_export_reports_an_unconfirmed_label_rollback() {
     assert!(!claim.exists(), "{}", claim.display());
 }
 
+#[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_export_reports_verified_labels_when_claim_release_fails() {
+    use std::os::unix::fs::MetadataExt;
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let (members, _, pool) = fixture(work.path(), false);
+    let uuid = uuid_hex(&pool.uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let library = work.path().join("fail-export-claim.so");
+    assert!(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_export_claim_unlink.c"))
+        .status()
+        .unwrap()
+        .success());
+
+    let export = |json, fault| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "export", &pool.name, "--force"]);
+        if json {
+            command.arg("--json");
+        }
+        if fault {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_EXPORT_CLAIM", &claim);
+        }
+        command.arg("--devices").args(&members).output().unwrap()
+    };
+
+    let before = members.each_ref().map(|member| digest(member));
+    for json in [true, false] {
+        let interrupted = export(json, true);
+        assert_eq!(interrupted.status.code(), Some(1), "{interrupted:?}");
+        let retained = fs::symlink_metadata(&claim).unwrap();
+        assert!(retained.is_file());
+        for path in &members {
+            let file = File::open(path).unwrap();
+            for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
+                let mut raw = vec![0; POOL_LABEL_SIZE];
+                file.read_exact_at(&mut raw, offset).unwrap();
+                let label = decode_label(&raw).unwrap();
+                assert_eq!(label.pool_guid, pool.uuid);
+                assert_eq!(label.pool_state, PoolState::Exported);
+            }
+        }
+        assert_eq!(members.each_ref().map(|member| digest(member)), before);
+        assert_eq!(fs::symlink_metadata(&claim).unwrap().ino(), retained.ino());
+        fs::remove_file(&claim).unwrap();
+        if json {
+            assert!(interrupted.stderr.is_empty(), "{interrupted:?}");
+            let report: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
+            assert_eq!(report["kind"], "exported_labels_claim_release_failed", "{report}");
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], uuid, "{report}");
+            assert_eq!(report["pool_name"], pool.name, "{report}");
+            assert_eq!(report["label_state"], "Exported", "{report}");
+            assert_eq!(report["claim_released"], false, "{report}");
+            assert!(report.get("state").is_none(), "{report}");
+        } else {
+            assert!(interrupted.stdout.is_empty(), "{interrupted:?}");
+            let error = String::from_utf8_lossy(&interrupted.stderr);
+            assert!(error.contains(&uuid) && error.contains(&pool.name), "{error}");
+            assert!(error.contains("labels verified as Exported"), "{error}");
+            assert!(error.contains("import claim was not released"), "{error}");
+        }
+    }
+    let healthy = export(true, false);
+    assert!(healthy.status.success(), "{healthy:?}");
+    let report: serde_json::Value = serde_json::from_slice(&healthy.stdout).unwrap();
+    assert_eq!(report["state"], "Exported", "{report}");
+    assert!(!claim.exists());
+}
+
 fn limit_child_file_size(command: &mut Command, bytes: libc::rlim_t) {
     use std::os::unix::process::CommandExt;
 
