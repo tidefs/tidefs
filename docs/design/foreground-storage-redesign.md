@@ -88,6 +88,19 @@ the owned ordinary mapped root and bound its walk, retirement batch and
 extra barriers. Reject it on the gates above or if the added turn does not
 actually release future whole sectors. Separately measure the added I/O.
 
+**Finalize a contiguous pending allocation as one dense extent.** An
+admitted complete fresh file already has one authenticated content image
+at selection. Do not retain hundreds of syscall write boundaries in its
+extent map when they cover one exact, uninterrupted locator run and share
+the same pending state. Confirm both coverages, preserve the first locator,
+use the digest of the complete selected image, and keep the existing extent
+format. Take the live allocator replacement from the prepared candidate only
+after the checkpoint selects. A partial overwrite, sparse/past-EOF range,
+shared or transformed allocation, or a gap in either coordinate keeps the
+ordinary route. This is not a new verification grain for the body reader.
+It must reduce whole-sector cost and pass the same mounted/cold gates; an
+extent-row count alone is not progress.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates

@@ -41633,6 +41633,39 @@ was merged.
 | Additional predecessor metadata in the selector | `7e7084f032b726385f6d7cbf84714f9e53bff6c920ede8add9e5bf443ae35f56` |
 | Best-fit gap allocation | `729e041b35e8ef2e029721bc545c7a5f00a8654ba71f6c603878f43d6d3bd7d7` |
 
+The post-truncate trial with the original strict-read budget did not reach
+retirement and regressed to 22 full files on the first refill. The larger
+bounded authenticated walk completed 272 reclaim turns totaling 8,505 queue
+entries (median credit increase 53,248 bytes), but all five refills stayed
+short at 264,765,440 bytes. It completed 2,708 named flushes and exact cold
+recovery. Packing adjacent placement leaves when both were already being
+rewritten also left every refill short and completed 2,780 named flushes
+and exact cold recovery. Neither runtime change is ready.
+
+A read-only census of the selected 256 MiB carrier found 1,366,983 bytes
+unused within occupied sectors, including 403,456 in sectors occupied
+solely by placement pages and 197,256 in sectors occupied solely by extent
+maps. The census excludes serial inventory and fixed spans; it is not a
+recovery authority.
+
+| Additional Strict comparison | Log SHA-256 |
+| --- | --- |
+| Post-truncate with the normal strict-read budget | `23e2ff27ddb4cbdadc851ff3f3d05986e1b59f8bf3c0d82450d6e3d2fc5dbf29` |
+| Post-truncate with a complete bounded walk | `e2246448876eb8437abbe62d4df787c5ad9a26a0b01b801d520e822d41c3bbd1` |
+| Adjacent placement leaves | `d56a1ae2379a9ee5fb02125f03faf623e0884b67c197580d4e253062e66d0d9e` |
+| Selected sector census | `4a16e7650f91fba1206dbaf12feb2890ca3a34c5fe0ce75a5b666afaff8acaf0` |
+
+**Taken — session three, exact dense extent for one mapped file selection.**
+Under the uncapped mapped singleton claim, test producing one finalized
+extent when the same private checkpoint selects a full fresh file with a
+contiguous pending logical and locator run. Keep the existing extent wire,
+verify the complete file bytes, and reject holes, reservations, mixed births,
+policy/sharing, or interleaved locators. A quote, a clean refusal or a failed
+selector cannot change the live allocator. This does not take session eight's
+constructor for an already-singleton map, stock/mirrored writes, or general
+range-map replacement. The mixed first-fill, refill, named and recovery
+criteria above still apply.
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and
