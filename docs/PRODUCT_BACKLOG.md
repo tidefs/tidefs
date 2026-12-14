@@ -5419,6 +5419,11 @@ connected read and write and rejects late replies. The test confirmed the
 socket closed before the last fragment. Real headless import and export
 still completed.
 
+**Taken — snajpagent deeb, effective access in fresh background Pool import.**
+Use the exact new owner's reported access in the import result. Do not report
+writable success for a Pool opened read-only by its persisted policy, or
+accept writable readiness for an explicit read-only request.
+
 **Background Pool startup checks the live reply before reporting readiness.**
 In a Linux socket fixture, the old launcher accepted a reply with the wrong
 Pool name when the PID, carrier kind, and mountpoint matched. Readiness now
