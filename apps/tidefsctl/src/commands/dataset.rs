@@ -1934,16 +1934,28 @@ fn handle_resize(args: DatasetResizeArgs) {
         )
         .unwrap_or_else(|e| exit_dataset_error(command, e.to_string(), args.json));
         let stamp = labeled.stamp;
-        if args.json {
-            print_json_or_exit(
-                serde_json::json!({"ok":true,"operation":"resize","format":labeled.format.name(),"pool_id":target.pool.to_ascii_lowercase(),"member_id":member.to_ascii_lowercase(),"dataset_id":target.dataset.to_ascii_lowercase(),"volume_capacity_bytes":size,"generation":stamp.generation.get(),"root_digest":blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()}),
-            );
+        let digest = blake3::Hash::from_bytes(stamp.digest).to_hex();
+        let receipt = format!(
+            "Canonical volume {}: {}, generation {}",
+            args.target, crate::output::bytes(size), stamp.generation
+        );
+        let outcome = format!("{receipt}; verified member {member}, root digest {digest}");
+        let report = if args.json {
+            encode_json_or_exit(&serde_json::json!({
+                "ok": true,
+                "operation": "resize",
+                "format": labeled.format.name(),
+                "pool_id": target.pool.to_ascii_lowercase(),
+                "member_id": member.to_ascii_lowercase(),
+                "dataset_id": target.dataset.to_ascii_lowercase(),
+                "volume_capacity_bytes": size,
+                "generation": stamp.generation.get(),
+                "root_digest": digest.as_str(),
+            }))
         } else {
-            println!(
-                "Canonical volume {}: {}, generation {}",
-                args.target, crate::output::bytes(size), stamp.generation
-            );
-        }
+            receipt
+        };
+        write_dataset_stdout(command, &report, Some(&outcome));
         return;
     }
     let live_args = super::live_owner::live_admin_args([

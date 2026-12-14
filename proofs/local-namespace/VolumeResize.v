@@ -33,6 +33,21 @@ Definition render := "match (same, cut, grow) {
 }".
 Redirect "volume-resize" Eval vm_compute in render.
 
+(* An observed no-op and a published resize both return a verified root.
+   A failed output sink does not change that verification or the capacity. *)
+Definition deliver_verified_resize {root : Type} (selected : root) (capacity : nat)
+    (written flushed : bool) :=
+  if andb written flushed then (true, None) else (false, Some (selected, capacity)).
+
+Theorem failed_canonical_resize_receipt_keeps_verified_root {root : Type}
+    (selected : root) capacity written flushed :
+  written = false \/ flushed = false ->
+  deliver_verified_resize selected capacity written flushed =
+    (false, Some (selected, capacity)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_canonical_resize_receipt_keeps_verified_root.
+
 (* Given a verified live row, a plan can be Same, a budgeted change, or a
    protected tail. Observe requires no writable catalog, Change does. *)
 Inductive admission := Observe | DenyRetired | Change | RefusePlan.
