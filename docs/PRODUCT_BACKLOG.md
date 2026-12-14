@@ -52523,6 +52523,10 @@ before submitting an overwrite. Closing one observation on every route
 with all voters up caused `EIO` at `8d19be61f`. The same call now succeeds
 and adds one edit. The write preflight does not retry the edit.
 
+**Taken — session 6952, distinguish clustered filesystem election and readiness stalls.**
+Inspect saved journals and trace a fresh startup without changing voter
+timings or authority rules.
+
 **Clustered FUSE recovery after a split vote.** Four of six writes in the
 [leader-loss test](../validation/clustered-filesystem/README.md#recovery-after-a-split-vote)
 succeeded. Two failed at the inode check with a split vote.
