@@ -18093,10 +18093,11 @@ publishing the output. The same-mount extract and no-clobber retry finish,
 and both the retained output and the changed live file survive read-only
 reopen after sync and export. Snapshot send and offline export are unchanged.
 
-**Taken — snajpagent 1c37, live snapshot extraction below a parent cover.**
-Require the Linux source filesystem to remain visible before live extraction
-publishes output. Check refusal without creating a file, then remove the
-cover and verify the saved bytes. Offline extraction is unchanged.
+**Linux live snapshot extraction refuses sources hidden by a parent mount.**
+A covering mount previously let extraction publish output even when the source
+was hidden. Linux tests verified that both root and named snapshots refuse
+without writing to stdout or creating a destination file. Removing the cover
+restored extraction of the saved bytes. Offline extraction is unchanged.
 
 **Taken — snajpagent 326b, visible source for live filesystem snapshot scrub.**
 Refuse live scrub of a filesystem snapshot while its Linux mount is hidden.
