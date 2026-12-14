@@ -1222,6 +1222,9 @@ evidence that it used combined file preparation.
      The [read-only build](../validation/local-dataset-identity/README.md#build-without-changing-the-lockfile)
      now runs the same dependency check without rewriting `Cargo.lock`.
      [Reject generic placement edits](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement).
+     **Taken — session six:** move live, offline and direct property edits
+     to one Pool owner operation. Reject unbound placement on the selected
+     or proposed row without blocking an unrelated volume flush.
      On `7d833d48e` all eight direct edits survived reopen without
      changing a typed root or its receipt. Test set, clear and replacement
      after an ordinary create. Require a specific refusal with unchanged
