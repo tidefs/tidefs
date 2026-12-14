@@ -2612,3 +2612,37 @@ Compare median throughput and median p95 against the repository's
 [performance gate](../../docs/TEST_SIGNAL_POLICY.md#performance-acceptance).
 The runner retains private test state on failure; do not publish keys or
 member files.
+
+## Verify the disposable device tier after a RAM miss
+
+Use `experiment/clustered-peer-disk` at `tidefs/tidefs@d82c6e308` with
+`--rxe-root PATH --blocks 2 --member-mib 192 --warm-minority-read`.
+Run `--peer-disk control`, `--peer-disk disk`, and `--peer-disk disk-only`
+in fresh output directories. All three use a separate virtio-blk ext4
+image on the reader VM. Only the two device-tier arms enable the optional
+anonymous 64 KiB cache file. The disk-only arm disables RAM retention.
+The tested Linux kernel was `7.0.0-44-generic`; the optimized CLI SHA-256
+was `3bc3cdfc1642bf516c2736be121584afe480047de4848db1917982185473ed97`.
+
+The fixture checks every byte with direct Linux ublk reads on the same
+disk sequence. It counts sectors read from the separate cache device,
+RXE frame demands, and fresh voter responses. The RAM hit reads zero
+cache sectors and sends no peer demand. When alternating two blocks
+exceeds the two-frame RAM limit, the control sends two peer demands per
+read; a device hit reads 16 sectors and sends none. Zeroing both cached
+frames forces the two original peer demands. After another RAM eviction,
+the refilled device copy again serves exact bytes with no peer demand.
+Cutting the two non-source voters then returns Linux `EIO` without
+changing the destination buffer, including in the disk-only arm.
+
+| Arm | Summary log SHA-256 |
+| --- | --- |
+| RAM and peer control | `80de80e6d1d1e1d2fb8b5b9ce54d32e5aa0e05e184a21d317c4b9f0854b7dc95` |
+| RAM, device and peer | `97e99e1ff0b16fae456c9721177b82b468323a93e3ade1e81510e722554bab46` |
+| Device and peer without RAM retention | `9333e998a14cff8e8d6e379e4bc06b94a69579ea593fed396de2f2ec30b1ca3f` |
+
+The cluster-delegation Rocq audit passed, including the requirement for
+an exact witness before any cache route. This experiment bounds one
+attachment's cache file. It does not qualify aggregate device or cluster
+limits, physical NVMe, cache reuse after reattach, or performance against
+kernel RBD. The runtime has not been merged.

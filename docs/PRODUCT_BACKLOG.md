@@ -28511,10 +28511,14 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
-**Taken — Pool cache delivery: test a device-backed tier between managed RAM and peer fetch.**
-Use only the current authenticated block witness. Check that the cache is
-skipped on a RAM hit, misses fall back to the existing peer path, and
-loss of quorum refuses even if all the data is cached. Keep off master.
+**Experimental — device-backed tier between managed RAM and peer fetch.**
+The [clustered ublk trial](../validation/clustered-ublk-cut/README.md#verify-the-disposable-device-tier-after-a-ram-miss)
+used a fresh witness for each read. A RAM hit did no disk work. A verified
+copy on guest ext4 replaced both RXE demands for a RAM miss, and damage
+forced both peer demands before exact data was served. With one voter,
+the same live device returned EIO without publishing bytes. Runtime
+remains at `tidefs/tidefs@d82c6e308`; this is not physical NVMe, shared
+flash accounting, or competitive performance evidence.
 
 A disposable direct-I/O frame cache for read-only canonical ublk passed
 the Linux carrier fault checks but did not land. A warm, independently
