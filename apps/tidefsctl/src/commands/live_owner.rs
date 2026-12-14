@@ -798,7 +798,11 @@ fn request_from_live_owner(
             LiveOwnerRequestError::Unavailable(format!("connect {}: {err}", socket_path.display()))
         }
     })?;
-    exchange_live_owner_request(stream, &request)
+    if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::DeviceStatus) {
+        exchange_live_owner_readout(stream, &request, "status")
+    } else {
+        exchange_live_owner_request(stream, &request)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -829,7 +833,22 @@ pub(crate) fn request_live_snapshot_spool(pool: &str, args: LivePoolAdminArgs) -
     }
 }
 
-const INVENTORY_REPLY_BUDGET: Duration = Duration::from_secs(5);
+const READOUT_REPLY_BUDGET: Duration = Duration::from_secs(5);
+
+fn exchange_live_owner_readout(
+    stream: UnixStream,
+    request: &LivePoolAdminRequest,
+    report: &str,
+) -> Result<LivePoolAdminResponse, LiveOwnerRequestError> {
+    let deadline = Instant::now() + READOUT_REPLY_BUDGET;
+    let response = exchange_live_owner_request(DeadlineSocket { stream, deadline }, request);
+    if Instant::now() >= deadline {
+        return Err(LiveOwnerRequestError::Unavailable(format!(
+            "live owner did not finish its {report} reply within five seconds",
+        )));
+    }
+    response
+}
 
 /// A cached manifest locates a candidate; only its live endpoint answers an inventory query.
 pub(crate) fn report_inventory(
@@ -900,17 +919,7 @@ pub(crate) fn report_inventory(
             match try_connect_owner_socket(&path) {
                 Ok(stream) => {
                     let request = live_owner_request(&route)?;
-                    let deadline = Instant::now() + INVENTORY_REPLY_BUDGET;
-                    let response = exchange_live_owner_request(
-                        DeadlineSocket { stream, deadline },
-                        &request,
-                    );
-                    if Instant::now() >= deadline {
-                        return Err(LiveOwnerRequestError::Unavailable(
-                            "live owner did not finish its inventory reply within five seconds".into(),
-                        ));
-                    }
-                    response.map(Some)
+                    exchange_live_owner_readout(stream, &request, "inventory").map(Some)
                 }
                 Err(err)
                     if matches!(
@@ -1174,7 +1183,7 @@ fn try_connect_owner_socket(path: &Path) -> io::Result<UnixStream> {
 }
 
 // Socket timeouts are relative to each syscall. Recompute the remainder so
-// partial progress cannot extend the exchange budget. Direct admin I/O is unchanged.
+// partial progress cannot extend the exchange budget.
 struct DeadlineSocket {
     stream: UnixStream,
     deadline: Instant,

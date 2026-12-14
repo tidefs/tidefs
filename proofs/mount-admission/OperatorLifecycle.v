@@ -959,6 +959,18 @@ Qed.
 
 Print Assumptions late_inventory_reply_preserves_rows_and_records_error.
 
+Definition live_direct_status_available now deadline identified :=
+  Nat.ltb now deadline && identified.
+
+Theorem live_direct_status_requires_timely_identified_reply now deadline identified :
+  live_direct_status_available now deadline identified = true ->
+  now < deadline /\ identified = true.
+Proof.
+  unfold live_direct_status_available. now rewrite andb_true_iff, Nat.ltb_lt.
+Qed.
+
+Print Assumptions live_direct_status_requires_timely_identified_reply.
+
 (* EOF can leave parseable JSON but cannot complete a newline-framed reply. *)
 Definition live_owner_reply_accepted terminated valid := terminated && valid.
 
