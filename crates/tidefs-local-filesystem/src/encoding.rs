@@ -2420,6 +2420,48 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "data-policy")]
+    #[test]
+    fn bounded_zstd_preserves_stream_window_and_frame_end_checks() {
+        use std::io::{Read, Write};
+
+        let plain = [b'X'; 512];
+        let mut writer = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        writer.write_all(&plain).unwrap();
+        let mut compressed = writer.finish().unwrap();
+        // No content size or single-segment flag: byte 5 is the window
+        // descriptor, and a larger window does not change this data block.
+        assert_eq!(compressed[4] >> 5, 0);
+        compressed[5] = (27 - 10) << 3;
+        let at_limit = compressed.clone();
+        compressed[5] += 1;
+        let empty_frame = zstd::encode_all(b"".as_slice(), 3).unwrap();
+        let empty_trailer = [at_limit.as_slice(), empty_frame.as_slice()].concat();
+        let over_limit_trailer = [empty_frame.as_slice(), compressed.as_slice()].concat();
+        for (frame, expected, accepted) in [
+            (at_limit.as_slice(), plain.as_slice(), true),
+            (compressed.as_slice(), plain.as_slice(), false),
+            (empty_trailer.as_slice(), plain.as_slice(), true),
+            (over_limit_trailer.as_slice(), plain.as_slice(), false),
+            (empty_frame.as_slice(), &[], true),
+            (&[], &[], false),
+            (&empty_frame[..empty_frame.len() - 1], &[], false),
+        ] {
+            let control = (|| -> std::io::Result<Vec<u8>> {
+                let mut bytes = vec![0; expected.len()];
+                let mut reader = zstd::stream::read::Decoder::with_buffer(frame)?;
+                reader.read_exact(&mut bytes)?;
+                if reader.read(&mut [0])? != 0 {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(bytes)
+            })();
+            let candidate = decode_zstd_exact(frame, expected.len());
+            assert_eq!(control.ok().as_deref(), accepted.then_some(expected));
+            assert_eq!(candidate.ok().as_deref(), accepted.then_some(expected));
+        }
+    }
+
     fn sample_file_inode(
         xattr_storage_kind: u8,
         xattrs: BTreeMap<Vec<u8>, Vec<u8>>,
