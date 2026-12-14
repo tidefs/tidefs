@@ -1092,6 +1092,38 @@ failed close, not a power cut. The first export still failed. Require space
 for close before accepting the last competing write, even if the remaining
 file balance will reach zero.
 
+**December 14, 2026 retest.** On `tidefs/tidefs@b0dbe5fb0`, three fresh
+64 MiB mirror pairs held the original FUSE file and named ublk descriptors
+through the fill and spend. Each file had 262,144 reserved bytes before
+pressure. The idle-volume and full-volume contiguous controls synced all
+64 pages. The full-volume scattered case synced 9 before `pwrite` returned
+`ENOSPC`, after the volume had synced 62,521,344 bytes. All three first
+exports succeeded. A fresh owner checked every byte of the 4 MiB file and
+64 MiB volume, including zero gaps, and exactly 225,280 reserved bytes in
+the scattered case (zero in the controls).
+
+An instrumented repeat at that revision synced 23 scattered pages before
+refusal. The next 4 KiB write needed a 20,367-byte publication claim at
+16 KiB grain. The current append window was 197,003 bytes, of which
+195,560 protected unconverted grants. Bounded relocation had already
+reopened the window twice; it refused this time. The 7,691,822 bytes of
+aggregate free space did not pay the resulting 18,924-byte append
+shortfall. The volume detached, but the first export and foreground owner
+both exited 1 with FUSE teardown `ENOSPC` and both labels still `ACTIVE`.
+Fresh import recovered the exact file and volume and 167,936 reserved
+bytes; its first export succeeded. This was not a crash cut.
+
+A local candidate on `tidefs/tidefs@77fc1c28d` tried the existing bounded
+named mirror retirement at file admission refusal, before the existing
+relocation attempt. At the same synced volume size it still refused after
+15 scattered pages; the controls spent 64 and all cold bytes matched.
+The candidate did not ship. Do not count reclaim nominations or aggregate
+free space as append credit. Test keeping a payable successor window
+before admitting another competing volume edit, with the original
+recovery floors and exact write quote. Require all 64 pages at volume
+`ENOSPC`, a successful first export, and exact cold readback. Measure the
+volume bytes and barrier latency lost to holding that window.
+
 #### Keep the first export payable
 
 At `c7c1caa73` the [mounted owner](../../apps/tidefs-posix-filesystem-adapter-daemon/src/lib.rs)
