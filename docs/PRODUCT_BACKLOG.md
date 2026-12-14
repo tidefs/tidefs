@@ -7798,10 +7798,17 @@ inspect status before retrying. The Linux test observed pause and resume on
 the same attachment despite the failed writes; a stale instance remained a
 refusal. Normal text, JSON, and the control protocol are unchanged.
 
-**Taken — snajpagent 326b, check live `block snapshot` receipt delivery.**
-When stdout fails after a verified capture on an attached volume, report the
-snapshot and published root on stderr and exit 1. Keep owner refusals,
-unconfirmed publication, and offline snapshot commands unchanged.
+**Live `block snapshot` preserves the verified capture when stdout fails.**
+The client exits 1 and reports the attachment instance, snapshot ID, captured
+generation, and published root on stderr. A matched Linux ublk test with a
+RAM-backed ext4 fixture recovered the exact snapshot bytes after clean detach
+for both text and JSON output failures. A duplicate request still refused
+without advancing the generation. This does not test power-loss durability.
+
+**Live block snapshot reply latency is still open.** On slower disk-backed
+Linux QA, the one-second client deadline expired during capture even though
+the snapshot published. The command correctly reported an unknown result;
+this stdout fix does not change the deadline or reconcile a timed-out capture.
 
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
