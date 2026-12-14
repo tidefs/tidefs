@@ -1,0 +1,145 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool Lia List NArith.
+Import ListNotations.
+
+(* The selected bank contains a checkpoint followed by up to seven
+   immutable deltas. A normal edit writes only the next unselected
+   slot; a checkpoint writes only the other bank. *)
+Definition protected (bank : bool) (n : nat) (slot : bool * nat) :=
+  fst slot = bank /\ snd slot <= n.
+Definition target (bank : bool) (n : nat) (fold : bool) :=
+  if fold then (negb bank, 0) else (bank, S n).
+
+Theorem prepare_does_not_replace_selected_prefix bank n fold :
+  ~ protected bank n (target bank n fold).
+Proof. unfold protected, target. destruct fold, bank; simpl; intros [E H]; try discriminate; lia. Qed.
+
+Theorem full_window_forces_checkpoint bank n fold :
+  n <= 7 -> fold = Nat.eqb n 7 -> snd (target bank n fold) <= 7.
+Proof.
+  intros H ->. unfold target. destruct (Nat.eqb n 7) eqn:E; simpl; try lia.
+  apply Nat.eqb_neq in E. lia.
+Qed.
+
+(* Tokens denote exact digests, not generation numbers or partial bytes.
+   Replay walks the authoritative prefix; it may not skip a broken link. *)
+Fixpoint replay (head : nat) (rows : list (nat * nat)) : option nat :=
+  match rows with
+  | [] => Some head
+  | (before, after) :: tail =>
+    if head =? before then replay after tail else None
+  end.
+
+Theorem replay_preserves_order a prefix b suffix :
+  replay a prefix = Some b -> replay a (prefix ++ suffix) = replay b suffix.
+Proof.
+  revert a. induction prefix as [| [before after] prefix IH]; simpl; intros a H.
+  - now inversion H.
+  - destruct (a =? before); try discriminate. now apply IH.
+Qed.
+
+Theorem a_recycled_link_cannot_extend_the_wrong_attempt a b c tail :
+  a <> b -> replay a ((b, c) :: tail) = None.
+Proof. intros H. simpl. apply Nat.eqb_neq in H. now rewrite H. Qed.
+
+Inductive Reopen := Old | New | Refuse.
+Definition reopen (normal checkpoint deltas final_dependencies : bool) :=
+  if normal then
+    if checkpoint && deltas && final_dependencies then New else Refuse
+  else Old.
+
+(* Normal authority is chosen independently of closure verification.
+   Under the current two barriers, no valid normal may advance before
+   the entire closure was prepared. Later loss refuses; it cannot roll
+   back to a checkpoint. This does not model authentication itself. *)
+Theorem selected_log_damage_is_not_rollback c d b :
+  reopen true c d b <> Old.
+Proof. unfold reopen. destruct (c && d && b); discriminate. Qed.
+
+Theorem surviving_normal_and_prepared_closure_are_sufficient :
+  reopen true true true true = New.
+Proof. reflexivity. Qed.
+
+Theorem witness_only_does_not_advance_the_normal_choice c d b :
+  reopen false c d b = Old.
+Proof. reflexivity. Qed.
+
+(* With exact copies or erasures, no normal can name a pre-acknowledged
+   generation after the selecting barrier. The next preparation may
+   replace the witness, but may not write an older generation. *)
+Definition floor (ack : nat) (evidence : option nat) :=
+  match evidence with None => True | Some g => ack <= g end.
+Definition choose_copy a b witness :=
+  match a, b with
+  | Some x, Some y => Some (Nat.max x y)
+  | Some x, None | None, Some x => Some x
+  | None, None => witness
+  end.
+
+Theorem authenticated_copy_choice_keeps_ack_floor ack a b witness :
+  floor ack a -> floor ack b -> floor ack witness ->
+  floor ack (choose_copy a b witness).
+Proof.
+  destruct a as [x |], b as [y |]; simpl; intros A B W.
+  - eapply Nat.le_trans. exact A. apply Nat.le_max_l.
+  - exact A.
+  - exact B.
+  - exact W.
+Qed.
+
+(* Switching banks while building the fourth checkpoint page would let
+   authority move ahead of its closure. The selected prefix is safe only
+   when staging preserves it and closure checks follow selector choice. *)
+Theorem partial_checkpoint_is_not_served c d :
+  reopen true false c d = Refuse.
+Proof. reflexivity. Qed.
+
+(* A death record is not by itself permission to overwrite the grain.
+   Preserve the old view until the selecting turn is durable and collected. *)
+Definition reusable selected collected live retained pinned delegated :=
+  selected && collected && negb (live || retained || pinned || delegated).
+
+Theorem no_reuse_before_collection s l r p d : reusable s false l r p d = false.
+Proof. unfold reusable. now destruct s. Qed.
+
+Theorem reuse_excludes_every_hold s c l r p d :
+  reusable s c l r p d = true -> l = false /\ r = false /\ p = false /\ d = false.
+Proof. unfold reusable. destruct s, c, l, r, p, d; simpl; intros E; try discriminate; auto. Qed.
+
+Print Assumptions prepare_does_not_replace_selected_prefix.
+Print Assumptions full_window_forces_checkpoint.
+Print Assumptions replay_preserves_order.
+Print Assumptions a_recycled_link_cannot_extend_the_wrong_attempt.
+Print Assumptions selected_log_damage_is_not_rollback.
+Print Assumptions surviving_normal_and_prepared_closure_are_sufficient.
+Print Assumptions witness_only_does_not_advance_the_normal_choice.
+Print Assumptions authenticated_copy_choice_keeps_ack_floor.
+Print Assumptions partial_checkpoint_is_not_served.
+Print Assumptions no_reuse_before_collection.
+Print Assumptions reuse_excludes_every_hold.
+
+(* One page per append, with the eighth edit included in a four-page
+   checkpoint. Count the synchronous fold, not only the cheap turns. *)
+Definition delta_pages := 1.
+Definition checkpoint_pages := 4.
+Definition edits_per_bank := 8.
+Definition reserved_pages := 2 * (checkpoint_pages + edits_per_bank - 1).
+
+Theorem complete_cycle_writes_eleven_pages :
+  (edits_per_bank - 1) * delta_pages + checkpoint_pages = 11.
+Proof. reflexivity. Qed.
+
+Theorem replay_storage_and_scan_have_distinct_bounds :
+  reserved_pages = 22 /\ checkpoint_pages + edits_per_bank - 1 = 11.
+Proof. split; reflexivity. Qed.
+
+(* The small fixture's checkpoint has a dense 48-byte allocation row
+   per physical grain, three 88-byte live mappings and two inode rows.
+   Allow 128 envelope bytes per page and 512 further header bytes. *)
+Theorem packed_checkpoint_fits :
+  (256 * 48 + 3 * 88 + 2 * 104 + 512 <= 4 * (4096 - 128))%N.
+Proof. apply N.leb_le. reflexivity. Qed.
+
+Print Assumptions complete_cycle_writes_eleven_pages.
+Print Assumptions replay_storage_and_scan_have_distinct_bounds.
+Print Assumptions packed_checkpoint_fits.
