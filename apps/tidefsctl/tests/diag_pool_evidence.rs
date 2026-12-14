@@ -75,6 +75,30 @@ fn diag(members: &[&Path]) -> Value {
 }
 
 #[test]
+fn offline_pool_evidence_reports_inputs_without_valid_labels() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member");
+    let blank = temp.path().join("private-blank-device");
+    File::create(&blank).unwrap().set_len(MEMBER_BYTES).unwrap();
+    write_member(&member, 0, PoolState::Exported, Some(41));
+
+    let complete = diag(&[&member]);
+    assert_eq!(complete["availability"], "available", "{complete}");
+    assert_eq!(complete["entries"][0]["latest_txg"], 41);
+    for paths in [[member.as_path(), blank.as_path()], [blank.as_path(), member.as_path()]] {
+        let report = diag(&paths);
+        assert_eq!(report["entries"], complete["entries"]);
+        assert_eq!(report["availability"], "limited", "omitted input not reported: {report}");
+        assert!(report["note"].as_str().unwrap().contains("1 supplied device had no valid TideFS label"));
+        assert!(!report.to_string().contains("private-blank-device"));
+    }
+    let empty = diagnostic_pools(&[&blank]);
+    assert_eq!(empty["availability"], "unavailable", "{empty}");
+    assert_eq!(empty["entries"], serde_json::json!([]));
+    assert!(!empty.to_string().contains("private-blank-device"));
+}
+
+#[test]
 fn offline_pool_evidence_requires_root_agreement_at_the_latest_txg() {
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join("root-agreement-first");
