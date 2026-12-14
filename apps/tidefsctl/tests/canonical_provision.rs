@@ -986,6 +986,61 @@ fn stale_inspection_cannot_select_a_retained_root_or_repair_the_member() {
 
 #[test]
 #[ignore = "requires TMPDIR on an admitted local filesystem"]
+fn canonical_inventory_reports_stdout_failures_without_panicking() {
+    use std::{fs::OpenOptions, process::Stdio};
+    use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
+
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("member");
+    let id = MemberIdentity { pool: [0xaa; 16], member: [0xbb; 16] };
+    let volume = DatasetId([0xdd; 16]);
+    let mut pool = LocalPool::create_new(&path, id, 2 * LABEL_AREA_BYTES + 40 * 4096).unwrap();
+    pool.create_volume(volume, 8192).unwrap();
+    drop(pool);
+    LocalPool::snapshot_volume_offline(&path, id, 0, volume, [0xee; 16]).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    for (noun, verb) in [("pool", "status"), ("snapshot", "list")] {
+        for (json, refused) in [(false, false), (true, false), (true, true)] {
+            let command = || {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+                cmd.current_dir(work.path())
+                    .args([noun, verb, POOL, "--devices", "member", "--canonical-member", MEMBER]);
+                if refused {
+                    cmd.args(["--minimum-generation", "99"]);
+                }
+                cmd.args(json.then_some("--json"));
+                cmd
+            };
+            let control = command().output().unwrap();
+            assert_eq!(control.status.code(), Some(i32::from(refused)), "{control:?}");
+            assert!(control.stderr.is_empty(), "{control:?}");
+            if json {
+                let report: Value = serde_json::from_slice(&control.stdout).unwrap();
+                if refused {
+                    assert_eq!(report["ok"], false, "{report}");
+                    assert!(report["error"].as_str().unwrap().contains("RootBelowFloor"), "{report}");
+                    assert!(report.get("volume_snapshots").is_none(), "{report}");
+                } else {
+                    assert_eq!(report["volume_snapshots"][0]["snapshot_id"], "ee".repeat(16));
+                }
+            } else {
+                assert!(String::from_utf8_lossy(&control.stdout).contains("volume snapshot"), "{control:?}");
+            }
+            let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
+            let failed = command().stdout(Stdio::from(full)).output().unwrap();
+            let stderr = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("tidefsctl {noun} {verb}: failed to write stdout:")), "{stderr}");
+            assert_eq!(stderr.contains("RootBelowFloor"), refused, "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+#[ignore = "requires TMPDIR on an admitted local filesystem"]
 fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
     use tidefs_local_member::{DatasetId, LocalPool, MemberIdentity, LABEL_AREA_BYTES};
     let t = tempfile::tempdir().unwrap();
