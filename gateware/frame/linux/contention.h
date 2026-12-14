@@ -3,10 +3,10 @@
 // or cut the link with stalled MACs. No peer or second DDR model needed.
 #pragma once
 
-static void configure(Board &b, bool file, unsigned epoch, bool discard = false) {
+static void configure(Board &b, bool file, unsigned epoch, unsigned extra = 0) {
     auto wr = [&](unsigned at, unsigned n, unsigned value) { b.bar(file, true, at, n, value); };
     wr(20, 1, 1); wr(20, 1, 3);
-    wr(12, 4, file ? 0 : b.net.read_only ? 0x26 : 6 | (discard ? 1u << 13 : 0));
+    wr(12, 4, file ? 0 : b.net.read_only ? 0x26 : 6 | extra);
     wr(8, 4, 1); wr(12, 4, 19); wr(20, 1, 11);
     for (unsigned q = 0; q <= unsigned(file); ++q) {
         constexpr unsigned bytes = 8192;
@@ -104,22 +104,32 @@ static void reject_write(Board &b) {
     cerr << "PASSED read-only negotiation and local OUT refusal without DDR or TX" << endl;
 }
 
-static void reject_discard(Board &b) {
-    struct Case { bool offered, negotiate; uint64_t sector; uint32_t count, flags; uint8_t status; };
-    for (Case test : {Case{false, false, 8, 8, 0, 2}, Case{true, false, 8, 8, 0, 2},
-                      Case{true, true, 8, 8, 1, 2}, Case{true, true, 1, 8, 0, 1},
-                      Case{true, true, 504, 16, 0, 1}, Case{true, true, 8, 264, 0, 1}}) {
+static void reject_ranges(Board &b) {
+    struct Case {
+        bool offered, negotiate;
+        uint32_t type;
+        uint64_t sector;
+        uint32_t count, flags;
+        uint8_t status;
+    };
+    for (Case test : {Case{false, false, 11, 8, 8, 0, 2}, Case{true, false, 11, 8, 8, 0, 2},
+                      Case{true, true, 11, 8, 8, 1, 2}, Case{true, true, 11, 1, 8, 0, 1},
+                      Case{true, true, 11, 504, 16, 0, 1}, Case{true, true, 11, 8, 264, 0, 1},
+                      Case{false, false, 13, 8, 8, 0, 2}, Case{true, false, 13, 8, 8, 0, 2},
+                      Case{true, true, 13, 8, 8, 2, 2}, Case{true, true, 13, 8, 0, 0, 1},
+                      Case{true, true, 13, 511, 2, 1, 1}, Case{true, true, 13, 8, 257, 0, 1}}) {
         b.net.read_only = !test.offered;
         b.power_on(512);
-        require(bool(b.bar(false, false, 4, 4, 0) & (1u << 13)) == test.offered,
-                "incorrect discard feature advertisement");
+        unsigned bit = 1u << (test.type == 11 ? 13 : 14);
+        require(bool(b.bar(false, false, 4, 4, 0) & bit) == test.offered,
+                "incorrect range feature advertisement");
         b.block.put(4, 2, 0x404);
-        configure(b, false, 0, test.negotiate);
+        configure(b, false, 0, test.negotiate ? bit : 0);
         auto *ram = b.block.ram;
         auto put = [&](unsigned at, uint32_t data) { memcpy(ram + at, &data, sizeof data); };
         // Header, then a 16-byte range spanning descriptors at byte 3.
         put(8, 19); put(16, Endpoint::first + 8192); put(24, 13);
-        put(4096, 11); put(4100, 0); put(4104, 0); put(4108, 0);
+        put(4096, test.type); put(4100, 0); put(4104, 0); put(4108, 0);
         uint8_t range[16];
         memcpy(range, &test.sector, 8);
         memcpy(range + 8, &test.count, 4);
@@ -130,12 +140,12 @@ static void reject_discard(Board &b) {
         b.bar(false, true, 0x100, 2, 0);
         for (unsigned n = 0; n < 30000 && !b.c.blk_irq; ++n) b.tick();
         require(b.c.blk_irq && ram[2048] == test.status && ram[514] == 1 && ram[520] == 1,
-                "missing exact discard refusal");
+                "missing exact range refusal");
         require(!b.net.packets && b.net.request.empty() && !b.volume.stores && !b.c.net_fenced,
-                "refused discard reached storage");
+                "refused range reached storage");
     }
     b.net.read_only = false;
-    cerr << "PASSED discard negotiation, flags, alignment and bounds refused without DDR or TX" << endl;
+    cerr << "PASSED discard and write-zeroes negotiation, flags and bounds refused without DDR or TX" << endl;
 }
 
 static void management_faults(Board &b) {
@@ -220,7 +230,7 @@ static void contention() {
     auto &c = b.c;
     management_faults(b);
     reject_write(b);
-    reject_discard(b);
+    reject_ranges(b);
     b.power_on(512);
     b.block.put(4, 2, 4);
     auto &v = b.volume, &h = b.hip, &f = b.ordinary;

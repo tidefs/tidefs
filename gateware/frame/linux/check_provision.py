@@ -245,21 +245,27 @@ def reopen_mirrors(kernel, initrd, card, peer, cli, live, raw, rebuild_members):
     print(f'PASSED Linux verified both mirrored Pools after {result}')
 
 
-def shrink_volume(cli, attachment, member, discarded=False):
+def refuse_shrink(cli, attachment, member, kib):
     selection, _, history, _ = attachment
     target = selection['pool_name'] + '/' + selection['name']
     before = history.read_bytes(), member_state(member)
-    refused_size = '4KiB' if discarded else '60KiB'
-    args = [cli, 'volume', 'resize', target, '--json', '--size', refused_size, '--devices', member]
+    args = [cli, 'volume', 'resize', target, '--json', '--size', f'{kib}KiB', '--devices', member]
     bad = sp.run(args, stdin=sp.DEVNULL, stdout=sp.PIPE, timeout=120)
     report = json.loads(bad.stdout)
     require(bad.returncode == 1 and report['ok'] is False
             and 'shrink would remove mapped tail blocks' in report['error'], 'mapped tail not refused')
     require(before == (history.read_bytes(), member_state(member)),
             'refused shrink changed the member or attachment history')
+
+
+def shrink_volume(cli, attachment, member, discarded=False):
+    refuse_shrink(cli, attachment, member, 4 if discarded else 60)
+    selection, _, history, _ = attachment
+    target = selection['pool_name'] + '/' + selection['name']
+    before = history.read_bytes()
     size = 60 if discarded else 64
     report = command(cli, member, b'', 'volume', 'resize', target, '--size', f'{size}KiB')
-    require(report['ok'] and report['size'] == size << 10 and history.read_bytes() == before[0],
+    require(report['ok'] and report['size'] == size << 10 and history.read_bytes() == before,
             'safe shrink did not publish the exact size without changing attachment history')
 
 
@@ -277,6 +283,20 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--zeroes':
+            for session, method in enumerate(('zero-preserve', 'zero-unmap'), start=1):
+                run_guest(kernel, initrd, card, peer, live, method, session,
+                          b'PASSED Linux checked zeroes and retained neighbor', board_map=raw, configured=True,
+                          block_ranges=(0, 1) if session == 1 else (1, 0))
+                if session == 1:
+                    refuse_shrink(cli, live[0], members[0], 60)
+                    print('PASSED offline shrink refused after mapping-preserving zeroes', flush=True)
+            shrink_volume(cli, live[0], members[0], discarded=True)
+            print('PASSED offline shrink after zeroes with UNMAP', flush=True)
+            run_guest(kernel, initrd, card, peer, live, 'discard-read', 3,
+                      b'PASSED Linux saw the smaller disk and both retained payloads',
+                      board_map=raw, configured=True)
+            return
         if mode in ('--shrink', '--discard'):
             run_guest(kernel, initrd, card, peer, live, mode[2:] + '-seed', 1,
                       b'PASSED Linux synced both shrink sources', board_map=raw, configured=True)

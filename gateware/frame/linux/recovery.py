@@ -57,7 +57,8 @@ def launch_config(stack, peer, serial, board_map, attachments, links):
 
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
-              board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False, configured=False):
+              board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
+              configured=False, block_ranges=None):
     sessions = (session, session) if isinstance(session, int) else session
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
@@ -218,6 +219,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                             require(report['event'] == 'handback' and report['device'] == name and
                                     report['session'] == successor and report['closed'] >= report['opened'] >= floor,
                                     'wrong launcher handback report')
+                        if block_ranges is not None:
+                            require((actual[1]['discard'], actual[1]['write_zeroes']) == block_ranges,
+                                    'unexpected stable block range dispatches')
                         break
                     for (child, setup, _, token), successor in zip(owners, sessions, strict=True):
                         require(child.wait(timeout=120) == 0, 'recovered owner did not export')

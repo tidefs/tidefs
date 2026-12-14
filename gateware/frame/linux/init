@@ -76,6 +76,37 @@ case " $cmdline " in
     finish_pair
     echo 'PASSED Linux recovered both devices after lost serial admission'
     exit 0 ;;
+*\ tidefs-zero-preserve\ *|*\ tidefs-zero-unmap\ *)
+    $bb mount -t virtiofs "$tag" /mnt
+    [ "$( $bb cat /sys/block/vda/size )" = 256 ]
+    [ "$( $bb cat /sys/block/vda/queue/write_zeroes_max_bytes )" = 131072 ]
+    $bb dd if=/bin/busybox of=/prefix bs=4096 count=1
+    $bb dd if=/dev/zero of=/hole bs=4096 count=1
+    read_page() { $bb dd if=/dev/vda of=/observed bs=4096 skip="$1" count=1; }
+    if $bb grep -qw tidefs-zero-preserve /proc/cmdline; then
+        for page in 1 14; do
+            $bb dd if=/prefix of=/dev/vda bs=4096 seek="$page" count=1 conv=fsync
+        done
+        $bb cp /hole /edge
+        $bb dd if=/prefix of=/edge bs=512 count=1 conv=notrunc
+        $bb dd if=/edge of=/dev/vda bs=4096 seek=15 count=1 conv=fsync
+        $bb cp /prefix /mnt/retained
+        $bb sync /mnt/retained
+        $bb sync /mnt
+        /bin/probe zero-preserve
+    else
+        read_page 15
+        $bb cmp /hole /observed
+        /bin/probe zero-unmap
+    fi
+    read_page 15
+    $bb cmp /hole /observed
+    read_page 14
+    $bb cmp /prefix /observed
+    $bb cmp /prefix /mnt/retained
+    finish_pair
+    echo 'PASSED Linux checked zeroes and retained neighbor'
+    exit 0 ;;
 *\ tidefs-shrink-seed\ *|*\ tidefs-shrink-read\ *|*\ tidefs-discard-seed\ *|*\ tidefs-discard-read\ *)
     $bb mount -t virtiofs "$tag" /mnt
     $bb dd if=/bin/busybox of=/prefix bs=4096 count=1

@@ -135,8 +135,10 @@ def launch(config, fences):
             receipt = REPORT.unpack(receive(setup, REPORT.size))
             if child.wait(timeout=120) or setup.recv(1) or receipt[:2] != (session, opened) or receipt[2] < opened:
                 raise ValueError('invalid durable handback')
-            emit('handback', device='block' if key == ord('B') else 'file',
-                 session=session, opened=opened, closed=receipt[2])
+            block = key == ord('B')
+            ranges = dict(discard=receipt[6], write_zeroes=receipt[7]) if block else {}
+            emit('handback', device='block' if block else 'file',
+                 session=session, opened=opened, closed=receipt[2], **ranges)
 
         serve(serial, mapping, owners, fences, admitted=lambda sessions: emit('admitted',
               block=sessions[0], file=sessions[1]), handed_back=handed_back)

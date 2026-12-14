@@ -13,6 +13,7 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 #include <linux/fs.h>
+#include <linux/falloc.h>
 #include <linux/aio_abi.h>
 #include <sys/syscall.h>
 
@@ -109,6 +110,17 @@ int main(int argc, char **argv) {
         int disk = open("/dev/vda", O_RDWR);
         uint64_t span[2] = { 15 * 4096, 4096 };
         CHECK(disk >= 0 && ioctl(disk, BLKDISCARD, span) == 0);
+        CHECK(fsync(disk) == 0 && close(disk) == 0);
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "zero-preserve") || !strcmp(argv[1], "zero-unmap"))) {
+        int disk = open("/dev/vda", O_RDWR);
+        uint64_t span[2] = { 15 * 4096, 512 };
+        CHECK(disk >= 0);
+        if (!strcmp(argv[1], "zero-preserve"))
+            CHECK(ioctl(disk, BLKZEROOUT, span) == 0);
+        else
+            CHECK(fallocate(disk, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, span[0], 4096) == 0);
         CHECK(fsync(disk) == 0 && close(disk) == 0);
         return 0;
     }
