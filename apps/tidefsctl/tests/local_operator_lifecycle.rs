@@ -5352,6 +5352,63 @@ fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
 }
 
 #[test]
+fn offline_pool_set_reports_the_confirmed_value_when_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-set-output");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let claim = Path::new("/run/tidefs/import")
+        .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let set = |assignment| {
+        let mut command = ctl();
+        command.args(["pool", "set", &pool.name, assignment, "--devices"]).arg(&pool.member);
+        command
+    };
+    let read = || json(ctl()
+        .args(["pool", "get", &pool.name, "perf.write-workers", "--devices"])
+        .arg(&pool.member));
+    let full = || Stdio::from(File::options().write(true).open("/dev/full").unwrap());
+    // A bare exported Pool has no authenticated filesystem for property reads.
+    success(set("perf.parity-workers=3").output().unwrap());
+    let default = read();
+    assert_eq!(default["source"], "default", "{default}");
+    let normal = set("perf.write-workers=2").output().unwrap();
+    assert_eq!(success(normal), b"perf.write-workers = 2\n");
+    let before = read();
+    assert_eq!(before["value"], 2, "{before}");
+    assert_eq!(before["source"], "local", "{before}");
+
+    let refused = set("perf.write-workers=3").env(KEY, "43".repeat(32))
+        .stdout(full()).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("read-only filesystem probe failed"), "{stderr}");
+    assert!(!stderr.contains("confirmed:") && !stderr.contains("failed to write stdout"), "{stderr}");
+    let unchanged = read();
+    assert_eq!(unchanged["value"], before["value"], "{unchanged}");
+    assert_eq!(unchanged["source"], before["source"], "{unchanged}");
+
+    for (assignment, confirmation, source, value) in [
+        ("perf.write-workers=3", "perf.write-workers = 3", "local", Value::from(3)),
+        ("perf.write-workers=-", "cleared 'perf.write-workers' (now using default/inherited value)",
+            "default", default["value"].clone()),
+    ] {
+        let out = set(assignment).stdout(full()).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(&format!("Pool '{}' confirmed: {confirmation}", pool.name)), "{stderr}");
+        assert!(stderr.contains("failed to write stdout:") && stderr.contains("No space left on device"), "{stderr}");
+        assert!(!claim.exists(), "import claim was not released: {claim:?}");
+        let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+        assert_eq!(status["state"], "EXPORTED", "{status}");
+        let configured = read();
+        assert_eq!(configured["value"], value, "{configured}");
+        assert_eq!(configured["source"], source, "{configured}");
+    }
+}
+
+#[test]
 fn offline_pool_set_honors_the_import_claim_before_any_publication() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-set-claim");
