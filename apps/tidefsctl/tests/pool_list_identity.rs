@@ -1140,6 +1140,56 @@ fn pool_list_requires_a_matching_status_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_status_errors_publish_only_typed_diagnostics() {
+    let run = |surface, command, detail: Value| {
+        let root = tempfile::tempdir().unwrap();
+        let server = serve_reply(root.path(), "exact", EXACT, command, LivePoolAdminOutput::MachineJson,
+            LivePoolAdminResponse::error_machine_json(1, "owner declined status", detail.to_string()));
+        let output = run_command(root.path(), &[surface, "status", "exact"], true);
+        server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    for (surface, command) in [
+        ("pool", LivePoolAdminCommand::PoolStatus),
+        ("device", LivePoolAdminCommand::DeviceStatus),
+    ] {
+        let busy = json!({
+            "kind": "owner_busy", "command": surface, "operation": "status", "retryable": true,
+            "pool_name": "other", "pool_uuid": WRONG_UUID, "health": "Online", "members": [],
+            "mountpoint": "/tmp/unverified", "error": "unverified", "detail": {"state": "Active"},
+        });
+        let (output, report) = run(surface, command.clone(), busy);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report["kind"], "owner_busy", "{report}");
+        assert_eq!(report["retryable"], true, "{report}");
+        assert_eq!(report["pool_name"], "exact", "{report}");
+        assert_eq!(report["pool_uuid"], EXACT, "{report}");
+        assert_eq!(report["error"], "owner declined status", "{report}");
+        assert_eq!(report["command"], surface, "{report}");
+        assert_eq!(report["operation"], "status", "{report}");
+        for field in ["health", "members", "mountpoint", "detail"] {
+            assert!(report.get(field).is_none(), "{report}");
+        }
+        for invalid in [
+            json!({"kind": "unsupported_command", "command": surface, "operation": "remove"}),
+            json!({"kind": "owner_busy", "command": surface, "operation": "status", "retryable": "yes"}),
+        ] {
+            let (output, report) = run(surface, command.clone(), invalid);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(report["error"].as_str().unwrap().contains("valid diagnostic"), "{report}");
+            assert!(report.get("retryable").is_none(), "{report}");
+        }
+        let (output, report) = run(surface, command, json!({"kind": "unsupported_version", "version": 2}));
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report["kind"], "unsupported_version", "{report}");
+        assert_eq!(report["version"], 2, "{report}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn failed_live_status_cannot_print_status_facts() {
     let text = "unverified status: health=Online";
     let report = json!({
