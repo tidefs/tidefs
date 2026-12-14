@@ -7,7 +7,9 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::pool::{
     checkpoint_service_probe::PendingReservation,
-    foreground_write_service_probe::{WriteInFlight, WriteProbe, WRITE_BYTES},
+    foreground_write_service_probe::{
+        WriteInFlight, WriteProbe, WriteSession, WriteSessionJob, WRITE_BYTES,
+    },
 };
 
 struct Write {
@@ -23,12 +25,18 @@ struct Write {
 enum Pending {
     Grant(PendingReservation, Write),
     Codec(WriteInFlight, WriteContract, Write),
+    Session(WriteSessionJob, WriteContract, Write),
+}
+
+enum Lane {
+    OneShot(PathBuf),
+    Persistent(Option<WriteSession>),
 }
 
 pub(super) struct Probe {
     owner: SharedPoolDatasetOwner,
     inode: InodeId,
-    endpoint: PathBuf,
+    lane: Lane,
     next_mode: WriteProbe,
     submitted: Option<std::sync::mpsc::SyncSender<fuser::AbortHandle>>,
     cut: MaterializationCut,
@@ -117,34 +125,67 @@ impl Probe {
             Ok(value) => value,
             Err(errno) => return reply.reply_errno(errno),
         };
-        let grant = match PendingReservation::connect(&self.endpoint) {
-            Ok(grant) => grant,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                return reply.reply_errno(Errno::EAGAIN)
-            }
-            Err(error) => {
-                eprintln!("write grant connect: {error}");
-                return reply.reply_errno(Errno::EIO);
-            }
+        let write = Write {
+            fh,
+            handle,
+            flags,
+            ctx: ctx.clone(),
+            data: data.into(),
+            abort,
+            reply,
         };
-        self.pending = Some(Pending::Grant(
-            grant,
-            Write {
-                fh,
-                handle,
-                flags,
-                ctx: ctx.clone(),
-                data: data.into(),
-                abort,
-                reply,
+        match &mut self.lane {
+            Lane::OneShot(endpoint) => match PendingReservation::connect(endpoint) {
+                Ok(grant) => self.pending = Some(Pending::Grant(grant, write)),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    write.reply.reply_errno(Errno::EAGAIN)
+                }
+                Err(error) => {
+                    eprintln!("write grant connect: {error}");
+                    write.reply.reply_errno(Errno::EIO);
+                }
             },
-        ));
+            Lane::Persistent(session) => {
+                let Some(session) = session.take() else {
+                    return write.reply.reply_errno(Errno::EIO);
+                };
+                match self.contract(adapter, &write) {
+                    Ok(contract) => {
+                        match session.submit(&write.data, contract.codec(), self.next_mode) {
+                            Ok(job) => {
+                                self.pending = Some(Pending::Session(job, contract, write));
+                                self.next_mode = WriteProbe::Run;
+                            }
+                            Err(error) => {
+                                eprintln!("persistent write submit: {error}");
+                                write.reply.reply_errno(Errno::EIO);
+                            }
+                        }
+                    }
+                    Err(errno) => {
+                        self.lane = Lane::Persistent(Some(session));
+                        write.reply.reply_errno(errno);
+                    }
+                }
+            }
+        }
+    }
+
+    fn contract(&self, adapter: &FuseVfsAdapter, write: &Write) -> Result<WriteContract, Errno> {
+        Self::recheck(adapter, write)?;
+        self.owner
+            .capture_shared_write(write.handle.inode_id)
+            .map_err(|error| {
+                eprintln!("write capture: {error}");
+                Errno::EIO
+            })
     }
 
     pub(super) fn completion_fd(&self) -> Option<BorrowedFd<'_>> {
         self.pending.as_ref().map(|pending| match pending {
             Pending::Grant(grant, _) => grant.completion_fd(),
             Pending::Codec(job, _, _) => job.completion_fd(),
+            Pending::Session(job, _, _) => job.completion_fd(),
         })
     }
 
@@ -176,14 +217,7 @@ impl Probe {
                             return Err(Errno::EIO);
                         }
                     };
-                    Self::recheck(adapter, &write)?;
-                    let contract = self
-                        .owner
-                        .capture_shared_write(write.handle.inode_id)
-                        .map_err(|error| {
-                            eprintln!("write capture: {error}");
-                            Errno::EIO
-                        })?;
+                    let contract = self.contract(adapter, &write)?;
                     let job = WriteInFlight::submit(
                         reservation,
                         &write.data,
@@ -207,60 +241,87 @@ impl Probe {
                     Err(errno) => write.reply.reply_errno(errno),
                 }
             }
-            Pending::Codec(mut job, contract, write) => {
-                let finish = || {
-                    let prepared = job.collect().map_err(|error| {
-                        eprintln!("write result: {error}");
-                        Errno::EIO
-                    })?;
-                    let verified = contract.verify(&write.data, prepared).map_err(|error| {
-                        eprintln!("write verification: {error}");
-                        Errno::EIO
-                    })?;
-                    Self::recheck(adapter, &write)?;
-                    self.owner
-                        .recheck_shared_write(&verified)
-                        .map_err(|error| {
-                            eprintln!("write contract recheck: {error}");
-                            Errno::EIO
-                        })?;
-                    // The native WRITE still uses ordinary VFS admission,
-                    // quota, dirty tracking and the original payload.
-                    let written = match adapter.dispatch_write_with_request_flags(
-                        &write.ctx,
-                        write.handle.inode_id.get(),
-                        write.fh,
-                        0,
-                        &write.data,
-                        write.flags,
-                    ) {
-                        Ok(n) if n as usize == WRITE_BYTES => n,
-                        result => {
-                            self.quarantined = self.owner.fence_shared_write_dispatch_error();
-                            return Err(result.err().unwrap_or(Errno::EIO));
-                        }
-                    };
-                    if let Err(error) =
-                        self.owner
-                            .materialize_shared_write(verified, &write.data, self.cut)
-                    {
-                        self.quarantined = true;
-                        eprintln!("write materialization: {error}");
-                        return Err(Errno::EIO);
-                    }
-                    Ok(written)
-                };
-                match finish() {
-                    Ok(n) => write.reply.written(n),
-                    Err(errno) => write.reply.reply_errno(errno),
+            Pending::Codec(mut job, contract, write) => match job.collect() {
+                Ok(body) => self.finish(adapter, contract, write, body),
+                Err(error) => {
+                    eprintln!("write result: {error}");
+                    write.reply.reply_errno(Errno::EIO);
                 }
-            }
+            },
+            Pending::Session(job, contract, write) => match job.collect() {
+                Ok((session, result)) => {
+                    self.lane = Lane::Persistent(Some(session));
+                    if let Some(body) = result {
+                        self.finish(adapter, contract, write, body);
+                    } else {
+                        write.reply.reply_errno(Errno::EAGAIN);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("persistent write result: {error}");
+                    write.reply.reply_errno(Errno::EIO);
+                }
+            },
         }
         Ok(())
     }
 
+    fn finish(
+        &mut self,
+        adapter: &FuseVfsAdapter,
+        contract: WriteContract,
+        write: Write,
+        prepared: Vec<u8>,
+    ) {
+        let finish = || {
+            let verified = contract.verify(&write.data, prepared).map_err(|error| {
+                eprintln!("write verification: {error}");
+                Errno::EIO
+            })?;
+            Self::recheck(adapter, &write)?;
+            self.owner
+                .recheck_shared_write(&verified)
+                .map_err(|error| {
+                    eprintln!("write contract recheck: {error}");
+                    Errno::EIO
+                })?;
+            // The native WRITE still uses ordinary VFS admission,
+            // quota, dirty tracking and the original payload.
+            let written = match adapter.dispatch_write_with_request_flags(
+                &write.ctx,
+                write.handle.inode_id.get(),
+                write.fh,
+                0,
+                &write.data,
+                write.flags,
+            ) {
+                Ok(n) if n as usize == WRITE_BYTES => n,
+                result => {
+                    self.quarantined = self.owner.fence_shared_write_dispatch_error();
+                    return Err(result.err().unwrap_or(Errno::EIO));
+                }
+            };
+            if let Err(error) = self
+                .owner
+                .materialize_shared_write(verified, &write.data, self.cut)
+            {
+                self.quarantined = true;
+                eprintln!("write materialization: {error}");
+                return Err(Errno::EIO);
+            }
+            Ok(written)
+        };
+        match finish() {
+            Ok(n) => write.reply.written(n),
+            Err(errno) => write.reply.reply_errno(errno),
+        }
+    }
+
     pub(super) fn lose_source(&mut self) {
-        if let Some(Pending::Grant(_, write) | Pending::Codec(_, _, write)) = self.pending.take() {
+        if let Some(
+            Pending::Grant(_, write) | Pending::Codec(_, _, write) | Pending::Session(_, _, write),
+        ) = self.pending.take()
+        {
             write.reply.reply_errno(Errno::EIO);
         }
     }

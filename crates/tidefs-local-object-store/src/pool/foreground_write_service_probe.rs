@@ -66,17 +66,7 @@ impl WriteInFlight {
         codec: Codec,
         mode: WriteProbe,
     ) -> io::Result<Self> {
-        if bytes.len() != WRITE_BYTES {
-            return Err(invalid("write service requires one exact chunk"));
-        }
-        let mut request = [0; REQUEST];
-        request[0] = mode as u8;
-        request[1..17].copy_from_slice(&rand::random::<[u8; 16]>());
-        request[17..19].copy_from_slice(&codec.algorithm.to_le_bytes());
-        request[19..23].copy_from_slice(&codec.level.to_le_bytes());
-        request[23..31].copy_from_slice(&codec.min_savings.to_le_bytes());
-        let image = sealed(bytes)?;
-        send(reservation.0.as_fd(), &request, &[image.as_fd()])?;
+        let request = write_packet(reservation.0.as_fd(), bytes, codec, mode)?;
         Ok(Self {
             reservation,
             request,
@@ -96,6 +86,61 @@ impl WriteInFlight {
     }
 }
 
+fn write_packet(
+    peer: BorrowedFd<'_>,
+    bytes: &[u8],
+    codec: Codec,
+    mode: WriteProbe,
+) -> io::Result<[u8; REQUEST]> {
+    if bytes.len() != WRITE_BYTES {
+        return Err(invalid("write service requires one exact chunk"));
+    }
+    let mut request = [0; REQUEST];
+    request[0] = mode as u8;
+    request[1..17].copy_from_slice(&rand::random::<[u8; 16]>());
+    request[17..19].copy_from_slice(&codec.algorithm.to_le_bytes());
+    request[19..23].copy_from_slice(&codec.level.to_le_bytes());
+    request[23..31].copy_from_slice(&codec.min_savings.to_le_bytes());
+    let image = sealed(bytes)?;
+    send(peer, &request, &[image.as_fd()])?;
+    Ok(request)
+}
+
+fn prepare_image(
+    peer: BorrowedFd<'_>,
+    request: [u8; REQUEST],
+    input: File,
+    hold: &impl Fn(&[u8]) -> io::Result<()>,
+    prepare: &impl Fn(Codec, &[u8]) -> io::Result<Vec<u8>>,
+) -> io::Result<Option<File>> {
+    let bytes = read_sealed(input, WRITE_BYTES)?;
+    if bytes.len() != WRITE_BYTES || request[0] > WriteProbe::HoldAfterReplyLoss as u8 {
+        return Err(invalid("invalid write request"));
+    }
+    if request[0] == WriteProbe::HoldAfterReplyLoss as u8 {
+        rustix::net::shutdown(peer, rustix::net::Shutdown::Write)?;
+        // EOF at the client cannot reclaim a slot held by this worker.
+        hold(&bytes)?;
+        return Ok(None);
+    }
+    if request[0] == WriteProbe::Hold as u8 {
+        hold(&bytes)?;
+    }
+    let codec = Codec {
+        algorithm: u16::from_le_bytes(request[17..19].try_into().unwrap()),
+        level: i32::from_le_bytes(request[19..23].try_into().unwrap()),
+        min_savings: u64::from_le_bytes(request[23..31].try_into().unwrap()),
+    };
+    let mut encoded = prepare(codec, &bytes)?;
+    if !(3..=WRITE_BYTES + 2).contains(&encoded.len()) {
+        return Err(invalid("oversize encoded write"));
+    }
+    if request[0] == WriteProbe::Damage as u8 {
+        encoded[2] ^= 1;
+    }
+    sealed(&encoded).map(Some)
+}
+
 pub fn serve_writes(
     path: &Path,
     clients: usize,
@@ -104,34 +149,16 @@ pub fn serve_writes(
 ) -> io::Result<()> {
     serve_bounded(path, clients, |peer, slot| {
         let (request, mut files) = receive::<REQUEST>(peer.as_fd(), 1, RecvFlags::empty())?;
-        let bytes = read_sealed(File::from(files.pop().unwrap()), WRITE_BYTES)?;
-        if bytes.len() != WRITE_BYTES || request[0] > WriteProbe::HoldAfterReplyLoss as u8 {
-            return Err(invalid("invalid write request"));
-        }
-        if request[0] == WriteProbe::HoldAfterReplyLoss as u8 {
-            rustix::net::shutdown(&peer, rustix::net::Shutdown::Write)?;
-            // EOF at the client cannot reclaim a slot held by this worker.
-            hold(&bytes)?;
-            drop(bytes);
-            return Ok(());
-        }
-        if request[0] == WriteProbe::Hold as u8 {
-            hold(&bytes)?;
-        }
-        let codec = Codec {
-            algorithm: u16::from_le_bytes(request[17..19].try_into().unwrap()),
-            level: i32::from_le_bytes(request[19..23].try_into().unwrap()),
-            min_savings: u64::from_le_bytes(request[23..31].try_into().unwrap()),
-        };
-        let mut encoded = prepare(codec, &bytes)?;
-        if !(3..=WRITE_BYTES + 2).contains(&encoded.len()) {
-            return Err(invalid("oversize encoded write"));
-        }
-        if request[0] == WriteProbe::Damage as u8 {
-            encoded[2] ^= 1;
-        }
-        let image = sealed(&encoded)?;
+        let input = File::from(files.pop().unwrap());
+        let output = prepare_image(peer.as_fd(), request, input, &hold, &prepare)?;
         drop(slot);
-        send(peer.as_fd(), &request, &[image.as_fd()])
+        if let Some(output) = output {
+            send(peer.as_fd(), &request, &[output.as_fd()])?;
+        }
+        Ok(())
     })
 }
+
+#[path = "foreground_write_service_probe/session.rs"]
+mod session;
+pub use session::{serve_write_sessions, WriteSession, WriteSessionJob};

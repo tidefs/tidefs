@@ -12,7 +12,10 @@ use tidefs_local_filesystem::{
     LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
 };
 use tidefs_local_object_store::{
-    pool::{checkpoint_service_probe::Reservation, foreground_write_service_probe::serve_writes},
+    pool::{
+        checkpoint_service_probe::Reservation,
+        foreground_write_service_probe::{serve_write_sessions, serve_writes, Codec},
+    },
     PoolRedundancyPolicy, StoreOptions,
 };
 
@@ -55,6 +58,19 @@ fn preadmission() -> PreAdmission {
     }
 }
 
+fn persistent() -> bool {
+    std::env::var_os("TIDEFS_TEST_PERSISTENT_WRITE").is_some()
+}
+
+fn lane(root: &Path, persistent: bool) -> Lane {
+    let path = root.join("writer");
+    if persistent {
+        Lane::Persistent(Some(WriteSession::connect(&path).unwrap()))
+    } else {
+        Lane::OneShot(path)
+    }
+}
+
 #[test]
 #[ignore = "exec entry point for the private shared codec service"]
 fn shared_write_provider() {
@@ -64,40 +80,43 @@ fn shared_write_provider() {
         PreAdmission::Interrupted => 5,
         PreAdmission::LostReply => 6,
     };
-    serve_writes(
-        &root.join("writer"),
-        clients,
-        |bytes| {
-            let (held, release) = match bytes[0] {
-                0x31 => ("held", "release"),
-                0x65 => ("right-held", "right-release"),
-                _ => panic!("unexpected held request"),
-            };
-            File::create_new(root.join(held))?;
-            await_marker(&root.join(release))
-        },
-        |codec, bytes| {
-            // A two-frame body makes local re-encoding observable in recovery.
-            let (left, right) = bytes.split_at(WRITE_BYTES / 2);
-            let mut output = encode_body(codec, left)?;
-            let tail = encode_body(codec, right)?;
-            assert_eq!(&output[..2], &1_u16.to_le_bytes());
-            assert_eq!(&output[..2], &tail[..2]);
-            output.extend_from_slice(&tail[2..]);
-            assert_ne!(output, encode_body(codec, bytes)?);
-            assert!(output.len() < 1024);
-            std::fs::write(
-                root.join(format!("worker-body-{:02x}", bytes[0])),
-                &output[2..],
-            )?;
-            eprintln!(
-                "shared worker compressed {} bytes to {} bytes",
-                bytes.len(),
-                output.len() - 2
-            );
-            Ok(output)
-        },
-    )
+    let hold = |bytes: &[u8]| {
+        let (held, release) = match bytes[0] {
+            0x31 => ("held", "release"),
+            0x65 => ("right-held", "right-release"),
+            0x7b => ("at-capacity", "vacate"),
+            _ => panic!("unexpected held request"),
+        };
+        File::create_new(root.join(held))?;
+        await_marker(&root.join(release))
+    };
+    let prepare = |codec, bytes: &[u8]| {
+        // A two-frame body makes local re-encoding observable in recovery.
+        let (left, right) = bytes.split_at(WRITE_BYTES / 2);
+        let mut output = encode_body(codec, left)?;
+        let tail = encode_body(codec, right)?;
+        assert_eq!(&output[..2], &1_u16.to_le_bytes());
+        assert_eq!(&output[..2], &tail[..2]);
+        output.extend_from_slice(&tail[2..]);
+        assert_ne!(output, encode_body(codec, bytes)?);
+        assert!(output.len() < 1024);
+        std::fs::write(
+            root.join(format!("worker-body-{:02x}", bytes[0])),
+            &output[2..],
+        )?;
+        eprintln!(
+            "shared worker compressed {} bytes to {} bytes",
+            bytes.len(),
+            output.len() - 2
+        );
+        Ok(output)
+    };
+    if persistent() {
+        assert_eq!(preadmission(), PreAdmission::Normal);
+        serve_write_sessions(&root.join("writer"), 3, hold, prepare)
+    } else {
+        serve_writes(&root.join("writer"), clients, hold, prepare)
+    }
     .unwrap();
 }
 
@@ -105,6 +124,23 @@ fn shared_write_provider() {
 #[ignore = "exec entry point for the last occupied codec slot"]
 fn shared_write_capacity() {
     let root = sandbox();
+    if persistent() {
+        let job = WriteSession::connect(&root.join("writer"))
+            .unwrap()
+            .submit(
+                &vec![0x7b; WRITE_BYTES],
+                Codec {
+                    algorithm: 1,
+                    level: 3,
+                    min_savings: 32,
+                },
+                WriteProbe::Hold,
+            )
+            .unwrap();
+        await_marker(&root.join("vacate")).unwrap();
+        drop(job);
+        return;
+    }
     let grant = Reservation::reserve(&root.join("writer")).unwrap().unwrap();
     File::create_new(root.join("at-capacity")).unwrap();
     await_marker(&root.join("vacate")).unwrap();
@@ -183,7 +219,7 @@ fn shared_write_mount() {
     adapter.foreground_write_probe = Some(Probe {
         owner,
         inode,
-        endpoint: root.join("writer"),
+        lane: lane(&root, persistent()),
         next_mode: mode,
         submitted: (fault == PreAdmission::Interrupted).then_some(submitted),
         cut,

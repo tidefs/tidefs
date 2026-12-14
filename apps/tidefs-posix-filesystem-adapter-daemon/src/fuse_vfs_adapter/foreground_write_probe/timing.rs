@@ -48,16 +48,16 @@ impl Input {
 #[ignore = "exec entry point for matched mounted write timing"]
 fn timed_write_provider() {
     let root = sandbox();
-    serve_writes(
-        &root.join("writer"),
-        WARMUP + SAMPLES,
-        |_| {
-            Err(io::Error::other(
-                "timing request must not hold service capacity",
-            ))
-        },
-        encode_body,
-    )
+    let hold = |_: &[u8]| {
+        Err(io::Error::other(
+            "timing request must not hold service capacity",
+        ))
+    };
+    match std::env::var("TIDEFS_TEST_WRITE_TIMING_ARM").as_deref() {
+        Ok("session") => serve_write_sessions(&root.join("writer"), 1, hold, encode_body),
+        Ok("shared") => serve_writes(&root.join("writer"), WARMUP + SAMPLES, hold, encode_body),
+        _ => panic!("unknown write timing service"),
+    }
     .unwrap();
 }
 
@@ -66,7 +66,7 @@ fn timed_write_provider() {
 fn timed_write_mount() {
     let root = sandbox();
     let arm = std::env::var("TIDEFS_TEST_WRITE_TIMING_ARM").unwrap();
-    assert!(matches!(arm.as_str(), "ordinary" | "shared"));
+    assert!(matches!(arm.as_str(), "ordinary" | "shared" | "session"));
     let input = Input::current();
     let member = root.join("member.img");
     File::create_new(&member)
@@ -102,11 +102,11 @@ fn timed_write_mount() {
         .with_writeback_range_tracker(tracker)
         .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
         .with_timestamp_policy(TimestampPolicy::NoAtime);
-    if arm == "shared" {
+    if arm != "ordinary" {
         adapter.foreground_write_probe = Some(Probe {
             owner,
             inode,
-            endpoint: root.join("writer"),
+            lane: lane(&root, arm == "session"),
             next_mode: WriteProbe::Run,
             submitted: None,
             cut: MaterializationCut::None,

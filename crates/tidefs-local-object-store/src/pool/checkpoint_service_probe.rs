@@ -21,13 +21,13 @@ const GRANT: u8 = 1;
 const BUSY: u8 = 2;
 const REQUEST: usize = 33;
 const RESPONSE: usize = 37;
-const WORKERS: usize = 2;
+pub(super) const WORKERS: usize = 2;
 
 pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn socket() -> io::Result<OwnedFd> {
+pub(super) fn socket() -> io::Result<OwnedFd> {
     Ok(socket_with(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -63,6 +63,17 @@ pub(super) fn receive<const N: usize>(
     count: usize,
     flags: RecvFlags,
 ) -> io::Result<([u8; N], Vec<OwnedFd>)> {
+    let (packet, descriptors) = receive_packet(peer, flags)?;
+    if descriptors.len() != count {
+        return Err(invalid("wrong number of sync descriptors"));
+    }
+    Ok((packet, descriptors))
+}
+
+pub(super) fn receive_packet<const N: usize>(
+    peer: BorrowedFd<'_>,
+    flags: RecvFlags,
+) -> io::Result<([u8; N], Vec<OwnedFd>)> {
     let mut packet = [0; N];
     let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut aux = RecvAncillaryBuffer::new(&mut control);
@@ -88,9 +99,6 @@ pub(super) fn receive<const N: usize>(
             return Err(invalid("unexpected ancillary message"));
         };
         descriptors.extend(fds);
-    }
-    if descriptors.len() != count {
-        return Err(invalid("wrong number of sync descriptors"));
     }
     Ok((packet, descriptors))
 }
