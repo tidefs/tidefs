@@ -2039,6 +2039,48 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn live_filesystem_carrier_preserves_outcomes_when_json_stdout_fails() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "carrier-output");
+    json(pool.create().arg("--no-mount"));
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let target = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &target, "--no-mount"]));
+    fs::create_dir(&pool.mount).unwrap();
+    let at = pool.mount.to_str().unwrap();
+    let full = |argv: &[&str]| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        ctl().args(argv).arg("--json").stdout(Stdio::from(full)).output().unwrap()
+    };
+
+    let mount = full(&["filesystem", "mount", &target, at]);
+    let payload = pool.mount.join("payload");
+    fs::write(&payload, b"receipt delivery does not change mounts").unwrap();
+    let held = File::open(&payload).unwrap();
+    held.sync_all().unwrap();
+    let busy = full(&["filesystem", "umount", &target]);
+    assert!(payload.exists());
+    drop(held);
+    let unmount = full(&["filesystem", "umount", &target]);
+    assert!(!payload.exists());
+    assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+    let remount = json(ctl().args(["filesystem", "mount", &target, at, "--read-only"]));
+    assert_eq!(remount["read_only"], true);
+    assert_eq!(fs::read(payload).unwrap(), b"receipt delivery does not change mounts");
+    pool.export();
+
+    for (out, operation, outcome) in [(mount, "mount", "mounted at"),
+        (busy, "unmount", "Device or resource busy"), (unmount, "unmount", "unmounted")] {
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "live filesystem carrier stdout failure: {error}");
+        assert!(error.contains(&format!("filesystem {operation}: failed to write live filesystem {operation} JSON to stdout")), "{error}");
+        assert!(error.contains(&target) && error.contains(outcome), "{error}");
+        assert!(!error.contains("panicked"), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn explicit_mount_reports_effective_access() {
     let work = tempfile::tempdir().unwrap();
