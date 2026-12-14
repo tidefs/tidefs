@@ -464,6 +464,7 @@ def stage(opts, report, tmp):
                                       f'cancel_ticket_stdout_full={int(opts.cancel_ticket_stdout_full)}\n'
                                       f'planned_recall_stdout_full={int(opts.planned_recall_stdout_full)}\n'
                                       f'retire_stdout_full={int(opts.retire_stdout_full)}\n'
+                                      f'maintenance_stdout_full={int(opts.maintenance_stdout_full)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
@@ -2028,6 +2029,16 @@ def maintenance_hold(lab, votes, elected):
     lab.wait('other writer reads the old bytes, writes and returns', lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
     require(len(lab.boot_ids) == 9, 'missing independent kernel restart')
+    if lab.opts.maintenance_stdout_full:
+        lines = lab.lines[4]
+        hold, = [line.split()[-1] for line in lines if line.startswith('CUT-MAINTENANCE-ENTERED ')]
+        revision, = [line.split()[-1] for line in lines if line.startswith('CUT-MAINTENANCE-RESUMED ')]
+        for step, outcome in (('ENTER', f'maintenance held: hold={hold} '),
+                              ('STATUS', f'maintenance confirmed: revision=0 hold={hold} '),
+                              ('RESUME', f'maintenance resumed: revision={revision} ')):
+            require(lab.has(4, f'CUT-MAINTENANCE-STDOUT-{step} 1') and any(
+                outcome in line and 'could not deliver maintenance response to stdout:' in line for line in lines),
+                f'{step} did not report the exact confirmed maintenance outcome when stdout failed')
     print('PASS: quorum maintenance survived voter restart and exact resume restored access to the original blocks', flush=True)
 
 
@@ -4287,6 +4298,8 @@ def main():
                         help='with --block-replace, check an RXE reader after promotion')
     parser.add_argument('--rebuild-promoted-member', action='store_true',
                         help='with --block-replace, interrupt and resume a member rebuild on the promoted voter')
+    parser.add_argument('--maintenance-stdout-full', action='store_true',
+                        help='send confirmed enter, status and resume output to /dev/full; requires --maintenance-hold')
     parser.add_argument('--maintenance-hold', action='store_true',
                         help='hold block acquisition under the sealed operator key across voter restart')
     parser.add_argument('--rebuild-after-expiry', action='store_true',
@@ -4615,6 +4628,8 @@ def main():
             '--return-stdout-full requires --return-recovery')
     require(not opts.retire_stdout_full or opts.holder_retirement,
             '--retire-stdout-full requires --holder-retirement')
+    require(not opts.maintenance_stdout_full or opts.maintenance_hold,
+            '--maintenance-stdout-full requires --maintenance-hold')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
                                             'consensus_expiry', 'service_expiry', 'service_reissue', 'live_consensus_expiry', 'live_consensus_leader_expiry',
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
@@ -4644,6 +4659,8 @@ def main():
             allowed.add('return_stdout_full')
         if selected == 'holder_retirement':
             allowed.add('retire_stdout_full')
+        if selected == 'maintenance_hold':
+            allowed.add('maintenance_stdout_full')
 
         if selected in ('block_replace', 'member_rebuild'):
             allowed.add('rebuild_after_expiry')

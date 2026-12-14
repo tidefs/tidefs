@@ -8028,10 +8028,21 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, deliver confirmed block maintenance responses.**
-After quorum confirms status, enter, or resume, the CLI panics if stdout
-rejects the response. Report the exact outcome without changing the hold
-or its replay rules.
+**Fixed — block maintenance reports a failed response write.**
+In the [installed Linux maintenance check](../validation/clustered-ublk-cut/README.md#hold-block-acquisition-for-planned-maintenance),
+the old CLI panicked when `/dev/full` rejected confirmed enter, status,
+and resume responses. The candidate exited `1` and reported the exact
+hold, status, or resume revision. The hold survived a full voter restart
+and blocked a different writer. Exact retries returned the same hold and
+resume revision; the old enter request could not reopen the hold. A new
+writer verified the original data after resume. Ordinary maintenance and
+the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `f5289aa918bddc4c06b39cc529571914512ac7f4d369907b594115e384b93696` |
+| Old CLI console and switch trace | `a06b642d2a5a0604f083c92602552a7919679bb8b02f77f1eae15917160e99ad` |
+| Candidate Linux console and switch archive | `6e73f57056b067ca58d18f43b52596da21a6ac5df559fefecc352214399e4c67` |
 
 **Fixed — block holder retirement reports a failed receipt write.**
 In the [installed Linux retirement check](../validation/clustered-ublk-cut/README.md#retire-a-drained-holder),

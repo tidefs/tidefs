@@ -531,12 +531,20 @@ wait for its committed return; withdraw any queued writer before retrying.
 After entry, record the returned `hold` index. A voter restart does not reopen
 acquisition. Resume names that exact hold, not the revision from before entry.
 
-Exit `0` confirms status or a committed transition; `1` means invalid local
-input; `2` means unconfirmed; `3` means a grant, ticket, or stale operand
-blocked the transition. On an unconfirmed outcome, restore quorum and retry
-the exact operand or inspect status. Do not treat an unconfirmed reply as
-permission to work on the cluster. A held volume is not a storage fence:
-this command does not stop hosts, release reservations, or change membership.
+Exit `0` confirms status or a committed transition. Exit `1` reports a local
+error. If stdout rejected a confirmed response, stderr identifies the
+confirmed status, hold, or resume revision. Check fresh maintenance status
+before proceeding; an output failure does not undo a committed transition.
+Exit `2` means unconfirmed: restore quorum and retry the exact operand or
+inspect status. Exit `3` means the transition was refused. Do not treat an
+unconfirmed reply as permission to work on the cluster. A held volume is not
+a storage fence: it does not stop hosts, release grants, or change membership.
+
+Run `--maintenance-hold --maintenance-stdout-full --blocks 2 --member-mib 192`
+to reject the first committed enter and resume responses, and a confirmed
+status response, with `/dev/full`. The hold must survive a voter restart and
+block a writer. Exact retries must report the original hold and resume
+revision, and the old enter request must not reopen the hold.
 
 ## Catch up a nonvoting replacement candidate
 
