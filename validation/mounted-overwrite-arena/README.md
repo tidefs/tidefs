@@ -200,3 +200,15 @@ checks that the owner fences on either sync error, and that recovery
 refuses a damaged winner or a stale witness with a generation gap. A
 failed sync does not undo bytes already visible in this process-cut
 fixture. The test does not model power loss or qualify a new selector.
+
+`inline-cold.py` exercises the separately stamped inline intent
+fixture. Run it on a disposable Linux host with `--bin-dir`,
+`--scratch` and `--disposable-host`. The fixture CLI uses `inline-seed`
+and `inline-cold`. Cold recovery emits three live and three retained
+128 KiB grains after it verifies the complete window and releases the
+import claim. Both compact mount modes refuse the inline stamp.
+
+The `overwrite_arena::compact_qa::inline::tests` cases use the
+`compact-arena-qa` feature and require root on a disposable guest.
+They construct file-image recovery states. They do not qualify power
+loss, mounted inline acknowledgement, fold, or reuse.
