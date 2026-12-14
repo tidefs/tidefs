@@ -3321,6 +3321,19 @@ ahead of the witness wait. Drop the candidate if it adds a wait or
 merely shifts time from the publisher to the worker. Check exact
 cold cuts and cross-Pool progress before claiming any gain.
 
+**The mounted writeback trial preserves the tested reply boundary.**
+The opt-in compact WRITE worker hints at the exact body ranges after all
+placements in the job succeed. Adjacent grains share one hint. The
+publisher still checks the staged closure and performs both syncs.
+A cut before the witness recovered the old bytes after the hint. An
+injected hint error left the caller waiting for the normal-selector
+sync; after acknowledgment, reopening recovered the replacement. A short
+second placement issued no hint, and damage after a completed worker
+receipt still prevented selection. The mounted Linux suite passed 40
+checks using memory-backed members. That run does not show that the hint
+moves disk I/O or improves throughput. Keep it opt-in until the block
+trace and matched comparison can run on qualified backing storage.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3388,6 +3401,8 @@ cold cuts and cross-Pool progress before claiming any gain.
 | Compact broker admission trace and native stale owner test | `652752788d59a95da8b4e668887b33d7d6a5f478` |
 | Admission trace build, controls, regression and stale owner manifest | `90b934220966492f9d2b391804ad8f5facc34a543d6083f11d69be3c3343eef5` |
 | Incomplete matched run, failure and guest recovery manifest | `2e297f0effa29e043da99415cbebd3bfbc0d35a876f4140bdee79d88e4083e63` |
+| Advisory writeback trial and mounted oracle | `b0bd3b163bd25c2fd76365c60aebb6f1a2be6f1b` |
+| Mounted Linux writeback and unchanged compact proof manifest | `fd58bd40f0a36c39773e92ba0d28d6fb8640124efb572290c1e6aa43f2daa7ba` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

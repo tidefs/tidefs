@@ -22287,9 +22287,10 @@ not establish a throughput gain. The broker's own scope refresh took
 less than 0.08 ms per write. Keep fresh authentication, and return to
 publication and data movement before tuning broker admission further.
 The fresh OpenZFS control suspended and did not produce a sample.
-Require verified backing headroom and a complete rerun before scoring
-another publication change. Keep the runtime off `master` and both
-selector barriers in place.
+The advisory writeback trial passed mounted reply and recovery checks
+on memory-backed members. Verify writeback timing and complete the
+matched rerun on backing storage with verified headroom before claiming
+a gain. Keep the runtime off `master` and both selector barriers in place.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
