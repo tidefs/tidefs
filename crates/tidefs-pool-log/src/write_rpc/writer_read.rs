@@ -12,9 +12,9 @@ const REPLY: u16 = 0x0308;
 const REQUEST: usize = 84;
 fn refusal(side: &str, phase: &str, slot: u64, round: Nz, at: u64, error: &io::Error) {
     if std::env::var_os("TIDEFS_TRACE_WRITER_READ").is_some() {
-        eprintln!(
+        tidefs_diagnostic_output::message(format_args!(
             "cluster writer read: {side} {phase}; slot {slot} round {round} byte {at}: {error}"
-        );
+        ));
     }
 }
 fn digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {

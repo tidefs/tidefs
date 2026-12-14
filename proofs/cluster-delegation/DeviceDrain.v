@@ -354,3 +354,16 @@ Theorem full_discard_pipe_preserves_exact_reader_return staged matched quiesced 
 Proof. now destruct staged, matched, quiesced, cache_gone. Qed.
 
 Print Assumptions full_discard_pipe_preserves_exact_reader_return.
+
+(* A failed read publishes nothing. Its trace does not change the writer
+   queue or gate the failed reply on diagnostic output. *)
+Definition writer_read_refusal (q:queue) output :=
+  match output with
+  | QueueRecall.Printed | QueueRecall.OutputError => (q, @None (list nat))
+  end.
+
+Theorem full_writer_trace_pipe_preserves_refusal (q:queue) staged :
+  writer_read_refusal q (QueueRecall.pipe_progress staged false) = (q, None).
+Proof. now destruct staged. Qed.
+
+Print Assumptions full_writer_trace_pipe_preserves_refusal.
