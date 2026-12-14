@@ -329,8 +329,10 @@ each completion. Advance priority on transfer and hold a stalled choice.
 Use a separate return stream. A slow tag must not monopolize either stream.
 
 Keep the endpoint external. Model decoded memory requests, not the raw
-AXI4-Stream pins. Use the two physical functions of the Virtex-7 Gen3
-profile (Xilinx PG023). Use one 128-bit little-endian window per request.
+AXI4-Stream pins. Require two functions with the full standard PCI
+capability lists in the [endpoint contract](../../../gateware/frame/README.md#connect-the-virtio-functions).
+The Virtex-7 Gen3 user configuration window alone does not meet that
+contract. Use one 128-bit little-endian window per request.
 Split an unaligned access into at most two aligned windows. Enable only
 the bytes the queue validated. A window never crosses a page.
 Keep the checked command in the existing queue registers until retirement.

@@ -133,9 +133,22 @@ python3 -B gateware/frame/rtl/build.py virtio_card "$work/card.v"
 Before targeting a 7-series part, [check the memory mapping](#check-the-7-series-card-mapping).
 Unpatched Yosys 0.33 corrupts data in this design despite passing synthesis checks.
 
-The endpoint must provide modern virtio capabilities in its configuration
-space, including PCI configuration access to the BAR. Use these byte offsets
-in a separate 4 KiB BAR on each function:
+The endpoint must provide two independently enumerable modern virtio
+functions. Each needs 88 bytes of capabilities in its **standard PCI
+configuration capability list**: common (16), notification (20), ISR (16),
+device-specific (16), and PCI configuration access (20). The last capability
+must forward the selected accesses to the BAR. See [Virtio 1.2 §4.1.4](https://docs.oasis-open.org/virtio/virtio/v1.2/cs01/virtio-v1.2-cs01.html#x1-1240004)
+and the [Linux endpoint model](linux/endpoint.h).
+
+The documented user-defined standard configuration window of the
+[Virtex-7 Gen3 core](https://docs.amd.com/api/khub/documents/nF1QPlRcWBX7WCl_MBOx6g/content#page=61)
+is only 64 bytes per function (DWORDs `0x10`–`0x1f`). It cannot hold this
+list on its own. PCIe extended configuration space does not substitute:
+[Linux virtio-pci](https://github.com/torvalds/linux/blob/v6.12/drivers/virtio/virtio_pci_modern_dev.c#L105-L131)
+searches the standard capability list. Verify that the external endpoint
+can expose both complete lists before selecting it for the board.
+
+Use these byte offsets in a separate 4 KiB BAR on each function:
 
 | Offset | Region | Access |
 | --- | --- | --- |
@@ -216,10 +229,9 @@ metastability.
 ### Connect the shared DMA requester
 
 The [requester](rtl/requester.py) presents decoded transactions in the
-PCIe user clock domain. Use a two-function endpoint such as the Virtex-7
-Gen3 integrated block (Xilinx PG023). The port is not a raw AXI4-Stream
-interface. The external endpoint handles configuration, packet encoding,
-wire tags, completion validation, and error reporting.
+PCIe user clock domain. The port is not a raw AXI4-Stream interface.
+The external endpoint handles PCI configuration for both functions,
+packet encoding, wire tags, completion validation, and error reporting.
 
 - Accept one request on each `dma_valid && dma_ready` edge. Route tag 0
   to function 0 (block), and tags 1 and 2 to function 1 (priority and
