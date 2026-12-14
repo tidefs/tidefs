@@ -64,6 +64,21 @@ Theorem unusable_fuse_device_sends_no_writer_request queued :
   mount_preflight false queued = NoWriterRequest.
 Proof. reflexivity. Qed.
 
+(* Linux registers FUSE with a fixed misc device number. Checking only
+   character-device type would admit, for example, the null device. *)
+Definition linux_fuse_device (character : bool) (major minor : nat) :=
+  character && Nat.eqb major 10 && Nat.eqb minor 229.
+
+Theorem foreign_fuse_device_sends_no_writer_request character major minor queued :
+  (major, minor) <> (10, 229) ->
+  mount_preflight (linux_fuse_device character major minor) queued = NoWriterRequest.
+Proof.
+  intro foreign. unfold linux_fuse_device.
+  destruct character, (Nat.eqb major 10) eqn:M, (Nat.eqb minor 229) eqn:N;
+    try reflexivity.
+  apply Nat.eqb_eq in M, N. subst major minor. contradiction.
+Qed.
+
 Theorem mounted_device_requires_second_check fuse_device now grant_confirmed :
   mount_device_admits fuse_device now grant_confirmed = true ->
   now = true /\ grant_confirmed = true.

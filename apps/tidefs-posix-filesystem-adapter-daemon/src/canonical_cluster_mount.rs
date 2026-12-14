@@ -9,7 +9,10 @@ use std::{
     ffi::OsStr,
     fs, io,
     num::NonZeroU64 as Nz,
-    os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::Path,
     sync::Arc,
     time::Duration,
@@ -694,7 +697,7 @@ pub struct QuorumMountReport {
     pub writes_need_remount: bool,
 }
 
-/// Require a FUSE character device before requesting writer authority.
+/// Require the Linux FUSE character device before requesting writer authority.
 pub fn check_quorum_fuse_device() -> io::Result<()> {
     let device = fs::metadata("/dev/fuse").map_err(|error| {
         io::Error::new(error.kind(), format!("cannot inspect /dev/fuse: {error}"))
@@ -703,6 +706,16 @@ pub fn check_quorum_fuse_device() -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "/dev/fuse is not a character device",
+        ));
+    }
+    let major = rustix::fs::major(device.rdev());
+    let minor = rustix::fs::minor(device.rdev());
+    // Linux registers FUSE with MISC_MAJOR and FUSE_MINOR. Do not open a
+    // foreign character device or require sysfs in the mount namespace.
+    if (major, minor) != (10, 229) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("/dev/fuse is device {major}:{minor}; expected FUSE device 10:229"),
         ));
     }
     Ok(())
