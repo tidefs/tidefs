@@ -196,6 +196,40 @@ fn ordinary_create_reports_root_key_refusals_in_json() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn ordinary_create_checks_media_policy_before_envelope_or_member_writes() {
+    use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let envelope = dir.path().join("pool.envelope");
+    let disk = member(&path);
+    let before = (digest(&path), disk.metadata().unwrap().modified().unwrap());
+    let devices = [path.clone()];
+    let config = PoolCreateConfig {
+        pool_name: "block-only".into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: Some(tidefs_encryption::StoreKey::generate()),
+        clustered: false,
+    };
+    // At the provisioning boundary, no pathname preflight is required or trusted.
+    let error = PoolCreator::create_pool_with_media_policy(
+        &devices, &config, false, true, Some((&envelope, &[0x42; 32])),
+    ).unwrap_err();
+    assert!(error.to_string().contains("opened member is a regular file"), "{error}");
+    assert!(!envelope.exists());
+    assert_eq!((digest(&path), disk.metadata().unwrap().modified().unwrap()), before);
+
+    // The same disk remains usable with explicit development-file admission.
+    let result = PoolCreator::create_pool_with_media_policy(
+        &devices, &config, true, true, Some((&envelope, &[0x42; 32])),
+    ).unwrap();
+    assert!(result.encrypted && envelope.is_file());
+    assert_unused(&disk, &[0; OLD_DATA.len()]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn ordinary_create_preflight_reports_json_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member.img");

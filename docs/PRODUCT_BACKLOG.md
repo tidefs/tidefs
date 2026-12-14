@@ -5231,10 +5231,13 @@ refusal only to stderr. Both now return `created: false` without changing
 members or creating an envelope. Text diagnostics and the separate envelope
 and unconfirmed member initialization reports are unchanged.
 
-**Taken — snajpagent ba0690, check Pool create media policy on the opened member.**
-Apply the ordinary `pool create` block-device requirement to the descriptors
-that will be written, not just to path metadata. Reject unsupported media
-before zeroing, labeling or envelope publication. Canonical create is separate.
+**Ordinary Pool creation checks the media type on the open member.**
+Without `--file-devices`, the formatter admits only held block-device
+descriptors. Linux verified that a regular file refused by this check kept
+its bytes and modification time and did not publish an encryption envelope.
+Explicit development-file creation still worked. Real loop checks refused
+overlapping ranges without writes and reopened adjacent members as exported.
+Canonical creation is unchanged.
 
 **Live integrity JSON confirms the checked Pool.**
 On Linux, two mounted Pools with the same name returned distinct UUIDs
