@@ -30361,6 +30361,10 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, retain a repeated buffered EOF tail.**
+Use the visible size from the same authoritative read. Keep short reads
+without that proof out of the cache, and revoke the tail on inode edits.
+
 **Mounted member reads assemble replies from verified plain frames.**
 The range assembler copies from the verified frame without allocating a
 decoded chunk. It still checks the manifest and leaves holes zeroed.
