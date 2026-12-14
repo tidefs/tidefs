@@ -312,6 +312,57 @@ fn pool_list_preserves_live_rows_after_an_incomplete_reply_times_out() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn name_only_import_refuses_a_full_queue_without_selecting_a_sibling() {
+    use rustix::io::Errno;
+    use rustix::net::{
+        bind, connect, listen, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let busy_uuid = "00000000000000000000000000000006";
+    let manifest = |uuid| {
+        let directory = root.path().join(uuid);
+        fs::create_dir(&directory).unwrap();
+        let socket = directory.join("owner.sock");
+        fs::write(
+            directory.join("owner.json"),
+            json!({"pool_name": "exact", "pool_uuid": uuid, "owner_kind": "fuse", "socket_path": socket})
+                .to_string(),
+        ).unwrap();
+        socket
+    };
+    let busy = manifest(busy_uuid);
+    let address = SocketAddrUnix::new(&busy).unwrap();
+    let socket = || socket_with(
+        AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None,
+    ).unwrap();
+    let listener = socket();
+    bind(&listener, &address).unwrap();
+    listen(&listener, 0).unwrap();
+    let queued = socket();
+    connect(&queued, &address).unwrap();
+    assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+
+    let sibling = UnixListener::bind(manifest(EXACT)).unwrap();
+    sibling.set_nonblocking(true).unwrap();
+    let output = run_command(root.path(), &["pool", "import", "exact", "--no-mount"], true);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(report.get("pool_uuid").is_none() && report.get("already_owned").is_none(), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(&format!("{busy_uuid}/owner.sock")), "{error}");
+    assert!(error.contains("connection queue is full; retry name-only lookup"), "{error}");
+    while let Ok((mut probe, _)) = sibling.accept() {
+        let mut line = String::new();
+        assert_eq!(BufReader::new(&mut probe).read_line(&mut line).unwrap(), 0, "{line}");
+    }
+    assert_eq!(connect(socket(), &address), Err(Errno::AGAIN));
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_preserves_live_rows_when_an_owner_queue_is_full() {
     use rustix::io::Errno;
     use rustix::net::{
