@@ -14,7 +14,7 @@ set -- edit_stream_needs_fresh_authority edit_stream_keeps_only_exact_decision e
 set -- "$@" edit_reuse_precedes_idle_cutoff observation_reuse_before_idle
 set -- "$@" demand_ingress_requires_current_pair ready_recall_excludes_new_demand demand_with_pending_poll_needs_same_send_gate
 set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size_fence
-set -- "$@" pending_open_never_serves root_page_needs_two_admissions recovery_sync_exact
+set -- "$@" pending_open_never_serves root_page_needs_two_admissions recovery_sync_exact pending_open_ignores_cache_credit bounded_capture_has_no_authority_from_cell capture_weight_fits
 set -- "$@" size_report_before_return exact_refusal_silences_size_report
 set -- "$@" inode_rechecks_strictly_before_deadline edit_check_bounded_and_fresh
 set -- "$@" interrupted_edit_keeps_pending interrupted_edit_exact
