@@ -3791,9 +3791,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, refuse unexpected snapshot receive staging entries.**
-Check the staging entry without following a symlink before opening its
-checkpoint. Preserve other entry types and keep valid directory resume.
+**Snapshot receive opens a resume checkpoint only from a staging directory.**
+Linux loopback verified that a symlink or regular file at the staging path
+causes refusal without changing the entry or the directory named by the link.
+Ordinary transfer and matching checkpoint resume still pass. Keep the parent
+under receiver control. See the [loopback test](../validation/remote-snapshot-receipt/README.md).
 
 **Full snapshot receive does not replace an occupied destination.**
 On Linux loopback, both remote protocols refused a dangling destination symlink
