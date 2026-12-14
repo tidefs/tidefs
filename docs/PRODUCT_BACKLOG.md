@@ -6237,16 +6237,17 @@ The old `pool list` accepted valid JSON followed by EOF as a successful reply.
 It now reports the incomplete response and retains rows from verified owners.
 A real headless import, inventory, and export still completed.
 
-**Taken — snajpagent deeb, bound direct live status exchanges.**
-Give a connected owner five seconds to answer direct Pool and device
-status. Keep aggregate inventory, offline status, and mutations separate.
+**Direct live Pool and device status stop waiting after five seconds.**
+Each connected exchange has one deadline. Partial replies cannot extend it,
+and a timeout reports an error without status facts. Offline status and other
+direct operations are unchanged.
 
 **Aggregate inventory stops waiting for a stalled connected owner.**
 The old `pool list` stalled on a partial reply and never queried a later
 healthy owner. It now gives each connected exchange five seconds, reports
 timed-out Pools as errors, and keeps verified rows from other owners. A real
 headless owner still passed Pool list, aggregate Pool status, and dataset
-list. Direct operator commands are unchanged.
+list.
 
 **Exact Pool routes refuse a full owner socket queue on Linux.**
 A busy matching owner now produces a retryable command error before offline
