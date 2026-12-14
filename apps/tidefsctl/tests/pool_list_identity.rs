@@ -808,6 +808,49 @@ fn live_scrub_json_reports_stdout_failure_without_panicking() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn live_scrub_text_retains_the_original_report_when_stdout_fails() {
+    for (surface, target, request) in [
+        ("pool", "exact", LivePoolAdminCommand::PoolScrub),
+        ("volume", "exact/vol", LivePoolAdminCommand::VolumeScrub),
+        ("snapshot", "exact@saved", LivePoolAdminCommand::SnapshotScrub),
+    ] {
+        let args = [surface, "scrub", target];
+        let run = |response, full| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), &args, false);
+            if full {
+                command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            output
+        };
+        for (code, results) in [(0, "pass: yes\n  verified: 2 blocks"), (2, "pass: no\n  scan error: unreadable block")] {
+            let text = format!("{surface} scrub: {target}\n  {results}\n  repair: not attempted");
+            let report = || LivePoolAdminResponse::command_report_text(code, &text);
+            let normal = run(report(), false);
+            assert_eq!(normal.status.code(), Some(code), "{normal:?}");
+            assert!(normal.stderr.is_empty(), "{normal:?}");
+            assert_eq!(normal.stdout, format!("{text}\n").into_bytes());
+
+            let failed = run(report(), true);
+            let error = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(1), "{surface}: {error}");
+            assert!(error.starts_with(&format!("tidefsctl {surface} scrub: failed to write live scrub text to stdout:")), "{error}");
+            assert_eq!(error.split_once('\n').unwrap().1, format!("{text}\n"));
+        }
+        let refused = run(LivePoolAdminResponse::error(2, "owner declined scrub"), true);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{error}");
+        assert!(error.contains("refused request: owner declined scrub"), "{error}");
+        assert!(!error.contains("failed to write") && !error.contains("pass:"), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_volume_scrub_checks_pool_target_scope_and_verdict() {
     let run = |response| {
