@@ -21825,7 +21825,9 @@ together at the existing issue decision across six traced runs. Do
 not add a wait to gather a pair without new evidence. The mounted
 selector fenced on either sync error and refused a damaged winner.
 Use the [bounded inline intent gate](design/foreground-storage-redesign.md#gate-an-inline-intent-window-on-exact-cold-authority)
-for a separate recovery experiment. Two operations do not save waits
+for a separate recovery experiment. The private cold reader passed
+exact replay and media refusal tests on Linux. Mounted inline receipts,
+fold, and reuse remain untested. Two operations do not save waits
 through drain. Do not change the default selector or barrier count.
 
 **The first overwrite carrier excludes legacy recovery records.**

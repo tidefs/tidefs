@@ -3021,6 +3021,24 @@ predecessor cannot reappear after an acknowledgement. Only after that
 compare a larger bounded window against equal-contract OpenZFS. Count
 arming, duplicate body traffic, all fold waits, close and reopen.
 
+**The first cold recovery slice passed on disposable Linux.** The
+private fixture gives the inline window its own member stamp and
+selector key. Its selected descriptor binds the exact compact base
+and fixed bank positions before any slot is read. In the file-image
+tests, two overwrites of one grain replayed in order and preserved the
+retained view. A single exact record supplied a candidate; a gap,
+conflicting copies, stale authenticated empties, and a damaged selected
+descriptor all refused without returning bytes. An unselected bank
+conferred no authority. Treating damaged copies as empty made the
+half-armed-window test fail.
+
+The private CLI reopened an empty armed window from disposable ext4
+media and returned exact live and retained bytes without changing the
+image. Both existing compact mount modes refused its stamp. These
+checks do not qualify a mounted inline writer, stable receipt, fold,
+reuse, or power loss. Keep the prototype off `master` and both waits
+in the existing publisher.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -3069,6 +3087,8 @@ arming, duplicate body traffic, all fold waits, close and reopen.
 | Mounted Linux capacity control, regressions, and Rocq evidence manifest | `b58a6d8f8e5d4e252efc8c6917ef12ebe9fbe5ead5defac281f611e8bcc6efc8` |
 | Inline intent model and mounted selector fault oracle | `cc37d380aeb9a3181a461581cfd3d783c4ebc364` |
 | Mounted Linux fault and Rocq evidence manifest | `3c04b3050c566342c24ce6391109f2adbe0b98a7db4f3fae831a87e34f5e9dd7` |
+| Inline cold interpreter and Linux exercises | `588072ea8b49221cf7deaedfedb19aa0ee14754b` |
+| Inline cold build, file-image tests, negative control, and ext4 CLI manifest | `7a7efe70ab4f69e0ce293941e58e1df92133a012afe410153add3ae6ee79c4ae` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
