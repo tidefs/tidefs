@@ -11381,6 +11381,15 @@ outputs but timed the same-source module on the comparison kernel, not the
 pinned Nix Linux image. Evidence manifest SHA-256:
 `c130c951f9575c82bd1515aa95d8fe9789cdd9f3860db0878d58be36f145a8f9`.
 
+**Taken — session b851, M3 native `O_SYNC` overwrite completion.**
+Use an ordinary native VFS descriptor to reproduce the current refusal of
+`O_SYNC` on an existing, materialized bounded extent. A successful write
+must cover bytes and exact promised inode timestamps before returning;
+prove the completion condition, check a selector I/O failure, and reopen
+the installed package through native VFS and FUSE after a VM cut. Keep
+`O_DSYNC` on the existing data floor, and leave the format, growth editor,
+clustered custody and physical power-cut acceptance alone.
+
 **Installed ordinary native VFS metadata `fsync`.** After two overlapping
 `O_DSYNC` writes to an existing plain, singly linked, single-chunk file,
 full `fsync` on a second descriptor now selects and re-admits the new
