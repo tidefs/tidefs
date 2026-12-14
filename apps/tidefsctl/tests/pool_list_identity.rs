@@ -207,6 +207,62 @@ fn aggregate_live_inventory_json_reports_stdout_failure_without_panicking() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_property_json_reports_stdout_failure_without_panicking() {
+    let guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for (surface, route, request, name, property, operands) in [
+        ("pool", "pool", LivePoolAdminCommand::PoolGet, "exact", "compression.bytes_in", vec!["exact"]),
+        ("device", "device", LivePoolAdminCommand::DeviceGet, guid, "state.present", vec!["exact", guid]),
+        ("filesystem", "dataset", LivePoolAdminCommand::DatasetGet, "root", "access.readonly", vec!["exact"]),
+        ("volume", "dataset", LivePoolAdminCommand::DatasetGet, "vol", "space.capacity", vec!["exact/vol"]),
+        ("snapshot", "snapshot", LivePoolAdminCommand::SnapshotGet, "root@saved", "identity.guid", vec!["exact@saved"]),
+    ] {
+        let refusal = "owner declined property read";
+        let report = json!({
+            "ok": true, "operation": "get", "type": surface, "pool": "exact", "pool_name": "exact",
+            "pool_uuid": EXACT, "name": name, "property": property, "value": null,
+        });
+        let mut args = vec![surface, "get"];
+        args.extend(operands);
+        args.push(property);
+        for owner_refuses in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let response = || if owner_refuses {
+                LivePoolAdminResponse::error(2, refusal)
+            } else {
+                LivePoolAdminResponse::ok_machine_json(report.to_string())
+            };
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::MachineJson, response());
+            let output = run_command(root.path(), &args, true);
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+            if owner_refuses {
+                assert_eq!(output.status.code(), Some(2), "{output:?}");
+                assert_eq!(printed["error"], refusal, "{printed}");
+            } else {
+                assert!(output.status.success(), "{output:?}");
+                assert_eq!(printed, report);
+            }
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::MachineJson, response());
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &args, true)
+                .stdout(Stdio::from(full))
+                .output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("tidefsctl {route} get: failed to write live property JSON to stdout:")), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+            assert_eq!(stderr.contains(refusal), owner_refuses, "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_get_checks_exact_member_and_property_selection() {
     let guid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let path = "/dev/fixture-member";
