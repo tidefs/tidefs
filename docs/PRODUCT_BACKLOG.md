@@ -4228,9 +4228,12 @@ sees both states in a JSON refusal in either input order. Neither image
 changes, and no mountpoint or import claim is created. Clean import and
 recovery after owner loss still pass; the child's checks are unchanged.
 
-**Taken — snajpagent bb61, check selected foreground import Pool states before setup.**
-Apply the existing Pool-state check to the foreground selection before
-creating runtime state. Keep scanner selection and opened-member checks.
+**Foreground Pool import reports conflicting selected states before setup.**
+On Linux, mirror labels marked `ACTIVE` and `EXPORTED` previously left a
+runtime directory behind. Foreground import now reports both states in
+either device order without creating a runtime directory or import claim.
+Neither image changes. An intact mirror still imports, and the checks on
+opened members remain in place.
 
 **Fresh background Pool import reports conflicting device classes before launch.**
 On Linux, two mirror labels marked HDD and SSD previously started a child
