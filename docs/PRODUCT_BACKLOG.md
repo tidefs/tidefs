@@ -7593,6 +7593,11 @@ exit 0 after a failed report or panic before reporting later owner errors.
 The fixed command keeps those diagnostics on stderr. Normal text, direct
 status, dataset inventory, and JSON are unchanged.
 
+**Taken — snajpagent 326b, check aggregate dataset inventory text delivery.**
+When unscoped `filesystem list` or `volume list` cannot write its text
+report, exit 1 and keep owner diagnostics on stderr without copying rows
+there. Keep scoped, offline, and JSON inventory unchanged.
+
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
 file, an alias, and a partition-shaped name. It also returned success for a
