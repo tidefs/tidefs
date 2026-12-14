@@ -58,3 +58,25 @@ Proof. destruct present; cbn; congruence. Qed.
 
 Print Assumptions occupied_destination_is_preserved.
 Print Assumptions successful_publication_requires_absence.
+
+(* Resume selects the directory entry itself, not the object reached by
+   following a link. Refusal authorizes neither checkpoint I/O nor cleanup. *)
+Inductive staging_entry := Absent | Directory | Other.
+Inductive staging_action := StartFresh | ReadCheckpoint | Refuse.
+
+Definition staging_admission entry :=
+  match entry with
+  | Absent => StartFresh
+  | Directory => ReadCheckpoint
+  | Other => Refuse
+  end.
+
+Theorem only_directory_admits_checkpoint entry :
+  staging_admission entry = ReadCheckpoint <-> entry = Directory.
+Proof. destruct entry; simpl; intuition discriminate. Qed.
+
+Theorem unexpected_staging_refuses : staging_admission Other = Refuse.
+Proof. reflexivity. Qed.
+
+Print Assumptions only_directory_admits_checkpoint.
+Print Assumptions unexpected_staging_refuses.

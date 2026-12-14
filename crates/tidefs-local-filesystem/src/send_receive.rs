@@ -1801,22 +1801,33 @@ pub(crate) fn receive_changed_records_into_empty_root(
     let staging = receive_staging_root(root)?;
 
     // Try to resume from an interrupted prior attempt.
-    let skip_keys = if staging.exists() {
-        let export_id = compute_export_identity(export);
-        match try_load_checkpoint_for_resume(&staging, &options, export_id, prepared.total_records)
-        {
-            Ok(Some(cp)) => {
-                // Matching checkpoint found: resume from completed keys.
-                cp.completed_keys
-            }
-            Ok(None) | Err(_) => {
-                // No usable checkpoint: clean staging and start fresh.
-                let _ = fs::remove_dir_all(&staging);
-                BTreeSet::new()
+    let completed = match staging.symlink_metadata() {
+        Ok(metadata) if metadata.is_dir() => {
+            let export_id = compute_export_identity(export);
+            match try_load_checkpoint_for_resume(&staging, &options, export_id, prepared.total_records) {
+                Ok(Some(cp)) => Some(cp.completed_keys),
+                Ok(None) | Err(_) => {
+                    // A fresh start must not reuse a directory we failed to remove.
+                    fs::remove_dir_all(&staging)
+                        .map_err(|error| fs_io_error("remove stale receive staging", &staging, error))?;
+                    None
+                }
             }
         }
-    } else {
-        BTreeSet::new()
+        Ok(_) => return Err(FileSystemError::Unsupported {
+            operation: "send/receive import",
+            reason: "receive staging entry is not a directory",
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(fs_io_error("inspect receive staging", &staging, error)),
+    };
+    let skip_keys = match completed {
+        Some(keys) => keys,
+        None => {
+            fs::create_dir(&staging)
+                .map_err(|error| fs_io_error("create receive staging", &staging, error))?;
+            BTreeSet::new()
+        }
     };
 
     let result = receive_changed_records_into_staging_with_skip(
