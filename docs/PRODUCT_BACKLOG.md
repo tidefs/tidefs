@@ -39725,10 +39725,19 @@ after selecting the replacement. After killing the owner, cold read-only
 inspection found neither the inode nor its marker, and unrelated bytes
 were unchanged. This does not reclaim snapshot-owned payloads.
 
-**Taken — session e384, measure physical refill after local filesystem rollback.**
-On Linux FUSE, compare cold-reopen refill after retaining, unlinking, or
-rolling back a post-snapshot file on a raw singleton and a file-backed
-mirror. Verify the retained file and the reported capacity in every arm.
+**Local singleton rollback leaves less refill space than unlink.** In the
+[six-arm Linux check](../validation/filesystem-rollback-refill/README.md),
+keeping or rolling back a synced 16 MiB post-snapshot file left room for
+101 MiB of new synced files. Unlink left room for 112 MiB. On the mirror,
+unlink and rollback reached the same 101 MiB. The retained witness was exact
+in all arms. These are refill results, not physical-byte accounting.
+
+**Taken — session e384, retain reclaim work for payload discarded by local filesystem rollback.**
+Start with the singleton root demonstrated above. The publication already
+diffs the authenticated predecessor and successor manifests for metadata;
+check how to hand off discarded payload without losing it on reopen or
+releasing a chunk still selected by another retained root. Keep the queue
+and recovery floor bounded; repeat the physical refill comparison.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
