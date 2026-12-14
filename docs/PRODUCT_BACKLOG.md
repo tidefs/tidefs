@@ -54504,16 +54504,15 @@ the standalone probe's loopback setup, the copied pair elected and
 reported that grant on three exact replays of the denied attempt. The
 original live status failure remains open.
 
-**Taken — session 6952, verify a refused clustered FUSE mount with unconfirmed grant return.**
-Keep the minority through cleanup, then verify the exact retained
-reservation on the two restarted followers.
-
 **Clustered FUSE mount barrier during leader loss.** The mounted
 view check now waits for a verified majority after a qualifying route
 refusal. Both baseline trials failed before attaching. On OpenRaft
 `0.9.26`, four patched trials attached and one later received `EIO` on
 read. On `0.10.2`, both trials passed readback and grant return. A lone
-voter still cannot attach a mount.
+voter still cannot attach a mount. When only one voter stayed up through
+cleanup, the command reported the setup error and an unconfirmed return.
+After restart, the two followers still named the unused grant and refused
+a replacement without changing the members.
 
 **Clustered FUSE setup failure returns the unused grant.** Linux
 rejected a mount backed by a non-FUSE character device. The previously

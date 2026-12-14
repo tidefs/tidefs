@@ -237,6 +237,21 @@ With OpenRaft `0.10.2`, both majority trials passed readback and grant
 return after attaching in 1.818 and 1.859 seconds. The minority,
 kernel-refusal, and gated rename controls also passed.
 
+In a separate minority run, the fixture waited for cleanup to finish
+before restarting any voters. The mount never attached. The command
+reported both the setup `EIO` and that grant return was unconfirmed:
+preparing the exact recall timed out. Only the two followers restarted.
+They committed a new term without the original leader, refused the next
+writer, and named the original write grant at applied index 4. The
+journals recorded the original acquisition and the refused attempt,
+with no recall, release, or filesystem edit. Member bytes stayed
+unchanged. This verifies refusal while the reservation remains, not
+recovery of the unused grant.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Minority through cleanup, then cold followers | `f6b4b53e319d87f6d6464679f6c8289866c55347d833da1eec6095ae133989a6` |
+
 Pass `--mount-refused` to test grant return when Linux rejects FUSE
 setup. The fixture replaces `/dev/fuse` with `/dev/null` in the first
 holder's private mount namespace only. The command must report the
