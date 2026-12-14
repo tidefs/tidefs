@@ -427,7 +427,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
         expected='invalid pool log or voter identity'
         if [ "$mode" != new-surrender-unenrolled ]; then voter_cli=/bin/tidefsctl-legacy; fi
         if [ "$mode" = old-surrender-config ]; then
-            expected='unknown field `disk_surrender`'
+            expected='invalid deployment schema'
         else
             sed '/^disk_surrender = true$/d' "$deployment" >/legacy.toml || fail 'prepare legacy deployment'
             ! busybox cmp -s /legacy.toml "$deployment" || fail 'missing deployment opt-in'
