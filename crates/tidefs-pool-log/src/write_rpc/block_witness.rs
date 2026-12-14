@@ -2,6 +2,7 @@
 //! Canonical block reads use the read listener for reference metadata only.
 //! The two ordered digests come from a quorum-checked Pool read, never from
 //! the RDMA peer. This trusts authenticated voters to read the selected root.
+use crate::range_phases;
 use super::{
     wire::{bad, body, header, n, nz, send, server_id, HEADER},
     *,
