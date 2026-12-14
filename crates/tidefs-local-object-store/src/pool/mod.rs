@@ -772,6 +772,19 @@ pub struct IngestStartupRootIdentity {
     selection_digest: [u8; 32],
 }
 
+/// Expected identity of one plain, receipted dependency. Frame addresses are
+/// resolved from the held inventory, not from this expectation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IngestDependencyIdentity {
+    pub pool: [u8; 16],
+    pub member: [u8; 16],
+    pub topology: u64,
+    pub key: ObjectKey,
+    pub payload_birth: u64,
+    pub receipt_birth: u64,
+    pub receipt_digest: [u8; 32],
+}
+
 /// The exact predecessor receipt checked before a protected staging seal.
 pub struct SealedReplacementDependencies {
     pub predecessor: PlacementReceipt,
@@ -13650,6 +13663,36 @@ impl Pool {
             selection_digest: store.raw_replacement_selection_digest().ok_or_else(unavailable)?,
         };
         Ok((bytes, selection))
+    }
+
+    /// Authenticate one dependency on the closed startup member. This does
+    /// not attest that the dependency belongs to the selected root's closure.
+    pub fn verify_ingest_startup_dependency(&self, expected: &IngestDependencyIdentity) -> Result<()> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "ingest startup requires an exact receipted dependency",
+        };
+        if !self.ingest_startup_inspection || expected.pool != self.pool_guid {
+            return Err(invalid());
+        }
+        let birth = self.raw_receipt_identity(IoClass::Data, expected.key).ok_or_else(invalid)?;
+        if birth.member != expected.member || birth.topology != expected.topology
+            || birth.payload.sequence != expected.payload_birth || birth.receipt.sequence != expected.receipt_birth
+            || !birth.fits_replacement_reader()
+        {
+            return Err(invalid());
+        }
+
+        let store = self.raw_primary_store();
+        let wire = store.read_raw_plain_frame_once(birth.receipt)?.ok_or_else(invalid)?;
+        if digest32(&wire) != expected.receipt_digest {
+            return Err(invalid());
+        }
+        let receipt = decode_strict_receipt(&wire, expected.key)?;
+        if !self.raw_replacement_predecessor_matches_roster(&receipt) {
+            return Err(invalid());
+        }
+        let payload = store.read_raw_plain_frame_once(birth.payload)?.ok_or_else(invalid)?;
+        verify_detached_payload(&payload, &receipt)
     }
 
     /// Cold composition read. An incomplete ordinary raw roster decision is
