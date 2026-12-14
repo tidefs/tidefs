@@ -1412,6 +1412,23 @@ Proof.
   destruct (Bool.eqb hole_first (i <? split)); [symmetry; now apply Sparse|now apply Data].
 Qed.
 
+(* A sparse query borrows only the row set. It uses live EOF and applies
+   the same projection as a guarded query. A failed verification, stale
+   manifest, dirty inode, or fenced owner selects the guarded row set. *)
+Definition sparse_seek_rows {Rows : Type} clean unfenced current verified (saved live : Rows) :=
+  if clean && unfenced && current && verified then saved else live.
+
+Theorem sparse_seek_uses_live_projection {Rows Reply : Type}
+    clean unfenced current verified (saved live : Rows) (project : nat -> Rows -> Reply) eof :
+  (current = true -> verified = true -> saved = live) ->
+  project eof (sparse_seek_rows clean unfenced current verified saved live) = project eof live.
+Proof.
+  intros Exact. unfold sparse_seek_rows.
+  destruct (clean && unfenced && current && verified) eqn:Ready; [|reflexivity].
+  repeat rewrite andb_true_iff in Ready. destruct Ready as [[[_ _] Current] Verified].
+  now rewrite (Exact Current Verified).
+Qed.
+
 (* Same-size writeback may still allocate a hole. The ready bytes carry no
    ledger quote; the owner authenticates old usage and checks live claims
    and reserves before passing the seal its current authority. *)

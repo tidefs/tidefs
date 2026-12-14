@@ -4086,19 +4086,23 @@ impl SharedPoolDatasetOwner {
                 && !owner.inode_has_pending_sync_work(inode)
         };
         let owner = self.borrow();
-        let plan = (|| {
-            if !self.supports_open_read() || !clean(&owner) {
-                return None;
-            }
-            let record = owner.inode(inode).ok()?;
-            if record.size < u64::from(content_chunk_size()) || !Self::plain_member_file(&owner, &record) {
-                return None;
-            }
-            owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
-        })();
-        let Some(plan) = plan else { return owner.mounted_data_ranges(inode); };
-        drop(owner);
-        let retained = plan.read_for_direct_io().ok().flatten();
+        if !self.supports_open_read() || !clean(&owner) {
+            return owner.mounted_data_ranges(inode);
+        }
+        let record = owner.inode(inode)?;
+        if record.size < u64::from(content_chunk_size()) || !Self::plain_member_file(&owner, &record) {
+            return owner.mounted_data_ranges(inode);
+        }
+        let reader = owner.mounted_content_reader();
+        let retained = if let Some(plan) = reader.prepare_initial_patch_manifest(&record).ok().flatten() {
+            drop(owner);
+            plan.read_for_direct_io().ok().flatten()
+        } else if let Some(plan) = reader.prepare_mirror_write_manifest(&record).ok().flatten() {
+            drop(owner);
+            plan.read().ok().flatten()
+        } else {
+            return owner.mounted_data_ranges(inode);
+        };
         let owner = self.borrow();
         // The layout is only a hint: the range query still selects live EOF
         // and the dirty overlay after the member read.
