@@ -6429,9 +6429,11 @@ roster. A Linux CLI check verified the configured value before and after the
 claim, refusal without partial output while it was held, and unchanged member
 bytes. Filesystem authentication, live routing, and the setter are unchanged.
 
-**Taken — snajpagent bb61, preserve offline `pool set --devices` confirmations when stdout fails.**
-Distinguish a confirmed setting or clear from a failed update. Keep live
-owner routing and the offline export checks unchanged.
+**Offline `pool set --devices` preserves confirmations when stdout fails.**
+On Linux with stdout redirected to `/dev/full`, setting and clearing an
+override returned status 1 and reported the confirmed outcome on stderr.
+A fresh read found the expected value and source, the Pool was exported,
+and the import claim was gone. A wrong key produced no confirmation.
 
 **Read-only exported Pool observations preserve existing import records.**
 On Linux, Pool and filesystem property reads, snapshot listing, and local
