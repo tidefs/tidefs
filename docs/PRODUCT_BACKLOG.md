@@ -5695,6 +5695,11 @@ inspection or replacement import. If the queue fills after preflight, the
 request connection refuses it too. Normal headless import and export and
 admitted offline status still work. Connected exchanges are unchanged.
 
+**Taken — snajpagent deeb, full queues in optional name-only owner preflight.**
+Use a nonblocking Linux probe before name-only device status, device removal,
+Pool integrity and cluster status. A full matching queue must not be reported
+as absent. Keep existing no-owner diagnostics and backing-directory routing.
+
 **Name-only Pool lookup refuses a matching full owner queue on Linux.**
 A name-only import previously waited on a full socket queue. It now reports
 the full queue and does not send an import request to a reachable same-name
