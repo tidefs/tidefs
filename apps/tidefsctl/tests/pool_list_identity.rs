@@ -1441,6 +1441,72 @@ fn run_repair_reply(response: LivePoolAdminResponse) -> (Output, Value) {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_pool_destroy_reports_only_an_exact_refusal() {
+    let run = |response, machine| {
+        let root = tempfile::tempdir().unwrap();
+        let mode = if machine { LivePoolAdminOutput::MachineJson } else { LivePoolAdminOutput::Human };
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolDestroy, mode, response);
+        let output = run_command(root.path(), &["pool", "destroy", "exact", "--force"], machine);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        output
+    };
+    let positive = "unverified offline destruction";
+    for machine in [true, false] {
+        for response in [
+            LivePoolAdminResponse::ok_text(positive),
+            LivePoolAdminResponse::ok_empty(),
+            LivePoolAdminResponse::command_report_text(1, positive),
+        ] {
+            let output = run(response, machine);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let message = if machine {
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                String::from_utf8(output.stderr).unwrap()
+            };
+            assert!(message.contains("must report a refusal"), "{message}");
+            assert!(!message.contains(positive), "{message}");
+        }
+    }
+
+    let refusal = json!({
+        "ok": false, "code": "live-owner-pool-destroy-refused", "operation": "destroy",
+        "pool_name": "exact", "pool_uuid": EXACT, "state": "DestroyRefusedLiveOwner",
+        "force_requested": true, "zero_superblock_requested": false,
+        "mounted_dataset_refusal": null, "shutdown_requested": false,
+        "label_superblock_action": "none", "safe_path": "export then inspect the exact Pool",
+    });
+    for (field, invalid, reason) in [
+        ("pool_name", json!("other"), "requested Pool and operation"),
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool and operation"),
+        ("operation", json!("export"), "requested Pool and operation"),
+        ("force_requested", json!(false), "requested flags"),
+        ("zero_superblock_requested", json!(true), "requested flags"),
+        ("shutdown_requested", json!(true), "no teardown was started"),
+        ("label_superblock_action", json!("zeroed"), "no teardown was started"),
+        ("mounted_dataset_refusal", json!(true), "no teardown was started"),
+    ] {
+        let mut detail = refusal.clone();
+        detail[field] = invalid;
+        let output = run(LivePoolAdminResponse::error_machine_json(1, "destroy refused", detail.to_string()), true);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(report.get("safe_path").is_none(), "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+    }
+    let output = run(LivePoolAdminResponse::error_machine_json(1, "destroy refused", refusal.to_string()), true);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["safe_path"], refusal["safe_path"], "{report}");
+    assert_eq!(report["error"], "destroy refused", "{report}");
+    assert!(report["mounted_dataset_refusal"].is_null(), "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_status_refuses_a_mismatched_live_reply() {
     check_status_identity("pool", LivePoolAdminCommand::PoolStatus);
 }
