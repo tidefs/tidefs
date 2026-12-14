@@ -642,7 +642,7 @@ impl Deployment {
 
 fn validate(path: &Path) -> io::Result<Validated> {
     let mut deployment = validate_for(path, Validation::ExistingDeployment)?;
-    if let Some(bytes) = read_saved_route(&successor_path(path))? {
+    if let Some((_, bytes)) = read_saved_route(&successor_path(path))? {
         let roster = deployment.block_roster()?;
         let route = SavedBlockRoute::from_bytes(&bytes, roster.seal())
             .and_then(|route| { route.validate(&roster)?; Ok(route) })
@@ -658,7 +658,7 @@ fn successor_path(deployment: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn read_saved_route(path: &Path) -> io::Result<Option<Vec<u8>>> {
+fn read_saved_route(path: &Path) -> io::Result<Option<(File, Vec<u8>)>> {
     let file = match open(path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty()) {
         Ok(fd) => File::from(fd),
         Err(rustix::io::Errno::NOENT) => return Ok(None),
@@ -669,11 +669,11 @@ fn read_saved_route(path: &Path) -> io::Result<Option<Vec<u8>>> {
         return Err(bad("successor route must be an operator-owned regular file not writable by group or others"));
     }
     let mut bytes = Vec::new();
-    file.take(SavedBlockRoute::MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    (&file).take(SavedBlockRoute::MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > SavedBlockRoute::MAX_BYTES {
         return Err(bad("saved successor route is too large"));
     }
-    Ok(Some(bytes))
+    Ok(Some((file, bytes)))
 }
 
 #[cfg(target_os = "linux")]
@@ -684,10 +684,33 @@ fn save_route(path: &Path, route: &SavedBlockRoute) -> io::Result<()> {
         .ok_or_else(|| bad("saving a successor route requires an absolute deployment path"))?;
     let parent = private_dir(parent)?;
     let dir = pinned_path(&parent);
-    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-    file.write_all(&route.to_bytes())?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(dir.join(name)).map_err(|e| e.error)?;
+    let path = dir.join(name);
+    let expected = route.to_bytes();
+    // A lost receipt or failed parent sync may leave the exact name in
+    // place. Confirm it from the pinned directory, without rewriting it.
+    let confirm_existing = || -> io::Result<bool> {
+        let Some((file, bytes)) = read_saved_route(&path)? else {
+            return Ok(false);
+        };
+        if bytes != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "saved successor route differs from the published route",
+            ));
+        }
+        file.sync_all()?;
+        Ok(true)
+    };
+    if !confirm_existing()? {
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(&expected)?;
+        file.as_file().sync_all()?;
+        if let Err(e) = file.persist_noclobber(&path) {
+            if e.error.kind() != io::ErrorKind::AlreadyExists || !confirm_existing()? {
+                return Err(e.error);
+            }
+        }
+    }
     parent.sync_all().map_err(|e| configuration_error(
         "successor route was named but parent sync failed; inspect it before retrying", e))
 }
