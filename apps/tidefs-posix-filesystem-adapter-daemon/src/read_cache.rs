@@ -961,6 +961,8 @@ impl fmt::Debug for ReadCacheBudget {
 enum CopyLayout {
     Complete,
     EofTail,
+    // One full page and a short suffix. The higher range is the EOF tail.
+    PageAndEofTail,
     Window,
     // Encode the preferred half in the layout byte, not a larger slot.
     PairPreferLower,
@@ -1586,7 +1588,8 @@ impl ReadCache {
                     residency.one_window_entries += 1;
                     1
                 }
-                CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher | CopyLayout::PageAndBody => {
+                CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher
+                | CopyLayout::PageAndBody | CopyLayout::PageAndEofTail => {
                     residency.two_window_entries += 1;
                     2
                 }
@@ -1609,8 +1612,8 @@ impl ReadCache {
                     3
                 }
             };
-            // Only a mixed pair has unequal lengths. Exclude its header
-            // and any bitmap storage from the large-window gauges.
+            // Exclude the header of larger body windows and bitmap
+            // storage from the large-window gauges.
             if windows != 0 {
                 residency.windows += windows;
                 residency.window_bytes += bytes;
@@ -1774,26 +1777,30 @@ impl ReadCache {
             // Both halves share a generation. Join them for coverage only
             // when the lower range ends at the higher file offset.
             let lower_half = offset < base;
-            let (base, source, slot) = if entry.layout.paired() || entry.layout == CopyLayout::PageAndBody {
-                let split = if entry.layout == CopyLayout::PageAndBody { PAGE_BYTES } else { entry.bytes.len() / 2 };
+            let tail_pair = entry.layout == CopyLayout::PageAndEofTail;
+            let (base, source, slot, eof) = if entry.layout.paired() || entry.layout == CopyLayout::PageAndBody || tail_pair {
+                let split = if entry.layout.paired() { entry.bytes.len() / 2 } else { PAGE_BYTES };
                 let (lower, higher) = entry.bytes.split_at(split);
                 if lower_half {
                     let start = u64::from(entry.lower_page()?) * WINDOW_UNIT;
                     let contiguous = start.checked_add(lower.len() as u64) == Some(base);
-                    (start, if contiguous { entry.bytes.as_ref() } else { lower }, 0)
+                    (start, if contiguous { entry.bytes.as_ref() } else { lower }, 0, tail_pair && contiguous)
                 } else {
-                    (base, higher, 1)
+                    (base, higher, 1, tail_pair)
                 }
             } else if matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete | CopyLayout::EofTail) {
-                (base, entry.bytes.as_ref(), 0)
-            } else if entry.layout.clustered() {
-                entry.cluster_source(offset)?
+                (base, entry.bytes.as_ref(), 0, entry.layout != CopyLayout::Window)
             } else {
-                entry.triple_source(offset)?
+                let (base, source, slot) = if entry.layout.clustered() {
+                    entry.cluster_source(offset)?
+                } else {
+                    entry.triple_source(offset)?
+                };
+                (base, source, slot, false)
             };
             let start = usize::try_from(offset.checked_sub(base)?).ok()?;
             let end = start.checked_add(size as usize)?;
-            let end = if through_eof && matches!(entry.layout, CopyLayout::Complete | CopyLayout::EofTail) {
+            let end = if through_eof && eof {
                 end.min(source.len())
             } else {
                 end
@@ -1810,7 +1817,8 @@ impl ReadCache {
                         entry.back_pages = u16::from_be_bytes([slot as u8, hot]);
                     }
                 } else if !matches!(entry.layout,
-                    CopyLayout::Window | CopyLayout::Complete | CopyLayout::EofTail | CopyLayout::PageAndBody)
+                    CopyLayout::Window | CopyLayout::Complete | CopyLayout::EofTail
+                        | CopyLayout::PageAndBody | CopyLayout::PageAndEofTail)
                 {
                     entry.layout = entry.layout.promote(slot);
                 }
@@ -1979,14 +1987,62 @@ impl ReadCache {
         }
     }
 
+    // Fund the missing range without evicting either this entry or a sibling.
+    // The pair is one entry in file order, with the original EOF witness.
+    fn try_pair_eof_tail(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) -> Option<bool> {
+        let current = self.current_bytes;
+        let cap = self.max_bytes;
+        let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
+        let entry = self.data.get_mut(&ino)?;
+        if entry.generation != generation {
+            return matches!(shape, FillShape::EofTail(_)).then_some(false);
+        }
+        let (page, tail, page_first) = match (shape, entry.layout) {
+            (FillShape::EofTail(tail), CopyLayout::Window)
+                if entry.bytes.len() == PAGE_BYTES && entry.page < tail => (entry.page, tail, false),
+            (FillShape::Window(page), CopyLayout::EofTail)
+                if data.len() == PAGE_BYTES && page < entry.page => (page, entry.page, true),
+            (FillShape::EofTail(_), _) => return Some(false),
+            _ => return None,
+        };
+        let Some(distance) = pair_distance(page, tail, WINDOW_UNIT) else { return Some(false); };
+        if data.len() > cap.saturating_sub(current + tables) {
+            return Some(false);
+        }
+        if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
+            if governor.admit_for_partition(*dataset, BudgetCategory::DataCache, data.len() as u64).is_err() {
+                return Some(false);
+            }
+        }
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(entry.bytes.len() + data.len()).is_err() {
+            self.release(data.len());
+            return Some(false);
+        }
+        let (lower, higher) = if page_first { (data, entry.bytes.as_ref()) } else { (entry.bytes.as_ref(), data) };
+        bytes.extend_from_slice(lower);
+        bytes.extend_from_slice(higher);
+        entry.bytes = bytes.into_boxed_slice();
+        entry.page = tail;
+        entry.back_pages = distance;
+        entry.layout = CopyLayout::PageAndEofTail;
+        self.current_bytes += data.len();
+        Some(true)
+    }
+
     // Adding the other half costs one window, no queue or table growth.
     // None means use ordinary replacement. On refusal keep the first half.
     fn try_extend_windows(&mut self, ino: u64, page: u32, data: &[u8], generation: u64) -> Option<bool> {
         let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
         let entry = self.data.get_mut(&ino)?;
         let len = data.len();
-        if entry.generation != generation || entry.layout == CopyLayout::Complete {
+        if entry.generation != generation
+            || matches!(entry.layout, CopyLayout::Complete | CopyLayout::PageAndEofTail)
+        {
             return None;
+        }
+        if entry.layout == CopyLayout::EofTail {
+            return self.try_pair_eof_tail(ino, FillShape::Window(page), data, generation);
         }
         let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
         if entry.layout == CopyLayout::PageAndBody {
@@ -2205,16 +2261,13 @@ impl ReadCache {
         if self.bound == 0 || !self.can_admit_len(entry_len) {
             return None;
         }
-        match shape {
-            FillShape::EofTail(_) if self.data.contains_key(&ino) => return None,
-            // Short tails do not participate in equal-width packing. Let a
-            // full window replace the tail, but not the other way around.
-            FillShape::Window(page) if self.data.get(&ino).is_none_or(|entry| entry.layout != CopyLayout::EofTail) => {
-                if let Some(funded) = self.try_extend_windows(ino, page, data, generation) {
-                    return funded.then_some(FillFunding::Local);
-                }
-            }
-            _ => {}
+        let extension = match shape {
+            FillShape::Complete => None,
+            FillShape::Window(page) => self.try_extend_windows(ino, page, data, generation),
+            FillShape::EofTail(_) => self.try_pair_eof_tail(ino, shape, data, generation),
+        };
+        if let Some(funded) = extension {
+            return funded.then_some(FillFunding::Local);
         }
         let window = shape.page();
         let limit = self.entry_limit();
@@ -2683,20 +2736,67 @@ mod tests {
     }
 
     #[test]
-    fn eof_tail_cannot_replace_or_join_a_full_window() {
-        let cache = Mutex::new(ReadCache::new(4));
-        let page = [5; PAGE_BYTES];
-        let install_tail = || {
-            FillTicket::reserve(&cache, 1).unwrap().install_eof_tail(2, 4096, Some(2 * WINDOW_UNIT + 4), b"tail");
-        };
-        install_tail();
-        FillTicket::reserve(&cache, 1).unwrap().install(Some(1), &page);
-        install_tail();
-        let mut state = cache.lock().unwrap();
-        let resident = state.sample().residency;
-        assert_eq!((resident.windows, resident.window_bytes), (1, WINDOW_UNIT));
-        assert_eq!(state.get_through_eof(1, WINDOW_UNIT, 4096, 0).as_deref(), Some(&page[..]));
-        assert!(state.get_through_eof(1, 2 * WINDOW_UNIT, 4096, 0).is_none());
+    fn eof_tail_pairs_in_either_order_and_respects_the_gap() {
+        let full = [5; PAGE_BYTES];
+        let tail = b"tail";
+        for (page, tail_first) in [(0, true), (0, false), (2, true), (2, false)] {
+            let cache = Mutex::new(ReadCache::new(4));
+            let base = u64::from(page) * WINDOW_UNIT;
+            let tail_base = 3 * WINDOW_UNIT;
+            let install_page = || FillTicket::reserve(&cache, 1).unwrap().install(Some(page), &full);
+            let install_tail = || FillTicket::reserve(&cache, 1).unwrap()
+                .install_eof_tail(3, PAGE_BYTES as u32, Some(tail_base + 4), tail);
+            if tail_first {
+                install_tail();
+                install_page();
+            } else {
+                install_page();
+                install_tail();
+            }
+            let mut state = cache.lock().unwrap();
+            let resident = state.sample().residency;
+            assert_eq!((resident.windows, resident.window_bytes), (2, WINDOW_UNIT + 4));
+            assert_eq!(resident.large_windows, 0);
+            assert_eq!(state.get_through_eof(1, base, 4096, 0).as_deref(), Some(&full[..]));
+            assert_eq!(state.get_through_eof(1, tail_base, 4096, 0).as_deref(), Some(&tail[..]));
+            assert_eq!(state.get_through_eof(1, tail_base + 4, 4096, 0), Some(Vec::new()));
+            let crossing = state.get_through_eof(1, base + WINDOW_UNIT - 1, 16, 0);
+            assert_eq!(crossing, if page == 2 { Some(vec![5, b't', b'a', b'i', b'l']) } else { None });
+            assert!(state.get_through_eof(1, tail_base, 4096, 1).is_none());
+            assert!(state.get_range(1, tail_base, 4096, 0).is_none());
+            state.invalidate(1);
+            assert_eq!(state.used_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn eof_pair_refusal_preserves_the_resident_and_third_window_can_replace() {
+        let full = [5; PAGE_BYTES];
+        for tail_first in [false, true] {
+            let cache = Mutex::new(ReadCache::with_byte_limit(4, PAGE_BYTES));
+            let install_page = || FillTicket::reserve(&cache, 1).unwrap().install(Some(1), &full);
+            let install_tail = || FillTicket::reserve(&cache, 1).unwrap()
+                .install_eof_tail(2, 4096, Some(2 * WINDOW_UNIT + 4), b"tail");
+            if tail_first {
+                install_tail();
+                install_page();
+            } else {
+                install_page();
+                install_tail();
+            }
+            let mut state = cache.lock().unwrap();
+            assert_eq!(state.used_bytes(), if tail_first { 4 } else { PAGE_BYTES });
+            assert_eq!(state.stats.window_refused_fills, 1);
+            assert_eq!(state.stats.evictions, 0);
+            state.max_bytes += PAGE_BYTES;
+            drop(state);
+            if tail_first { install_page(); } else { install_tail(); }
+            assert_eq!(cache.lock().unwrap().used_bytes(), PAGE_BYTES + 4);
+            FillTicket::reserve(&cache, 1).unwrap().install(Some(0), &full);
+            let mut state = cache.lock().unwrap();
+            assert_eq!(state.used_bytes(), PAGE_BYTES);
+            assert!(state.get_through_eof(1, 2 * WINDOW_UNIT, 4096, 0).is_none());
+        }
     }
 
     #[test]

@@ -917,6 +917,18 @@ replace a resident full window with the tail. Direct and unsupported
 reads still bypass this admission. Existing window counters include tail
 hits, fills, and bytes.
 
+### Retain one full page and a short EOF tail together
+
+A repeated full 4 KiB page before a short tail can use the same inode
+entry, regardless of which range filled first. Keep both ranges in file
+order. The lower page can use the tail's EOF only when both ranges are
+adjacent. A request that crosses an uncached gap still goes to the engine.
+
+Charge the missing range to the same Pool and dataset. If credit or
+allocation fails, keep the old range. The pair does not join the normal
+packed layouts. A later repeated full window can replace it. Inode
+invalidation still removes both ranges and revokes pending tickets.
+
 ### Report pinned manifest metadata by Pool
 
 Share the existing capped manifest slot with writable child workers.

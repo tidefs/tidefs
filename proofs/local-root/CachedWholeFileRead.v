@@ -194,6 +194,19 @@ Qed.
 Print Assumptions current_tail_is_exact.
 Print Assumptions old_tail_cannot_claim_eof.
 
+(* A lower page gives EOF authority only if its end is the tail start. *)
+Definition page_with_tail_reply (low : file_view) (suffix : list nat) base tail_base current offset size :=
+  if base + length (bytes low) =? tail_base
+  then tail_reply (File (generation low) (bytes low ++ suffix)) current base offset size
+  else window_reply low current base offset size.
+
+Theorem unjoined_lower_window_cannot_shorten low suffix base tail_base current offset size :
+  base + length (bytes low) <> tail_base ->
+  page_with_tail_reply low suffix base tail_base current offset size =
+    window_reply low current base offset size.
+Proof. intro H. unfold page_with_tail_reply. now rewrite (proj2 (Nat.eqb_neq _ _) H). Qed.
+Print Assumptions unjoined_lower_window_cannot_shorten.
+
 Theorem stale_or_crossing_window_misses window current base offset size :
   generation window < current \/ offset < base \/
   length (bytes window) < offset - base + size ->
