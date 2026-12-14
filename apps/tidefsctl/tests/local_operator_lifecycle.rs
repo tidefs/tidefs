@@ -2375,6 +2375,16 @@ fn root_filesystem_remount_does_not_replace_the_imported_owner() {
 #[test]
 #[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
 fn live_filesystem_carrier_preserves_outcomes_when_json_stdout_fails() {
+    check_live_filesystem_carrier_stdout_failure(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn live_filesystem_carrier_preserves_confirmations_when_text_stdout_fails() {
+    check_live_filesystem_carrier_stdout_failure(false);
+}
+
+fn check_live_filesystem_carrier_stdout_failure(machine: bool) {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "carrier-output");
     json(pool.create().arg("--no-mount"));
@@ -2385,7 +2395,12 @@ fn live_filesystem_carrier_preserves_outcomes_when_json_stdout_fails() {
     let at = pool.mount.to_str().unwrap();
     let full = |argv: &[&str]| {
         let full = File::options().write(true).open("/dev/full").unwrap();
-        ctl().args(argv).arg("--json").stdout(Stdio::from(full)).output().unwrap()
+        let mut command = ctl();
+        command.args(argv).stdout(Stdio::from(full));
+        if machine {
+            command.arg("--json");
+        }
+        command.output().unwrap()
     };
 
     let mount = full(&["filesystem", "mount", &target, at]);
@@ -2399,17 +2414,37 @@ fn live_filesystem_carrier_preserves_outcomes_when_json_stdout_fails() {
     let unmount = full(&["filesystem", "umount", &target]);
     assert!(!payload.exists());
     assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
-    let remount = json(ctl().args(["filesystem", "mount", &target, at, "--read-only"]));
-    assert_eq!(remount["read_only"], true);
+    let mut remount = ctl();
+    remount.args(["filesystem", "mount", &target, at, "--read-only"]);
+    if machine {
+        assert_eq!(json(&mut remount)["read_only"], true);
+    } else {
+        assert_eq!(success(remount.output().unwrap()), format!("Mounted {target} at {at} (read-only)\n").into_bytes());
+    }
     assert_eq!(fs::read(payload).unwrap(), b"receipt delivery does not change mounts");
+    if !machine {
+        let normal = ctl().args(["filesystem", "umount", &target]).output().unwrap();
+        assert_eq!(success(normal), format!("Unmounted {target}\n").into_bytes());
+    }
     pool.export();
 
-    for (out, operation, outcome) in [(mount, "mount", "mounted at"),
-        (busy, "unmount", "Device or resource busy"), (unmount, "unmount", "unmounted")] {
+    for (out, operation, json_outcome, text_confirmation) in [
+        (mount, "mount", "mounted at", Some(format!("Mounted {target} at {at} (read-write)\n"))),
+        (busy, "unmount", "Device or resource busy", None),
+        (unmount, "unmount", "unmounted", Some(format!("Unmounted {target}\n"))),
+    ] {
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "live filesystem carrier stdout failure: {error}");
-        assert!(error.contains(&format!("filesystem {operation}: failed to write live filesystem {operation} JSON to stdout")), "{error}");
-        assert!(error.contains(&target) && error.contains(outcome), "{error}");
+        if machine {
+            assert!(error.contains(&format!("filesystem {operation}: failed to write live filesystem {operation} JSON to stdout")), "{error}");
+            assert!(error.contains(&target) && error.contains(json_outcome), "{error}");
+        } else if let Some(expected) = text_confirmation {
+            assert!(error.starts_with(&format!("tidefsctl filesystem {operation}: failed to write live {operation} text to stdout:")), "{error}");
+            assert_eq!(error.split_once('\n').unwrap().1, expected);
+        } else {
+            assert!(error.contains("refused request:") && error.contains(json_outcome), "{error}");
+            assert!(!error.contains("failed to write") && !error.contains("Unmounted"), "{error}");
+        }
         assert!(!error.contains("panicked"), "{error}");
     }
 }
