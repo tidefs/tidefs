@@ -19258,6 +19258,10 @@ even while the payload and receipt records remained present. An unrelated
 key with the same bytes stayed readable. Strict reads and checkpoint
 publication are unchanged.
 
+**Taken — snajpagent: check cross-class handoffs before treating raw slots as retired.**
+Exercise the cut after both object slots are cleared but before the
+handoff is retired. Keep strict reads and cleanup unchanged.
+
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen
 consumed a sector offered for checkpoint staging. A retry workspace must
