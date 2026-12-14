@@ -21,6 +21,7 @@ tidefs-types-cache-lattice-core = { workspace = true }
 tidefs-cache-coherency = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tidefs-diagnostic-output = { path = "../tidefs-diagnostic-output" }
 nix = { version = "0.27.1", default-features = false, features = ["fs"] }
 rustix = { version = "1", features = ["fs", "process"] }
 

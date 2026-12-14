@@ -2451,6 +2451,7 @@ dependencies = [
  "tempfile",
  "tidefs-background-scheduler",
  "tidefs-cache-coherency",
+ "tidefs-diagnostic-output",
  "tidefs-incremental-job-core",
  "tidefs-types-cache-lattice-core",
  "tidefs-types-incremental-job-core",

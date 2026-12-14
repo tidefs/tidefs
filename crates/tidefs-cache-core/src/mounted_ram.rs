@@ -324,7 +324,9 @@ impl PeerReadReservation {
         match Self::open(Path::new(RUNTIME_ANCHOR), pool, dataset) {
             Ok(admitted) => admitted,
             Err(error) => {
-                eprintln!("peer read cache: /run/tidefs/cache-ram: {error}; retention disabled");
+                tidefs_diagnostic_output::message(format_args!(
+                    "peer read cache: /run/tidefs/cache-ram: {error}; retention disabled"
+                ));
                 Self::without_slot(Admission::Full)
             }
         }

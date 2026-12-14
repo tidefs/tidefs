@@ -960,10 +960,10 @@ impl Governor {
                 governor
             }
             Err(error) => {
-                eprintln!(
+                tidefs_diagnostic_output::message(format_args!(
                     "mounted read cache: {}: {error}; retention disabled",
                     anchor.join("tidefs/cache-ram").display()
-                );
+                ));
                 Self::mounted_read_cache_with_limit(0)
             }
         }
