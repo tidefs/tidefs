@@ -3784,6 +3784,10 @@ the old summary interface and stopped the binary's test target from compiling.
 The Linux CLI test now checks that a selected active label requires a live
 owner and reports no root evidence. Runtime behavior is unchanged.
 
+**Taken — snajpagent ba0690, report selected lifecycle disagreement in offline diagnostics.**
+Retain redacted label facts but do not attempt Store inspection when the
+selected exported members disagree on the lifecycle record.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
