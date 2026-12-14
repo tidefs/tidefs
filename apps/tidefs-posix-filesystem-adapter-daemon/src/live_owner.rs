@@ -1890,7 +1890,8 @@ fn dispatch_request(
         if let Some(mounts) = &export_completion.state.secondary {
             match mounts.try_lock() {
                 Ok(mounts) => {
-                    if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
+                    let status = request.command == LivePoolAdminCommand::PoolStatus;
+                    if status {
                         cache_report = mounts.cache_report(admin);
                     } else if matches!(request.args.0.get("no_mount"), Some(LivePoolAdminArg::Bool(true))) {
                         // The reported mountpoint describes the root only.
@@ -1903,7 +1904,7 @@ fn dispatch_request(
                         // A carrier can still be running after Linux detaches
                         // or covers its path. Status and explicit mountpoint
                         // reuse need the captured mount to be visible there.
-                        let verify_visibility = request.command == LivePoolAdminCommand::PoolStatus
+                        let verify_visibility = status
                             || matches!(request.args.0.get("mountpoint"), Some(LivePoolAdminArg::String(_)));
                         current.mountpoint = mounts.mounts.iter()
                             .find(|mount| {
@@ -1912,6 +1913,16 @@ fn dispatch_request(
                             })
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
                         current
+                    }).or_else(|| {
+                        // Direct local mounts keep a separate captured primary.
+                        // Its manifest path is not a visibility observation.
+                        let primary = mounts.primary_mount.as_ref()?;
+                        if !status || primary.is_visible_for_report() {
+                            return None;
+                        }
+                        let mut current = manifest.clone();
+                        current.mountpoint.clear();
+                        Some(current)
                     })
                 }
                 Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
