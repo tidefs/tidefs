@@ -1442,10 +1442,19 @@ against the saved pre-repair image showed that only the missing 4 KiB
 primary root sector changed. Read-only verification after each run
 confirmed the same eight committed overwrites on all three members.
 
-The replacement holder in the second run timed out before mounting, so
-successor readback and grant return remain unverified. These controls do
-not establish what caused the earlier startup failures. The default
-fixture is unchanged.
+The replacement holder in the second run timed out before mounting.
+The stopped journals all showed the original release at index 13 and
+no successor acquisition or queued request.
+
+A separate cold restart used byte-for-byte copies of the three repaired
+members and their voter state disks. The voters formed a majority without
+bootstrap. The successor used its original certificate and a fresh holder
+state disk, read the expected bytes, and returned its grant. All three
+journals recorded the same successor acquisition at index 15 and release
+at index 17. Read-only verification confirmed all eight edits and both
+copies of the repaired root. The test did not change the copied member
+images or the original saved media. It did not explain the earlier timeout
+or complete the uninterrupted fixture run. The default fixture is unchanged.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -1453,6 +1462,7 @@ fixture is unchanged.
 | Pinned run with staggered cold boot | `3c865d7f86e7cde0546bb1539fd2513c6e5bb7e3c8a76ebf6942c4b4035ab0d9` |
 | Staggered run's original holder log | `cef13a99e5906ad6a59e09842c5a7c4bfe88b5a52e770b505469ae78e39f183d` |
 | Staggered run's replacement holder log | `b47818a24dfca2ee4387bcc1e0bc8aa17e198ba31fd1bed8832a43e4b2bd7df4` |
+| Successor using copied repaired media | `79675da4d4d5f74de211c638241cd79034585de442d108493bfa5c6dfd059464` |
 
 ### Cost of an offline voter
 
