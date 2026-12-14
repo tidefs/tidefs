@@ -4470,6 +4470,11 @@ member, with or without `--zero`. The earlier lock is released, and creation
 succeeds once the external lock is removed. Later errors are not classified as
 preflight refusals.
 
+**Taken — snajpagent 065d, JSON for pre-write Pool create admission.**
+Report definite pre-write provisioning refusals without a success receipt.
+Keep text diagnostics and the separate envelope and member-write outcomes.
+Exercise short and already-labeled members without touching members or envelopes.
+
 **Ordinary Pool creation reports unconfirmed member initialization.**
 A Linux write failure after the leading label was written left a discoverable
 UUID but no success receipt. Text and JSON now identify the attempted Pool and
