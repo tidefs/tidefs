@@ -3710,6 +3710,10 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent 1c37, preserve complete offline snapshot scrub JSON on stdout failure.**
+Keep the full verification report on stderr, including known identity and
+findings, without changing scrub, claim release, or normal output.
+
 **Live owner routing preserves JSON refusals when stdout fails.**
 Linux verified that an unavailable or ambiguous owner still yields exit
 status 1 and the full refusal on stderr, including both Pool IDs when a name
