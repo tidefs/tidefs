@@ -46401,6 +46401,12 @@ sibling synced while span decoding was still held. The baseline waited.
 The read replied only after release and passed the byte check. Both
 volumes reopened exactly. Live birth checks and mounted reads are unchanged.
 
+**Taken — keep an expired standalone checkpoint turn from staging its edit (snajpagent).**
+Hold the reserved checkpoint's actual member sync past its deadline.
+Let an already-started inventory transition settle, but leave the
+original zeroout unstaged and reopen its exact predecessor. Compare
+with a timely completion and keep physical failure fencing unchanged.
+
 **The standalone checkpoint deadline also covers owner admission.** On
 Linux, releasing the last read pin woke the turn before expiry, but a
 clean FLUSH still held the Pool lock. The candidate returned `ENOSPC`
