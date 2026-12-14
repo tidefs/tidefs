@@ -640,6 +640,34 @@ File syncs accounted for more than 99% of both writer times. In the
 changed build the last 640 syncs took 331.437 s versus 150.044 s for
 the first 640. Keep that growth separate from the reader stalls.
 
+### Recheck the plan between file operations
+
+**The landed build missed the [stall target](../../docs/design/locking-audit-recommendation.md#recheck-a-parked-plan-between-file-operations).**
+Repeat `mirror-busy` with the [same timing rules](#repeat-a-verified-read-during-a-file-operation).
+On a matching parked plan the reader now checks the live path and pins
+both members under the owner. It releases the owner before verification
+and need not reacquire it to select the payload. This removes a second
+wait, but the first acquisition can still block behind a file operation.
+
+| Build | All reads | Late reads | Late median / p99 | ≥100 ms, count / time | Elapsed | Child CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Trial on `41854d96e` | 49,963 | 38,482 | 332 / 3,377 µs | 52 / 27.758 s | 565 s | 515.6 s |
+| `1d83e9a2b`, integrated | 54,432 | 43,256 | 404 / 7,868 µs | 68 / 40.979 s | 647 s | 578.4 s |
+
+Only the trial beat both 33.941 s on the instrumented build and 52.580 s
+on `21df738cd`. The longest integrated read took 1.681 s. Both runs
+verified every read, synced all 1,280 writes and passed delayed FLUSH,
+clean export and cold recovery of the new page and 20 MiB file. No grant
+remained. Both members selected the same inventory in each run. These
+runs differ in offered work and intervening commits. They do not show
+a throughput win. Check how often a blocked reader misses a new offer
+before changing owner admission.
+
+| Build | Optimized CLI SHA-256 |
+| --- | --- |
+| Trial tree `22df1e8d96ff3ed7dc4fa010909761094649b28a` | `1a455535ba72c0cef1cdae2c7919864c3d6da38853170a1cd3a6525899d2c7e6` |
+| `1d83e9a2b` | `faa04cc461ff2576f3cab5e123927c7b7681df59349732d317780936381a3fd8` |
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file

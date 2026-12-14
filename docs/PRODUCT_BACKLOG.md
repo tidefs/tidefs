@@ -1549,15 +1549,16 @@ evidence that it used combined file preparation.
      with 50,342 checked direct reads. The seventh-minute median fell from
      558 ms on `bb34de897` to 397 µs. A file operation can lend one
      verified plan, not cached bytes or a pin between requests.
-     **Taken — session six, remaining mounted read stalls:** 99 late reads
-     still took at least 100 ms each (52.58 s total). The run also took
-     623 s versus 505 s before the change. [Matching read counts](../validation/local-volume-snapshot-identity/README.md#hold-the-number-of-reads-constant)
-     did not reproduce the slowdown. File syncs dominated both writer
-     times. Separate missed offers from slow verification,
-     then reduce the wait without extending pins across requests or
-     delaying inventory service. Keep the same synced file and cold
-     recovery checks. This excludes checkpoint
-     preparation, corrupt-read teardown and detached placement work.
+     [Matching read counts](../validation/local-volume-snapshot-identity/README.md#hold-the-number-of-reads-constant)
+     did not reproduce the longer run. File syncs dominated both writer times.
+     **Taken — session six, remaining mounted read stalls:** `1d83e9a2b`
+     [removed a second owner wait](../validation/local-volume-snapshot-identity/README.md#recheck-the-plan-between-file-operations)
+     but missed the target. Its 68 late reads of at least 100 ms took
+     40.979 s together. Check whether a new file offer can serve a
+     reader already waiting for the owner. Keep fresh verification,
+     checkpoint priority, delayed FLUSH, clean export and cold recovery.
+     This excludes checkpoint preparation, corrupt-read teardown and
+     detached placement work.
      Before idle writeback FUSE stopped short. The direct overwrite returned
      4 KiB, but `fsync` and final flush failed for lack of space. The
      owner withheld clean export. Recovery kept every synced file byte
