@@ -8216,6 +8216,12 @@ The trace did not change retry or posting rules. Use it with the uncut
 | --- | --- |
 | Installed development CLI used for the controls | `1f5e47f9bba598e5da8a04e5fd49deed13e338fcc4aa79a8386e7e7a82f8f53f` |
 | Forced-route and ordinary consoles and switch traces | `038fcce57dd0119d3550cc730d611fabf3463b221a2ff4be7daa886e2e720e53` |
+| Three uncut stock Linux 128-block runs | `801fcf0af5b3c241b439b45608a1be160a02d6807a391ab03a7afe6f5d20f5df` |
+
+All three stock Linux repeats used fresh 1,536 MiB members and recovered
+128 exact blocks after restarting all voter kernels. Both grants returned
+in every run. Neither console recorded a resolver or queue transition
+error or an INIT query. This does not reproduce the signed failure.
 
 Use the [signed `tidefs/tidefs@a00ba7722` run](../validation/clustered-filesystem/README.md#signed-repeat-with-the-combined-cli)
 as a common recovery reference, not a release pass. Where a row names a
