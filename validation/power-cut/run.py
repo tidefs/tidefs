@@ -920,6 +920,39 @@ def sustained_inventory_cut(opts, disk, peer, phase):
 
 
 
+
+def verify_one_member_reclaim_batch(first, peer, offset, birth, page_key):
+    # The guest synced and read back this append before stopping. Verify
+    # the stopped pair: a hook on the second writer is not evidence that
+    # the first member lacks the same batch. The peers may use different
+    # record offsets and sequence numbers, so compare keys and payloads.
+    with first.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+        records = []
+        for seq in range(birth, birth + 4):
+            header = raw[offset:offset + 96]
+            if len(header) != 96 or header[:16] != b'VLOSREC1\x03\0\x01\0\x60\0\0\0':
+                raise RuntimeError(f'{first}: expected an ordinary reclaim batch record at {offset}')
+            actual, length = struct.unpack_from('<QQ', header, 16)
+            end = offset + 96 + length + 128
+            if actual != seq or end > len(raw) or raw[end - 128:end - 120] != b'VLOSEND2':
+                raise RuntimeError(f'{first}: invalid reclaim batch record at {offset}')
+            records.append((header[56:88], raw[offset + 96:end - 128]))
+            offset = end
+    if records[0][0] != page_key or not records[2][1].startswith(b'VLFSRQI1'):
+        raise RuntimeError(f'{first}: reclaim batch does not contain the observed page and index')
+    for (key, _), (receipt_key, receipt) in zip(records[::2], records[1::2]):
+        if not receipt_key.startswith(b'TFSPRCPT') or receipt[:40] != b'TFSPRC3\0' + key:
+            raise RuntimeError(f'{first}: reclaim batch receipt does not identify its dependency')
+    with peer.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+        for key, payload in records:
+            at = raw.find(key)
+            while at != -1:
+                if (at >= 56 and raw[at - 56:at - 48] == b'VLOSREC1'
+                        and raw[at + 40:at + 40 + len(payload)] == payload):
+                    raise RuntimeError(f'{peer}: reclaim cut peer contains exact record {key.hex()}')
+                at = raw.find(key, at + 1)
+
+
 def sustained_reclaim_page_cut(opts):
     for first in ('a', 'b'):
         members = tuple(opts.artifacts / f'reclaim-{first}-{name}.raw' for name in ('a', 'b'))
@@ -932,8 +965,13 @@ def sustained_reclaim_page_cut(opts):
                     cut_when=(marker,), console=f'reclaim-{first}-cut',
                     extra_cmdline=f'tidefs_sustained_reclaim_cut=1 tidefs_reclaim_first={first}')
         keys = [line.split()[1] for line in seen if line.startswith('M2:reclaim-page-key ')]
-        if len(keys) != 1 or len(keys[0]) != 64:
-            raise RuntimeError(f'missing exact reclaim page key: {keys}')
+        cuts = [line[len(marker):] for line in seen if line.startswith(marker)]
+        if len(keys) != 1 or not re.fullmatch(r'[0-9a-f]{64}', keys[0]) or len(cuts) != 1:
+            raise RuntimeError(f'invalid reclaim page cut marker: {keys=} {cuts=}')
+        match = re.fullmatch(r'offset=(\d+) generation=(\d+)', cuts[0])
+        if match is None:
+            raise RuntimeError(f'invalid reclaim page offset or record birth: {cuts[0]}')
+        offset, birth = map(int, match.groups())
         counts = []
         for edge in ('acked', 'issued'):
             prefix = f'M2:sustained-inventory-{edge} '
@@ -944,8 +982,11 @@ def sustained_reclaim_page_cut(opts):
         acked, issued = counts
         if acked < 128 or issued not in (acked, acked + 1):
             raise RuntimeError(f'invalid mounted prefix at reclaim page cut: {acked=} {issued=}')
-        for member in members:
-            shutil.copyfile(member, member.with_suffix('.cut.raw'))
+        cuts = tuple(member.with_suffix('.cut.raw') for member in members)
+        for member, frozen in zip(members, cuts):
+            shutil.copyfile(member, frozen)
+        first_image, peer_image = cuts if first == 'a' else cuts[::-1]
+        verify_one_member_reclaim_batch(first_image, peer_image, offset, birth, bytes.fromhex(keys[0]))
         print(f'M2-host: reclaim page first={first} page={keys[0]} {acked=} {issued=}', flush=True)
         # The same acknowledged prefix must be readable in a fresh guest
         # after clean export, without issuing any of the writes again.
