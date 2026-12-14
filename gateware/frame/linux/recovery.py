@@ -51,9 +51,11 @@ def check_unprivileged(process):
     require(len(pids) == 5, 'expected launcher, both managers and both storage workers')
 
 
-def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind=None, open_ports=False):
+def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind=None, open_ports=False, paired=False):
     config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'deployment.json'
     spec = dict(peer=peer, serial=serial, map=json.loads(board_map))
+    if paired:
+        spec['shared_pool'] = True
     fds = tuple(sock.fileno() for sock in links) if not open_ports else (None, None)
     for name, (selection, root, history, token), frame_fd in zip(
             ('block', 'file'), attachments, fds, strict=True):
@@ -84,7 +86,7 @@ def launch_config(stack, peer, serial, board_map, attachments, links, frame_kind
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
               board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False,
-              configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False):
+              configured=False, block_ranges=None, tap=False, packet_fds=None, open_ports=False, paired=False):
     frame_kind = 'frame_tap' if tap else 'frame_interface' if packet_fds or open_ports else None
     require(not frame_kind or (configured and board_map is not None),
             'Ethernet interfaces require the configured launcher')
@@ -165,7 +167,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             fences.settimeout(None)
             reports = None
             if configured:
-                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, frame_kind, open_ports)
+                args, fds = launch_config(stack, peer, os.ttyname(slave), board_map, attachments, links, frame_kind, open_ports, paired)
                 reports = stack.enter_context(tempfile.TemporaryFile())
                 # The test supervisor, not the card, confirms cold recovery.
                 # Relay later FLR receipts from the model's separate stream.
@@ -265,6 +267,8 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         actual = [json.loads(line) for line in os.pread(reports.fileno(), 4096, 0).splitlines()]
                         require(len(actual) == 3 - int(bridge_loss) and actual[0] == dict(event='admitted',
                                 block=sessions[0], file=sessions[1]), 'wrong launcher admission report')
+                        if paired:
+                            require(actual[1]['closed'] == actual[2]['closed'], 'paired export returned different roots')
                         first = int(bridge_loss)
                         for name, report, successor, (*_, token) in zip(
                                 ('block', 'file')[first:], actual[1:], sessions[first:], attachments[first:],

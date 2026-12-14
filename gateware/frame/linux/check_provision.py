@@ -15,6 +15,7 @@ import time
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
+from uuid import UUID
 
 from boot import stop
 from manager import REPORT, ROOT, binding, enroll, receive, resume
@@ -367,6 +368,50 @@ def recover_bridge(kernel, initrd, card, peer, live, members, raw):
     print('PASSED verified block successor read the write whose stable replies were lost')
 
 
+def shared_pool(kernel, initrd, card, peer, cli, work):
+    file, root, member = provision(cli, work, True)
+    volume = command(cli, member, root, 'volume', 'create', 'cardfs/disk', '--size', '128KiB')
+    block = dict(file, name='disk', dataset=list(UUID(volume['id']).bytes), card=[2, 0, 0, 0, 0, 1],
+                 owner=[2, 0, 0, 0, 0, 2], attachment=0x42, export={'Volume': {'read_only': False}})
+    live = [(block, b'', work / 'block', None), (file, root, work / 'file', None)]
+    for selection, _, history, _ in live:
+        enroll(history, selection, 0)
+    raw = json.dumps(mapping(live)).encode()
+    for wrong in (0, 1):
+        selection, key, _, _ = live[wrong]
+        wrong_id = list(selection['dataset'])
+        wrong_id[0] ^= 1
+        wrong_selection = dict(selection, dataset=wrong_id)
+        wrong_history = work / f'wrong-{wrong}'
+        enroll(wrong_history, wrong_selection, 0)
+        selected = live.copy()
+        selected[wrong] = (wrong_selection, key, wrong_history, None)
+        before = [entry[2].read_bytes() for entry in selected], member_state(member)
+        with ExitStack() as stack:
+            master, slave = pty.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            ends = [socket.socketpair(type=socket.SOCK_SEQPACKET) for _ in selected]
+            for pair in ends:
+                for sock in pair:
+                    stack.enter_context(sock)
+            args, fds = launch_config(stack, peer, os.ttyname(slave), raw, selected,
+                                      [pair[0] for pair in ends], paired=True)
+            result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, pass_fds=fds, timeout=120)
+            require(result.returncode != 0 and not result.stdout and
+                    b'wrong dataset identity' in result.stderr, 'wrong paired selection outcome')
+            require(not select.select([master], [], [], 0)[0], 'pair refusal sent a board command')
+        require(before == ([entry[2].read_bytes() for entry in selected], member_state(member)),
+                'pair refusal activated the Pool or changed a history')
+    print('PASSED each wrong paired dataset refused without activating the Pool', flush=True)
+    run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
+              b'PASSED Linux wrote both snapshot sources', board_map=raw, configured=True, paired=True)
+    run_guest(kernel, initrd, card, peer, live, 'paired-read', 2,
+              b'PASSED Linux read both datasets after the shared Pool was reopened',
+              board_map=raw, configured=True, paired=True)
+    print('PASSED two live datasets on one writable Pool across cold handback')
+
+
 def run(kernel, initrd, card, peer, cli, mode=None):
     packet_fds = None
     if mode == '--provision-packet':
@@ -374,6 +419,9 @@ def run(kernel, initrd, card, peer, cli, mode=None):
         require(len(packet_fds) == len(set(packet_fds)) == 7 and min(packet_fds) >= 3,
                 'expected seven distinct fixture sockets')
     with tempfile.TemporaryDirectory() as work:
+        if mode == '--shared-pool':
+            shared_pool(kernel, initrd, card, peer, cli, Path(work))
+            return
         live, members = [], []
         mirrors = mode in ('--mirrors', '--rebuild-mirrors')
         for kind in ('block', 'file'):
