@@ -3677,12 +3677,15 @@ impl PoolRuntime {
     /// Check live pressure even after a notification. This does not admit
     /// a checkpoint under a held claim.
     pub fn mounted_volume_writeback_due(&self) -> bool {
+        self.mounted_volume_grant_active() && self.mounted_mirror_near_scan_limit()
+    }
+
+    fn mounted_volume_grant_active(&self) -> bool {
         self.root.file_reservations.total != 0
             && self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none()
             && self.pending_metadata.is_none()
             && !self.publication_requires_reopen()
-            && self.mounted_mirror_near_scan_limit()
     }
 
     /// Nominate obsolete Pool-owned graph objects from verified superseded
@@ -5042,6 +5045,48 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
                     .admit_zero(runtime, self.start_block, count, preserve_mappings, planned, &mut self.refused_claim)
             }
         }
+    }
+
+    /// Before pinning fresh leaves, return the earlier requests for a
+    /// guarded flush if admitting this one could strand a file grant.
+    /// A caller must finish that flush before continuing the edit.
+    pub fn mounted_prefix_for_writeback(&mut self, runtime: &PoolRuntime) -> Option<&mut PoolVolume> {
+        if !runtime.mounted_volume_grant_active() || !self.volume.has_bounded_flush_leaves() {
+            return None;
+        }
+        let count = self.operation.bounded_block_count()?;
+        let ranges = self.volume.bounded_leaf_ranges(self.start_block, count)?;
+        let level = self.volume.root.geometry.map_level();
+        let counts = self.volume.dirty_ranges.iter().map(|(index, leaf)| {
+            self.planned.iter().flatten().find(|(key, _, _)| key == index)
+                .map_or(leaf.edits.len(), |(_, changes, _)| changes.after.0)
+        });
+        // A fresh mapping is not authenticated yet. Charge all its blocks
+        // and a full path even if some ancestors turn out to be shared.
+        let mut fresh_paths = 0;
+        let fresh = ranges.iter().filter_map(|range| {
+            if range.count == 0 || self.volume.dirty_ranges.contains_key(&range.index) {
+                return None;
+            }
+            fresh_paths += usize::from(level);
+            Some(range.count)
+        });
+        if PoolVolume::guarded_counts_fit(counts.chain(fresh))
+            && (level <= 1 || PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS
+                .checked_sub(fresh_paths)
+                .is_some_and(|budget| self.volume.local_flush_map_fits_budget(level, budget)))
+        {
+            return None;
+        }
+        if !runtime.pool.has_complete_raw_protection_mirror()
+            || !self.volume.local_flush_map_fits(level) || !self.volume.fits_guarded_volume_graph()
+        {
+            return None;
+        }
+        // A cancelled dirty write may now require a committed tombstone.
+        // Reauthenticate the entire request against the selected map.
+        self.planned = None;
+        Some(self.volume)
     }
 
     /// A clean mounted refusal may ask for a larger raw window without
@@ -7459,8 +7504,10 @@ impl PoolVolume {
         self.dirty_ranges.is_empty() && runtime.standalone_checkpoint_closed()
     }
 
+    const MAX_FLUSH_LEAVES: usize = 8;
+
     fn has_bounded_flush_leaves(&self) -> bool {
-        (1..=8).contains(&self.dirty_ranges.len()) && self.root.generation != u64::MAX
+        (1..=Self::MAX_FLUSH_LEAVES).contains(&self.dirty_ranges.len()) && self.root.generation != u64::MAX
     }
 
     /// A busy export checks the owner at most once per observed request.
@@ -7492,12 +7539,18 @@ impl PoolVolume {
     // Charge holes as payload, round each leaf separately and reserve the
     // full descendant budget plus map and volume roots. No payload walk.
     fn fits_guarded_volume_graph(&self) -> bool {
+        Self::guarded_counts_fit(self.dirty_ranges.values().map(|leaf| leaf.edits.len()))
+    }
+
+    fn guarded_counts_fit(counts: impl Iterator<Item = usize>) -> bool {
         let mut edits = 0;
         let mut objects = PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS + 2;
-        for leaf in self.dirty_ranges.values() {
-            edits += leaf.edits.len();
-            objects += 1 + leaf.edits.len().div_ceil(volume_ranges::PAYLOAD_BLOCKS);
-            if edits > usize::from(volume_ranges::BLOCKS) || objects > Self::MAX_MIRROR_DEPENDENCIES {
+        for (index, count) in counts.enumerate() {
+            edits += count;
+            objects += 1 + count.div_ceil(volume_ranges::PAYLOAD_BLOCKS);
+            if index >= Self::MAX_FLUSH_LEAVES || edits > usize::from(volume_ranges::BLOCKS)
+                || objects > Self::MAX_MIRROR_DEPENDENCIES
+            {
                 return false;
             }
         }

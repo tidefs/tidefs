@@ -3007,16 +3007,26 @@ impl SharedPoolOwnerGuard<'_> {
     /// Sustained mixed traffic may not leave time for the idle worker.
     /// A due checkpoint runs before a new claim and uses the same mounted
     /// reclaim walk and read withdrawal as an idle turn.
-    pub fn checkpoint_before_mounted_volume_write(&mut self) -> Result<()> {
+    pub fn checkpoint_before_mounted_volume_write(
+        &mut self, edit: &mut tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
+    ) -> Result<()> {
         let owner = &mut self.owner;
-        let pool = owner.store.pool();
-        if !pool.has_complete_raw_protection_mirror()
-            || !owner.store.has_mounted_raw_checkpoint_work()
+        if !owner.store.pool().has_complete_raw_protection_mirror() {
+            return Ok(());
+        }
+        let open_reads = self.open_reads;
+        if let Some(prefix) = edit.mounted_prefix_for_writeback(&owner.store) {
+            let retire = owner.mounted_mirror_owns_predecessors();
+            let runtime = owner.volume_runtime_mut("drain mounted volume prefix")?;
+            prefix.flush_local_with_withdrawal(runtime, retire, &mut || {
+                open_reads.lock().unwrap().fill(None);
+            })?;
+        }
+        if !owner.store.has_mounted_raw_checkpoint_work()
             || owner.mounted_mutation_quiescence_failure().is_some()
         {
             return Ok(());
         }
-        let open_reads = self.open_reads;
         for _ in 0..8 {
             let turn = owner.idle_reclaim_slice_with_barrier(
                 16, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,

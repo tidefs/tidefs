@@ -983,6 +983,22 @@ impl PoolVolumeBackend {
         }
     }
 
+    // A new edit can publish older requests. Never retry a failed idle
+    // writeback until FLUSH or final drain reports the original error.
+    fn ensure_edit_allowed(&self) -> Result<(), BackendError> {
+        if self.read_only {
+            return Err(BackendError::ReadOnly);
+        }
+        match &self.writeback_error {
+            None => Ok(()),
+            Some(BackendError::NoSpace) => Err(BackendError::NoSpace),
+            Some(BackendError::Io(e)) => Err(BackendError::Io(std::io::Error::from_raw_os_error(
+                e.raw_os_error().unwrap_or(libc::EIO),
+            ))),
+            Some(_) => Err(BackendError::BackingStoreUnavailable),
+        }
+    }
+
     fn zero_blocks(
         &mut self,
         start_block: usize,
@@ -991,9 +1007,7 @@ impl PoolVolumeBackend {
         preserve_mappings: bool,
     ) -> Result<(), BackendError> {
         self.ensure_clustered_authority()?;
-        if self.read_only {
-            return Err(BackendError::ReadOnly);
-        }
+        self.ensure_edit_allowed()?;
         if block_size_bytes != self.geometry.block_size_bytes {
             return Err(BackendError::MisalignedRange);
         }
@@ -1256,9 +1270,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         block_size_bytes: usize,
     ) -> Result<BackendWriteResult, BackendError> {
         self.ensure_clustered_authority()?;
-        if self.read_only {
-            return Err(BackendError::ReadOnly);
-        }
+        self.ensure_edit_allowed()?;
         if block_size_bytes != self.geometry.block_size_bytes
             || payload.len() % block_size_bytes != 0
         {
@@ -1789,14 +1801,14 @@ fn flush_standalone_volume<'a>(
 
 fn apply_mounted_volume_edit(
     owner: &tidefs_local_filesystem::SharedPoolDatasetOwner,
-    edit: tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
+    mut edit: tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
     local: bool,
     operation: &'static str,
 ) -> Result<(), BackendError> {
     let mut guard = owner.borrow();
     guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
     if local {
-        guard.checkpoint_before_mounted_volume_write().map_err(map_filesystem_error)?;
+        guard.checkpoint_before_mounted_volume_write(&mut edit).map_err(map_filesystem_error)?;
     }
     let edit = if local {
         use tidefs_pool_runtime::LocalVolumeLeafAdmission;
