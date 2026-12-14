@@ -1011,6 +1011,10 @@ fn start_userspace(
         eprintln!("tidefsctl {operation}: {error}");
         process::exit(1);
     }
+    if let Err(error) = tidefs_pool_import::verify_selected_commit_groups(&selected) {
+        eprintln!("tidefsctl {operation}: committed transaction group: {error}");
+        process::exit(1);
+    }
     drop(selected);
 
     let (mut runtime, coherency_profile) = build_mount_runtime(&args).unwrap_or_else(|error| {

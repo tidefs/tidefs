@@ -385,6 +385,20 @@ Proof. destruct preflight, present, well_formed; cbn; intuition discriminate. Qe
 
 Print Assumptions missing_or_malformed_key_denies_foreground_custody.
 
+(* Compare the transaction groups after label selection, not every copy.
+   A mismatch in the selected set must stop startup before custody. *)
+Theorem disagreeing_selected_commit_groups_deny_foreground_custody
+    preflight oldest newest key_present key_well_formed :
+  oldest <> newest ->
+  foreground_import_may_take_custody
+    (preflight && Nat.eqb oldest newest) key_present key_well_formed = false.
+Proof.
+  intro H. apply Nat.eqb_neq in H.
+  unfold foreground_import_may_take_custody. rewrite H, andb_false_r. reflexivity.
+Qed.
+
+Print Assumptions disagreeing_selected_commit_groups_deny_foreground_custody.
+
 (* Claiming the UUID cannot substitute for matching the name on the
    retained member. Both checks precede owner startup. *)
 Definition foreground_import_may_start claim retained_uuid retained_name :=
