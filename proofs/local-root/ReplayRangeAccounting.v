@@ -90,3 +90,30 @@ Proof. reflexivity. Qed.
 Print Assumptions same_eof_truncate_releases_reserved_tail.
 Print Assumptions same_eof_truncate_preserves_prefix.
 Print Assumptions unselected_same_eof_truncate_preserves_allocation.
+
+(* Selecting the same-EOF edit changes the inode's mutation times even
+   when no reservation needs to be released. It does not change content. *)
+Record same_eof_inode := SameEOF {
+  content_birth : nat;
+  atime : nat;
+  mtime : nat;
+  ctime : nat
+}.
+
+Definition truncate_current_inode (selected : bool) now old :=
+  if selected then SameEOF (content_birth old) (atime old) now
+    (Nat.max now (S (ctime old)))
+  else old.
+
+Lemma same_eof_truncate_updates_mutation_times now old :
+  let new := truncate_current_inode true now old in
+  content_birth new = content_birth old /\ atime new = atime old /\
+  mtime new = now /\ ctime old < ctime new.
+Proof. simpl; intuition lia. Qed.
+
+Lemma unselected_same_eof_truncate_preserves_inode now old :
+  truncate_current_inode false now old = old.
+Proof. reflexivity. Qed.
+
+Print Assumptions same_eof_truncate_updates_mutation_times.
+Print Assumptions unselected_same_eof_truncate_preserves_inode.

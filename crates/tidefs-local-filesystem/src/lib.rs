@@ -15500,29 +15500,37 @@ impl PoolDatasetOwner {
         let _new_len =
             usize::try_from(size).map_err(|_| FileSystemError::SizeOverflow { requested: size })?;
         if size == record.size {
-            // Same-EOF truncate changes only the allocation map. Keep the
-            // content birth and pending prefix writes, including their intents.
+            // Same-EOF truncate updates the inode and can drop reservations,
+            // but keeps the content birth and pending prefix write intents.
             let length = u64::MAX - size;
             let (data, reserved) = self.accounted_extent_bytes(inode_id, size, length);
-            if reserved == 0 {
-                return Ok(record);
-            }
-            if data != 0 {
+            if reserved != 0 && data != 0 {
                 return Err(FileSystemError::CorruptState {
                     reason: "same-size truncate found data allocation beyond the live EOF",
                 });
             }
+            self.ensure_inode_loaded_for_write(inode_id)?;
             let opened_group = self.filesystem.mutation_delta.is_none();
             let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
-            self.begin_mutation("truncate same-size file reservation")?;
-            if let Err(error) = self.release_truncated_allocation(inode_id, size, length, 0, reserved) {
-                self.refuse_staged_range_mutation(0, opened_group, was_recorded);
-                return Err(error);
+            self.begin_mutation("truncate file at the same size")?;
+            if reserved != 0 {
+                if let Err(error) = self.release_truncated_allocation(inode_id, size, length, 0, reserved) {
+                    self.refuse_staged_range_mutation(0, opened_group, was_recorded);
+                    return Err(error);
+                }
+                // fdatasync must select the changed allocation map too.
+                self.mark_inode_content_dirty(inode_id);
             }
-            // fdatasync must publish the new allocation map and its counters
-            // even though the file's logical bytes were not modified.
-            self.mark_inode_content_dirty(inode_id);
-            return self.commit_mutation(record);
+            let mut updated = record;
+            let now = crate::types::current_posix_time_ns();
+            updated.posix_time.mtime_ns = now;
+            updated.posix_time.ctime_ns = now.max(updated.posix_time.ctime_ns.saturating_add(1));
+            updated.metadata_version = self.bump_generation();
+            Self::advance_subtree_revision(&mut updated);
+            self.mark_inode_metadata_dirty(inode_id);
+            Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, updated.clone());
+            self.filesystem.inode_cache.borrow_mut().invalidate(inode_id);
+            return self.commit_mutation(updated);
         }
         // The path and inode entrypoints must both isolate zero truncates:
         // even an empty rewrite can fail before root selection. Drain only
