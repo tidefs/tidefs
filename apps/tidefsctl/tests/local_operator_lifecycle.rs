@@ -16441,6 +16441,58 @@ fn explicit_members_select_one_live_pool_for_qualified_snapshot_holds() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_bookmark_changes_survive_failed_receipt_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-bookmark-receipt");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let pool_name = pool.name.clone();
+    let snapshot = format!("{pool_name}@saved");
+    let edit = |operation, name| {
+        let mut command = ctl();
+        command.args(["snapshot", "bookmark", operation, &pool_name, name]);
+        if operation == "create" {
+            command.arg("saved");
+        }
+        command
+    };
+    let check = |names: &[&str]| {
+        let report = json(ctl().args(["snapshot", "list", &pool_name]));
+        let rows = report["snapshots"].as_array().unwrap();
+        assert_eq!(rows.len(), names.len() + 1, "{report}");
+        assert!(rows.iter().any(|row| row["name"] == "saved" && row["kind"] == "snapshot"), "{report}");
+        for &name in names {
+            assert!(rows.iter().any(|row| {
+                row["name"] == name && row["kind"] == "bookmark" && row["origin"] == "saved"
+            }), "{report}");
+        }
+    };
+    success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+    let normal = edit("create", "drop").output().unwrap();
+    assert!(normal.stderr.is_empty(), "{normal:?}");
+    assert!(String::from_utf8(success(normal)).unwrap().contains("created from 'saved'"));
+    check(&["drop"]);
+    for (operation, name, confirmation, expected) in [
+        ("create", "keep", "created from 'saved'", &["drop", "keep"][..]),
+        ("delete", "drop", "deleted", &["keep"][..]),
+    ] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = edit(operation, name).stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("failed to write live bookmark {operation} receipt to stdout:")), "{stderr}");
+        assert!(stderr.contains(&format!("bookmark '{name}' {confirmation}")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        check(expected);
+    }
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    check(&["keep"]);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_qualified_bookmarks_change_only_the_mounted_child() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "qualified-bookmarks");
