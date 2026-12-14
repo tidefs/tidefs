@@ -1498,7 +1498,14 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                 .block_on(route(&client, 1, async |slot| client.replace_block_voter(slot, seal, &plan).await));
             Ok(match result {
                 Ok((slot, Some(index))) => {
-                    println!("voter replacement committed: retired={retire_slot} incoming=4 intent={index} reported_by={slot}; receipt only, check live maintenance status before resuming hold={hold}");
+                    use std::io::Write;
+                    let receipt = format!("voter replacement committed: retired={retire_slot} incoming=4 intent={index} reported_by={slot}; receipt only, check live maintenance status before resuming hold={hold}");
+                    let mut out = io::stdout().lock();
+                    writeln!(out, "{receipt}")
+                        .and_then(|()| out.flush())
+                        .map_err(|error| io::Error::other(format!(
+                            "{receipt}; could not deliver voter replacement receipt to stdout: {error}"
+                        )))?;
                     0
                 }
                 Ok((_, None)) => {

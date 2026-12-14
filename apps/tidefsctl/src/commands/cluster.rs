@@ -287,7 +287,7 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Ok(0) => (),
             Ok(code) => process::exit(code),
             Err(e) => {
-                eprintln!("cluster volume-learner: {e}");
+                cluster_message(format_args!("cluster volume-learner: {e}"));
                 process::exit(1);
             }
         },

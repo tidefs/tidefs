@@ -190,6 +190,18 @@ Theorem exact_resume_after_finalization active :
   resume (leave_joint (Selection Joint (Some active))) active = Selection Replaced None.
 Proof. unfold resume, leave_joint; simpl. now rewrite Nat.eqb_refl. Qed.
 
+(* The CLI publishes a receipt for the outcome already applied by quorum.
+   Failure to write the receipt does not change the selected set or resume. *)
+Definition replacement_output (delivered : bool) (s : selection) (intent : nat) :=
+  (s, (if delivered then 0 else 1, intent, hold s)).
+
+Theorem failed_replacement_output_preserves_final_selection active intent :
+  let after := leave_joint (Selection Joint (Some active)) in
+  replacement_output false after intent = (Selection Replaced (Some active), (1, intent, Some active)).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_replacement_output_preserves_final_selection.
+
 (* A transport success or a pinned genesis identity is not current service
    authority. During the joint interval both voting sets have to reply. *)
 Definition can_serve s answering_slot answers :=
