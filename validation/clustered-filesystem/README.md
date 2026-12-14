@@ -633,6 +633,26 @@ or a performance comparison.
 | Overwrite console | `dc4933fb71ab344d1749642841a80df3b4b995e277146e27fceccdbd379a61c2` |
 | Rename console | `69f25719c928a7d2e46e1a8c5c30c5d37e3ed1b38f9159443a1fad6939255539` |
 
+#### Signed mixed-carrier candidate repeat
+
+The signed `e4aee9d04b64670854ed91da71b07526f344a9a8` candidate repeated
+both lost-reply `syncfs` arms on packaged Linux `7.3.8`. `syncfs` resolved
+the overwrite and the rename on their original descriptors without
+republishing either edit. Both arms refused `syncfs` with `EIO` in a
+minority, recovered the exact cold bytes after all three voters
+restarted, and returned the grant. All three voters ran in one isolated
+KVM guest. This is not a physical-failure or timed result. The separate
+[clustered ublk full restart](../clustered-ublk-cut/README.md#signed-full-restart-stopped-at-block-2125)
+on these same installed bytes failed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed bundle manifest | `ead03ac345c3d65234b336de661ef49872a8f9cd63b3d9c89958c605e5bce363` |
+| Installed CLI | `2100ee877a57cb9faddc415cad6da262f6e73a598f3ab0b7b5a096f02470f231` |
+| Combined run | `e8436ab66af7b593dae1d74508a020ca2915b19ef442aa8873703c118683a756` |
+| Overwrite console | `620367b2e202d71340ef40217a25a4e58bcab0ac6b73a93f97e0668d51c67103` |
+| Rename console | `69f25719c928a7d2e46e1a8c5c30c5d37e3ed1b38f9159443a1fad6939255539` |
+
 ### Pause both followers before an overwrite
 
 Run `--mounted --overwrite --stall-edit-followers`. After the inode
