@@ -1776,6 +1776,16 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions live_device_state_text_output_failure_preserves_confirmation.
 
+(* A text delivery error does not undo a committed removal, replacement, or
+   rebuild. Keep the receipt, including any limitations the owner reported. *)
+Theorem live_device_topology_text_output_failure_preserves_confirmation
+    {Receipt : Type} (receipt : Receipt) written flushed :
+  written = false \/ flushed = false ->
+  live_export_json_delivery receipt 0 written flushed = (1, Some receipt).
+Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
+
+Print Assumptions live_device_topology_text_output_failure_preserves_confirmation.
+
 Definition live_device_state_refusal expected reply member reported_member operation reported_operation refused :=
   lists_pool true expected reply && Nat.eqb member reported_member &&
   Nat.eqb operation reported_operation && refused.

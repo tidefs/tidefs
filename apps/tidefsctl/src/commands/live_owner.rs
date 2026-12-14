@@ -1585,7 +1585,8 @@ fn print_live_owner_response(
             )));
         }
     }
-    let device_topology_json = if route.json { live_device_topology_subject(route) } else { None };
+    let device_topology = live_device_topology_subject(route);
+    let device_topology_json = device_topology.filter(|_| route.json);
     let device_remove_json = device_topology_json.is_some() && route.operation == "remove";
     let device_replace_json = device_topology_json.is_some() && route.operation == "replace";
     let device_rebuild_json = device_topology_json.is_some() && route.operation == "rebuild";
@@ -1886,7 +1887,7 @@ fn print_live_owner_response(
         }
         LivePoolAdminResponseBody::Text(text)
             if !route.json && (is_scrub_route(route) || is_pool_check_route(route)
-                || ((filesystem_carrier || device_state) && exit_code == 0)) =>
+                || (exit_code == 0 && (filesystem_carrier || device_state || device_topology.is_some()))) =>
         {
             let result = {
                 let mut stdout = io::stdout().lock();
