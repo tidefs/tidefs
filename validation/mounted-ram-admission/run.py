@@ -2294,48 +2294,49 @@ def snapshot_budget(cli, scratch, expected):
     with ExitStack() as cleanup:
         live, saved = Pool(cli, work / 'live', b'l'), Pool(cli, work / 'saved', b's')
         cleanup.callback(live.close)
-        cleanup.callback(saved.close)
         live.seed()
-        saved.seed()
-        saved.mount('create-snapshot')
-        saved.ctl('snapshot', 'create', f'{saved.name}@retained')
         changed = b'x' * len(saved.payload)
-        with saved.file.open('wb', buffering=0) as f:
-            assert f.write(changed) == len(changed)
-            os.fsync(f.fileno())
-        saved.export()
+        peer = Pool(cli, work / 'peer', b'p') if expected in ('cell', 'whole-control') else None
+        for pool in (saved, peer) if peer else (saved,):
+            cleanup.callback(pool.close)
+            pool.seed()
+            pool.mount('create-snapshot')
+            pool.ctl('snapshot', 'create', f'{pool.name}@retained')
+            with pool.file.open('wb', buffering=0) as f:
+                assert f.write(changed) == len(changed)
+                os.fsync(f.fileno())
+            pool.export()
+            # Snapshot export accepts the fixed member path in an explicit store.
+            member = pool.row / 'store' / '.tidefs-devices' / 'data0.img'
+            member.parent.mkdir(parents=True)
+            os.link(pool.member, member)
         slot = configure('one') / 'slot-0'
-        # Snapshot export's explicit store argument currently opens its
-        # fixed member path rather than accepting a device list.
-        store = saved.row / 'store'
-        member = store / '.tidefs-devices' / 'data0.img'
-        member.parent.mkdir(parents=True)
-        os.link(saved.member, member)
 
         @contextmanager
-        def snapshot(phase, admission):
-            log = saved.row / f'{phase}.log'
+        def snapshot(phase, admission, pool=saved):
+            store = pool.row / 'store'
+            log = pool.row / f'{phase}.log'
             with log.open('xb') as f:
-                saved.owner = sp.Popen([
-                    cli, 'snapshot', 'export', f'{saved.name}@retained', saved.mnt, '--store', store,
-                ], stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=saved.env)
+                pool.owner = sp.Popen([
+                    cli, 'snapshot', 'export', f'{pool.name}@retained', pool.mnt, '--store', store,
+                ], stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=pool.env)
             deadline = time.monotonic() + 30
-            while not mounted(saved.mnt):
-                assert saved.owner.poll() is None and time.monotonic() < deadline, log.read_text()
+            while not mounted(pool.mnt):
+                assert pool.owner.poll() is None and time.monotonic() < deadline, log.read_text()
                 time.sleep(.025)
             try:
-                options = sp.check_output(['findmnt', '-rnf', '-M', saved.mnt, '-o', 'OPTIONS'],
+                options = sp.check_output(['findmnt', '-rnf', '-M', pool.mnt, '-o', 'OPTIONS'],
                                           text=True, timeout=5).strip().split(',')
                 assert 'ro' in options, options
                 if expected != 'control':
                     assert f'snapshot export: cache host admission {admission}' in log.read_text(), log.read_text()
-                with saved.file.open('rb', buffering=0) as f:
-                    assert f.read() == saved.payload
+                with pool.file.open('rb', buffering=0) as f:
+                    assert f.read() == pool.payload
                     yield f
             finally:
-                sp.run(['umount', '--no-canonicalize', saved.mnt], check=True, timeout=15)
-                assert saved.owner.wait(timeout=30) == 0 and not mounted(saved.mnt), log.read_text()
-                saved.owner = None
+                sp.run(['umount', '--no-canonicalize', pool.mnt], check=True, timeout=15)
+                assert pool.owner.wait(timeout=30) == 0 and not mounted(pool.mnt), log.read_text()
+                pool.owner = None
 
         live.mount('hold-slot')
         with ExitStack() as reads:
@@ -2348,17 +2349,42 @@ def snapshot_budget(cli, scratch, expected):
                 f.seek(0)
                 assert f.read() == saved.payload
 
-        with snapshot('fresh-snapshot', 'reserved'):
-            assert_locked(slot, expected != 'control')
-            live.mount('while-snapshot-open')
-            with ExitStack() as reads:
-                live.read(reads, 'reserved' if expected == 'control' else 'bypassed')
-            live.export()
+        if peer:
+            def cell_ranges():
+                inode = slot.stat().st_ino
+                return {int(fields[6]) for line in Path('/proc/locks').read_text().splitlines()
+                        if (fields := line.split())[1:4] == ['OFDLCK', 'ADVISORY', 'WRITE']
+                        and int(fields[5].rsplit(':', 1)[-1]) == inode
+                        and 0 <= int(fields[6]) < 320}
+
+            with snapshot('fresh-snapshot', 'reserved') as first:
+                first_cells = cell_ranges()
+                assert len(first_cells) == (1 if expected == 'cell' else 0), first_cells
+                with snapshot('second-snapshot', 'reserved' if expected == 'cell' else 'bypassed', peer) as second:
+                    both = cell_ranges()
+                    assert first_cells <= both and len(both) == (2 if expected == 'cell' else 0), both
+                    assert os.pread(first.fileno(), len(saved.payload), 0) == saved.payload
+                    assert os.pread(second.fileno(), len(peer.payload), 0) == peer.payload
+                    live.mount('while-both-open')
+                    with ExitStack() as reads:
+                        live.read(reads, 'bypassed')
+                    live.export()
+                assert cell_ranges() == first_cells
+            assert not cell_ranges()
+            print(f'{expected}: two exact snapshots, {len(both)} shared cells; whole-Pool contender bypassed', flush=True)
+        else:
+            with snapshot('fresh-snapshot', 'reserved'):
+                assert_locked(slot, expected != 'control')
+                live.mount('while-snapshot-open')
+                with ExitStack() as reads:
+                    live.read(reads, 'reserved' if expected == 'control' else 'bypassed')
+                live.export()
         assert_locked(slot, False)
-        saved.mount('live-reopen', '--read-only')
-        assert saved.file.read_bytes() == changed
-        saved.export()
-        assert_locked(slot, False)
+        for pool in (saved, peer) if peer else (saved,):
+            pool.mount('live-reopen', '--read-only')
+            assert pool.file.read_bytes() == changed
+            pool.export()
+            assert_locked(slot, False)
     print(f'{expected}: exact live and snapshot reads; snapshot holds shared slot: {expected != "control"}', flush=True)
 
 
@@ -3081,7 +3107,7 @@ if __name__ == '__main__':
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')
     mode.add_argument('--inode-refill', choices=('protected', 'control'),
                       help='check inode replacement when FUSE replies share the allowance')
-    mode.add_argument('--snapshot-ram', choices=('shared', 'control'),
+    mode.add_argument('--snapshot-ram', choices=('shared', 'control', 'cell', 'whole-control'),
                       help='check shared host admission for read-only snapshot mounts')
     mode.add_argument('--rebuild-ram', choices=('shared', 'control'),
                       help='check host cache admission while a mirror is degraded')
