@@ -2957,7 +2957,7 @@ fn snapshot_send_refuses_v2_header_ids_before_discovery_on_v1() {
 
 #[cfg(feature = "replication-io")]
 #[test]
-fn offline_vfssend1_stages_below_the_payload_memory_limit() {
+fn offline_snapshot_send_stages_below_the_payload_memory_limit() {
     use std::os::unix::process::CommandExt;
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
@@ -2999,11 +2999,11 @@ fn offline_vfssend1_stages_below_the_payload_memory_limit() {
     let output_dir = work.path().join("output");
     fs::create_dir(&output_dir).unwrap();
     let destination = output_dir.join("stream.vfs");
-    let send = |incremental, fail_write| {
+    let send = |format: &str, memory_mib: libc::rlim_t, incremental, fail_write| {
         let mut command = ctl();
         // Keep allocator address reservations from dominating the process limit.
         command.env("MALLOC_ARENA_MAX", "1");
-        command.args(["snapshot", "send", &pool.name, "--devices"]).args(members)
+        command.args(["snapshot", "send", &pool.name, "--format", format, "--devices"]).args(members)
             .arg("--output").arg(&destination);
         if incremental {
             command.args(["--incremental", "--from-root", &key]);
@@ -3012,7 +3012,7 @@ fn offline_vfssend1_stages_below_the_payload_memory_limit() {
         unsafe {
             command.pre_exec(move || {
                 let resource = if fail_write { libc::RLIMIT_FSIZE } else { libc::RLIMIT_AS };
-                let n = if fail_write { (2 << 20) + 17 } else { 96 << 20 };
+                let n = if fail_write { (2 << 20) + 17 } else { memory_mib << 20 };
                 let limit = libc::rlimit { rlim_cur: n, rlim_max: n };
                 if (fail_write && libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR)
                     || libc::setrlimit(resource, &limit) != 0
@@ -3024,18 +3024,26 @@ fn offline_vfssend1_stages_below_the_payload_memory_limit() {
         }
         command.output().unwrap()
     };
-    for incremental in [false, true] {
-        let stdout = success(send(incremental, false));
-        assert!(String::from_utf8_lossy(&stdout).contains("format=vfssend1"));
+    for (format, memory_mib, incremental) in [
+        ("vfssend1", 96, false), ("vfssend1", 96, true),
+        ("vfssend2", 160, false), ("vfssend2", 160, true),
+    ] {
+        let output = send(format, memory_mib, incremental, false);
+        assert!(output.status.success(), "{format} incremental={incremental} under {memory_mib} MiB: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("format={format}")));
         let bytes = fs::read(&destination).unwrap();
-        let stream = ChangedRecordExport::decode(&bytes).unwrap();
+        let stream = if format == "vfssend1" {
+            ChangedRecordExport::decode(&bytes).unwrap()
+        } else {
+            tidefs_local_filesystem::vfssend2_bridge::receive_vfssend2_to_changed_records(&bytes).unwrap()
+        };
         assert_eq!(stream.incremental, incremental);
         assert_eq!(stream.from_root.as_ref(), incremental.then_some(&base));
         assert!(stream.payload_bytes >= PAYLOAD as u64);
         assert!(!claim.exists() && !pool.mount.exists());
         assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 1);
         fs::remove_file(&destination).unwrap();
-        let refused = send(incremental, true);
+        let refused = send(format, memory_mib, incremental, true);
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
         assert!(refused.stdout.is_empty());
         assert!(String::from_utf8_lossy(&refused.stderr).contains("File too large"), "{refused:?}");
@@ -3187,6 +3195,7 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
     }
     assert_eq!(digest(), before);
 
+    let mut captured = Vec::new();
     for (format, incremental) in [("vfssend1", false), ("vfssend1", true), ("vfssend2", false), ("vfssend2", true)] {
         let mut command = send();
         command.args(["--format", format]);
@@ -3208,7 +3217,11 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
             assert_eq!(decoded.incremental, incremental);
             assert_eq!(decoded.from_root, incremental.then_some(base.clone()));
             assert!(decoded.current_root.generation > base.generation);
+            captured.push(decoded);
         } else {
+            use tidefs_local_filesystem::vfssend2_bridge::{
+                export_incremental_vfssend2_from_changed_records, export_vfssend2_from_changed_records,
+            };
             assert_eq!(&stream[..8], b"VFSSEND2");
             assert_eq!(u16::from_le_bytes(stream[10..12].try_into().unwrap()) & 1, u16::from(incremental));
             if incremental {
@@ -3220,8 +3233,14 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
                 assert_eq!(&stream[28..44], &expected_dataset);
                 assert_eq!(&stream[44..52], &base.transaction_id.to_le_bytes());
                 assert_eq!(&stream[52..60], &base.generation.to_le_bytes());
+                assert_eq!(stream, export_incremental_vfssend2_from_changed_records(
+                    &captured[1], expected_pool, expected_dataset,
+                ).unwrap());
             } else {
                 assert_eq!(&stream[12..44], &[0; 32]);
+                assert_eq!(stream, export_vfssend2_from_changed_records(
+                    &captured[0], [0; 16], [0; 16],
+                ).unwrap());
             }
         }
         fs::remove_file(&output_path).unwrap();
