@@ -22046,6 +22046,11 @@ bytes under the exact predecessor. Wrong expectations or damage to either
 frame refused without a write. Runtime does not yet derive the expectation
 from a frozen assignment and still refuses an installed successor.
 
+**Taken — snajpagent: derive the installed ingest receipt from an exact plan.**
+Use the existing strict receipt codec and frozen planner replay inputs to
+bind the independently derived root. Check the real closed Pool path without
+rerunning placement or reading candidate frames to construct the expectation.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
