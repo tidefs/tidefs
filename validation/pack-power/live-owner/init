@@ -33,7 +33,17 @@ attach_loop() {
     losetup "$loop_node" "$1"
     printf '%s\n' "$loop_node"
 }
-if [ "$pack_case" = stacked-backing ]; then
+case "$pack_case" in
+    ext4-*-journal) [ "$(cat /sys/block/vdc/serial)" = tidefs-pack-journal ];;
+esac
+if [ "$pack_case" = ext4-independent-journal ]; then
+    if [ "$mode" = write ]; then
+        /bin/tfs-mke2fs -q -b 4096 -O journal_dev -E nodiscard /dev/vdc 4096
+        /bin/tfs-mke2fs -q -F -t ext4 -b 4096 -O verity -m 0 -E nodiscard,lazy_itable_init=0 -J device=/dev/vdc /dev/vdb
+    fi
+    mount -t ext4 -o journal_path=/dev/vdc /dev/vdb /backing
+    echo PACK-EXT4-JOURNAL-INDEPENDENT
+elif [ "$pack_case" = stacked-backing ]; then
     dm_linear independent /dev/vdb "$(cat /sys/block/vdb/size)"
     mount -t ext4 "$(dm_path independent)" /backing
 elif [ "$pack_case" = btrfs-backing ]; then
@@ -83,7 +93,9 @@ write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
-    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ] && [ "$pack_case" != btrfs-backing ] && [ "$pack_case" != btrfs-loop-backing ]; then
+    case "$pack_case" in
+    placement|self-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-independent-journal) ;;
+    *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
@@ -97,8 +109,8 @@ write)
         esac
         sync
         echo "PACK-LIVE-CUT diskseq=$seq1"
-        while :; do sleep 60; done
-    fi
+        while :; do sleep 60; done;;
+    esac
     attach
     exec 3<>/dev/ublkb0
     head -c 65536 /dev/urandom >/tmp/first
@@ -184,6 +196,32 @@ write)
         packs status | grep -q '"directory":[[:space:]]*null'
         echo PACK-SELF-BACKING-REFUSED
     fi
+    if [ "$pack_case" = ext4-self-journal ]; then
+        # Format against an independent journal, then override it at mount
+        # with an exact copy on the serving disk. Data stays on /dev/vdc.
+        move_chunk=20
+        [ "$(cat /sys/block/vdd/serial)" = tidefs-pack-spare ]
+        /bin/tfs-mke2fs -q -F -b 4096 -O journal_dev -E nodiscard /dev/vdd 4096
+        /bin/tfs-mke2fs -q -F -t ext4 -b 4096 -O verity -m 0 -E nodiscard,lazy_itable_init=0 -J device=/dev/vdd /dev/vdc
+        dd if=/dev/vdd of=/dev/ublkb0 bs=1048576 count=16 conv=fsync
+        mkdir /journal-data /journal-alias
+        mount -t ext4 -o journal_path=/dev/ublkb0 /dev/vdc /journal-data
+        echo PACK-EXT4-JOURNAL-OVERRIDE
+        mkdir -m 700 /journal-data/packs
+        mount -o bind /journal-data/packs /journal-alias
+        echo PACK-EXT4-JOURNAL-TRY
+        for candidate in /journal-data/packs /journal-alias; do
+            if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
+                cat /tmp/refused
+                exit 69
+            fi
+            cat /tmp/refused
+            grep -q 'pack directory depends on the serving ublk attachment' /tmp/refused
+        done
+        [ -z "$(ls -A /journal-data/packs)" ]
+        packs status | grep -q '"directory":[[:space:]]*null'
+        echo PACK-EXT4-JOURNAL-REFUSED
+    fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
     grep -q '"directory":[[:space:]]*"/backing/packs"' /tmp/configured
     # Birth unique to the live graph so this turn has a distinct packed allocation.
@@ -212,6 +250,10 @@ write)
             dmsetup --noudevsync --noudevrules remove inner
         fi
     fi
+    if [ "$pack_case" = ext4-self-journal ]; then
+        umount /journal-alias
+        umount /journal-data
+    fi
     [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
     volume_image_digest >/backing/live.sha
     printf '%s\n' "$inst" >/backing/old.instance
@@ -224,7 +266,8 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
+    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
+            [ "$pack_case" = ext4-self-journal ] || [ "$pack_case" = ext4-independent-journal ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]

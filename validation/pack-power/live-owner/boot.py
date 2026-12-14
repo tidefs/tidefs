@@ -5,6 +5,13 @@ pack_case = sys.argv[2]
 
 def start(mode):
     name = Path(f'{mode}.console')
+    extra = []
+    if pack_case in ('ext4-self-journal', 'ext4-independent-journal'):
+        extra = ['-drive', 'file=journal-test.raw,format=raw,if=none,id=journal-test,cache=none',
+                 '-device', 'virtio-blk-pci,drive=journal-test,serial=tidefs-pack-journal']
+    if pack_case == 'ext4-self-journal':
+        extra += ['-drive', 'file=journal-spare.raw,format=raw,if=none,id=journal-spare,cache=none',
+                  '-device', 'virtio-blk-pci,drive=journal-spare,serial=tidefs-pack-spare']
     with name.open('xb') as log:
         vm = sp.Popen(['qemu-system-x86_64', '-nodefaults', '-no-reboot', '-display', 'none',
             '-serial', 'stdio', '-monitor', 'none', '-nic', 'none', '-m', '1536', '-smp', '2',
@@ -13,7 +20,7 @@ def start(mode):
             '-drive', 'file=member.raw,format=raw,if=none,id=member,cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tidefs-pack-live',
             '-drive', 'file=backing.raw,format=raw,if=none,id=backing,cache=none',
-            '-device', 'virtio-blk-pci,drive=backing,serial=tidefs-pack-verity'],
+            '-device', 'virtio-blk-pci,drive=backing,serial=tidefs-pack-verity'] + extra,
             stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
     return vm, name
 
@@ -63,6 +70,10 @@ try:
                 assert re.search(r'PACK-SUBSET-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case in ('self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing', 'btrfs-loop-backing'):
                 assert 'PACK-SELF-BACKING-REFUSED' in log
+            if pack_case == 'ext4-self-journal':
+                assert 'PACK-EXT4-JOURNAL-OVERRIDE' in log and 'PACK-EXT4-JOURNAL-REFUSED' in log
+            if pack_case == 'ext4-independent-journal':
+                assert 'PACK-EXT4-JOURNAL-INDEPENDENT' in log
             if pack_case == 'stacked-backing':
                 assert 'PACK-STACKED-MOUNT' in log
             if pack_case in ('loop-backing', 'btrfs-loop-backing'):
@@ -143,7 +154,8 @@ try:
         assert 'PACK-UNBOUND-COLD-OK' in log
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
-    elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing', 'btrfs-loop-backing'):
+    elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing',
+                           'btrfs-loop-backing', 'ext4-self-journal', 'ext4-independent-journal'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
 finally:
