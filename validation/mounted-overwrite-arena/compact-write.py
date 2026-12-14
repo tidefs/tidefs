@@ -651,6 +651,21 @@ def prepaid_full_listener(case, held, prepaid):
           flush=True)
 
 
+def check_acknowledged_write_after_owner_kill(case, idx, owner, value):
+    selected = case.choices(idx)
+    assert selected[0] == selected[1] == selected[2]
+    case.kill(idx, owner)
+    assert owner.returncode == -signal.SIGKILL
+    assert case.choices(idx) == selected
+    cold = case.mount(idx, writable=False)
+    case.check_alpha(idx, value)
+    exact(case.read(idx, "beta"), b"C" * GRAIN)
+    for grain, original in enumerate(b"ABC"):
+        case.grain(idx, grain, original)
+    case.stop(idx, cold)
+    assert case.choices(idx) == selected
+
+
 def prepaid_publisher_after_broker_death(case, held, prepaid, *, damage=False):
     assert prepaid
     peer = 1 - held
@@ -717,16 +732,11 @@ def prepaid_publisher_after_broker_death(case, held, prepaid, *, damage=False):
     assert case.choices(held) == selected and case.choices(peer) == peer_before
     case.grain(held, 5, 0)
     case.check_wire(held, [2 * GRAIN, GRAIN])
-    case.stop(held, owner, clean=False)
+    check_acknowledged_write_after_owner_kill(case, held, owner, ord("X"))
+    exact(case.read(peer, "beta"), b"C" * GRAIN)
+    assert case.choices(peer) == peer_before
     case.stop(peer, survivor)
-    cold = case.mount(held, writable=False)
-    case.check_alpha(held, ord("X"))
-    exact(case.read(held, "beta"), b"C" * GRAIN)
-    for grain, original in enumerate(b"ABC"):
-        case.grain(held, grain, original)
-    case.stop(held, cold)
-    assert case.choices(held) == selected
-    print(f"PASS Pool {held}: received WRITE survives broker death; stale grant cannot start another write",
+    print(f"PASS Pool {held}: acknowledged WRITE survives broker and owner death; stale grant refuses new work",
           flush=True)
 
 
@@ -838,17 +848,11 @@ def queued_offer_restart(case, held, prepaid=False):
     until(lambda: trace.stat().st_size >= 2 * wire["BROKER"].size, "replacement broker receipts missing")
     check_restart_receipts(wire["broker_rows"](trace), case.ids, held, owner.pid, live_owner.pid,
                            peer_epoch=3 if prepaid else 2)
-    case.stop(held, owner)
-    case.stop(peer, live_owner)
-    for idx, value in ((held, ord("W")), (peer, ord("Z"))):
-        selected = case.choices(idx)
-        cold = case.mount(idx, writable=False)
-        case.check_alpha(idx, value)
-        exact(case.read(idx, "beta"), b"C" * GRAIN)
-        for grain, original in enumerate(b"ABC"):
-            case.grain(idx, grain, original)
-        case.stop(idx, cold)
-        assert case.choices(idx) == selected
+    peer_selected = case.choices(peer)
+    check_acknowledged_write_after_owner_kill(case, held, owner, ord("W"))
+    exact(case.read(peer, "beta"), b"C" * GRAIN)
+    assert case.choices(peer) == peer_selected
+    check_acknowledged_write_after_owner_kill(case, peer, live_owner, ord("Z"))
     print(f"PASS held Pool {held}: unread offer fenced takeover until broker restart", flush=True)
 
 

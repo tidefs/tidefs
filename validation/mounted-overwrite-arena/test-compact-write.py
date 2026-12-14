@@ -6,12 +6,13 @@ import fcntl
 import os
 import pathlib
 import runpy
+import signal
 import socket
 import subprocess as sp
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 fixture = runpy.run_path(str(pathlib.Path(__file__).with_name('compact-write.py')))
 Case = fixture['Case']
@@ -103,6 +104,36 @@ class PeerWidthReceiptTest(unittest.TestCase):
             for rows in ([stale, survivor], [survivor, fresh], [fresh, survivor, stale]):
                 with self.subTest(held=held, rows=rows), self.assertRaises((AssertionError, ValueError)):
                     check(rows, ids, held, 43, 42)
+
+
+class AcknowledgedCrashCheckTest(unittest.TestCase):
+    def run_check(self, case, owner):
+        check = fixture['check_acknowledged_write_after_owner_kill']
+        with patch.dict(check.__globals__, exact=case.exact):
+            check(case, 0, owner, ord('W'))
+
+    def test_kills_before_reopening_and_checks_cold_bytes(self):
+        case = Mock()
+        selected = [b'new'] * 3
+        case.choices.return_value = selected
+        owner = Mock(returncode=-signal.SIGKILL)
+        self.run_check(case, owner)
+        self.assertEqual(case.mock_calls, [
+            call.choices(0), call.kill(0, owner), call.choices(0),
+            call.mount(0, writable=False), call.check_alpha(0, ord('W')),
+            call.read(0, 'beta'), call.exact(case.read.return_value, b'C' * fixture['GRAIN']),
+            call.grain(0, 0, ord('A')), call.grain(0, 1, ord('B')), call.grain(0, 2, ord('C')),
+            call.stop(0, case.mount.return_value), call.choices(0),
+        ])
+
+    def test_refuses_a_clean_exit_or_a_changed_selector_before_reopen(self):
+        for status, after in ((0, [b'new'] * 3), (-signal.SIGKILL, [b'old'] * 3)):
+            with self.subTest(status=status, after=after):
+                case = Mock()
+                case.choices.side_effect = [[b'new'] * 3, after]
+                with self.assertRaises(AssertionError):
+                    self.run_check(case, Mock(returncode=status))
+                case.mount.assert_not_called()
 
 
 class BrokerDirectoryTest(unittest.TestCase):

@@ -221,10 +221,11 @@ leaves a WRITE unread. The surviving mount must reject a new WRITE
 until it reopens and registers again. A separate case kills the broker
 after a successful body result and before the publisher writes the
 witness. The same publisher must finish that WRITE without a broker.
-The mount must reject a new WRITE after the replacement starts, and a
-cold reopen must recover the committed bytes. If the fixture damages
-one staged grain after the broker dies, publication must fail. A cold
-reopen must then return the predecessor. The trial assumes cooperating
+The mount must reject a new WRITE after the replacement starts. After
+the client's `fsync` has returned, kill the owner and reopen read-only.
+Verify that the selectors and the committed bytes survive. If the
+fixture damages one staged grain after the broker dies, publication must
+fail. A cold reopen must then return the predecessor. The trial assumes cooperating
 compact mounts. It does not bound arbitrary descriptor traffic or
 measure throughput.
 
@@ -237,8 +238,10 @@ WRITE variants still refuse to start because the old broker holds the
 socket directory lock. Kill the old broker to discard its queue, then
 start a replacement. The old trace must remain empty and the abandoned
 body must not reach the member. Check an exact WRITE from a fresh owner in the new epoch,
-then a WRITE from the still-mounted peer in its original epoch. Keep
-READ live throughout, swap the Pool roles, and verify both cold views.
+then a WRITE from the still-mounted peer in its original epoch. After
+both clients return from `fsync`, kill each owner before its cold reopen.
+Check the exact selectors and bytes for both Pools. Keep the peer's READ
+live during the first reopen and repeat with the Pool roles swapped.
 This fixture tests restart of the experimental broker and does not
 exercise startup grant registration or power loss. Keep the private
 socket directory itself stable for the whole run. The directory lock
