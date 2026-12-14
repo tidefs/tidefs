@@ -143,7 +143,12 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
 
     let mut summaries = Vec::new();
     let mut limited = false;
+    let mut selection_failed = false;
     for (pool_guid, selected) in by_pool {
+        let Ok(selected) = selected else {
+            selection_failed = true;
+            continue;
+        };
         let has_store_layout = !selected.device_layouts().is_empty();
         let entries: Vec<_> = selected
             .entries
@@ -156,7 +161,21 @@ fn collect_pool_section_from_devices(device_paths: &[PathBuf]) -> EvidenceSectio
         summaries.push(summary);
     }
 
-    if limited {
+    if summaries.is_empty() {
+        EvidenceSection {
+            source: EvidenceSource::OfflineDeviceScan,
+            availability: EvidenceAvailability::Unavailable,
+            source_count: 1,
+            entries: summaries,
+            note: Some("Pool label selection failed; path and device-error details are redacted".into()),
+        }
+    } else if selection_failed {
+        EvidenceSection::limited(
+            EvidenceSource::OfflineDeviceScan,
+            summaries,
+            "one or more Pools were omitted after label selection failed; see each remaining entry's fact_set",
+        )
+    } else if limited {
         EvidenceSection::limited(
             EvidenceSource::OfflineDeviceScan,
             summaries,

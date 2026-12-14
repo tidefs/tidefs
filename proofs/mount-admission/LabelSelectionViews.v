@@ -100,6 +100,25 @@ End DiagnosticPoolScope.
 
 Print Assumptions unrelated_members_do_not_change_diagnostic_selection.
 
+(* A failed selection contributes no evidence and leaves the other Pool
+   results in place. Input identity must already be unambiguous. *)
+Section DiagnosticPoolFailures.
+  Context {evidence : Type}.
+
+  Fixpoint selected_evidence (outcomes : list (option evidence)) : list evidence :=
+    match outcomes with
+    | nil => nil
+    | None :: rest => selected_evidence rest
+    | Some found :: rest => found :: selected_evidence rest
+    end.
+
+  Theorem failed_selection_preserves_sibling_evidence before after :
+    selected_evidence (before ++ None :: after) = selected_evidence (before ++ after).
+  Proof. induction before as [|[found|] rest IH]; simpl; now try rewrite IH. Qed.
+End DiagnosticPoolFailures.
+
+Print Assumptions failed_selection_preserves_sibling_evidence.
+
 (* Assembly uses one name only if every selected member of the Pool agrees.
    Selection of the copies precedes this check. *)
 Section AssemblyName.

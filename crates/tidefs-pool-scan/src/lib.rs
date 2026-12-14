@@ -1408,13 +1408,16 @@ pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabe
     select_scanned_labels(read_member_labels(device_paths)?)
 }
 
+/// Per-Pool label selection outcomes after validating the whole input set.
+pub type DiagnosticPoolSelections = BTreeMap<[u8; 16], Result<SelectedLabels, ScanError>>;
+
 /// Select evidence independently for each Pool in explicit diagnostic inputs.
 /// Check backing identity across the whole input, and refuse a member whose
 /// verified copies disagree on Pool identity rather than assigning it twice.
 /// Blank paths do not belong to any Pool. This grants no import custody.
 pub fn scan_diagnostic_pools(
     device_paths: &[PathBuf],
-) -> Result<BTreeMap<[u8; 16], SelectedLabels>, ScanError> {
+) -> Result<DiagnosticPoolSelections, ScanError> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (info, copies) in read_member_labels(device_paths)? {
         let Some(first) = copies.verified.first() else {
@@ -1433,12 +1436,10 @@ pub fn scan_diagnostic_pools(
         }
         groups.entry(pool_guid).or_default().push((info, copies));
     }
-    groups
+    Ok(groups
         .into_iter()
-        .map(|(pool_guid, members)| {
-            select_scanned_labels(members).map(|selected| (pool_guid, selected))
-        })
-        .collect()
+        .map(|(pool_guid, members)| (pool_guid, select_scanned_labels(members)))
+        .collect())
 }
 
 fn read_member_labels(
