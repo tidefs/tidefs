@@ -611,9 +611,9 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     )? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue, keyspace } => {
-            let pending = crate::reclaim_persistence::pending_checkpoint(
-                runtime, keyspace, &checkpoint.candidate,
-            )?;
+            let pending = mounted_write_phase!(ReclaimEncode, || {
+                crate::reclaim_persistence::pending_checkpoint(runtime, keyspace, &checkpoint.candidate)
+            })?;
             checkpoint.select(runtime, &mut queue, pending)
         }
     }
@@ -643,8 +643,9 @@ fn stage_filesystem_checkpoint<'q>(
     #[cfg(all(target_os = "linux", any(test, feature = "native-checkpoint-probe")))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let source_dataset_id = state.dataset_id();
-    let (prior, mut obsolete) =
-        load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
+    let (prior, mut obsolete) = mounted_write_phase!(PriorManifest, || {
+        load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)
+    })?;
     let (
         PreparedFilesystemTransaction {
             signed,
@@ -829,9 +830,9 @@ fn stage_filesystem_checkpoint<'q>(
         }
         None => None,
     };
-    runtime.publish_metadata_with_roots_and_reclaim(
+    mounted_write_phase!(RootSelect, || runtime.publish_metadata_with_roots_and_reclaim(
         &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
-    )?;
+    ))?;
     Ok(FilesystemCheckpointOutcome::Published(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,
@@ -985,7 +986,7 @@ fn stage_state_with_pool_at_transaction(
         // retry discards both the encoded batch and its notes.
         let mut writes = TransactionMetadataWrites::default();
         let prior_pages = batch.prior_pages;
-        let draft = persist_transaction_objects_impl(
+        let draft = mounted_write_phase!(MetadataBuild, || persist_transaction_objects_impl(
             &mut batch,
             state,
             transaction_id,
@@ -998,7 +999,7 @@ fn stage_state_with_pool_at_transaction(
             false,
             prior_index.is_some().then_some(&mut writes),
             prior_pages,
-        )?;
+        ))?;
         // An occupied transaction-keyed manifest page also forces a new
         // number. An extent page, in contrast, is independent of that number.
         if !batch.transaction_keys_are_vacant()? {
@@ -1010,19 +1011,22 @@ fn stage_state_with_pool_at_transaction(
                     })?;
             continue;
         }
-        let signed = sign_root_commit(&draft.root, root_authentication_key)?;
-        let validated = prior_index
-            .map(|prior| {
-                validate_staged_runtime_successor(
-                    &batch,
-                    state.dataset_id(),
-                    &draft,
-                    &signed,
-                    root_authentication_key,
-                    prior,
-                )
-            })
-            .transpose()?;
+        let (signed, validated) = mounted_write_phase!(MetadataValidate, || {
+            let signed = sign_root_commit(&draft.root, root_authentication_key)?;
+            let validated = prior_index
+                .map(|prior| {
+                    validate_staged_runtime_successor(
+                        &batch,
+                        state.dataset_id(),
+                        &draft,
+                        &signed,
+                        root_authentication_key,
+                        prior,
+                    )
+                })
+                .transpose()?;
+            Ok::<_, FileSystemError>((signed, validated))
+        })?;
         let (manifest, page_keys) = validated.map_or_else(
             || (None, BTreeSet::new()),
             |(manifest, keys)| (Some(manifest), keys),

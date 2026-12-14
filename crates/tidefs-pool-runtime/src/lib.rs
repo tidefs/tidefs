@@ -1979,9 +1979,17 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<bool> {
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        use tidefs_local_object_store::pool::foreground_write_service_probe::profile::{span, Stage};
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let plan = span(Stage::RuntimePlan);
         let Some(CombinedFilesystemCheckpointPlan { mut next, entries, len }) =
             self.plan_combined_filesystem_checkpoint(update, reclaim, transaction)?
         else { return Ok(false); };
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        drop(plan);
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let quote = span(Stage::RuntimeQuote);
         let protected = self.held_administrative_payload_bytes()?;
         let preview = self.protect_root_growth(protected, len)?;
         if !self
@@ -1990,21 +1998,30 @@ impl PoolRuntime {
         {
             return Ok(false);
         }
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        drop(quote);
         // The filesystem quote funds these exact dependencies and the
         // checkpoint without spending any held Data credit. Keep this owner
         // through shared preparation; a clean refusal still uses the
         // protected publisher, and an attempted write must never fall back.
-        if self.try_select_shared_checkpoint(
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let shared = span(Stage::SharedRoot);
+        let selected = self.try_select_shared_checkpoint(
             &mut next,
             len,
             &entries,
             preview,
             false,
             &mut || {},
-        )? {
+        )?;
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        drop(shared);
+        if selected {
             self.finish_root_publication(next, len, true)?;
             return Ok(true);
         }
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let _serial = span(Stage::SerialRoot);
         self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
         Ok(true)
     }

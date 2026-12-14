@@ -36,14 +36,43 @@ pub enum Stage {
     SideState,
     Install,
     FinalizeBuffer,
+    PriorManifest,
+    MetadataBuild,
+    MetadataValidate,
+    ReclaimEncode,
+    RuntimePlan,
+    RuntimeQuote,
+    SharedRoot,
+    SerialRoot,
+    RootDependencyAppend,
+    RootAppend,
+    WitnessStage,
+    WitnessSync,
+    WitnessCheck,
+    RootPrefixCheck,
+    RootDependencyReadback,
+    SelectorCheck,
+    SelectorWrite,
+    SelectorSync,
+    SelectorReadback,
+    SelectedInstall,
+    Derivatives,
 }
 
-const STAGES: usize = Stage::FinalizeBuffer as usize + 1;
+const STAGES: usize = Stage::Derivatives as usize + 1;
 
-#[derive(Default)]
 pub struct Sample {
     pub nanos: [u64; STAGES],
     pub calls: [u64; STAGES],
+}
+
+impl Default for Sample {
+    fn default() -> Self {
+        Self {
+            nanos: [0; STAGES],
+            calls: [0; STAGES],
+        }
+    }
 }
 
 thread_local! {
@@ -109,6 +138,33 @@ pub(crate) fn take_seal_cut(cut: SealCut) -> bool {
     true
 }
 
+pub struct Span {
+    since: Instant,
+    stage: Stage,
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        let elapsed = self.since.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        CURRENT.with_borrow_mut(|current| {
+            if let Some(sample) = current {
+                sample.nanos[self.stage as usize] =
+                    sample.nanos[self.stage as usize].saturating_add(elapsed);
+                sample.calls[self.stage as usize] += 1;
+            }
+        });
+    }
+}
+
+pub fn span(stage: Stage) -> Option<Span> {
+    CURRENT
+        .with_borrow(|current| current.is_some())
+        .then(|| Span {
+            since: Instant::now(),
+            stage,
+        })
+}
+
 pub fn measure<T>(stage: Stage, operation: impl FnOnce() -> T) -> T {
     let member = matches!(
         stage,
@@ -117,23 +173,11 @@ pub fn measure<T>(stage: Stage, operation: impl FnOnce() -> T) -> T {
     if member && !IN_IMMUTABLE_BATCH.get() {
         return operation();
     }
-    let started = CURRENT
-        .with_borrow(|current| current.is_some())
-        .then(Instant::now);
+    let started = span(stage);
     let _batch = if matches!(stage, Stage::ImmutableBatch) && started.is_some() {
         Some(BatchScope(IN_IMMUTABLE_BATCH.replace(true)))
     } else {
         None
     };
-    let result = operation();
-    if let Some(started) = started {
-        let elapsed = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        CURRENT.with_borrow_mut(|current| {
-            if let Some(sample) = current {
-                sample.nanos[stage as usize] = sample.nanos[stage as usize].saturating_add(elapsed);
-                sample.calls[stage as usize] += 1;
-            }
-        });
-    }
-    result
+    operation()
 }

@@ -10800,6 +10800,11 @@ impl Pool {
                 } else {
                     None
                 };
+                #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+                let root_dependencies = shared.as_ref().and_then(|_| {
+                    use foreground_write_service_probe::profile::{span, Stage};
+                    span(Stage::RootDependencyAppend)
+                });
                 let stage_error = dependency_phase!(MemberAppend, || {
                     for &idx in &authority_indices {
                         self.devices[idx].begin_prepublication_append_batch();
@@ -10835,6 +10840,8 @@ impl Pool {
                     stage_error
                 });
 
+                #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+                drop(root_dependencies);
                 if let Some(shared) = shared {
                     if let Some(error) = stage_error {
                         return Err(error);
@@ -10906,6 +10913,11 @@ impl Pool {
                 direct_member_frontier = self.direct_raw_dependency_frontier();
             }
         }
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let root_readback = shared_root.as_ref().and_then(|_| {
+            use foreground_write_service_probe::profile::{span, Stage};
+            span(Stage::RootDependencyReadback)
+        });
         let readback_result = dependency_phase!(MemberReadback, || {
             if needs_barrier {
                 let mut readback_error = None;
@@ -10992,6 +11004,8 @@ impl Pool {
                 }
             }
         }
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        drop(root_readback);
         let placements = readback_result?;
         if let Some(shared) = shared_root {
             self.select_shared_checkpoint(&authority_indices, shared, shared_finish.expect("shared completion callback"))?;
@@ -11104,6 +11118,10 @@ impl Pool {
             };
             (encoded, obsolete)
         };
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let root_append = foreground_write_service_probe::profile::span(
+            foreground_write_service_probe::profile::Stage::RootAppend,
+        );
         let mut prepared = Vec::with_capacity(indices.len());
         for &idx in indices {
             let required = frontiers[&self.device_guid_for_index(idx)];
@@ -11119,6 +11137,8 @@ impl Pool {
             }
             prepared.push((idx, birth));
         }
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        drop(root_append);
         let mut pending_witness = None;
         let mut first_pending = None;
         if let [(0, birth)] = prepared.as_slice() {
@@ -11143,7 +11163,7 @@ impl Pool {
                 } else {
                     store.sync_raw_checkpoint_prepare()?;
                 }
-                store.verify_raw_checkpoint_prefix(first, end)?;
+                dependency_phase!(RootPrefixCheck, || store.verify_raw_checkpoint_prefix(first, end))?;
             }
         } else {
             let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {

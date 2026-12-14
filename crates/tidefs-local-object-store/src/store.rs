@@ -8728,12 +8728,24 @@ impl LocalObjectStore {
         &mut self, birth: u64, payload: &[u8],
     ) -> Result<()> {
         let result = (|| {
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            use crate::pool::foreground_write_service_probe::profile::{span, Stage};
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            let stage = span(Stage::WitnessStage);
             let witness = self.stage_raw_receipt_witness_prefix(birth, payload)?;
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            drop(stage);
             #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
             Self::before_prepared_receipt_witness_sync_for_test(&self.root).map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            let sync = span(Stage::WitnessSync);
             let barrier = Self::run_raw_receipt_witness_sync(&self.current_file);
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            drop(sync);
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            let _check = span(Stage::WitnessCheck);
             self.finish_raw_receipt_witness_prefix(witness, barrier)
         })();
         if result.is_err() {

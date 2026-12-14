@@ -19065,7 +19065,7 @@ impl PoolDatasetOwner {
             drop(staged);
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
         }
-        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
+        mounted_write_phase!(Derivatives, || self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append))
     }
 
     fn complete_mounted_selection(
@@ -19087,7 +19087,7 @@ impl PoolDatasetOwner {
         // The Pool selected this root before returning success. Revoke
         // rollback before the extra filesystem readback can fail.
         attempt.published = true;
-        self.install_selected_filesystem_root(publication, &attempt.replayed_data_inodes)?;
+        mounted_write_phase!(SelectedInstall, || self.install_selected_filesystem_root(publication, &attempt.replayed_data_inodes))?;
         Ok(())
     }
 

@@ -48,14 +48,26 @@ impl PreparedActivation {
         let predecessor = self.predecessor;
         let bytes = self.next.encode(predecessor.id);
         let first = self.next.first_normal();
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        use crate::pool::foreground_write_service_probe::profile::{span, Stage};
         if prepared_barrier {
             // Until this point the witness was not allowed to publish on
             // its own. It now covers a joint tear of the two live writes.
             // Confirm all three observations still belong to this transition.
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            let check = span(Stage::SelectorCheck);
             predecessor.verify_predecessor(file, path, 1 << WITNESS)?;
             self.verify_witness(file, path)?;
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            drop(check);
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            let write = span(Stage::SelectorWrite);
             Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
             Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            drop(write);
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            let _sync = span(Stage::SelectorSync);
             RawPositionedIo::SingleAttempt.sync_data(file)
                 .map_err(|source| io_error("publish raw receipt selector", path, source))?;
         } else {
@@ -66,6 +78,8 @@ impl PreparedActivation {
             Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::Recovery)?;
             Selection::sync_choices(file, path)?;
         }
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        let _readback = prepared_barrier.then(|| span(Stage::SelectorReadback)).flatten();
         for slot in 0..OFFSETS.len() {
             Selection::verify_written_copy(file, path, slot, &bytes)?;
         }
