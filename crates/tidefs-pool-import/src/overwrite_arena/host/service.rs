@@ -248,6 +248,10 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             let pool_cap = Some(shared_pool_cap);
             let used = per_pool_use.get(&pool).copied().unwrap_or_default();
             if !host.fits(grains, host_cap) || !pool_cap.is_some_and(|cap| used.fits(grains, cap)) {
+                // Release this offer's received files and service custody
+                // before making Busy visible to its caller. This is not a
+                // claim that another offer's queued rights have drained.
+                drop((member, record, body, custody));
                 #[cfg(feature = "compact-arena-qa")]
                 let response = super::timing::now_if(trace.is_some());
                 let _sent = reply(arrival.socket, 2, 0);
