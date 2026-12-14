@@ -1950,16 +1950,26 @@ fn handle_pool_integrity_check(
             live_args,
         );
         if json {
+            let reason = "no reachable live owner and no offline storage arguments were provided";
+            let recovery = "start or repair the kernel UAPI or userspace daemon owner, or provide --devices for exported/offline byte-addressable storage";
             let out = serde_json::json!({
                 "ok": false,
                 "command": "pool integrity-check",
                 "pool_name": &pool,
                 "owner_required": true,
                 "offline_inputs_required": true,
-                "error": "no reachable live owner and no offline storage arguments were provided",
-                "recovery": "start or repair the kernel UAPI or userspace daemon owner, or provide --devices for exported/offline byte-addressable storage",
+                "error": reason,
+                "recovery": recovery,
             });
-            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            if let Err(error) = try_write_pool_stdout(|stdout| {
+                serde_json::to_writer_pretty(&mut *stdout, &out)?;
+                writeln!(stdout)
+            }) {
+                let mut stderr = io::stderr().lock();
+                let _ = writeln!(stderr, "tidefsctl pool integrity-check: Pool '{}': {reason}", pool.escape_debug());
+                let _ = writeln!(stderr, "tidefsctl pool integrity-check: {recovery}");
+                let _ = writeln!(stderr, "tidefsctl pool integrity-check: failed to write JSON refusal to stdout: {error}");
+            }
         } else {
             eprintln!("tidefsctl pool integrity-check: pool '{pool}' has no reachable live owner");
             eprintln!(
