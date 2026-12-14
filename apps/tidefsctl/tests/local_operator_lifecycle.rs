@@ -1632,6 +1632,16 @@ fn live_pool_status_reports_only_the_visible_direct_primary_mount() {
     assert_eq!(before["mountpoint"], serde_json::json!(&pool.mount), "{before}");
     assert!(before["carrier_statfs"].is_object(), "{before}");
 
+    for surface in ["pool", "device"] {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args([surface, "status", &pool.name]).stdout(Stdio::from(full))
+            .output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(&format!("tidefsctl {surface} status: failed to write live status text to stdout:")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+
     let import = || {
         let mut command = ctl();
         command.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)

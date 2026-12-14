@@ -1196,6 +1196,42 @@ fn direct_live_status_json_reports_stdout_failure_without_panicking() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn direct_live_status_text_reports_stdout_failure_without_panicking() {
+    let text = "state:      Active\nowner:      local";
+    for (surface, request, scope) in [
+        ("pool", LivePoolAdminCommand::PoolStatus, "scope:      local-pool\n"),
+        ("device", LivePoolAdminCommand::DeviceStatus, ""),
+    ] {
+        for full_stdout in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let response = LivePoolAdminResponse::ok_machine_json(
+                json!({"pool_name": "exact", "pool_uuid": EXACT, "text": text}).to_string(),
+            );
+            let owner = serve_reply(root.path(), "exact", EXACT, request,
+                LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), &[surface, "status", "exact"], false);
+            if full_stdout {
+                let full = fs::File::options().write(true).open("/dev/full").unwrap();
+                command.stdout(Stdio::from(full));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            if full_stdout {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{stderr}");
+                assert!(stderr.contains(&format!("tidefsctl {surface} status: failed to write live status text to stdout:")), "{stderr}");
+                assert!(!stderr.contains("panicked") && !stderr.contains("state:      Active"), "{stderr}");
+            } else {
+                assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+                assert_eq!(String::from_utf8(output.stdout).unwrap(),
+                    format!("path:       tidefsctl {surface} status\n{scope}source_classification: source:live-owner\n{text}\n"));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn direct_status_does_not_wait_for_a_late_partial_reply() {
     for (surface, command, mode) in [
         ("pool", LivePoolAdminCommand::PoolStatus, LivePoolAdminOutput::MachineJson),
