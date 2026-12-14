@@ -1423,6 +1423,13 @@ the holder's offer gate only after checking the whole reply. A lost response
 may leave a reservation, but cannot open the caller's gate. An old response
 cannot override recall, even if it was sent before the recall committed.
 
+If the direct filesystem writer times out without a validated decision,
+report that the grant is unconfirmed and a reservation may remain. The
+same timeout can follow either a lost request or a lost grant reply.
+Neither `filesystem-mount` nor `filesystem-guest` may start serving or
+infer that the dataset is free. Keep `Busy` and `Stale` distinct. This
+changes only the diagnostic, not the retry budget or the queued handoff.
+
 The attempt number starts at one, independent of the transport round. After
 a leader barrier the service can answer an exact retry without appending.
 Otherwise a new `TDLG` read/write try record (kind 7/8) goes to consensus. At

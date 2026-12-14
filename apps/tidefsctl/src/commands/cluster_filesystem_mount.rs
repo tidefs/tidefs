@@ -2,8 +2,8 @@
 use super::quorum::{identity, read_der};
 use crate::commands::quorum_holder::{handoff_message, return_grant};
 use rustls::{
-    RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+    RootCertStore,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
@@ -16,9 +16,9 @@ use std::{
 };
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder, Scope};
 use tidefs_pool_log::{
-    Domain,
     transport::Peer,
     write_rpc::{Client, TryGrant},
+    Domain,
 };
 
 #[derive(clap::Args, Debug)]
@@ -260,7 +260,7 @@ pub(super) fn with_writer<T>(
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "no majority granted the filesystem writer",
+                        "filesystem writer grant unconfirmed; a reservation may remain",
                     ));
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
