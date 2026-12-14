@@ -15886,6 +15886,87 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn bound_raw_read_rejects_valid_v2_frame_at_indexed_v3_location() {
+        let dir = tempdir().unwrap();
+        let image = create_block_image(&dir);
+        let id = block_test_identity();
+        let key = ObjectKey::from_name(b"bound raw format witness");
+        let payload = b"authenticated current-format bytes";
+        {
+            let mut writer = LocalObjectStore::open_block_device_writable_existing(
+                &image,
+                StoreOptions::test_fast(),
+                id,
+            )
+            .unwrap();
+            writer.put_pool_internal(key, payload).unwrap();
+            writer.sync_strict_pool_authority().unwrap();
+        }
+
+        let reader = LocalObjectStore::open_block_device_read_only_existing(
+            &image,
+            StoreOptions::test_fast(),
+            id.pool_guid,
+            id.device_guid,
+        )
+        .unwrap();
+        let location = reader.location_of(key).unwrap();
+        assert_eq!(reader.get(key).unwrap().as_deref(), Some(payload.as_slice()));
+        let frame_len = LocalObjectStore::checked_record_total_len_u64(location.payload_len);
+        let mut original = vec![0; usize::try_from(frame_len).unwrap()];
+        reader
+            .current_file
+            .read_exact_at(&mut original, location.record_offset)
+            .unwrap();
+
+        let v2 = RecordHeader {
+            format_version: RECORD_FORMAT_VERSION_V2_FOOTER,
+            raw_window_epoch: 0,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
+            kind: RecordKind::Put,
+            sequence: location.sequence,
+            key,
+            payload_len: location.payload_len,
+            payload_checksum: location.payload_checksum,
+            compression_algorithm: 0,
+        };
+        let mut header = [0; RECORD_HEADER_LEN];
+        encode_header(&mut header, v2);
+        let footer = encode_footer(v2);
+        let media = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        media.write_all_at(&header, location.record_offset).unwrap();
+        media
+            .write_all_at(&footer, location.payload_offset + location.payload_len)
+            .unwrap();
+        media.sync_data().unwrap();
+
+        // The replacement is an internally valid historical frame. It has
+        // the same indexed identity but no production-integrity trailer.
+        assert_eq!(
+            LocalObjectStore::read_raw_record(
+                &media,
+                &image,
+                reader.capacity_bytes(),
+                location,
+            )
+            .unwrap(),
+            (payload.to_vec(), 0),
+        );
+        assert!(matches!(
+            reader.get(key),
+            Err(StoreError::CorruptHeader {
+                reason: "raw Pool put is not in the current record format",
+                ..
+            })
+        ));
+
+        media.write_all_at(&original, location.record_offset).unwrap();
+        media.sync_data().unwrap();
+        assert_eq!(reader.get(key).unwrap().as_deref(), Some(payload.as_slice()));
+    }
+
+    #[test]
     fn pool_bootstrap_public_raw_open_is_read_only_and_identity_mismatch_fails() {
         let dir = tempdir().expect("tempdir");
         let image = create_block_image(&dir);
