@@ -3523,9 +3523,11 @@ different member's table. It now looks up footers before merging the tables
 for inventory. A valid footer on the member that describes it still appears
 in either input order. The scan does not change the media.
 
-**Taken — snajpagent ba0690, check diagnostic footer segment identity.**
-Do not count a checksummed footer whose segment ID differs from the sealed
-segment entry that located it. Leave system-area root lookup unchanged.
+**Offline diagnostic footers must name the segment that located them.**
+On Linux, `diag --devices` reported transaction group 43 from a footer that
+named a different segment. The scanner now ignores that footer and still
+reports a matching footer in either member order. System-area root lookup
+is unchanged; this does not certify Store integrity.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

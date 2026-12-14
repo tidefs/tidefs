@@ -191,15 +191,15 @@ fn offline_pool_evidence_keeps_footer_locations_on_their_own_member() {
     write_member_with_system_area(&table_member, 0, PoolState::Exported, &system);
     write_member(&other, 1, PoolState::Exported, None);
 
-    let write_footer = |path: &Path, txg| {
+    let write_footer = |path: &Path, txg, segment_id| {
         let offset = end - COMMITTED_ROOT_ENTRY_SIZE as u64;
         let mut bytes = [0; COMMITTED_ROOT_ENTRY_SIZE];
-        write_committed_root_entry(&mut bytes, 0, txg, 1, 1, offset);
+        write_committed_root_entry(&mut bytes, 0, txg, 1, segment_id, offset);
         let file = File::options().write(true).open(path).unwrap();
         file.write_all_at(&bytes, offset).unwrap();
         file.sync_all().unwrap();
     };
-    write_footer(&other, 42);
+    write_footer(&other, 42, 1);
     let before = fs::read(&other).unwrap();
     let orders = [
         [table_member.as_path(), other.as_path()],
@@ -212,7 +212,19 @@ fn offline_pool_evidence_keeps_footer_locations_on_their_own_member() {
         assert!(report["entries"][0]["latest_txg"].is_null());
     }
 
-    write_footer(&table_member, 41);
+    // The right member and byte location do not make a footer for a
+    // different segment evidence for this one.
+    write_footer(&table_member, 43, 2);
+    let wrong = fs::read(&table_member).unwrap();
+    for members in orders {
+        let report = diag(&members);
+        assert_eq!(report["availability"], "limited", "{report}");
+        assert_eq!(report["entries"][0]["committed_root_count"], 0);
+        assert!(report["entries"][0]["latest_txg"].is_null());
+    }
+    assert_eq!(fs::read(&table_member).unwrap(), wrong);
+
+    write_footer(&table_member, 41, 1);
     let table_before = fs::read(&table_member).unwrap();
     for members in orders {
         let report = diag(&members);
