@@ -3917,9 +3917,12 @@ orders preserve the backing image and redact paths. This check assumes stable
 Linux backing geometry; it does not establish independence through arbitrary
 stacked devices or change Store import.
 
-**Taken — snajpagent ba0690, check capacity before segment diagnostic reads.**
-Do not report a root from a retained member shorter than its selected label's
-declared capacity. Keep label evidence and leave Store admission unchanged.
+**Segment diagnostics withhold roots when a selected member is too short.**
+`diag --devices` measures the retained handles before looking for a segment
+root. A shortened member returns label facts only, even when its primary
+label and root table still fit. Linux verified the refusal and the return of
+root evidence at the declared length, without changing bytes or exposing the
+path. This check is not payload verification and does not change Store admission.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

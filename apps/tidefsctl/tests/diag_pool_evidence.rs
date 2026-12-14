@@ -463,6 +463,34 @@ fn offline_pool_evidence_requires_the_complete_system_root_table() {
 }
 
 #[test]
+fn offline_segment_root_refuses_a_shortened_member() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("private-shortened-member");
+    write_member(&member, 0, PoolState::Exported, Some(41));
+    let file = File::options().write(true).open(&member).unwrap();
+
+    for (length, expected) in [(MEMBER_BYTES, Some(41)), (MEMBER_BYTES - 1, None), (MEMBER_BYTES, Some(41))] {
+        // The size change leaves the primary label and the root table intact.
+        file.set_len(length).unwrap();
+        file.sync_all().unwrap();
+        let before = fs::read(&member).unwrap();
+        let report = diag(&[&member]);
+        let entry = &report["entries"][0];
+        assert_eq!(entry["state"], "EXPORTED", "{report}");
+        assert_eq!(entry["latest_txg"], serde_json::json!(expected), "{report}");
+        if expected.is_none() {
+            assert_eq!(report["availability"], "limited", "{report}");
+            assert_eq!(entry["committed_root_count"], 0, "{report}");
+            assert_eq!(entry["fact_set"], "exported-label-only-short-member", "{report}");
+        } else {
+            assert_eq!(report["availability"], "available", "{report}");
+        }
+        assert!(!report.to_string().contains("private-shortened-member"));
+        assert_eq!(fs::read(&member).unwrap(), before);
+    }
+}
+
+#[test]
 fn unrelated_pool_does_not_change_diagnostic_topology_selection() {
     use tidefs_types_pool_label_core::{
         encode_label_with_extensions, seal_label_with_extensions, POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE,
