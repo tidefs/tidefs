@@ -29,9 +29,9 @@ const MAGIC: &[u8; 8] = b"TIDQACP1";
 const STAMP_BYTES: u64 = FRAME_BYTES as u64;
 const STAMP_RESERVE: u64 = 256 * 1024;
 
-fn stamp(identity: Identity, dataset: DatasetId, len: u64) -> [u8; FRAME_BYTES] {
+fn stamp(magic: &[u8; 8], identity: Identity, dataset: DatasetId, len: u64) -> [u8; FRAME_BYTES] {
     let mut frame = [0; FRAME_BYTES];
-    frame[..8].copy_from_slice(MAGIC);
+    frame[..8].copy_from_slice(magic);
     frame[8..24].copy_from_slice(&identity.pool);
     frame[24..40].copy_from_slice(&identity.member);
     frame[40..56].copy_from_slice(&dataset.0);
@@ -44,6 +44,14 @@ fn stamp(identity: Identity, dataset: DatasetId, len: u64) -> [u8; FRAME_BYTES] 
 pub(super) fn inspect_stamp(
     member: &File,
     identity: Identity,
+) -> io::Result<(DatasetId, Geometry)> {
+    inspect_layout(member, identity, MAGIC)
+}
+
+fn inspect_layout(
+    member: &File,
+    identity: Identity,
+    magic: &[u8; 8],
 ) -> io::Result<(DatasetId, Geometry)> {
     let invalid = || io::Error::other("not the exact disposable compact member");
     let meta = member.metadata()?;
@@ -60,7 +68,7 @@ pub(super) fn inspect_stamp(
     member.read_exact_at(&mut first, 0)?;
     member.read_exact_at(&mut last, len - STAMP_BYTES)?;
     let dataset = DatasetId(first[40..56].try_into().unwrap());
-    if first != last || first != stamp(identity, dataset, len) {
+    if first != last || first != stamp(magic, identity, dataset, len) {
         return Err(invalid());
     }
     Format::new(identity, dataset, geometry.grains() as usize).map_err(|_| invalid())?;
@@ -84,12 +92,22 @@ fn admit(path: &Path, locks: &Path, identity: Identity) -> Result<Member> {
 }
 
 fn open_claim(path: &Path, locks: &Path, identity: Identity, writable: bool) -> Result<Member> {
+    open_layout(path, locks, identity, writable, MAGIC)
+}
+
+fn open_layout(
+    path: &Path,
+    locks: &Path,
+    identity: Identity,
+    writable: bool,
+    magic: &[u8; 8],
+) -> Result<Member> {
     let file = OpenOptions::new()
         .read(true)
         .write(writable)
         .open(path)
         .map_err(compact_io)?;
-    let (dataset, geometry) = inspect_stamp(&file, identity).map_err(compact_io)?;
+    let (dataset, geometry) = inspect_layout(&file, identity, magic).map_err(compact_io)?;
     let format = Format::new(identity, dataset, geometry.grains() as usize)
         .map_err(|e| refusal(format!("compact fixture: {e:?}")))?;
     let record = acquire_import_lock(
@@ -97,7 +115,7 @@ fn open_claim(path: &Path, locks: &Path, identity: Identity, writable: bool) -> 
         identity.pool,
         ImportClaim::Ordinary,
     )?;
-    if inspect_stamp(&file, identity).ok() != Some((dataset, geometry)) {
+    if inspect_layout(&file, identity, magic).ok() != Some((dataset, geometry)) {
         release_import_lock(locks, &identity.pool)?;
         return Err(refusal("compact member changed during import admission"));
     }
@@ -271,6 +289,10 @@ impl Member {
 }
 
 mod fixture;
+#[cfg(feature = "compact-arena-qa")]
+mod inline;
+#[cfg(feature = "compact-arena-qa")]
+pub use inline::{create as create_inline_fixture, recover as recover_inline_fixture};
 #[cfg(test)]
 mod tests;
 

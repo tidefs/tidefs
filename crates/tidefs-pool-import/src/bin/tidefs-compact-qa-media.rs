@@ -7,9 +7,22 @@ fn main() -> Result<(), String> {
     };
     use tidefs_canonical_frame::{overwrite_arena::Identity, DatasetId};
     use tidefs_pool_import::overwrite_arena::{
-        compact_qa::{create_fixture, parse_id, serve_lane},
+        compact_qa::{
+            create_fixture, create_inline_fixture, parse_id, recover_inline_fixture, serve_lane,
+        },
         host::Lane,
     };
+    fn read_key() -> Result<[u8; 32], String> {
+        let mut bytes = Vec::with_capacity(33);
+        io::stdin()
+            .lock()
+            .take(33)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        bytes
+            .try_into()
+            .map_err(|_| "compact key must contain exactly 32 bytes".into())
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd, path, pool, dev, ds, mode, size @ ..] if cmd == "seed" => {
@@ -19,11 +32,21 @@ fn main() -> Result<(), String> {
                 ("compare", [grains]) => (grains.parse::<u64>().map_err(|e| e.to_string())?, false, true),
                 _ => return Err("compact seed requires base, delta, or compare <grains>".into()),
             };
-            let mut key = Vec::with_capacity(33);
-            io::stdin().lock().take(33).read_to_end(&mut key).map_err(|e| e.to_string())?;
-            let key = key.try_into().map_err(|_| "compact key must contain exactly 32 bytes")?;
+            let key = read_key()?;
             create_fixture(Path::new(path), Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
                 DatasetId(parse_id(ds)?), &key, grains, delta, tree_seed_bytes).map_err(|e| e.to_string())?;
+        }
+        [cmd, path, locks, pool, dev, ds] if matches!(cmd.as_str(), "inline-seed" | "inline-cold") => {
+            let id = Identity { pool: parse_id(pool)?, member: parse_id(dev)? };
+            let dataset = DatasetId(parse_id(ds)?);
+            let key = read_key()?;
+            if cmd == "inline-seed" {
+                create_inline_fixture(Path::new(path), Path::new(locks), id, dataset, &key).map_err(|e| e.to_string())?;
+            } else {
+                let count = recover_inline_fixture(Path::new(path), Path::new(locks), id, dataset, &key, io::stdout().lock())
+                    .map_err(|e| e.to_string())?;
+                eprintln!("inline records: {count}");
+            }
         }
         [cmd, sockets, locks, cap, gate @ ..] if matches!(cmd.as_str(), "read" | "write") => {
             if gate.len() % 4 != 0 || gate.len() > 16 {
@@ -46,7 +69,7 @@ fn main() -> Result<(), String> {
             serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, &gates)
                 .map_err(|e| e.to_string())?;
         }
-        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or <read|write> <sockets> <locks> <cap> [<gate> ...]".into()),
+        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or <inline-seed|inline-cold> <path> <locks> <ids> or <read|write> <sockets> <locks> <cap> [<gate> ...]".into()),
     }
     Ok(())
 }

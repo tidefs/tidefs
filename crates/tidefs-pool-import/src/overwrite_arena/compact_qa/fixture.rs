@@ -14,6 +14,24 @@ pub fn create(
     delta: bool,
     tree_seed_bytes: bool,
 ) -> Result<Choice> {
+    create_layout(
+        path,
+        id,
+        dataset,
+        key,
+        (grains, delta, tree_seed_bytes),
+        MAGIC,
+    )
+}
+
+pub(super) fn create_layout(
+    path: &Path,
+    id: Identity,
+    dataset: DatasetId,
+    key: &[u8; 32],
+    (grains, delta, tree_seed_bytes): (u64, bool, bool),
+    magic: &[u8; 8],
+) -> Result<Choice> {
     if !(8..=MAX_GRAINS as u64).contains(&grains) {
         return Err(refusal("compact fixture grain count"));
     }
@@ -27,7 +45,7 @@ pub fn create(
     let file = temp.as_file();
     let len = DATA_START + grains * GRAIN_BYTES + STAMP_RESERVE;
     file.set_len(len).map_err(compact_io)?;
-    let stamp = stamp(id, dataset, len);
+    let stamp = stamp(magic, id, dataset, len);
     file.write_all_at(&stamp, 0).map_err(compact_io)?;
     file.write_all_at(&stamp, len - STAMP_BYTES)
         .map_err(compact_io)?;
