@@ -1914,6 +1914,30 @@ packaged-kernel or physical power-loss acceptance.
 | Matched run, including final decision | `64ff3b328a065b98c11e655435015a347e80a0057ef5524191cba668f85b2394` |
 | Runner log with CPU counters | `5be5988df57cf1ec6353304bf0cf3c5af81b48b2d549cedb5444dd231584996f` |
 
+## Shared Linux 7.3.8 mirror smoke
+
+On December 14, 2026 UTC, OpenZFS 2.4.5 zvol and signed TideFS ublk from
+`tidefs/tidefs@333038d3` both passed the mirrored block cut smoke
+using the same Linux 7.3.8 image and unchanged `tidefs/tidefs@6c4eb1c3`
+runner. Each arm checked the 16,384-page seed, acknowledged 64 synced
+writes, then lost the whole guest while the writer was still running. A
+separate guest reopened the same mirror and verified all 16,384 pages.
+
+The comparison-only kernel enables `CONFIG_CRYPTO` and
+`CONFIG_CRYPTO_DEFLATE` on the packaged configuration so OpenZFS can use
+kernel deflate. It retains built-in FUSE and ublk and the packaged FUSE
+`syncfs` forwarding patch. The packaged kernel is unchanged. This check
+qualifies neither sustained throughput nor hardware power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Shared kernel image | `aa9b4cb8fd51177f41a2e46832eda276ae475a26f16d39f7e4a5b0833ceeec01` |
+| OpenZFS 2.4.5 source archive | `d67b9492c4457e0825fe9265e5a5fd4d7563b0d0a75ca91e5bcf9674f1d3dfec` |
+| Runner and comparator input hash list | `8e9d75754b46d31799041345a9ee61e5398b2e3f53c300ffe3c3d0f7cf33b541` |
+| Both smoke arms and host cut markers | `99dc45e234660f4b927a29b84c3cc6b34482f70b00f11fb5cb560a830aeba6ab` |
+| Exact OpenZFS cold read | `6347a69c8461d38c40ecd6cc50f79e88cb73c1913ed38255adc5a406cca07bcb` |
+| Exact TideFS cold read | `eebbb4049f6d6629e0572ebb86c96413b7bc9c248d6b75b3326af7abf23fb170` |
+
 ## File writer alone on the saved mixed mirror
 
 On the same signed `tidefs/tidefs@2001ca6ca` CLI, removing the volume

@@ -1920,6 +1920,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     Try a comparison-only kernel with those symbols enabled; both arms
     must use the same image, workload, and durability checks. Do not change
     the packaged kernel or use this comparison as packaged-kernel evidence.
+    [Both mirrored block arms](../validation/sustained-mirror-zvol/README.md#shared-linux-738-mirror-smoke)
+    booted the same comparison image and recovered all pages after a guest
+    cut. The sustained mixed gate remains open.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit
