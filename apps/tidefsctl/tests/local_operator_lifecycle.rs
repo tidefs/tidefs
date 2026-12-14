@@ -11382,6 +11382,77 @@ fn explicit_dataset_commands_refuse_shortened_backing_before_owner_routing() {
 }
 
 #[test]
+#[ignore = "requires Linux strace and writable TideFS runtime directories"]
+fn explicit_dataset_commands_refuse_a_member_replaced_after_discovery() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-reopened-member");
+    let size = 64 << 20;
+    File::options().write(true).open(&pool.member).unwrap().set_len(size).unwrap();
+    json(pool.create().arg("--no-mount"));
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let volume = format!("{}/vol", pool.name);
+    let inventory = ["dataset", "list", "--pool", &pool.name];
+    let create = ["volume", "create", &volume, "--size", "1MiB"];
+    let items = json(ctl().args(inventory))["items"].clone();
+    let digest = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+
+    let mut replies = Vec::new();
+    for (operation, args) in [("list", &inventory[..]), ("create", &create[..])] {
+        let selected = work.path().join(format!("{operation}-selected.img"));
+        let replacement = work.path().join(format!("{operation}-blank.img"));
+        assert_eq!(fs::copy(&pool.member, &selected).unwrap(), size);
+        File::create(&replacement).unwrap().set_len(size).unwrap();
+        let blank = digest(&replacement);
+
+        // Keep discovery's descriptor open while replacing the path it selected.
+        let trace = work.path().join(format!("{operation}.trace"));
+        let mut child = Command::new("timeout")
+            .args(["--kill-after=2s", "9s", "strace", "--kill-on-exit", "-f", "-P"])
+            .arg(&selected)
+            .args(["-e", "trace=lseek,close", "-e", "inject=close:delay_enter=2s:when=1", "-o"])
+            .arg(&trace)
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(args).args(["--json", "--devices"]).arg(&selected)
+            .env(KEY, "42".repeat(32))
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&trace).is_ok_and(|log| log.contains("SEEK_END")) {
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                panic!("discovery did not read the selected member: {:?}; trace: {}",
+                    child.wait_with_output().unwrap(), fs::read_to_string(&trace).unwrap_or_default());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if let Err(error) = fs::rename(&replacement, &selected) {
+            let _ = child.wait();
+            panic!("replace the discovery path: {error}");
+        }
+        replies.push((operation, child.wait_with_output().unwrap()));
+        assert_eq!(digest(&selected), blank);
+        assert_eq!(fs::read(&claim).unwrap(), held);
+    }
+    let after = json(ctl().args(inventory));
+    assert!(replies.iter().all(|(_, output)| output.status.code() == Some(1)),
+        "expected refusal before dataset dispatch: {replies:?}; live inventory: {after}");
+    for (_, output) in replies {
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("items").is_none(), "{report}");
+        assert!(report["error"].as_str().unwrap().contains("decode label"), "{report}");
+    }
+    assert_eq!(after["items"], items);
+    json(ctl().args(create).arg("--devices").arg(&pool.member));
+    let exact = json(ctl().args(inventory).arg("--devices").arg(&pool.member));
+    assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+    pool.export();
+    let offline = json(ctl().args(inventory).arg("--devices").arg(&pool.member));
+    assert!(offline["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     use std::os::unix::fs::FileExt;
