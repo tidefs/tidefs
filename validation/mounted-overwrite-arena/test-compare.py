@@ -43,6 +43,40 @@ class CensusTest(unittest.TestCase):
                 compare.compact_activity(before, dict(generation=gen, inode_versions=versions), 2, 4, True)
 
 
+class CompactSelectorTest(unittest.TestCase):
+    def test_reopen_requires_identical_frames_at_the_same_generation(self):
+        frame = bytearray(compare.FRAME)
+        frame[:8] = b'TIDERNG1'
+        frame[40:48] = (17).to_bytes(8, 'little')
+        frame[48:56] = (21).to_bytes(8, 'little')
+        with tempfile.TemporaryDirectory() as scratch:
+            member = pathlib.Path(scratch) / 'member'
+            with member.open('w+b', buffering=0) as f:
+                for offset in compare.COPIES:
+                    f.seek(offset)
+                    f.write(frame)
+                original = compare.compact_selector(member, 17)
+                self.assertEqual(compare.compact_selector(member, 17, expected=original), original)
+                with self.assertRaisesRegex(ValueError, 'census generation 18'):
+                    compare.compact_selector(member, 18)
+
+                # The replacement has the same generation but names another slot.
+                frame[48:56] = (22).to_bytes(8, 'little')
+                f.seek(compare.COPIES[0])
+                f.write(frame)
+                with self.assertRaisesRegex(ValueError, 'do not agree'):
+                    compare.compact_selector(member, 17, expected=original)
+                for offset in compare.COPIES[1:]:
+                    f.seek(offset)
+                    f.write(frame)
+                self.assertEqual(compare.compact_selector(member, 17), bytes(frame))
+                with self.assertRaisesRegex(ValueError, 'changed the timed selector frame'):
+                    compare.compact_selector(member, 17, expected=original)
+                f.truncate(compare.COPIES[-1] + compare.FRAME - 1)
+                with self.assertRaisesRegex(ValueError, 'do not agree'):
+                    compare.compact_selector(member, 17)
+
+
 class WorkloadTest(unittest.TestCase):
     def test_burst_syncs_each_complete_eight_and_drains_close(self):
         with tempfile.TemporaryDirectory() as scratch:
