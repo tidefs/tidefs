@@ -87,9 +87,9 @@ impl PendingPayload {
         Ok(Some(protection))
     }
 
-    pub(super) fn park<'s>(
-        owner: &Arc<Self>, bytes: u64, staged: Option<&'s mut StagedFileCheckpoint>,
-    ) -> Result<Option<ParkedAppendHold<'s>>> {
+    pub(super) fn park(
+        owner: &Arc<Self>, bytes: u64, staged: &mut Option<StagedFileCheckpoint>,
+    ) -> Result<Option<ParkedAppendHold>> {
         let mut ledger = owner.lock();
         let replaced = u64::from(staged.is_some());
         if ledger.parked.is_some() || ledger.staged != replaced
@@ -103,11 +103,9 @@ impl PendingPayload {
         let id = Arc::new(AtomicU8::new(ParkPhase::Ready as u8));
         ledger.roots = roots;
         ledger.staged -= replaced;
-        if let Some(row) = &staged {
-            debug_assert_eq!(row.0.fixed, 0);
-        }
-        let mut staged = staged;
+        let mut staged = staged.take();
         if let Some(row) = &mut staged {
+            debug_assert_eq!(row.0.fixed, 0);
             row.0.rooted = false;
         }
         ledger.parked = Some(ParkedAppend { id: Arc::clone(&id), bytes });
@@ -141,17 +139,18 @@ impl ParkedAppend {
 }
 
 /// The prepared checkpoint's debit stays in the ledger through selection.
-/// Dropping before submission cancels it. After submission only a known
-/// outcome may remove it; unwinding or loss of the owner fences it instead.
+/// Cancellation can return a staged row to its original owner. Dropping
+/// an owned row without returning it, or losing a submitted turn, keeps
+/// the debit and fences the owner until reopen.
 #[derive(Debug)]
-pub(super) struct ParkedAppendHold<'s> {
+pub(super) struct ParkedAppendHold {
     owner: Arc<PendingPayload>,
     id: Arc<AtomicU8>,
     started: bool,
-    staged: Option<&'s mut StagedFileCheckpoint>,
+    staged: Option<StagedFileCheckpoint>,
 }
 
-impl ParkedAppendHold<'_> {
+impl ParkedAppendHold {
     pub(super) fn is_owned_by(&self, runtime: &PoolRuntime) -> bool {
         Arc::ptr_eq(&self.owner, &runtime.pending_payload)
     }
@@ -164,8 +163,17 @@ impl ParkedAppendHold<'_> {
         self.started = true;
     }
 
-    pub(super) fn decline(mut self) {
-        self.started = false;
+    pub(super) fn decline(mut self, staged: &mut Option<StagedFileCheckpoint>) {
+        assert!(staged.is_none(), "a parked turn must return to an empty staging slot");
+        let mut ledger = self.owner.lock();
+        if let Some(mut row) = self.staged.take() {
+            row.0.rooted = true;
+            ledger.roots += 1;
+            ledger.staged += 1;
+            *staged = Some(row);
+        }
+        self.id.store(ParkPhase::Canceled as u8, Ordering::Release);
+        ledger.parked = None;
     }
 
     pub(super) fn install(self) {
@@ -175,19 +183,14 @@ impl ParkedAppendHold<'_> {
     }
 }
 
-impl Drop for ParkedAppendHold<'_> {
+impl Drop for ParkedAppendHold {
     fn drop(&mut self) {
         let mut ledger = self.owner.lock();
         if let Some(parked) = &mut ledger.parked {
             if Arc::ptr_eq(&parked.id, &self.id) {
-                if self.started {
+                if self.started || self.staged.is_some() {
                     self.id.store(ParkPhase::Fenced as u8, Ordering::Release);
                 } else {
-                    if let Some(row) = &mut self.staged {
-                        row.0.rooted = true;
-                        ledger.roots += 1;
-                        ledger.staged += 1;
-                    }
                     self.id.store(ParkPhase::Canceled as u8, Ordering::Release);
                     ledger.parked = None;
                 }

@@ -303,8 +303,10 @@ fn parked_write_case(kernel: bool, cancel: bool) {
         None => None,
         _ => panic!("combined queue must be paged"),
     };
-    let staged = fs.filesystem.staged_checkpoint.as_mut().expect("the first buffered file has a staged debit");
-    let (parked, slot) = fs.store.try_park_filesystem_checkpoint(&update, reclaim, &checkpoint.entries, cost, Some(staged))
+    assert!(fs.filesystem.staged_checkpoint.is_some(), "the first buffered file has a staged debit");
+    let (parked, slot) = fs.store.try_park_filesystem_checkpoint(
+        &update, reclaim, &checkpoint.entries, cost, &mut fs.filesystem.staged_checkpoint,
+    )
         .unwrap().expect("fund staged row and one successor together");
     assert_eq!(fs.store.generation(), selected);
     std::fs::File::create_new(area.join("arm")).unwrap();
@@ -340,7 +342,8 @@ fn parked_write_case(kernel: bool, cancel: bool) {
         let (sync_later, sync_later_client) = mpsc::sync_channel(1);
         let (result, accepted, later_client, waiting, observed_interrupt) = thread::scope(|scope| {
             let store = &mut fs.store;
-            let publisher = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked));
+            let staged = &mut fs.filesystem.staged_checkpoint;
+            let publisher = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked, staged));
             let deadline = Instant::now() + WAIT;
             while !area.join("entered").exists() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(5));
@@ -402,7 +405,8 @@ fn parked_write_case(kernel: bool, cancel: bool) {
         (result, permit, credit, bytes)
     } else { thread::scope(|scope| {
         let store = &mut fs.store;
-        let publishing = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked));
+        let staged = &mut fs.filesystem.staged_checkpoint;
+        let publishing = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked, staged));
         let deadline = Instant::now() + WAIT;
         while !area.join("entered").exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
