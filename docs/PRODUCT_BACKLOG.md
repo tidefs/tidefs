@@ -54777,6 +54777,10 @@ reached FUSE as the same write at EOF as a plain positional write. Both
 committed. The `O_APPEND` refusal does not establish a rejection of
 per-write append or a guarantee of atomic append.
 
+**Taken — session 6952, report a confirmed clustered FUSE return after a mount error.**
+Preserve the release index in the mount error without changing the exit
+status, grant authority, or unconfirmed-return path.
+
 **Clustered FUSE connection abort after write commit.** The
 [Linux abort test](../validation/clustered-filesystem/README.md#abort-the-fuse-connection-after-a-write-commits)
 held the success reply until all voters applied the write, then aborted
