@@ -42484,6 +42484,15 @@ fill passed at 266,469,376 bytes; all five refills stayed short despite
 `6e77b3efd556480fd40c30fd356b0fdf04a427287ddce4d691abd040236a2441` and
 `7441f03c19f91a71fde4c36cd590c04a25c3cd318f59bf5050b23c3984acf33b`.
 
+**Taken — session three, bound staging for a mapped dense file append.**
+Try retaining authenticated, whole predecessor chunks and quoting only
+one bounded suffix plus its exact signed closure. Select a bounded dirty
+prefix only when needed to preserve forward progress; reprice the new
+write against that selected prefix before accepting it. No change to
+shared admission, the Store format, serial or mirrored carriers. The
+mixed Strict and Writeback gates still require unchanged capacity and
+named progress, exact cold images and matched performance.
+
 **Rejected — pack a mapped detached-body tail with its metadata.**
 On Linux Strict, the packed quote often charged one fewer sector. It
 kept named writes and flushes progressing in all five refills, unlike

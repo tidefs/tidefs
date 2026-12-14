@@ -194,6 +194,26 @@ records improved refill occupancy but did not make both authorities fit
 for the last replacement. Do not trade the chunked update path for this
 format on the strength of the reduced record count.
 
+#### Keep selected whole chunks when staging a new suffix
+
+For the private mapped singleton, test a dense append with an aligned
+EOF and an authenticated chunk manifest. The Filesystem owns the new
+EOF, index and version; retain the exact checked mappings and signed
+entries for its complete unchanged chunks. Encode only the append. A
+bounded dirty prefix may be selected before admitting more bytes. A clean
+refusal preserves that prefix; an uncertain selection fences the owner.
+The proposal does not rely on relinquishing a still-selected chunk or on
+reducing the protected Pool reserve. Do not mix in sparse or partial
+predecessors, snapshots, policy-dependent content or a second owner.
+
+Bound the new payload and compare against the full-file trial on the
+same 256 MiB Strict and Writeback FUSE/ublk fixture, including the stock
+first fill. A turn must still fund its complete signed metadata and COW
+pages; if those dominate, reducing payload alone will not pass. Measure
+refills, idle and overlapping named flushes, both selector cuts, exact
+cold reads, damage refusal and equal-durability I/O. Extra prefix
+publications cost real barriers and must count against the OpenZFS gate.
+
 ### What the comparison demands
 
 OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
