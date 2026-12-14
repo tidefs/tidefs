@@ -22761,9 +22761,11 @@ order, refuses undeclared keys or changed births, and does not expose a
 reader for an unused landing. Filesystem signature and stream-coverage
 validation remain separate.
 
-**Taken — snajpagent: verify both signed filesystem graphs in closed ingest inspection.**
-Use the retained exact-birth reader and its remaining credit. Do not select
-the successor or report stream coverage.
+**Closed ingest authenticates both filesystem graphs.**
+Linux file and loop inspection accepts both graphs under the supplied
+key. A valid raw prepare with a successor signed under a different key
+refuses without changing the member. This does not establish stream
+coverage, select the successor, or grant writes.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

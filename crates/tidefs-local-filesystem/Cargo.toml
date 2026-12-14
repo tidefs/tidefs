@@ -118,7 +118,7 @@ path = "src/lib.rs"
 [dev-dependencies]
 tidefs-pool-import = { workspace = true }
 tidefs-pool-runtime = { workspace = true, features = ["root-sync-fault"] }
-tidefs-local-object-store = { workspace = true }
+tidefs-local-object-store = { workspace = true, features = ["ingest-test-fixture"] }
 criterion = { workspace = true }
 proptest = { version = "=1.9.0", default-features = false, features = ["std"] }
 tidefs-types-dataset-lifecycle-core = { workspace = true }

@@ -5903,6 +5903,9 @@ pub(crate) mod bounded_rebake;
 #[cfg(target_os = "linux")]
 mod signed_graph;
 
+#[cfg(all(test, target_os = "linux"))]
+mod signed_ingest_tests;
+
 #[cfg(target_os = "linux")]
 pub(crate) fn inspect_ingest_signed_graphs(pool: Pool, key: RootAuthenticationKey) -> Result<Option<()>> {
     PoolRuntime::inspect_ingest_graph(pool, |mut reads| {

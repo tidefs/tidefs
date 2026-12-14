@@ -1220,6 +1220,10 @@ separate from the sorted, deduplicated read batch. It can hand off the typed
 successor and already verified terminal operands once without rereading them;
 other reads must match a declared birth and spend the remaining budget. This
 handoff does not authenticate filesystem signatures or establish coverage.
+The Linux filesystem inspection uses it to verify both signed graphs under
+the supplied key. It reports no graph for an unused landing and refuses a
+bad signature even when the prepared pair passes the raw checks. It does
+not report coverage or select the successor.
 
 On Linux file and loop members, test an exact signed completion, a correctly
 signed graph with reordered or substituted stream chunks, a different inode,
