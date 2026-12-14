@@ -4721,6 +4721,12 @@ removed the local claim without changing the `ACTIVE` labels or reporting a
 clean export. Reopen preserved the source bytes and retained snapshot. Clone
 mutations keep their exact identity checks and share the snapshot recovery path.
 
+**Taken — snajpagent 841f, snapshot creation on exported filesystems.**
+Use the explicit exported member roster to capture an existing root or named
+filesystem, including a Pool with no root filesystem. Validate the name and
+writable policy before activation and recheck the selected filesystem on
+recovery. Preserve live, volume, canonical, and snapshot destroy behavior.
+
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.
 With the same admitted roster and claim through export, duplicate creation,
