@@ -109,6 +109,9 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     const char *peer_marker = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER_MARKER");
     int at_selector = arm && count == 80 &&
         (offset == 282624 || offset == 286720) && !access(arm, F_OK);
+    const char *reclaim_ready = getenv("TIDEFS_TEST_IDLE_READY_WRITER");
+    if (reclaim_ready && at_selector && gettid() != getpid() && !access(reclaim_ready, F_OK)
+        && stall_member(fd, 1)) _exit(196);
     int match = at_selector && fault && member && exact_member(fd, member);
     int before = getenv("TIDEFS_TEST_FAIL_BEFORE_SELECTOR") != NULL;
     if (before && at_selector && peer && peer_marker && exact_member(fd, peer) &&
@@ -225,7 +228,9 @@ static void stall_exact_read(int fd, uint64_t first, uint64_t second) {
         FILE *target = fopen(offset_file, "r");
         unsigned long long wanted;
         if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
-        if ((first == wanted || second == wanted) && stall_member_path(fd, 0, member_exact)) _exit(196);
+        if ((first == wanted || second == wanted)
+            && (!getenv("TIDEFS_TEST_IDLE_READY_WRITER") || gettid() == getpid())
+            && stall_member_path(fd, 0, member_exact)) _exit(196);
     }
 }
 
@@ -392,7 +397,8 @@ int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
     count_cold_member_sync(fd);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+    if (!getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
+        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
@@ -409,7 +415,8 @@ int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
     count_cold_member_sync(fd);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+    if (!getenv("TIDEFS_TEST_IDLE_READY_WRITER") && !getenv("TIDEFS_TEST_PLACED_B")
+        && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;

@@ -40,6 +40,35 @@ def chunk_key(member, witness):
         return media[body - 84:body - 52]
 
 
+def final_snapshot_row_offset(member, anchor, discarded):
+    # The fixture has one snapshot and a small inline child manifest. Only
+    # its current root (not the older snapshot root) has the final catalog row.
+    with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        def number(at):
+            return int.from_bytes(media[at:at + 8], 'little')
+
+        records = {}
+        manifests = []
+        at = media.find(b'VLOSREC1')
+        while at >= 0:
+            if media[at + 10:at + 14] == b'\x01\0\x60\0':
+                key = media[at + 56:at + 88]
+                records[key] = max((number(at + 16), at), records.get(key, (0, 0)))
+                start = at + 96
+                if media[start:start + 8] == b'VLFSPLAN':
+                    end = start + number(at + 24)
+                    rows = range(start + 36, end, 44)
+                    keys = [media[row + 4:row + 36] for row in rows]
+                    if anchor in keys and discarded not in keys and media[rows[-1]:rows[-1] + 2] == b'\x06\0':
+                        manifests.append((number(at + 16), keys[-1]))
+            at = media.find(b'VLOSREC1', at + 8)
+        _, key = max(manifests)
+        _, location = records[key]
+        start = location + 96
+        assert b'VFSSNP21' in media[start:start + number(location + 24)]
+        return location
+
+
 def retired(member, key):
     with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
         at = media.find(b'VLOSREC1')
@@ -162,15 +191,118 @@ def main(cli, scratch, mode, overlap):
         print(f'{mode}: sync {"completed" if completed else "waited"}; exact payload retirement and reopen', flush=True)
 
 
+def ready_handoff(cli, scratch, first):
+    require_private_runtime()
+    configure('one')
+    work = Path(tempfile.mkdtemp(prefix='idle-reclaim-ready-', dir=scratch))
+    print('fixture:', work, flush=True)
+    pool = Pool(cli, work / 'pool', b'g')
+    with ExitStack() as cleanup:
+        cleanup.callback(pool.close)
+        pool.seed()
+        arm, held, release, selector_arm, selector, select_release, offset = (
+            work / name for name in ('arm', 'held-edge', 'release-edge', 'allow-selector-hold',
+                                     'held-selector', 'release-selector', 'edge-offset'))
+        for path in (release, select_release):
+            os.mkfifo(path, 0o600)
+        edge_gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+        selector_gate = os.open(select_release, os.O_RDWR | os.O_NONBLOCK)
+        cleanup.callback(os.close, edge_gate)
+        cleanup.callback(os.close, selector_gate)
+        probe = work / 'stall.so'
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                '-o', probe, Path(__file__).with_name('stall.c'), '-ldl'], check=True, timeout=30)
+        pool.env.update(LD_PRELOAD=str(probe), TIDEFS_TEST_STALL_MEMBER=str(pool.member),
+                        TIDEFS_TEST_STALL_ARM=str(arm), TIDEFS_TEST_STALL_READY=str(held),
+                        TIDEFS_TEST_STALL_RELEASE=str(release), TIDEFS_TEST_STALL_EXACT_READ_OFFSET=str(offset),
+                        TIDEFS_TEST_IDLE_READY_WRITER=str(held), TIDEFS_TEST_SYNC_ARM=str(selector_arm),
+                        TIDEFS_TEST_SYNC_READY=str(selector), TIDEFS_TEST_SYNC_RELEASE=str(select_release))
+        pool.mount('held-final-walk', '--options', 'noatime')
+        child = pool.mnt / 'child'
+        child_name = pool.name + '/child'
+        pool.ctl('dataset', 'create', 'filesystem', child_name)
+        assert mounted(child)
+        cleanup.callback(lambda: sp.run(['umount', '-l', child], check=True, timeout=10) if mounted(child) else None)
+        anchor, dead, writer = child / 'anchor', child / 'dead', pool.mnt / 'writer'
+        def seed(path, data):
+            with path.open('xb', buffering=0) as file:
+                assert file.write(data) == len(data)
+                os.fsync(file.fileno())
+
+        seed(anchor, ATTACHED_BYTES)
+        snapshot = child_name + '@anchor'
+        pool.ctl('snapshot', 'create', snapshot)
+        seed(dead, PAYLOAD)
+        seed(writer, b'old')
+        key = chunk_key(pool.member, WITNESS)
+        with writer.open('r+b', buffering=0) as file, ThreadPoolExecutor(max_workers=1) as threads:
+            dead.unlink()
+            directory = os.open(child, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+            # A fresh child has no cached evidence for the live anchor. Close
+            # leaves its ordinary idle debt pending on this carrier.
+            pool.ctl('filesystem', 'unmount', child_name)
+            assert not mounted(child) and not retired(pool.member, key)
+            offset.write_text(str(final_snapshot_row_offset(pool.member, chunk_key(pool.member, ATTACHED_PREFIX), key)))
+            arm.touch(exist_ok=False)
+            pool.ctl('filesystem', 'mount', child_name, str(child))
+            wait_for(held, pool.owner)
+            assert not retired(pool.member, key)
+            selector_arm.touch(exist_ok=False)
+
+            def sync():
+                assert os.pwrite(file.fileno(), UPDATE, 0) == len(UPDATE)
+                os.fsync(file.fileno())
+
+            write = threads.submit(sync)
+            try:
+                time.sleep(.2)
+                assert not write.done(), 'foreground did not wait for the guarded edge'
+            finally:
+                assert os.write(edge_gate, b'g') == 1
+            try:
+                wait_for(selector, pool.owner)
+                saw_first = retired(pool.member, key)
+                assert saw_first == first, ('retired before writer selection', saw_first, first)
+            finally:
+                assert os.write(selector_gate, b'g') == 1
+            write.result(timeout=15)
+
+        deadline = time.monotonic() + 15
+        while not retired(pool.member, key):
+            assert time.monotonic() < deadline, 'unlinked payload was not retired before export'
+            time.sleep(.05)
+        pool.ctl('filesystem', 'unmount', child_name)
+        pool.export()
+        pool.env.pop('LD_PRELOAD')
+        pool.mount('reopen', '--read-only')
+        if not mounted(child):
+            pool.ctl('filesystem', 'mount', child_name, str(child), '--read-only')
+        assert mounted(child) and os.statvfs(child).f_flag & os.ST_RDONLY
+        assert not dead.exists()
+        assert anchor.read_bytes() == ATTACHED_BYTES and writer.read_bytes() == UPDATE
+        pool.ctl('snapshot', 'scrub', snapshot)
+        pool.ctl('filesystem', 'unmount', child_name)
+        pool.export()
+        print(f'ready: exact retirement {"before" if first else "after"} the writer selector; exact reopen', flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('mode', choices=('disjoint', 'stale', 'attached', 'attached-replace'))
+    parser.add_argument('mode', choices=('disjoint', 'stale', 'attached', 'attached-replace', 'ready'))
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--require-overlap', action='store_true')
     group.add_argument('--expect-wait', action='store_true')
     args = parser.parse_args()
     if args.mode == 'attached-replace' and not args.require_overlap:
         parser.error('attached-replace requires --require-overlap')
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode, args.require_overlap)
+    cli, scratch = args.cli.resolve(strict=True), args.scratch.resolve(strict=True)
+    if args.mode == 'ready':
+        ready_handoff(cli, scratch, args.require_overlap)
+    else:
+        main(cli, scratch, args.mode, args.require_overlap)

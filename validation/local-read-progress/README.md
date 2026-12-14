@@ -827,6 +827,17 @@ unshare --mount --propagation private sh -ec '
 ' sh TIDEFSCTL /var/tmp disjoint --require-overlap
 ```
 
+## Give completed singleton protection its current reclaim turn
+
+In the `ready` row, reattach a writable child with pending unlink debt and
+hold the idle worker on the last row of its signed manifest. Queue a root
+writer, release the read, then stop the writer at its real member selector.
+The baseline (`--expect-wait`) reaches the selector before retiring the
+child payload. The candidate (`--require-overlap`) has already written
+the exact retirement record. Both must retire the payload before export,
+reopen with exact live bytes, and pass scrub of the retained child snapshot.
+Use the same private mount namespace setup as above.
+
 ## Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:
