@@ -988,6 +988,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         routing: RoutingSemantics::NoLivePoolState,
         summary: "replay a checkpointed block holder return without reopening admission",
     },
+    #[cfg(all(feature = "cluster", target_os = "linux"))]
+    CommandSurface {
+        path: "cluster filesystem-recover-return",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "replay a checkpointed filesystem holder return without reopening admission",
+    },
     #[cfg(all(feature = "cluster", feature = "block-volume", target_os = "linux"))]
     CommandSurface {
         path: "cluster volume-recall",

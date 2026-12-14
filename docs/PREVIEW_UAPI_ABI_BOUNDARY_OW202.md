@@ -165,6 +165,7 @@ Command groups must not claim stronger stability than the class recorded here:
 | `cluster volume-voter` | `public-operator` | `offline-discovery-or-import-input` | `unguarded` | `visible` | start or check a fixed-roster block voter from one shared deployment; check is not quorum status |
 | `cluster volume-status` | `public-operator` | `no-live-pool-state` | `unguarded` | `visible` | query authenticated block quorum reservations without opening local Pool or holder state |
 | `cluster volume-recover-return` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | replay a checkpointed block holder return without reopening admission |
+| `cluster filesystem-recover-return` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | replay a checkpointed filesystem holder return without reopening admission |
 | `cluster volume-recall` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | request an exact block grant recall without confirming drain or return |
 | `cluster volume-maintenance` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | quorum-confirmed block acquisition hold or exact resume |
 | `cluster volume-learner` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | admit, serve or confirm a nonvoting block learner without changing quorum |
