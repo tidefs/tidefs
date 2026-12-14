@@ -17952,8 +17952,18 @@ fn check_live_dataset_create_and_resize_delivery(machine: bool) {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_dataset_property_changes_survive_failed_json_delivery() {
+    check_live_dataset_property_changes_survive_failed_delivery(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_property_changes_survive_failed_text_delivery() {
+    check_live_dataset_property_changes_survive_failed_delivery(false);
+}
+
+fn check_live_dataset_property_changes_survive_failed_delivery(machine: bool) {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "property-receipt-delivery");
     json(pool.create().arg("--no-mount"));
@@ -17968,13 +17978,20 @@ fn live_dataset_property_changes_survive_failed_json_delivery() {
     let read = |kind: &str, target: &str, key: &str| json(ctl().args([kind, "get", target, key]))["value"].clone();
     let write = |kind: &str, target: &str, key: &str, assignment: &str, action: &str| {
         let full = File::options().write(true).open("/dev/full").unwrap();
-        let output = ctl().args([kind, "set", target, assignment, "--json"])
-            .stdout(Stdio::from(full)).output().unwrap();
+        let mut command = ctl();
+        command.args([kind, "set", target, assignment]).stdout(Stdio::from(full));
+        if machine {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("failed to write live property update JSON to stdout:"), "{stderr}");
+        let format = if machine { "JSON" } else { "text" };
+        assert!(stderr.contains(&format!("failed to write live property update {format} to stdout:")), "{stderr}");
         assert!(stderr.contains(&format!("property {key:?} {action} on {kind} {target:?}")), "{stderr}");
-        assert!(!stderr.contains("panicked") && !stderr.contains("7MiB") && !stderr.contains("7340032"), "{stderr}");
+        assert_eq!(stderr.lines().count(), 2, "{stderr}");
+        assert!(!stderr.contains("panicked") && !stderr.contains("7MiB")
+            && !stderr.contains("7 MiB") && !stderr.contains("7340032"), "{stderr}");
     };
     let before = changes.each_ref().map(|(kind, target, key, ..)| read(*kind, *target, *key));
     for (kind, target, key, assignment, expected) in &changes {

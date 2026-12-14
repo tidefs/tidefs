@@ -525,6 +525,54 @@ fn live_device_get_checks_exact_member_and_property_selection() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn live_dataset_set_text_identifies_the_completed_request_without_the_value() {
+    for (kind, target, key, value, displayed) in [
+        ("filesystem", "exact", "space.quota", "7MiB", "7 MiB"),
+        ("volume", "exact/vol", "access.readonly", "on", "on"),
+    ] {
+        for clear in [false, true] {
+            let assignment = format!("{key}={}", if clear { "-" } else { value });
+            let text = if clear {
+                format!("cleared '{key}' (now using default/inherited value)")
+            } else {
+                format!("{key} = {displayed}")
+            };
+            let run = |response, fail_stdout| {
+                let root = tempfile::tempdir().unwrap();
+                let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetSet,
+                    LivePoolAdminOutput::Human, response);
+                let mut command = inventory_command(root.path(), &[kind, "set", target, &assignment], false);
+                if fail_stdout {
+                    command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+                }
+                let output = command.output().unwrap();
+                owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+                output
+            };
+            let normal = run(LivePoolAdminResponse::ok_text(&text), false);
+            assert!(normal.status.success() && normal.stderr.is_empty(), "{normal:?}");
+            assert_eq!(normal.stdout, format!("{text}\n").into_bytes());
+
+            let failed = run(LivePoolAdminResponse::ok_text(&text), true);
+            let error = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(1), "{error}");
+            let (diagnostic, summary) = error.split_once('\n').unwrap();
+            let action = if clear { "cleared" } else { "set" };
+            assert!(diagnostic.starts_with("tidefsctl dataset set: failed to write live property update text to stdout:"), "{error}");
+            assert_eq!(summary, format!("tidefsctl dataset set: property {key:?} {action} on {kind} {target:?}\n"));
+            assert!(!error.contains(&text), "{error}");
+
+            let refused = run(LivePoolAdminResponse::error(2, "owner declined update"), true);
+            let error = String::from_utf8_lossy(&refused.stderr);
+            assert_eq!(refused.status.code(), Some(2), "{error}");
+            assert!(error.contains("refused request: owner declined update"), "{error}");
+            assert!(!error.contains("failed to write") && !error.contains(summary.trim()), "{error}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_dataset_set_preserves_outcome_when_stdout_fails() {
     for (kind, target, name, key, set, value, display) in [
