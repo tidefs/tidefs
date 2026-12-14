@@ -295,17 +295,20 @@ parks the publisher at the witness write; use the untraced comparison
 for throughput. An early block issue is not a durability receipt.
 
 `compact-write.py --group` enables the private checkpoint-group candidate
-on an overlapping writable mount. It gates the first body long enough
-for the second job to finish, then checks the exact selected generation
-and both mounted replies. It also checks the singleton route, errors at
-both barriers, interrupted selection, corruption and checkpoint reuse.
-The gated fixture establishes group semantics, not group frequency or
-throughput under ordinary scheduling.
+on an overlapping writable mount. First hold the head until the tail's
+exact broker receipt is visible. At the first normal copy, the grouped
+arm reopens both writes; the same cut with grouping disabled reopens
+only the head. In a separate test, hold the tail after admission and
+check that the head completes without waiting for it. The fixture also
+covers singleton writes, both barrier errors, selected-body corruption
+and checkpoint reuse. For a damaged winner, both import modes must
+report a closure error and leave the selectors unchanged. These process
+cuts do not establish group frequency, throughput, or power-loss behavior.
 
 On `experiment/arena-checkpoint-group`, run
-`compare.py --compare-compact group-matched` after the mounted cuts pass. Use the same binary for the
-unhinted compact and grouped arms, and run OpenZFS standard on the same
-scratch device. This mode reports the existing two-client sync-after-each
+`compare.py --compare-compact group-matched` after the mounted cuts pass.
+Use the same binary for the unhinted compact and grouped arms, and run
+OpenZFS standard on the same scratch device. This mode reports the existing two-client sync-after-each
 workload separately from `burst-sync`, which syncs after every eight
 writes per client and includes both final closes in elapsed time. Each
 client waits for its own writes but does not wait for the other client

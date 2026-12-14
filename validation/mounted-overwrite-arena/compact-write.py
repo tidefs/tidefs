@@ -64,9 +64,11 @@ class Case:
             proc.stdin = None
         return proc
 
-    def lane(self, lane, hold=False, stage=None, hint_error=False):
+    def lane(self, lane, hold=False, stage=None, hint_error=False, hold_tail=None):
         # The first writable epoch leaves grain 3 as the first free row.
-        gate = (*self.ids[0][:2], 3, self.path) if hold else ()
+        gates = (*self.ids[0][:2], 3, self.path) if hold else ()
+        if hold_tail is not None:
+            gates += (*self.ids[0][:2], 5, hold_tail)
         cap = 1 if self.pair and not (self.overlap or self.group) and lane == "write" else 2
         env = self.cut_env(0, stage) if stage else None
         if lane == "write" and (self.write_trace or self.group):
@@ -77,7 +79,7 @@ class Case:
                        TIDEFS_COMPACT_QA_WRITEBACK="1", TIDEFS_ARENA_QA_WRITEBACK_LOG=str(self.path / "hints"))
             if hint_error:
                 env["TIDEFS_ARENA_QA_WRITEBACK_FAIL"] = "1"
-        worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gate, env=env)
+        worker = self.launch("tidefs-compact-qa-media", lane, self.sockets, self.locks, cap, *gates, env=env)
         until(lambda: (self.sockets / f"arena-{lane}.sock").exists(), f"{lane} lane startup")
         return worker
 
@@ -89,24 +91,41 @@ class Case:
                     TIDEFS_ARENA_QA_RELEASE=str(self.path / "cut-release"),
                     TIDEFS_ARENA_QA_FAIL=str(self.path / "cut-fail"))
 
-    def mount(self, idx, writable=True, cut=None, generation=None, valid=True):
+    def mount(self, idx, writable=True, cut=None, generation=None, valid=True, separate=False,
+              refusal=None):
+        assert refusal is None or not valid
         target = self.targets[idx]
         env = self.cut_env(idx, cut) if cut else None
+        if not valid:
+            env = dict(os.environ) if env is None else env
+            env.pop("LD_PRELOAD", None)
         if generation is not None:
             env["TIDEFS_ARENA_QA_GENERATION"] = str(generation)
-        if writable and self.pair:
+        # A failed-import probe reaches recovery with no wire interposer.
+        # The interposer opens its log with O_EXCL; the previous writable
+        # mount's log must not be able to manufacture the expected failure.
+        if writable and self.pair and valid:
             env = dict(os.environ) if env is None else env
             preload = env.get("LD_PRELOAD")
             env["LD_PRELOAD"] = f"{preload}:{self.wire}" if preload else str(self.wire)
             env["TIDEFS_ARENA_QA_WRITE_FLAGS"] = str(self.path / f"wire-{idx}")
-        if writable and self.group:
-            env = dict(os.environ if env is None else env, TIDEFS_COMPACT_QA_CHECKPOINT_GROUP="1")
+        if self.group:
+            env = dict(os.environ) if env is None else env
+            # Compare the same two-flight path with only grouping toggled.
+            env.pop("TIDEFS_COMPACT_QA_CHECKPOINT_GROUP", None)
+            env.pop("TIDEFS_COMPACT_OWNER_TRACE", None)
+            if writable and not separate:
+                env["TIDEFS_COMPACT_QA_CHECKPOINT_GROUP"] = "1"
         flags = (("--write-overlap" if self.overlap or self.group else "--write"),) if writable else ()
+        start = os.fstat(self.log.fileno()).st_size if refusal else None
         proc = self.launch("tidefs-compact-qa-mount", self.members[idx], target,
                            self.locks, self.sockets, f"compact-qa-{idx}", *self.ids[idx],
                            *flags, key=True, env=env)
         if not valid:
             assert proc.wait(timeout=4) != 0 and not attached(target)
+            if start is not None:
+                observed = os.pread(self.log.fileno(), 4096, start)
+                assert refusal in observed, observed
             return proc
         until(lambda: proc.poll() is not None or mounted(target), "compact mount startup")
         assert proc.poll() is None
@@ -630,14 +649,20 @@ def writeback_hint(case, fail):
 
 def checkpoint_group(case, stage):
     case.lane("read")
-    case.lane("write", hold=True)
+    blocked = case.path / "held-tail" if stage == "head-only" else None
+    if blocked is not None:
+        blocked.mkdir()
+    case.lane("write", hold=True, hold_tail=blocked)
+    separate = stage == "separate-normal"
     cut_stage = {
         "damage": "before-witness",
         "single": "before-witness",
-        "selected-damage": "normal-stable",
+        "selected-damage": "one-normal",
         "reuse": "normal-stable",
+        "head-only": "normal-stable",
+        "separate-normal": "one-normal",
     }.get(stage, stage)
-    owner = case.mount(0, cut=cut_stage, generation=4)
+    owner = case.mount(0, cut=cut_stage, generation=4, separate=separate)
     old = case.choices(0)
     (case.path / "arm").touch()
     alpha = case.alpha(0, ord("X"))
@@ -645,15 +670,20 @@ def checkpoint_group(case, stage):
     beta = None
     if stage != "single":
         beta = case.write(0, "beta", ord("Y"))
-        broker = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
-        rows = case.path / "write.rows"
-        until(lambda: rows.stat().st_size == broker["BROKER"].size, "tail did not finish before head")
-        row, = broker["broker_rows"](rows)
-        assert row[:3] == (*map(bytes.fromhex, case.ids[0][:2]), owner.pid)
-        assert (row[6], row[7], row[13]) == (5, 1, 1), row
+        if blocked is not None:
+            until((blocked / "started").exists, "tail was not admitted before head released")
+            case.grain(0, 5, 0)
+        else:
+            broker = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+            rows = case.path / "write.rows"
+            until(lambda: rows.exists() and rows.stat().st_size >= broker["BROKER"].size,
+                  "tail did not finish before head")
+            row, = broker["broker_rows"](rows)
+            assert row[:7] == (*map(bytes.fromhex, case.ids[0][:2]), owner.pid, 4, 2, 4, 5)
+            assert (row[7], row[13]) == (1, 1), row
+            case.grain(0, 5, ord("Y"))
         assert beta.poll() is None
         assert case.choices(0) == old
-        case.grain(0, 5, ord("Y"))
     (case.path / "release").touch()
     until(lambda: (case.path / "cut-ready").exists(), f"missing group {stage} cut")
     assert alpha.poll() is None and (beta is None or beta.poll() is None)
@@ -664,14 +694,26 @@ def checkpoint_group(case, stage):
     if cut_stage == "before-witness":
         assert before == old
     else:
-        assert struct.unpack_from("<QQQQ", witness, 40) == (4, 0, 2, 5)
+        expected = (4, 15, 2, 3) if separate or blocked is not None else (4, 0, 2, 5)
+        assert struct.unpack_from("<QQQQ", witness, 40) == expected
         if stage in ("witness", "witness-sync"):
             assert (first, second) == tuple(old[:2])
-        elif stage == "one-normal":
+        elif cut_stage == "one-normal":
             assert first == witness and second == old[1]
         else:
             assert before == [witness] * 3
-    if stage == "damage":
+    if blocked is not None:
+        (case.path / "cut-release").touch()
+        exact(alpha, b"")
+        assert beta.poll() is None
+        case.grain(0, 5, 0)
+        assert case.head(0) == (4, 15, 2, 3)
+        case.check_alpha(0, ord("X"))
+        (blocked / "release").touch()
+        exact(beta, b"")
+        assert case.head(0) == (5, 16, 2, 5)
+        case.stop(0, owner)
+    elif stage == "damage":
         helpers["mutate"](case.members[0], DATA + 5 * GRAIN)
         (case.path / "cut-release").touch()
         fails(alpha, errno.EIO)
@@ -685,7 +727,7 @@ def checkpoint_group(case, stage):
         fails(beta, errno.EIO)
         assert case.choices(0) == before
         case.stop(0, owner, clean=False)
-    elif stage in ("normal-stable", "single", "selected-damage", "reuse"):
+    elif stage in ("normal-stable", "single", "reuse"):
         (case.path / "cut-release").touch()
         exact(alpha, b"")
         if beta is None:
@@ -703,29 +745,32 @@ def checkpoint_group(case, stage):
             case.stop(0, owner)
         else:
             case.kill(0, owner)
-        if stage == "selected-damage":
-            helpers["mutate"](case.members[0], DATA + 5 * GRAIN)
-            case.mount(0, writable=False, valid=False)
-            case.mount(0, valid=False)
-            assert case.choices(0) == before
-            helpers["mutate"](case.members[0], DATA + 5 * GRAIN)
     else:
         case.kill(0, owner)
         for writer in (alpha, beta):
             writer.communicate(timeout=4)
             assert writer.returncode != 0
+        if stage == "selected-damage":
+            offset = DATA + 5 * GRAIN
+            case.grain(0, 5, ord("Y"))
+            helpers["mutate"](case.members[0], offset)
+            case.mount(0, writable=False, valid=False, refusal=b"compact selection: UnverifiedClosure")
+            case.mount(0, valid=False, refusal=b"compact handoff: UnverifiedClosure")
+            assert case.choices(0) == before
+            helpers["mutate"](case.members[0], offset)
     owner = case.mount(0, writable=False)
     # For normal-sync EIO the kernel keeps both newly written normals.
     # This process-cut result says nothing about which bytes survive power loss.
-    committed = stage in ("one-normal", "normal-stable", "normal-sync", "selected-damage", "reuse")
-    alpha_new = committed or stage == "single"
+    committed = stage in ("one-normal", "normal-stable", "normal-sync", "selected-damage", "reuse", "head-only")
+    alpha_new = committed or stage in ("single", "separate-normal")
     byte = ord("T") if stage == "reuse" else ord("X" if alpha_new else "A")
     case.check_alpha(0, byte, selected=alpha_new)
     exact(case.read(0, "beta"), (b"Y" if committed else b"C") * GRAIN)
     for i, orig in enumerate(b"ABC"):
         case.grain(0, i, orig)
     case.stop(0, owner)
-    print(f"PASS checkpoint group {stage}: exact ordered recovery", flush=True)
+    print(f"PASS checkpoint group {stage}: cold alpha {'new' if alpha_new else 'old'}, "
+          f"beta {'new' if committed else 'old'}", flush=True)
 
 
 def main():
@@ -773,8 +818,8 @@ def main():
         if args.writeback:
             entries = ("hint-before-witness", "hint-error", "short-second", "staged-damage", "witness", "one-normal")
         if args.group:
-            entries = ("single", "before-witness", "witness", "one-normal", "normal-stable", "damage",
-                       "witness-sync", "normal-sync", "selected-damage", "reuse")
+            entries = ("single", "head-only", "separate-normal", "before-witness", "witness", "one-normal",
+                       "normal-stable", "damage", "witness-sync", "normal-sync", "selected-damage", "reuse")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
