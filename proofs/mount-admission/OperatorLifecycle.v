@@ -1054,6 +1054,27 @@ Qed.
 
 Print Assumptions live_scrub_findings_require_matching_identity.
 
+Definition live_committed_volume_scrub_report expected reply legacy_name requested reported
+    committed_read_only success pass error_matches :=
+  live_pool_scrub_report expected reply legacy_name && Nat.eqb requested reported &&
+  committed_read_only && Bool.eqb success pass && error_matches.
+
+Theorem live_committed_volume_scrub_requires_exact_target_and_verdict
+    expected reply legacy_name requested reported committed_read_only success pass error_matches :
+  live_committed_volume_scrub_report expected reply legacy_name requested reported
+    committed_read_only success pass error_matches = true ->
+  reply = Some expected /\ legacy_name = fst expected /\ requested = reported /\
+  committed_read_only = true /\ pass = success /\ error_matches = true.
+Proof.
+  unfold live_committed_volume_scrub_report. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[[[Pool Target] Scope] Verdict] Error].
+  apply live_scrub_findings_require_matching_identity in Pool as [Identity Legacy].
+  repeat split; try assumption.
+  symmetry. apply Bool.eqb_true_iff. exact Verdict.
+Qed.
+
+Print Assumptions live_committed_volume_scrub_requires_exact_target_and_verdict.
+
 (* A failed snapshot scan is still a report about an exact Pool, unlike a
    typed refusal before dispatch. The scan verdict never bypasses identity. *)
 Definition live_snapshot_scrub_report (_passed : bool) := live_pool_scrub_report.

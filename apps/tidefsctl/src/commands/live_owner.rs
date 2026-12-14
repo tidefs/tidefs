@@ -1276,6 +1276,12 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
+    let volume_scrub_json = route.json && (route.command, route.operation) == ("volume", "scrub");
+    if volume_scrub_json && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
+        let report = parse_live_volume_scrub_report(&response.body, route, exit_code == 0)?;
+        println!("{report:#}");
+        return Ok(exit_code);
+    }
     if route.json && matches!((route.command, route.operation), ("pool" | "snapshot", "scrub"))
         && !matches!(&response.body, LivePoolAdminResponseBody::Error { .. })
     {
@@ -1566,6 +1572,13 @@ fn print_live_owner_response(
                 .as_deref()
                 .map(parse_live_owner_machine_json)
                 .transpose()?;
+            if volume_scrub_json && detail.as_ref().is_some_and(|value| {
+                value.get("pass").is_some() || value.get("scan_error").is_some()
+            }) {
+                return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "typed volume scrub error must not carry scan findings",
+                )));
+            }
             if dataset_list_json && detail.as_ref().is_some_and(|value| value.get("items").is_some()) {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
                     "failed live dataset list must carry an error, not inventory rows",
@@ -1892,6 +1905,43 @@ fn print_live_owner_status_classification(route: &LivePoolRoute<'_>) {
     for line in live_owner_status_human_lines(route) {
         println!("{line}");
     }
+}
+
+fn parse_live_volume_scrub_report(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+    success: bool,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    let LivePoolAdminResponseBody::MachineJson(body) = body else {
+        return Err(malformed("expected a machine JSON volume scrub report"));
+    };
+    let value = parse_live_owner_machine_json(body)?;
+    if !reply_confirms_pool(&value, route) || value["pool"].as_str() != Some(route.pool) {
+        return Err(malformed("live volume scrub report did not confirm the requested Pool name and UUID"));
+    }
+    let Some(LivePoolAdminArg::String(volume)) = route.args.0.get("volume") else {
+        return Err(malformed("missing requested volume scrub target"));
+    };
+    let returned = value["target"].as_str().and_then(|target| target.split_once('/'));
+    if returned != Some((route.pool, volume.as_str())) {
+        return Err(malformed("live volume scrub report did not confirm the requested volume"));
+    }
+    if value["scope"].as_str() != Some("committed-volume")
+        || value["state_source"].as_str() != Some("live-owner")
+        || value["repair_attempted"].as_bool() != Some(false)
+    {
+        return Err(malformed("live volume scrub report did not confirm a read-only committed-volume scan"));
+    }
+    let scan_error_matches = if success {
+        value.get("scan_error").is_some_and(serde_json::Value::is_null)
+    } else {
+        value["scan_error"].as_str().is_some_and(|error| !error.is_empty())
+    };
+    if value["pass"].as_bool() != Some(success) || !scan_error_matches {
+        return Err(malformed("live volume scrub report verdict did not match the exit code"));
+    }
+    Ok(value)
 }
 
 fn parse_live_integrity_report(
