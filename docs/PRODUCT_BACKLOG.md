@@ -23985,9 +23985,12 @@ that neither open nor release supplants the last observed or explicit time.
 | Mounted control log | `ddef632ea683e34dbf9c1e434346d4b66d83ef7343e3997dc17135141d6e1ce6` |
 | Mounted fix log | `c5c298c95d809b17a1f68c9a5b0f7c70026431ecd859375ecad01ae51de435a8` |
 
-**Taken — snajpagent 1c37, `O_NOATIME` for local FUSE directory reads.**
-Check the descriptor's current read flags when Linux enumerates a directory.
-Keep directory cookies, mount-wide suppression, and guest behavior unchanged.
+**Local Linux FUSE directory reads honor `O_NOATIME`.** `READDIR` and
+`READDIRPLUS` use the descriptor's current flag. Setting it through `F_SETFL`
+preserves the directory's atime; clearing it restores the mount's policy.
+The Linux regression lists the same entries throughout and checks timestamps
+after export and reopen. Removing flag forwarding from either request alone
+made the regression fail. Guest behavior is unchanged.
 
 **Local FUSE directory reads honor `relatime` with writeback enabled.**
 On Linux, looking up a name left the directory's timestamps unchanged;
