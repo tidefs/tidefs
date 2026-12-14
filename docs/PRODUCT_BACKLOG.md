@@ -3502,6 +3502,10 @@ using its counts and reads only complete entries within the scan bound. A
 healthy member still supplies its root in either input order. Independently
 checked segment footer evidence is unchanged.
 
+**Taken — snajpagent ba0690, bind diagnostic footer lookup to its member.**
+Look for sealed segment footers only on the member whose checked table
+describes their location. Leave Pool-wide segment inventory separate.
+
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
 label claimed index 2. Offline `pool status` now reports the path, index,
