@@ -21742,10 +21742,13 @@ Only the run records and exact source references were retained. No claim is
 made about interrupted label publication or zeroing, sanitization, clustered
 destruction, or cumulative release acceptance.
 
-**Taken — snajpagent 1c37, visible writable root for managed Linux topology changes.**
-Refuse device removal, replacement, and Pool repair if a parent mount hides
-the registered writable root. Verify on a two-member Pool that removal leaves
-labels unchanged while covered and succeeds after removing the cover.
+**Managed Linux topology changes require an uncovered writable root.**
+Device removal, replacement, and Pool repair share a gate that refuses when
+a parent mount hides the registered writable root. On a two-member Linux
+Pool, removal previously committed while the root was hidden. It now refuses
+without changing either member's labels. After removing the cover, the same
+owner completed removal, and read-only reimport of the survivor recovered the
+file byte for byte.
 
 **Installed supervised device removal and restart.** The offline default
 package at `tidefs/tidefs@42282dfb3` refused ordinary removal with only its
