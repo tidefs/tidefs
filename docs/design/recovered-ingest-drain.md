@@ -1880,6 +1880,17 @@ funded publication. The [pinned two-copy gate](../../validation/fuse-full-copy-r
 checks both FUSE profiles with distinct second-copy bytes and exact owner-loss
 recovery. No new on-disk format or recovery-floor change is implied here.
 
+In an archived diagnostic that preserved the stock first copy, the Strict
+pre-truncate cut had one lane wide enough for a contiguous 180,224-byte
+inventory and descriptor. Whole live records also needed that lane,
+leaving 64,272 bytes there. An offline reconstruction placed all 127
+whole relocations and 43 independent 4 KiB control sectors in disjoint,
+predecessor-free ranges with no spare sector in that layout. The existing
+control image needed 44 sectors. On that cut, a split control representation
+would have to save at least one sector in this placement, including any
+index and authentication overhead. This is not a bound on all placements,
+a selected checkpoint, or evidence that subsequent replacements fit.
+
 ## Check the recovery boundary on the carrier
 
 [RecoveredIngestDrain.v](../../proofs/local-root/RecoveredIngestDrain.v)

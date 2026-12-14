@@ -38767,7 +38767,7 @@ and cold writeback log SHA-256, respectively:
 `c4c81ed9245e0df3e93cee868e771371adfd94f26b65130edd81ff49924add77`,
 `abb4ef23c8f5f649c454939024bccd6924e8f2a31f2b88e2ade5f7bbbf3bf746`.
 
-**Taken — session five, xfstests formal verification:** inventory the pinned
+**Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
 observable success, refusal and recovery obligations to checked models; keep
@@ -38930,7 +38930,7 @@ at `c6debc5`. A separate mount of the same build matched 60 successful and
 90 refused operations against the extracted model, including identities
 and contents. Native K7 and interrupted rename recovery remain unverified.
 
-**Taken — session five, mounted fill admission:** `generic/015` models
+**Open — mounted fill admission:** `generic/015` models
 prefix preservation at ENOSPC and capacity recovery separately. The pinned
 sized-scratch helper excludes `fuse` and `tidefs`, so a separate mounted
 regression is required. On `4ede515`, a writable FUSE mount on a private
@@ -44856,7 +44856,7 @@ Do not resize the two fixed banks again. Preserve exact durable release,
 keep body and publication funding separate, and bound the authority change
 per selected publication rather than paying for another full inventory.
 
-**Taken — session five, mounted `generic/077` space reuse:** finish both
+**Open — mounted `generic/077` space reuse:** finish both
 copy passes on the full 256 MiB carrier, including the first replacement
 write after truncate releases space. Preserve the inode, ACL and unrelated
 files through the rewrite and owner-loss recovery. At `6cc3fcf7` both FUSE
@@ -44869,7 +44869,7 @@ credit. Keep admission on real credit and coordinate the release/geometry
 boundary with session three; this claim does not replace raw selector or
 protection ownership, or session two's retained partial-chunk work.
 
-Session five owns mounted file and directory admission for this row. Budget
+The mounted admission owner must budget
 publication before acknowledging new work; a clean refusal must preserve
 previously accepted changes. This excludes session six's Pool catalog rename
 and dataset creation, and leaves raw free-space inventory, protected locations,
@@ -44895,6 +44895,15 @@ reached 257,357,566 bytes and 194 complete files. The second copy left 52
 files shorter in each profile. Both runs recovered the exact 231-path tree after `fsync`, owner `SIGKILL`, and fresh read-only import.
 The upstream output matched; the refill check failed. Keep the
 unmodified-source row, this acceptance test, and the six-pass gate distinct.
+
+On December 14, 2026, a clean CLI build from `tidefs/tidefs@0ae57bfa9`
+re-ran the pinned acceptance test on 256 MiB Linux loop devices. Both first
+copies met the stock floor at every path (257,357,566 bytes, 194 complete
+files). Strict left 53 files shorter on the second copy; Writeback left 49.
+After `fsync`, owner `SIGKILL`, and fresh read-only import, both recovered
+the exact acknowledged data, EOF, inode and metadata on all 231 paths.
+This confirms recovery of accepted work, not sustained reuse. No refill
+fix was selected for delivery.
 
 **Mounted `generic/077` — refresh parent link counts.**
 After the first copy, Writeback reported two directories with link count 2
