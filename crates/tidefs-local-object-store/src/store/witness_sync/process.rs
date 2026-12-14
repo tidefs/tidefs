@@ -11,7 +11,10 @@ use std::{
     fs::File,
     io::{self, IoSlice, IoSliceMut},
     mem::MaybeUninit,
-    os::{fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd}, unix::fs::MetadataExt},
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::fs::MetadataExt,
+    },
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -50,15 +53,27 @@ fn send(peer: BorrowedFd<'_>, packet: &[u8; PACKET_LEN], file: Option<&File>) ->
     Ok(())
 }
 
-fn receive(peer: BorrowedFd<'_>, want_member: bool) -> io::Result<([u8; PACKET_LEN], Option<File>)> {
+fn receive(
+    peer: BorrowedFd<'_>,
+    want_member: bool,
+) -> io::Result<([u8; PACKET_LEN], Option<File>)> {
     let mut packet = [0u8; PACKET_LEN];
     let mut control = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut aux = RecvAncillaryBuffer::new(&mut control);
-    let msg = recvmsg(peer, &mut [IoSliceMut::new(&mut packet)], &mut aux, RecvFlags::CMSG_CLOEXEC)?;
+    let msg = recvmsg(
+        peer,
+        &mut [IoSliceMut::new(&mut packet)],
+        &mut aux,
+        RecvFlags::CMSG_CLOEXEC,
+    )?;
     if msg.bytes == 0 {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
-    if msg.bytes != PACKET_LEN || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+    if msg.bytes != PACKET_LEN
+        || msg
+            .flags
+            .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
+    {
         return Err(invalid("incomplete member sync packet"));
     }
     let mut member = None;
@@ -80,7 +95,10 @@ fn receive(peer: BorrowedFd<'_>, want_member: bool) -> io::Result<([u8; PACKET_L
 }
 
 fn member_id(member: &File) -> io::Result<[u8; 16]> {
-    let stat = member.metadata()?;
+    identity(&member.metadata()?)
+}
+
+fn identity(stat: &std::fs::Metadata) -> io::Result<[u8; 16]> {
     if !stat.is_file() {
         return Err(invalid("sync probe requires a disposable regular member"));
     }
@@ -97,7 +115,12 @@ pub(crate) struct Worker {
 
 impl Worker {
     pub(crate) fn spawn() -> io::Result<Self> {
-        let (channel, worker) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let (channel, worker) = socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )?;
         let deadline = Some(Duration::from_secs(8));
         for fd in [&channel, &worker] {
             set_socket_timeout(fd, Timeout::Recv, deadline)?;
@@ -112,7 +135,12 @@ impl Worker {
         Ok(Self { channel, child })
     }
 
-    pub(crate) fn issue(&mut self, member: &File, mode: Mode, while_held: impl FnOnce()) -> io::Result<()> {
+    pub(crate) fn issue(
+        &mut self,
+        member: &File,
+        mode: Mode,
+        while_held: impl FnOnce(),
+    ) -> io::Result<()> {
         // Linux permits fdatasync on a read-only regular descriptor. Reopen
         // only through the already admitted handle, then check exact identity.
         let read_only = File::open(format!("/proc/self/fd/{}", member.as_raw_fd()))?;
@@ -129,7 +157,9 @@ impl Worker {
         drop(read_only);
         packet[0] = READY;
         if receive(channel, false)?.0 != packet {
-            return Err(invalid("worker readiness does not match member sync attempt"));
+            return Err(invalid(
+                "worker readiness does not match member sync attempt",
+            ));
         }
         while_held();
         if !matches!(mode, Mode::Disconnect) {
@@ -139,7 +169,9 @@ impl Worker {
         let (completion, _) = receive(channel, false)?;
         packet[0] = DONE;
         if completion[..33] != packet[..33] {
-            return Err(invalid("worker completion does not match member sync attempt"));
+            return Err(invalid(
+                "worker completion does not match member sync attempt",
+            ));
         }
         let errno = i32::from_le_bytes(completion[33..].try_into().unwrap());
         if errno < 0 {
@@ -148,20 +180,44 @@ impl Worker {
         if !self.child.wait()?.success() {
             return Err(io::Error::other("sync worker failed before terminal exit"));
         }
-        if errno == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(errno)) }
+        if errno == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(errno))
+        }
     }
 
-    pub(crate) fn still_running(&mut self) -> io::Result<bool> {
-        Ok(self.child.try_wait()?.is_none())
+    pub(crate) fn retains(&mut self, member: &File) -> io::Result<bool> {
+        if self.child.try_wait()?.is_some() {
+            return Ok(false);
+        }
+        let expected = member_id(member)?;
+        let fds = std::fs::read_dir(format!("/proc/{}/fd", self.child.id()))?;
+        for entry in fds {
+            let path = entry?.path();
+            // Inspect the retained descriptor via procfs without opening
+            // arbitrary worker descriptors as files in the proprietor.
+            if std::fs::metadata(path)
+                .is_ok_and(|stat| identity(&stat).is_ok_and(|id| id == expected))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn reap(&mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_none() {
+            self.child.kill()?;
+            self.child.wait()?;
+        }
+        Ok(())
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        let _ = self.reap();
     }
 }
 
@@ -195,9 +251,13 @@ fn member_sync_process_worker() -> io::Result<()> {
     if receive(channel, false)?.0 != packet {
         return Err(invalid("release does not match admitted sync"));
     }
-    let result = if mode == Mode::IoError as u8 { Err(rustix::io::Errno::IO) }
-        else if [Mode::Sync as u8, Mode::Stale as u8].contains(&mode) { rustix::fs::fdatasync(&member) }
-        else { return Err(invalid("unknown witness operation")); };
+    let result = if mode == Mode::IoError as u8 {
+        Err(rustix::io::Errno::IO)
+    } else if [Mode::Sync as u8, Mode::Stale as u8].contains(&mode) {
+        rustix::fs::fdatasync(&member)
+    } else {
+        return Err(invalid("unknown witness operation"));
+    };
     drop(member);
     packet[0] = DONE;
     if mode == Mode::Stale as u8 {

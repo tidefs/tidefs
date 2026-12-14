@@ -37665,7 +37665,8 @@ mod tests {
                 Mode::Stale => assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidData)),
                 Mode::Disconnect => {
                     assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.kind() == io::ErrorKind::BrokenPipe));
-                    assert!(worker.borrow_mut().still_running().unwrap());
+                    let member = fs::File::open(&config.devices[0].path).unwrap();
+                    assert!(worker.borrow_mut().retains(&member).unwrap());
                 }
             }
             if !matches!(mode, Mode::Sync) {
@@ -37673,13 +37674,23 @@ mod tests {
                 assert!(pool.sync_all().is_err());
             }
             // Reap the child (even after a result is lost) before releasing the Pool.
+            worker.borrow_mut().reap().unwrap();
             drop(worker);
             drop(pool);
-            let reader = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            let reader = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
             let selected = reader.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
             if matches!(mode, Mode::Sync) { assert_eq!(selected.0, b"successor"); }
             else { assert_eq!(selected, prior); }
-            eprintln!("cross_process mode={mode:?} exact_reopen=true");
+            drop(reader);
+            let mut successor = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            assert_eq!(successor.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(selected));
+            let guard = ObjectKey::from_name(b"new owner after handoff");
+            successor.put(IoClass::Data, guard, b"new owner bytes").unwrap();
+            successor.sync_all().unwrap();
+            drop(successor);
+            let reader = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(reader.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"new owner bytes"[..]));
+            eprintln!("cross_process mode={mode:?} exact_reopen=true writable_reopen=true");
         }
     }
 
