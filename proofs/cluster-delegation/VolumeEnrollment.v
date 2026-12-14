@@ -99,6 +99,19 @@ Theorem named_credential_is_never_replaced staged synced old :
   credential_publish staged synced (Some old) = Some old.
 Proof. reflexivity. Qed.
 
+(* The caller can identify a newly published bundle on output failure only
+   after the parent sync succeeds. Receipt delivery is not enrollment. *)
+Definition credential_lost_receipt (named : option nat)
+    (parent_synced delivered : bool) :=
+  if parent_synced && negb delivered then named else None.
+
+Theorem credential_lost_receipt_requires_synced_name named synced delivered id :
+  credential_lost_receipt named synced delivered = Some id ->
+  named = Some id /\ synced = true /\ delivered = false.
+Proof. now destruct synced, delivered. Qed.
+
+Print Assumptions credential_lost_receipt_requires_synced_name.
+
 Definition allowed_leaf (request_proves_key explicit_role signer_matches : bool) :=
   request_proves_key && explicit_role && signer_matches.
 

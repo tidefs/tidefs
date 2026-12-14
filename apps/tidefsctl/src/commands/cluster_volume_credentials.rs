@@ -11,7 +11,7 @@ use rcgen::{
 };
 use rustls::{pki_types::ServerName, server::ParsedCertificate};
 use std::{
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 use time::{Duration, OffsetDateTime};
@@ -222,6 +222,11 @@ pub(in crate::commands::cluster) fn run(command: Command) -> io::Result<()> {
             out
         }
     };
-    println!("Credential bundle: {}", out.display());
-    Ok(())
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "Credential bundle: {}", out.display())
+        .and_then(|()| stdout.flush())
+        .map_err(|error| io::Error::other(format!(
+            "credential bundle published at {}; could not deliver its path to stdout: {error}; keep the existing bundle with its owner and verify it before use",
+            out.display(),
+        )))
 }
