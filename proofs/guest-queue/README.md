@@ -355,6 +355,15 @@ also checks a two-word capacity increase and rejects shrink and live
 growth. The proof assumes the manager uses the actual pinned geometry.
 It doesn't cover manager isolation or the external address decoder.
 
+`CardPeer.Board.cold_release` and `Board.isolated_release` model the
+[firmware driver's](../../gateware/frame/firmware/card.c) release decision.
+A grant with uncertain acknowledgement, incomplete or incorrect generation
+readback, or unsafe status cannot permit a link. Cold boot requires both
+confirmations. Replacement preserves the other link's permission. These
+lemmas don't establish that a platform callback implements the transaction
+or gating contract. The Linux harness checks failures across the actual
+Wishbone slave and the generated card.
+
 ### Storage attachment
 
 `card.sh` checks `attachment_step` in [Attachment.sv](Attachment.sv)

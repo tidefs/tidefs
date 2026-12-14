@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 // Clock the LiteX card with LiteDRAM and a DFI-level DDR3 model.
 #include "Vtidefs_ddr_sim.h"
+#include "../firmware/card.h"
 #include <algorithm>
 #include <array>
 #include <deque>
@@ -25,7 +26,7 @@ static void require(bool valid, const char *why) {
 // the card cannot program its grants from an Ethernet packet.
 struct Mac {
     int ethernet = -1, manager = -1;
-    array<uint32_t, 8> key{};
+    tidefs_grant active{};
     vector<uint8_t> lost, saved;
     bool writing = false, retried = false, read_only = false;
     deque<vector<uint8_t>> sent;
@@ -41,37 +42,22 @@ struct Mac {
         require(flags >= 0 && !fcntl(frames, F_SETFL, flags | O_NONBLOCK), "nonblocking MAC");
     }
 
-    void grant(bool files, uint64_t &session, uint64_t &generation, uint64_t &sectors,
-               array<uint32_t, 5> &serial) {
-        bool initial = grants == 0;
-        first_packet = packets;
-        refusals = 0;
-        // Test harness only: little-endian generation, sectors, serial, mode, session, key.
-        uint8_t bytes[77];
-        for (size_t i = 0; i < sizeof bytes;) {
-            auto n = read(manager, bytes+i, sizeof bytes-i);
+    tidefs_grant receive_grant() const {
+        tidefs_grant next;
+        auto bytes = reinterpret_cast<uint8_t *>(&next);
+        for (size_t i = 0; i < sizeof next;) {
+            auto n = read(manager, bytes+i, sizeof next-i);
+            if (n < 0 && errno == EINTR) continue;
             require(n > 0, "lost management grant");
             i += n;
         }
-        uint64_t next, size;
-        memcpy(&next, bytes, 8);
-        memcpy(&size, bytes+8, 8);
-        require(next && next >= generation, "regressed attachment");
-        generation = next;
-        if (!files) {
-            require(size && (initial || (sectors <= size && !memcmp(serial.data(), bytes+16, 20))),
-                    "changed volume identity");
-            sectors = size;
-            memcpy(serial.data(), bytes+16, 20);
-        }
-        require(bytes[36] <= 1 && (!files || !bytes[36]), "bad access mode");
-        read_only = bytes[36];
-        uint64_t number;
-        memcpy(&number, bytes+37, 8);
-        require(number && (initial || number > session), "regressed session");
-        session = number;
-        require(memcmp(key.data(), bytes+45, 32), "reused session key");
-        memcpy(key.data(), bytes+45, 32);
+        return next;
+    }
+    void admit(const tidefs_grant &next) {
+        active = next;
+        first_packet = packets;
+        refusals = 0;
+        read_only = next.read_only;
         ++grants;
     }
     void drain() const {
@@ -297,8 +283,20 @@ struct Board {
     static constexpr unsigned region = 511, base = region << 15;
     Ddr volume{base + 7*4096, 4096}, hip{base, 4224}, ordinary{base + 8192, 4224};
 
-    uint64_t sectors = 16, generation[2] = {1, 1}, session[2] = {1, 1};
-    array<uint32_t, 5> serial{};
+    // Transport-only fault injection: lose the response, not the transaction.
+    int lose_reply = -1;
+    unsigned enable_calls = 0;
+    tidefs_bus bus{this, transfer, enable};
+
+    static void enable(void *context, bool files, bool allow) {
+        auto &board = *static_cast<Board *>(context);
+        if (allow) ++board.enable_calls;
+        (files ? board.c.file_online : board.c.net_online) = allow;
+    }
+    static tidefs_result transfer(void *context, bool write, unsigned at, uint32_t data,
+                                  uint32_t *reply) {
+        return static_cast<Board *>(context)->manage(write, at, data, *reply);
+    }
 
     Board() {
         c.mgmt_cyc = c.mgmt_stb = c.mgmt_we = c.mgmt_cti = c.mgmt_bte = 0;
@@ -310,53 +308,43 @@ struct Board {
         c.dma_ready = 1;
         c.cpl_valid = c.cpl_failed = 0;
     }
-    void attach() {
-        net.grant(false, session[0], generation[0], sectors, serial);
-        file.grant(true, session[1], generation[1], sectors, serial);
-    }
     // One Wishbone Classic transaction. Sample the result before the
     // terminating edge. A rejected operation must not return any data.
-    bool manage(bool write, unsigned address, uint32_t data, uint32_t &result) {
+    tidefs_result manage(bool write, unsigned address, uint32_t data, uint32_t &result) {
         c.mgmt_adr = address; c.mgmt_we = write; c.mgmt_dat_w = data;
         c.mgmt_cyc = c.mgmt_stb = 1;
         tick();
-        require(c.mgmt_ack != c.mgmt_err, "missing or ambiguous Wishbone response");
+        bool terminated = c.mgmt_ack != c.mgmt_err;
         bool accepted = c.mgmt_ack;
         result = c.mgmt_dat_r;
         if (write || !accepted) require(!result, "management data leak");
         tick();
         c.mgmt_cyc = c.mgmt_stb = 0;
         c.mgmt_dat_w = 0;
-        return accepted;
+        if (!terminated || int(address) == lose_reply) return TIDEFS_UNCERTAIN;
+        return accepted ? TIDEFS_ACK : TIDEFS_REFUSED;
     }
-    void program(unsigned word, uint32_t value) {
-        uint32_t unused;
-        if (!manage(true, word, value, unused))
-            throw runtime_error("management write refused at word " + to_string(word));
+    static void confirmed(tidefs_result rc, const char *action) {
+        if (rc != TIDEFS_ACK)
+            throw runtime_error(string(action) + " refused (" + to_string(rc) + ")");
     }
-    uint32_t read_word(unsigned word) {
-        uint32_t value;
-        require(manage(false, word, 0, value), "management read refused");
-        return value;
+    static tidefs_grant fixture(bool files) {
+        tidefs_grant grant{};
+        grant.session[0] = grant.generation[0] = 1;
+        grant.key[0] = 1 + files;
+        if (!files) grant.sectors[0] = 16;
+        return grant;
     }
-    void install(bool files) {
-        unsigned start = files ? 48 : 32;
-        program(start, session[files]); program(start+1, session[files] >> 32);
-        program(start+2, generation[files]); program(start+3, generation[files] >> 32);
-        auto &port = files ? file : net;
-        for (int i = 0; i < 8; ++i) program(start+4+i, port.manager < 0 ? 1 : port.key[i]);
-        if (!files) {
-            program(44, sectors);
-            program(45, sectors >> 32);
-        }
-        program(files ? 60 : 46, port.read_only ? 2 : 1);
-        uint64_t seen = read_word(start+14);
-        seen |= uint64_t(read_word(start+15)) << 32;
-        require((read_word(31) & (2u << files)) && seen == generation[files] &&
-                !(files ? c.file_fenced : c.net_fenced), "failed grant");
-        (files ? c.file_online : c.net_online) = 1;
+    static tidefs_map resources(uint32_t timeout) {
+        tidefs_map map{region,
+                       {Endpoint::first, Endpoint::limit, 0x10000000002, 0x20000000002, 0x42, timeout},
+                       {Endpoint::first, Endpoint::limit, 0x30000000002, 0x40000000002, 0x43, timeout}, {}};
+        constexpr char tag[] = "cardfs-parent-home-01-lab-0123456789";
+        static_assert(sizeof tag == sizeof map.tag + 1);
+        memcpy(map.tag, tag, sizeof map.tag);
+        return map;
     }
-    void power_on(uint32_t timeout = 32768) {
+    void cold_reset() {
         c.net_online = c.file_online = 0;
         c.bar_reply_ready = 1;
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 1;
@@ -365,34 +353,16 @@ struct Board {
             c.eval();
         }
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 0;
-        require(read_word(31) == 0, "attachment survived cold reset");
-        program(0, region); program(1, sectors); program(2, sectors >> 32);
-        for (int i = 0; i < 5; ++i) program(3+i, serial[i]);
-        for (unsigned a : {8, 12}) {
-            program(a, Endpoint::first); program(a+1, 0);
-            program(a+2, Endpoint::limit); program(a+3, 0);
-        }
-        for (unsigned f : {0, 1}) {
-            unsigned m = 16+7*f;
-            program(m, 2); program(m+1, 0x100+0x200*f);
-            program(m+2, 2); program(m+3, 0x200+0x200*f);
-            program(m+4, 0x42+f); program(m+5, 0); program(m+6, timeout);
-        }
-        // A full-width tag has no trailing NUL in device configuration.
-        constexpr char tag[] = "cardfs-parent-home-01-lab-0123456789";
-        static_assert(sizeof tag == 37);
-        for (unsigned i = 0; i < 9; ++i) {
-            uint32_t word;
-            memcpy(&word, tag+4*i, 4);
-            program(64+i, word);
-        }
-        program(30, 1);
-        uint32_t unused;
-        require(!manage(true, 0, 0, unused) && !manage(true, 8, 0, unused), "unlocked resource");
-        program(32, 1);
-        require(!manage(true, 46, 1, unused) && !manage(false, 36, 0, unused), "partial grant");
-        install(false); install(true);
-        require((read_word(31) & 7) == 7, "missing initial grant");
+    }
+    void power_on(uint32_t timeout = 32768) {
+        auto map = resources(timeout);
+        auto volume = net.manager < 0 ? fixture(false) : net.receive_grant();
+        auto filesystem = file.manager < 0 ? fixture(true) : file.receive_grant();
+        if (net.manager < 0) volume.read_only = net.read_only;
+        cold_reset();
+        confirmed(tidefs_boot(&bus, &map, &volume, &filesystem), "board boot");
+        if (net.manager >= 0) net.admit(volume);
+        if (file.manager >= 0) file.admit(filesystem);
     }
 
     bool blk_done = false, fs_done = false, bar_done = false;
@@ -500,20 +470,17 @@ struct Board {
                     "no file traffic while block fenced");
             cerr << "PASSED file I/O while block fenced after two lost acknowledgments" << endl;
         }
-        (files ? c.file_online : c.net_online) = 0;
-        uint32_t unused;
-        // A status write acknowledges the access, not necessarily the drain.
-        for (int i = 0; i < 100000; ++i)
-            if (manage(true, files ? 61 : 47, 1, unused)) break;
-        require((read_word(31) & 7) == (files ? 3 : 5), "isolated retirement");
-        require((files ? file : net).drained(), "MAC still active at replacement");
+        confirmed(tidefs_retire(&bus, files, 100000), "retirement");
         auto &port = files ? file : net;
         if (files && file.grants == 2) require(file.refusals >= 3, "missing restricted EROFS replies");
         port.drain();
-        port.grant(files, session[files], generation[files], sectors, serial);
-        install(files);
+        auto next = port.receive_grant();
+        confirmed(tidefs_rebind(&bus, files, &port.active, &next), "replacement");
+        port.admit(next);
         if (files) resetting_file = false;
-        cerr << "Replaced " << (files ? "file" : "block") << " session " << session[files] << endl;
+        uint64_t number;
+        memcpy(&number, next.session, sizeof number);
+        cerr << "Replaced " << (files ? "file" : "block") << " session " << number << endl;
     }
     uint32_t bar(bool function, bool write, unsigned at, unsigned n, uint32_t value) {
         require((n == 1 || n == 2 || n == 4) && at < 4096 && !(at % n), "BAR alignment");
@@ -609,7 +576,6 @@ int main(int argc, char **argv) try {
     Board board;
     board.net.connect(stoi(argv[3]), stoi(argv[5]));
     board.file.connect(stoi(argv[4]), stoi(argv[6]));
-    board.attach();
     board.power_on();
     board.run(stoi(argv[1]), stoi(argv[2]));
     return 0;

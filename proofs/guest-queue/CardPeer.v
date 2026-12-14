@@ -199,3 +199,47 @@ Proof.
   - apply resolved_readonly_cannot_touch_labels.
 Qed.
 End FileAccess.
+
+(* The Wishbone slave checks the sequence and the link checks the session.
+   Here a commit may have taken effect even when the bus master has no
+   confirmation. Neither a missing generation word nor a later failed
+   status read grants permission to enable a link. *)
+Module Board.
+Record Receipt := receipt {
+  programmed : bool; (* admitted record and ACKs through install *)
+  requested : nat;
+  observed : option nat; (* both words, while offline *)
+  ready : bool (* status read: locked, bound, offline, safe *)
+}.
+Definition confirmed r :=
+  match observed r with
+  | Some n => programmed r && (requested r =? n) && ready r
+  | None => false
+  end.
+Definition checked r :=
+  programmed r = true /\ observed r = Some (requested r) /\ ready r = true.
+Lemma confirmation r : confirmed r = true <-> checked r.
+Proof.
+  destruct r as [ack want [seen|] status]; unfold confirmed, checked; cbn.
+  - rewrite !andb_true_iff, Nat.eqb_eq. intuition congruence.
+  - intuition discriminate.
+Qed.
+
+(* Pair of link enables, not the two hardware bound bits. *)
+Definition boot block file :=
+  if confirmed block && confirmed file then (true,true) else (false,false).
+Definition rebind (files other : bool) r :=
+  if files then (other,confirmed r) else (confirmed r,other).
+Theorem cold_release block file :
+  boot block file = (false,false) \/
+  (boot block file = (true,true) /\ checked block /\ checked file).
+Proof.
+  unfold boot. destruct (confirmed block && confirmed file) eqn:E; [right|now left].
+  rewrite andb_true_iff, !confirmation in E. auto.
+Qed.
+Theorem isolated_release files other r :
+  let ports := rebind files other r in
+  (if files then fst ports else snd ports) = other /\
+  ((if files then snd ports else fst ports) = true <-> checked r).
+Proof. destruct files; split; [reflexivity|apply confirmation|reflexivity|apply confirmation]. Qed.
+End Board.

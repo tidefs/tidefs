@@ -628,7 +628,8 @@ Connect one trusted manager to `card.bus` in `sys`. This
 [Wishbone Classic slave](rtl/management.py) occupies 512 bytes. Decode the
 whole window outside the guest BARs. Don't expose the bus to guest DMA.
 Before enabling either driver, lock the resource map and install its grant.
-See [the Linux board model](linux/card.cpp) for a working bus master.
+See [the management driver](#use-the-management-driver-in-board-firmware)
+and the [Linux board model](linux/card.cpp) for its bus adapter.
 
 The generated top uses the `mgmt_` prefix. Drive `cyc` and `stb`, the
 7-bit **word** address `adr`, `we` and `dat_w`. Set `sel = 15`, `cti = 0`
@@ -725,6 +726,41 @@ function, reset, drain, nonzero device status or while online. The
 the old peer stopped. Keep session numbers and generation floors durable
 outside the FPGA. A cold reset forgets both. Never reuse a session after a
 peer restart.
+
+### Use the management driver in board firmware
+
+Build [the freestanding driver](firmware/card.c) as C11. The Linux
+[board model](linux/card.cpp) calls the same driver, including for
+independent replacement of both owners. The driver needs no C library,
+allocator, clock or network stack. The platform supplies two callbacks:
+
+- `transfer` performs one full-width Wishbone Classic transaction. It
+  returns `TIDEFS_ACK` on ACK, `TIDEFS_REFUSED` on definite ERR, or
+  `TIDEFS_UNCERTAIN` if no trustworthy result was received. Do not retry
+  a write internally after a missing response.
+- `enable` gates only the selected storage link. Drive its online input
+  from that permission **and** synchronized physical link status. On a
+  disable, the gate must be effective before the next bus transaction.
+  Keep clocks running for drain. Neither callback is guest-accessible.
+
+Hold guest BAR traffic during admission and serialize driver calls. After
+cold reset, pass the resource map and two complete private 77-byte owner
+records to `tidefs_boot`. It only permits either link after installing and
+checking both grants. DMA mappings and DDR reservation remain platform
+responsibilities. To replace a grant, stop guest I/O, reset the selected
+function and call `tidefs_retire`. Only after positive retirement and
+link drain send `D` to the old owner. Use `tidefs_rebind` with the actual
+prior grant and the authenticated replacement record after clean handback.
+Preserve custody of each active record as secret material and discard
+it when the platform no longer needs it.
+
+After any failure keep the affected function isolated. The driver does
+not retry an ambiguous transaction, undo a committed install or certify
+clean export. If an install happened but confirmation was lost, the port
+can still be bound with its link disabled. Inspect the board and recover
+storage authority before trying again. `--contention` checks that an
+invalid second grant cannot release either link, lost install or readback
+cannot enable a link, and lost retirement cannot report success.
 
 ### Connect the storage MAC
 

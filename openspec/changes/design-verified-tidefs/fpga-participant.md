@@ -146,6 +146,32 @@ refusals and lock persistence on the generated circuit. Boot Linux and
 replace both sessions through the same port. The manager, its isolation
 and its nonvolatile state remain outside the core.
 
+### Release the links from board firmware
+
+At `84ee04203` only a Verilator bench programs the bus from the two
+owners' replies. It enables the first port before checking the second.
+Move that sequence into one freestanding driver. Leave the address
+decoder, individual Wishbone transfers and link gates to the platform.
+Keep guest BAR traffic excluded through setup. The owner chooses the
+storage object, not the board. The manager still owns durable history.
+
+Use the existing private 77-byte records. Check the function, block
+identity and mode. Let the card check map validity, session order and
+capacity against its actual state. After the last write require both
+halves of the requested generation and a locked, bound, offline port
+without a fence or DMA quarantine. A failed transfer can hide a successful
+commit. Stop, keep the affected link disabled and require recovery.
+An abort discards staging only. Never report clean return on lost status.
+
+Release neither link at boot until both pass. Later, gate only the port
+being replaced. Require positive retirement before telling its owner to
+drain. Serialize setup on the one management bus, not on either guest
+queue. Use constant storage and no bus traffic for ordinary I/O. Reject
+the driver if a bad second grant enables either port at boot, if failed
+readback enables a replacement, or if Linux cannot repeat the mounted
+copy and independent handoffs through the same code. Check freestanding
+compilation separately from the native execution against generated RTL.
+
 ### Recover one storage attachment
 
 At `tidefs/tidefs@941eea7fb`, a fenced link needs a cold reset to

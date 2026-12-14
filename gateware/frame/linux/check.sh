@@ -42,8 +42,10 @@ cargo build --locked -p tidefsctl
 cp "$CARGO_TARGET_DIR/debug/tidefsctl" "$work/tidefsctl"
 python3 -B "$here/boot.py" --disconnect "$work/peer" "$work/tidefsctl"
 python3 -B "$rtl/build.py" ddr_sim "$work/card.v"
+cc -std=c11 -ffreestanding -Wall -Wextra -Werror -O2 -c \
+    "$here/../firmware/card.c" -o "$work/management.o"
 verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj" \
-    -Wno-fatal "$work/card.v" "$here/card.cpp" >"$work/build.log" 2>&1 || {
+    -Wno-fatal -LDFLAGS "$work/management.o" "$work/card.v" "$here/card.cpp" >"$work/build.log" 2>&1 || {
     tail -50 "$work/build.log" >&2
     exit 1
 }
