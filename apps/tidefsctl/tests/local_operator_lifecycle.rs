@@ -6819,6 +6819,150 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn offline_mirror_filesystem_destroy_refuses_an_orphan_receipt_without_primary_payload() {
+    use tidefs_local_filesystem::orphan_index_object_key;
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{filesystem_object_key, PoolRuntime};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-mirror-orphan");
+    let peer = work.path().join("mirror.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    assert_eq!(
+        json(
+            pool.create()
+                .arg(&peer)
+                .args(["--redundancy", "replicated=2", "--no-mount"])
+        )["state"],
+        "EXPORTED"
+    );
+    let members = [pool.member.clone(), peer];
+    let target = format!("{}/victim", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    for path in [&target, &sibling] {
+        json(
+            ctl()
+                .args(["filesystem", "create", path, "--devices"])
+                .args(&members),
+        );
+    }
+    let metadata = work.path().join("inspection");
+    fs::create_dir(&metadata).unwrap();
+    let policy = PoolRedundancyPolicy::replicated(2);
+    let options = StoreOptions::default();
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, &members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    let open = || {
+        PoolRuntime::open_block_devices(&metadata, &members, &pool.name, policy, &options).unwrap()
+    };
+    let (id, sibling_id, original, sibling_root) = {
+        let reader = inspect();
+        let id = reader.dataset_catalog().lookup("victim").unwrap();
+        let sibling_id = reader.dataset_catalog().lookup("sibling").unwrap();
+        (
+            id,
+            sibling_id,
+            *reader.dataset_root(id).unwrap(),
+            *reader.dataset_root(sibling_id).unwrap(),
+        )
+    };
+    let marker = filesystem_object_key(id, orphan_index_object_key());
+    let mut payload = 1u32.to_le_bytes().to_vec();
+    payload.extend_from_slice(&7u64.to_le_bytes());
+    let selected_marker = {
+        let mut writer = open();
+        let raw = writer.pool_mut();
+        raw.put(DeviceIoClass::Data, marker, &payload).unwrap();
+        let (_, receipt) = raw
+            .get_with_current_receipt(DeviceIoClass::Data, marker)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.targets.len(), 2);
+        // Model the old primary-only marker deletion; retain the mirror's
+        // receipt and peer payload for the actual cold admission check.
+        raw.raw_primary_store_mut()
+            .retire_raw_objects([marker])
+            .unwrap();
+        raw.sync_all().unwrap();
+        receipt
+    };
+    {
+        let reader = inspect();
+        let raw = reader.pool();
+        assert!(raw.raw_primary_store().location_of(marker).is_none());
+        assert_eq!(
+            raw.placement_receipt_for_key(DeviceIoClass::Data, marker)
+                .unwrap(),
+            Some(selected_marker.clone())
+        );
+        assert!(raw.get_with_current_receipt(DeviceIoClass::Data, marker).is_err());
+    }
+    let images = || {
+        members.each_ref().map(|member| {
+            let file = File::open(member).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            (
+                blake3::Hasher::new()
+                    .update_reader(file)
+                    .unwrap()
+                    .finalize(),
+                modified,
+            )
+        })
+    };
+    let destroy = || {
+        let mut command = ctl();
+        command
+            .args(["filesystem", "destroy", &target, "--force", "--devices"])
+            .args(&members);
+        command
+    };
+    let before = images();
+    let output = destroy().arg("--json").output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "destroy did not refuse the current orphan receipt: {output:?}"
+    );
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("strict read found a missing replicated placement target"),
+        "{response}"
+    );
+    assert_eq!(images(), before);
+    {
+        let reader = inspect();
+        assert_eq!(reader.dataset_root(id), Some(&original));
+        assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
+        assert_eq!(
+            reader
+                .pool()
+                .placement_receipt_for_key(DeviceIoClass::Data, marker)
+                .unwrap(),
+            Some(selected_marker)
+        );
+    }
+    {
+        let mut writer = open();
+        assert!(writer
+            .pool_mut()
+            .delete(DeviceIoClass::Data, marker)
+            .unwrap());
+        writer.pool_mut().sync_all().unwrap();
+    }
+    assert_eq!(json(&mut destroy())["destroyed_entries"], 1);
+    let reader = inspect();
+    assert!(reader.dataset_root(id).is_none());
+    assert_eq!(reader.dataset_root(sibling_id), Some(&sibling_root));
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn offline_filesystem_destroy_preserves_the_receipt_on_stdout_failure() {
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::PoolRuntime;
