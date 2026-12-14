@@ -22612,9 +22612,12 @@ root and for a predecessor whose envelope was already authenticated. Its
 split read grants and reserved final read stay with the caller. Closed
 ingest has not yet passed its retained member and budget to this verifier.
 
-**Taken — snajpagent: bind the closed Runtime graph reader to exact frozen births and remaining credit.**
-Exercise the retained raw member and refuse undeclared reads. No signed
-graph verdict, stream coverage, or write authority in this slice.
+**Closed Runtime bounds reads for an installed ingest graph.**
+The Linux raw-member inspection passes the same retained member and
+remaining credit to an exact-birth reader. It preserves frozen stream
+order, refuses undeclared keys or changed births, and does not expose a
+reader for an unused landing. Filesystem signature and stream-coverage
+validation remain separate.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

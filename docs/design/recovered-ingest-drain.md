@@ -1213,6 +1213,14 @@ on failure; the later owner must establish custody and recheck the selected
 identities. This ledger does not bound raw inventory replay or the ordinary
 typed-root catalog open, which are separate costs.
 
+Closed Runtime now hands an installed prepare's read input to a callback on
+the retained Pool. The selected assignment declares any additional exact
+births needed by the two graph walks. Runtime keeps the terminal key order
+separate from the sorted, deduplicated read batch. It can hand off the typed
+successor and already verified terminal operands once without rereading them;
+other reads must match a declared birth and spend the remaining budget. This
+handoff does not authenticate filesystem signatures or establish coverage.
+
 On Linux file and loop members, test an exact signed completion, a correctly
 signed graph with reordered or substituted stream chunks, a different inode,
 a bad signature, a missing retained row, and exact-fit and one-short read

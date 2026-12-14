@@ -576,14 +576,18 @@ mod tests {
         let reference = crate::PoolRuntime::dataset_root_reference(dataset, DatasetRootKind::Filesystem,
             base.semantic_generation + 1, b"next typed filesystem root");
         let (typed, _) = write_dependency(&mut owner.pool, reference.object_key, b"next typed filesystem root");
-        let head = write_head(&mut owner.pool, 25, base, head_bytes, &[first, second]);
+        let (extra, _) = write_dependency(&mut owner.pool, ObjectKey::from_name(b"graph metadata"), b"declared metadata");
+        let (stale, _) = write_dependency(&mut owner.pool, ObjectKey::from_name(b"stale metadata"), b"same metadata");
+        let (reborn, _) = write_dependency(&mut owner.pool, stale.0, b"same metadata");
+        assert_ne!(stale.2, reborn.2);
+        let head = write_head(&mut owner.pool, 25, base, head_bytes + first.1, &[first, second, first]);
         let mut next = composition.clone();
         next.generation += 1;
         next.dataset_roots.insert(dataset, reference);
         next.member_next_records.insert(member, 1);
         let plan = owner.pool.ingest_receipt_plan_for_test(40 + encode_pool_root(&next).len()).unwrap();
-        let first = owner.pool.raw_member_next_records()[&member];
-        let birth = first + 2;
+        let frozen_birth = owner.pool.raw_member_next_records()[&member];
+        let birth = frozen_birth + 2;
         let metadata_start = landing.end;
         let metadata_end = metadata_start + owner.pool.raw_primary_store().ingest_inventory_bytes_for_test(4).unwrap();
         let window = metadata_end..metadata_end + 4096;
@@ -591,7 +595,7 @@ mod tests {
         let mut frozen = INSPECTION_MAGIC.to_vec();
         frozen.extend_from_slice(&pool_id);
         frozen.extend_from_slice(&member);
-        for value in [topology, composition.generation, first, first + 1, hold.start, hold.end, landing.start, landing.end] {
+        for value in [topology, composition.generation, frozen_birth, frozen_birth + 1, hold.start, hold.end, landing.start, landing.end] {
             frozen.extend_from_slice(&value.to_le_bytes());
         }
         frozen.extend_from_slice(&inventory);
@@ -610,11 +614,20 @@ mod tests {
         }
         frozen.extend_from_slice(&typed.4);
         frozen.extend_from_slice(&plan);
-        frozen.extend_from_slice(&0_u16.to_le_bytes());
+        frozen.extend_from_slice(&2_u16.to_le_bytes());
+        let mut graph_rows = [extra, stale];
+        graph_rows.sort_unstable_by_key(|row| row.0);
+        for (key, len, body, receipt, digest) in graph_rows {
+            frozen.extend_from_slice(key.as_bytes());
+            for value in [len, body, receipt] {
+                frozen.extend_from_slice(&value.to_le_bytes());
+            }
+            frozen.extend_from_slice(&digest);
+        }
         frozen.extend_from_slice(&inner);
         // The immediate canonical put already seals and selects the pair.
         // A later generic drain may append deferred accounting records.
-        assert_eq!(owner.pool.put(DeviceIoClass::Data, canonical, &frozen).unwrap().sequence, first);
+        assert_eq!(owner.pool.put(DeviceIoClass::Data, canonical, &frozen).unwrap().sequence, frozen_birth);
         assert_eq!(owner.pool.raw_member_next_records()[&member], birth, "frontier after publishing frozen root");
         assert_eq!(inspect().raw_member_next_records()[&member], birth, "frontier after cold open");
         let before = image();
@@ -622,6 +635,10 @@ mod tests {
         let selected = unused.ingest_startup_root_identity().unwrap();
         assert_eq!(unused.dataset_root(dataset), Some(&base));
         drop(unused);
+        let result = crate::PoolRuntime::inspect_ingest_graph(inspect(), |_: IngestGraphRead<'_>| -> Result<()> {
+            panic!("unused landing must not expose an installed graph")
+        }).unwrap();
+        assert_eq!(result, None);
         assert_eq!(image(), before);
 
         next.member_next_records.insert(member, birth);
@@ -640,6 +657,34 @@ mod tests {
         assert_eq!(installed.dataset_root(dataset), Some(&base));
         assert_eq!(image(), before);
         drop(installed);
+        let result = crate::PoolRuntime::inspect_ingest_graph(inspect(), |mut graph| -> Result<_> {
+            assert_eq!(graph.roots(), (base, reference));
+            assert_eq!(graph.ordered_stream_keys(), &[first.0, second.0, first.0]);
+            assert_eq!(graph.assigned_birth(stale.0).unwrap().payload_birth, stale.2);
+            assert!(graph.read(stale.0).unwrap_err().to_string().contains("exact receipted dependency"));
+            assert!(graph.read(head.0).unwrap_err().to_string().contains("undeclared ingest graph dependency"));
+            let before = graph.budget;
+            let (bytes, generation) = graph.read(reference.object_key)?;
+            assert_eq!(bytes, b"next typed filesystem root");
+            assert!(generation > 0);
+            assert_eq!(graph.budget, before, "already checked root must not spend credit again");
+            assert_eq!(graph.read(extra.0)?.0, b"declared metadata");
+            assert!(graph.budget.reads < before.reads && graph.budget.bytes < before.bytes);
+            for _ in 0..DEPENDENCY_READ_CREDIT.reads {
+                let before = graph.budget;
+                match graph.read(extra.0) {
+                    Ok(_) => assert!(graph.budget.reads < before.reads),
+                    Err(error) => {
+                        assert!(error.to_string().contains("read budget is too small"), "{error}");
+                        assert_eq!(before, graph.budget);
+                        return Ok(());
+                    }
+                }
+            }
+            panic!("graph reads replenished their grant");
+        }).unwrap();
+        assert_eq!(result, Some(()));
+        assert_eq!(image(), before);
         let mut original = [0];
         disk.read_exact_at(&mut original, landing.start).unwrap();
         set_byte(landing.start, [original[0] ^ 1]);
