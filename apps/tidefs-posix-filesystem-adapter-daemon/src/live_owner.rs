@@ -499,13 +499,16 @@ impl FuseExportUnmount {
     fn is_visible_in_inventory(&self, rows: &[MountInfoRow<'_>]) -> bool {
         let escaped = Self::mountinfo_path(&self.path);
         let mut matches = rows.iter().filter(|row| row.path == escaped);
-        let Some(mut row) = matches.next() else { return false; };
+        let Some(row) = matches.next() else { return false; };
         if matches.next().is_some() || !is_fuse_type(row.kind) || row.id != self.identity.id
             || mountinfo_device(row.device) != Some(self.identity.device)
         {
             return false;
         }
+        Self::ancestry_visible(row, rows)
+    }
 
+    fn ancestry_visible<'a>(mut row: &'a MountInfoRow<'a>, rows: &'a [MountInfoRow<'a>]) -> bool {
         // A mount below an overmounted directory can still appear in
         // mountinfo. On each step to the root, a sibling mounted on an
         // earlier component would intercept lookup before it reached us.
@@ -570,13 +573,13 @@ impl FuseExportUnmount {
         identity.ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
     }
 
-    /// Return whether the captured mount is still present. Refuse aliases and
-    /// other mounts at the captured path without detaching anything.
-    fn check_visible_mount(&self, table: &[u8]) -> Result<bool, String> {
+    /// Return whether the captured mount is still present and reachable.
+    /// Refuse aliases, replacements, and covered paths without detaching anything.
+    fn check_visible_mount(&self, rows: &[MountInfoRow<'_>]) -> Result<bool, String> {
         let escaped = Self::mountinfo_path(&self.path);
-        let mut present = false;
+        let mut present = None;
         let mut replaced = false;
-        for row in mountinfo_rows(table) {
+        for row in rows {
             // Bind mounts of the whole filesystem or a subtree have the
             // same superblock device, not necessarily the same mount ID.
             if is_fuse_type(row.kind) && mountinfo_device(row.device) == Some(self.identity.device) {
@@ -586,7 +589,7 @@ impl FuseExportUnmount {
                         self.path.display(), String::from_utf8_lossy(row.path),
                     ));
                 }
-                present = true;
+                present = Some(row);
             } else if row.path == escaped {
                 replaced = true;
             }
@@ -597,12 +600,21 @@ impl FuseExportUnmount {
                 self.path.display()
             ));
         }
-        Ok(present)
+        if let Some(row) = present {
+            if !Self::ancestry_visible(row, rows) {
+                return Err(format!(
+                    "FUSE mount at {} is hidden by an ancestor mount; remove the cover before retrying",
+                    self.path.display()
+                ));
+            }
+        }
+        Ok(present.is_some())
     }
 
     fn unmount(&self, allow_absent: bool) -> Result<(), String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
-        if !self.check_visible_mount(&table)? {
+        let rows: Vec<_> = mountinfo_rows(&table).collect();
+        if !self.check_visible_mount(&rows)? {
             // A former request or an external unmount may have detached
             // this path without ending the FUSE session.
             if allow_absent {
@@ -1019,15 +1031,16 @@ impl SecondaryFilesystemMounts {
             return Ok(());
         }
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
+        let rows: Vec<_> = mountinfo_rows(&table).collect();
         let mut present = std::collections::BTreeSet::new();
         for mount in carriers {
-            if mount.check_visible_mount(&table)? {
+            if mount.check_visible_mount(&rows)? {
                 present.insert(mount.identity.id);
             }
         }
         // Check the whole graph before detaching any carrier. A foreign
         // subtree starts at an unmanaged child of an owned mount.
-        if let Some(row) = mountinfo_rows(&table)
+        if let Some(row) = rows.iter()
             .find(|row| present.contains(&row.parent) && !present.contains(&row.id))
         {
             return Err(format!(

@@ -76,10 +76,10 @@ Proof.
   unfold export_mounts. now rewrite H.
 Qed.
 
-Inductive registered_path := Absent | Original | Replaced.
+Inductive registered_path := Absent | Original | Replaced | Covered.
 
 Definition path_admitted path :=
-  match path with Replaced => false | _ => true end.
+  match path with Replaced | Covered => false | _ => true end.
 
 Lemma replacement_refuses_preflight paths :
   In Replaced paths -> forallb path_admitted paths = false.
@@ -90,3 +90,18 @@ Qed.
 
 Lemma already_detached_path_allows_retry : path_admitted Absent = true.
 Proof. reflexivity. Qed.
+
+(* A present mount whose parent chain is occluded must not permit detach of
+   any other carrier in the same preflight. *)
+Definition detach_after_path_checks paths graph mounts :=
+  if forallb path_admitted paths then export_mounts graph mounts else [].
+
+Theorem covered_path_refuses_export_before_any_detach paths graph mounts :
+  In Covered paths -> detach_after_path_checks paths graph mounts = [].
+Proof.
+  intro CoveredPath. unfold detach_after_path_checks.
+  destruct (forallb path_admitted paths) eqn:Admitted; [| reflexivity].
+  apply forallb_forall with (x := Covered) in Admitted; [discriminate | exact CoveredPath].
+Qed.
+
+Print Assumptions covered_path_refuses_export_before_any_detach.
