@@ -5349,6 +5349,10 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
+**Taken — snajpagent deeb, bounded live owner manifest size.**
+Bound regular `owner.json` reads and refuse oversized records without losing
+healthy inventory rows. Keep the daemon writer within the same limit.
+
 **Live owner discovery refuses non-regular manifests before reading.**
 The old `pool list` stalled on a FIFO at `owner.json` and did not query a
 later healthy owner. It now checks the opened file, reports the invalid
