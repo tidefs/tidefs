@@ -11942,6 +11942,73 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn volume_snapshot_creation_refuses_an_unreadable_source_map() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 11);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x35; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let map = volume.root.map_root.unwrap();
+        let level = volume.geometry().map_level();
+        let source_root = volume.committed_reference;
+        drop(volume);
+        let generation = owner.generation();
+        let frontier = owner.pool.raw_member_next_records();
+        let admitted = owner.check_volume_snapshot_create("vol@saved").unwrap();
+        let offset = owner
+            .pool
+            .raw_primary_store()
+            .location_of(map.object_key)
+            .unwrap()
+            .payload_offset;
+        let member = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join("device.img"))
+            .unwrap();
+        let mut byte = [0];
+        member.read_exact_at(&mut byte, offset).unwrap();
+        member.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+        member.sync_all().unwrap();
+
+        let map_error = load_volume_map_node(&owner.pool, map, level)
+            .err()
+            .expect("damaged source map must fail authentication")
+            .to_string();
+        let inspected = owner.check_volume_snapshot_create("vol@saved");
+        let attempted = owner.create_admitted_volume_snapshot("vol@saved", admitted);
+        member.write_all_at(&byte, offset).unwrap();
+        member.sync_all().unwrap();
+        assert_eq!(
+            inspected
+                .expect_err("snapshot preflight admitted an unreadable source map")
+                .to_string(),
+            map_error,
+        );
+        assert_eq!(
+            attempted
+                .expect_err("snapshot publication admitted an unreadable source map")
+                .to_string(),
+            map_error,
+        );
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.dataset_root(id), Some(&source_root));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert!(!owner.dataset_catalog().contains("vol@saved"));
+
+        let snapshot = owner.create_volume_snapshot("vol@saved").unwrap();
+        let owner = reopen(owner);
+        let retained = owner.load_snapshot_root(snapshot.snapshot_id).unwrap();
+        assert_eq!(retained.source_reference, source_root);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x35; 4096]);
+    }
+
+    #[test]
     fn volume_snapshot_generation_is_monotonic_and_volume_destroy_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
