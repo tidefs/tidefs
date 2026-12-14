@@ -4527,6 +4527,11 @@ refusal only to stderr. Both now return `created: false` without changing
 members or creating an envelope. Text diagnostics and the separate envelope
 and unconfirmed member initialization reports are unchanged.
 
+**Taken — snajpagent 065d, exact Pool identity in live integrity JSON.**
+Bind successful ordinary live `pool integrity-check --json` evidence to the
+checked Pool name and UUID. Keep text and offline verification unchanged.
+Verify mounted same-name Pools and reject mismatched success replies.
+
 **Ordinary Pool creation reports unconfirmed member initialization.**
 A Linux write failure after the leading label was written left a discoverable
 UUID but no success receipt. Text and JSON now identify the attempted Pool and
