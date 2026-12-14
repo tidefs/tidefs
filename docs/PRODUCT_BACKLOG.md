@@ -4986,10 +4986,14 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
-**Taken — snajpagent deeb, kernel-verified ublk inventory for `block list`.**
-Replace the `/dev` name scan with the existing diskseq-bracketed whole-disk
-inventory. Ignore aliases and plain files, report exact capacity, and refuse a
-stable malformed row instead of publishing a partial list.
+**`block list` uses the checked kernel ublk inventory.**
+In an isolated Linux device and sysfs fixture, the old command listed a plain
+file, an alias, and a partition-shaped name. It also returned success for a
+stable disk with a malformed size. The command now prints only validated
+whole-disk rows, or returns an error with no rows. A 4 KiB logical block size
+does not change the 512-byte sector unit used for capacity, and raw output
+preserves capacities above `u64::MAX`. The list does not identify a TideFS
+owner or grant authority for later I/O.
 
 **Explicit block attach checks the reopened member identity before routing.**
 On Linux, replacing a discovered member path with a same-size blank image
