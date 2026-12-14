@@ -3612,12 +3612,21 @@ fails, it exits with an error and reports the confirmed detach on stderr.
 Linux ublk QA verified that a busy volume stayed attached, the sibling and
 Pool stayed live, and reattaching the closed volume preserved its data.
 
-**Taken — snajpagent 065d, require clean FUSE drain before local startup export.**
-When the ordinary managed-root owner fails to publish after mounting,
-verify that registered FUSE carriers and the mounted filesystem closed
-cleanly before exporting labels or releasing the claim. Cover the failure
-and clean unwind in the real Linux owner. This does not change clustered
-lease handling or normal export admission.
+**Failed local FUSE startup requires a clean drain before export.**
+If the ordinary managed-root owner fails to publish, startup cleanup uses
+the registered carriers' terminal results and closes the mounted filesystem
+before it can export. A failed drain or close leaves the recovery record
+and withholds clean label export. The startup error and close error are
+both reported.
+
+Linux reproduced `EXPORTED` after a real FUSE abort held at manifest
+publication. The fixed build retained `ACTIVE` and the import record,
+then a fresh owner recovered and exported. The same publication failure
+with a healthy carrier still unwound cleanly. All four focused Linux
+startup, shutdown, and retry tests passed again on `e7c68d94b` with the
+fix. Focused Clippy passed on the first candidate; Rocq checked
+`MixedCarrierExport.v`. Runtime and proof `fb1d61bbe`; regression
+`0c5101891`. This does not change clustered lease handling.
 
 **Live dataset creation reserves only the exact Pool root.**
 A filesystem or volume named `root` under a named filesystem no longer
