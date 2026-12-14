@@ -17,6 +17,28 @@ Theorem pool_backed_mount_retains_owner_path :
   mount_route PoolBackedMount = PoolOwnerPath.
 Proof. reflexivity. Qed.
 
+(* Formatting cannot turn a missing owner or an incomplete evacuation into
+   a receipt for a committed survivor topology. *)
+Inductive RemovalResult := RemovalRefused | EvacuationIncomplete | SurvivorsCommitted.
+Inductive RemovalOutput := RemovalText (result : RemovalResult)
+                         | RemovalJson (result : RemovalResult).
+
+Definition removal_output (json : bool) (owner_result : option RemovalResult) :=
+  let result := match owner_result with Some result => result | None => RemovalRefused end in
+  if json then RemovalJson result else RemovalText result.
+
+Theorem removal_json_commit_requires_owner_commit result :
+  removal_output true result = RemovalJson SurvivorsCommitted <->
+  result = Some SurvivorsCommitted.
+Proof. destruct result as [[]|]; simpl; split; congruence. Qed.
+
+Theorem removal_json_preserves_incomplete_evacuation :
+  removal_output true (Some EvacuationIncomplete) = RemovalJson EvacuationIncomplete.
+Proof. reflexivity. Qed.
+
+Print Assumptions removal_json_commit_requires_owner_commit.
+Print Assumptions removal_json_preserves_incomplete_evacuation.
+
 (* The launcher waits for a response bound to the exact child, Pool and
    mountpoint. A label or an unrelated reachable owner is not readiness. *)
 Definition import_ready (exact_owner matched_mount : bool) :=

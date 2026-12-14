@@ -67,6 +67,10 @@ pub enum DeviceCommand {
             value_parser = crate::commands::reject_directory_pool_media_value
         )]
         surviving_dirs: Vec<PathBuf>,
+
+        /// Output the typed removal result as JSON.
+        #[arg(long)]
+        json: bool,
     },
 
     /// Get one or all read-only properties for an exact live pool member.
@@ -190,6 +194,7 @@ pub fn handle_device(cmd: DeviceCommand) {
             device_path,
             backing_dir,
             surviving_dirs,
+            json,
         } => {
             let _guard = super::authz::require_local_only("device remove");
             if let Err(e) = handle_remove(
@@ -197,9 +202,9 @@ pub fn handle_device(cmd: DeviceCommand) {
                 &device_path,
                 backing_dir.as_ref(),
                 &surviving_dirs,
+                json,
             ) {
-                eprintln!("tidefsctl device remove: {e}");
-                std::process::exit(1);
+                exit_device_error("remove", &pool_name, json, e.to_string());
             }
         }
 
@@ -282,17 +287,19 @@ fn device_path_arg_or_exit(
     pool: &str,
     json: bool,
 ) -> LivePoolAdminArg {
-    arg.unwrap_or_else(|error| {
-        if json {
-            println!("{}", serde_json::json!({
-                "ok": false, "command": "device", "operation": operation,
-                "pool_name": pool, "error": error,
-            }));
-        } else {
-            eprintln!("tidefsctl device {operation}: {error}");
-        }
-        std::process::exit(1);
-    })
+    arg.unwrap_or_else(|error| exit_device_error(operation, pool, json, error))
+}
+
+fn exit_device_error(operation: &str, pool: &str, json: bool, error: String) -> ! {
+    if json {
+        println!("{}", serde_json::json!({
+            "ok": false, "command": "device", "operation": operation,
+            "pool_name": pool, "error": error,
+        }));
+    } else {
+        eprintln!("tidefsctl device {operation}: {error}");
+    }
+    std::process::exit(1);
 }
 
 fn route_administrative_state(
@@ -318,6 +325,7 @@ fn handle_remove(
     device_path: &PathBuf,
     backing_dir: Option<&PathBuf>,
     surviving_dirs: &[PathBuf],
+    json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let online_refusal = online_device_removal_refusal(pool_name, device_path);
 
@@ -343,7 +351,7 @@ fn handle_remove(
         "device",
         "remove",
         pool_name,
-        false,
+        json,
         super::live_owner::live_admin_args([
             ("device_path", device_path_arg(device_path)?),
             ("force", tidefs_vfs_engine::LivePoolAdminArg::Bool(false)),
@@ -366,7 +374,7 @@ mod tests {
 
     #[test]
     fn removal_without_live_owner_refuses_without_mutation() {
-        let result = handle_remove("testpool", &PathBuf::from("/dev/disk0"), None, &[]);
+        let result = handle_remove("testpool", &PathBuf::from("/dev/disk0"), None, &[], false);
 
         assert!(result.is_err(), "online removal requires a live owner");
         let msg = result.unwrap_err().to_string();
@@ -392,6 +400,7 @@ mod tests {
             &PathBuf::from("/dev/disk0"),
             Some(&target_dir),
             &[],
+            false,
         );
 
         assert!(result.is_err(), "offline target store must fail closed");
@@ -421,6 +430,7 @@ mod tests {
             &PathBuf::from("/dev/disk0"),
             None,
             std::slice::from_ref(&surviving_dir),
+            false,
         );
 
         assert!(result.is_err(), "offline survivor store must fail closed");

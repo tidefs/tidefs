@@ -906,6 +906,10 @@ before removing a member. This is current implementation behavior, not a product
 failed-device, replacement, rebuild, secure-erase, media-remanence,
 sanitization, or decommissioning claim.
 
+Use `tidefsctl device remove <pool> <device> --json` for the live owner's
+removal result. Check the exit code: an incomplete evacuation returns an error,
+not a committed survivor topology. A successful removal is not a secure erase.
+
 The same carrier implements one bounded present-member replacement row:
 `tidefsctl device replace` routes only to the reachable mounted local owner of
 an exact writable two-member `Replicated { copies: 2 }` Pool. With supervised
