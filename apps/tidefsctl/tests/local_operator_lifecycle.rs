@@ -2833,6 +2833,62 @@ fn live_repair_refusals_report_the_serving_pool_identity() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_pool_destroy_reports_headless_and_child_only_imports() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "headless-destroy");
+    json(pool.create().arg("--no-mount"));
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let dataset = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &dataset, "--no-mount"]));
+    let uuid = owner["pool_uuid"].as_str().unwrap();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let member_state = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        (blake3::Hasher::new().update_reader(file).unwrap().finalize(), modified)
+    };
+    let refuse = |mounted| {
+        let before = member_state();
+        let held = fs::read(&claim).unwrap();
+        let mut command = ctl();
+        command.args(["pool", "destroy", &pool.name, "--force", "--zero-superblock"]);
+        let text = command.output().unwrap();
+        let output = command.arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["code"], "live-owner-pool-destroy-refused", "{report}");
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["pid"], owner["pid"], "{report}");
+        assert_eq!(report["mounted_dataset_refusal"], mounted, "destroy misreported mounted filesystems: {report}");
+        let (state, reason) = if mounted {
+            ("DestroyRefusedLiveOwnerMounted", "filesystems are mounted")
+        } else {
+            ("DestroyRefusedLiveOwner", "no filesystems are mounted")
+        };
+        assert_eq!(report["state"], state, "{report}");
+        assert!(report["mountpoint"].is_null(), "{report}");
+        assert_eq!(report["shutdown_requested"], false, "{report}");
+        assert_eq!(report["label_superblock_action"], "none", "{report}");
+        assert_eq!(text.status.code(), Some(1), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        assert!(String::from_utf8_lossy(&text.stderr).contains(reason), "{text:?}");
+        assert_eq!(member_state(), before);
+        assert_eq!(fs::read(&claim).unwrap(), held);
+        assert_eq!(ready_pool_status(&pool.name)["pid"], owner["pid"]);
+    };
+
+    refuse(false);
+    let child = work.path().join("child");
+    fs::create_dir(&child).unwrap();
+    json(ctl().args(["filesystem", "mount", &dataset]).arg(&child));
+    refuse(true);
+    assert!(Command::new("mountpoint").arg("-q").arg(&child).status().unwrap().success());
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
