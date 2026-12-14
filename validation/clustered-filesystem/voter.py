@@ -534,10 +534,10 @@ def main():
             (record := boundary(i))['committed'] is not None
             and record['committed']['leader_id'] > earlier for i in slots)
 
-    def current_leader():
+    def current_leader(slots=SLOTS):
         # The CLI reports readiness only once. Its first leader may no
         # longer hold the term when this mount starts the cut.
-        leader = common_leader([boundary(s) for s in SLOTS])
+        leader = common_leader([boundary(s) for s in slots])
         require(leader is not None, 'no common leader before cut')
         return leader
 
@@ -1793,6 +1793,7 @@ def main():
 
                 for i in range(first, writes + 1):
                     if offline and i == writes:
+                        leader, term = current_leader(live)
                         stop()
                         # Starting both together lets the previous leader
                         # resume its durable vote without a new election.
@@ -1802,9 +1803,6 @@ def main():
                                  'surviving large voter did not start an election')
                         start('capacity-election', leader)
                         wait_for(lambda: ready(term, live), 'large pair could not recover without voter 2')
-                        leader = next(slot for slot in live if reported(slot, 'confirmed a fresh majority'))
-                        term = boundary(leader)['committed']['leader_id']
-                        survivors = (2, 4 - leader)
                         print(f'large pair reopened after {writes} edits with the small voter still offline', flush=True)
                     patch = (i + 1).to_bytes(4, 'little') + b'QA'
                     previous = max(map(committed_index, live))
@@ -1814,8 +1812,9 @@ def main():
                     if args.exhaust_reply_cut and i == writes:
                         prefix = committed_edits(journal(live[0]), writes)
                         prior = prefix[-1][1]
-                        if not offline:
-                            leader, term = current_leader()
+                        leader, term = current_leader(live)
+                        if offline:
+                            survivors = (2, 4 - leader)
                         # Either operation could change EOF. A failed open
                         # leaves no new descriptor to sync.
                         if args.truncate_open:
@@ -1828,8 +1827,8 @@ def main():
                             fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, len(expected)),
                                       'a cut growth refusal reached Linux')
                         cutting.clear()
-                        wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in live),
-                                 'cut refusal did not commit exactly once')
+                        wait_for(lambda: all(boundary(slot)['committed'] == {'index': previous + 1, 'leader_id': term}
+                                             for slot in live), 'cut refusal did not commit in the selected term')
                         require(any(s == leader and n > 68 for s, n in dropped.queue),
                                 'no protected refusal reply discarded from leader')
                         if args.truncate_open:
@@ -1939,6 +1938,9 @@ def main():
                             'not all voters reached the last successful overwrite')
                     require(all(boundary(s)['committed']['leader_id'] == term for s in SLOTS),
                             'leadership changed during the capacity run')
+                    if offline:
+                        print(f'reopening voters {survivors} without refusal leader {leader} from term {term}',
+                              flush=True)
                     stop()
                     if args.journal_cut:
                         # Cause another EIO at preflight. It must not replace

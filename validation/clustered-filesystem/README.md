@@ -1048,6 +1048,16 @@ pair must refuse the seventh overwrite, leaving the first six readable.
 With `--exhaust-reply-cut`, the election follows the sixth sync instead
 of the seventh. Neither the election nor a retry can renew credit.
 
+For `--small-follower --exhaust-reply-cut`, the two large voters must
+agree on the current leader before the refusal. The exact refusal must
+commit in that term. After voter 2 replays the seven writes and the
+refusals, restart it with the other large voter, leaving the refusing
+leader down. On the combined build through `tidefs/tidefs@78f7abaa3`,
+both trials recovered the existing bytes and returned the grant. One
+excluded voter 1; the other excluded voter 3. The online overwrite and
+`O_TRUNC` lost-refusal controls also passed. All four checks passed
+again with the longer pre-edit retry from `tidefs/tidefs@d55536629`.
+
 Run `voter.py --mounted --reclaim-peak short` with an 18-frame arena
 on voter 2. A single empty file keeps the seed graph at seven frames.
 With that voter offline, sync a six-frame write and require `ENOSPC` on

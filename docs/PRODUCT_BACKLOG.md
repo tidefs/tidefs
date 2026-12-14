@@ -49541,10 +49541,12 @@ separate lost **committed** resize still blocked writes after two syncs.
 Overwrite and rename retry passed too. This tests process restart on one
 host, not independent machine loss or follower space admission.
 
-**Taken — session 6952, append-only FUSE refusal voter identity.**
-Bind the offline-follower lost refusal test to the current durable
-leader and the term of the exact committed decision. Verify the small
-voter recovers without the voter that decided the refusal.
+**Clustered FUSE offline follower after a lost refusal.** The fixture
+checks the leader and committed term of the refusal before choosing a
+surviving pair. In two [mounted trials](../validation/clustered-filesystem/README.md#follower-replay-capacity),
+the small voter replayed seven writes and the refusals, then served
+with the other large voter while the refusing leader stayed down.
+The test excludes voter 1 in one trial and voter 3 in the other.
 
 **Clustered FUSE lost refusal across an election.** In two
 [mounted trials](../validation/clustered-filesystem/README.md#low-capacity-fuse),
