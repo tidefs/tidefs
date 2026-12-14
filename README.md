@@ -800,6 +800,10 @@ For a live Pool, omit `--devices`. `POOL/FILESYSTEM@SNAP` selects the named
 filesystem, which must be mounted by the live owner. If it is not mounted,
 the command refuses rather than reading a snapshot from the primary filesystem.
 
+Use the same qualified target with `snapshot hold`, `snapshot holds`, or
+`snapshot release` to manage a live filesystem's snapshot holds. A read-only
+mount permits inspection, but cannot place or release a hold.
+
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
 or exact runtime path. `compression.bytes_in` and `compression.bytes_out`
