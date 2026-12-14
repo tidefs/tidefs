@@ -1239,6 +1239,9 @@ evidence that it used combined file preparation.
      settings. At cutover keep the roster fixed and exchange the file and
      volume policies. Require each selected payload receipt and its actual
      targets to follow the bound dataset, not the Pool or the root width.
+     **Taken — session six:** check the FUSE and ublk payload receipts
+     before and after overwrite. Distinguish current targets from stale
+     byte matches in the placement contract and `local-dataset-identity`.
      [Check repeated keys](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-repeated-keys-before-reserving-receipt-generations)
      in the shared preflight. Force a receipt refill with equal bytes and
      targets but different birth revisions in both input orders. Require
