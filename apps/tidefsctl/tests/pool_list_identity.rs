@@ -884,6 +884,48 @@ fn pool_import_reuse_requires_the_requested_mountpoint() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_export_failure_cannot_print_a_completion_receipt() {
+    let receipt = json!({
+        "pool_name": "exact", "pool_uuid": EXACT, "state": "Exported",
+        "operation": "export", "shutdown_requested": true, "shutdown_completed": true,
+        "owner_kind": "fuse", "pid": 4800, "mountpoint": "/owner/mount",
+    }).to_string();
+    let malformed = "failed live Pool export response must carry an error, not a report";
+    let refused = "pool 'exact' export refused: mount is busy";
+    for machine in [true, false] {
+        for (response, code, reason) in [
+            (LivePoolAdminResponse::command_report_machine_json(1, &receipt), 2, malformed),
+            (LivePoolAdminResponse::command_report_text(1, "pool exported: exact"), 2, malformed),
+            (LivePoolAdminResponse::error_machine_json(1, refused, r#"{"kind":"mount_busy"}"#), 1, refused),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolExport,
+                LivePoolAdminOutput::MachineJson, response);
+            let output = run_command(root.path(), &["pool", "export", "exact"], machine);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+            if machine {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["ok"], false, "{report}");
+                assert_eq!(report["pool_uuid"], EXACT, "{report}");
+                assert_eq!(report["error"], reason, "{report}");
+                if code == 1 {
+                    assert_eq!(report["kind"], "mount_busy", "{report}");
+                }
+                for field in ["state", "shutdown_requested", "shutdown_completed", "pid", "mountpoint"] {
+                    assert!(report.get(field).is_none(), "{report}");
+                }
+            } else {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_export_requires_an_exact_completed_receipt() {
     let identity = Some("requested Pool name and UUID");
     let incomplete = Some("completed shutdown and export");
