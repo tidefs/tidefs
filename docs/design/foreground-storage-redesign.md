@@ -413,6 +413,72 @@ on terminal I/O completion, not on caller timeout, process cancellation
 notification or failure to deliver the reply. A provider with an independent
 unfenced write path is outside this scope.
 
+#### Price publication after bounding retirement
+
+The packed reclaim-page trial changed how the append-based filesystem
+stores its queue. It did not bound selected bytes or return member space.
+The private overwrite arena already pairs a hard 128-row retirement
+budget with an authenticated free transition. Its publisher checks up to
+nine selected retirement pages and returns a grain to admission only
+when the owner collects the selecting publication. Keep the two paths
+separate. Another queue layout does not address the arena's measured
+publication bottleneck.
+
+The folded-retirement comparison eliminated standalone retirement
+publications in the traced overwrite windows. With one client, the
+arena still delivered 31.77 MiB/s at 4.92 ms p95, versus 42.21 MiB/s
+at 3.38 ms for OpenZFS `sync=standard`. With two clients, it delivered
+39.91 MiB/s at 7.31 ms p95, versus 64.89 MiB/s at 4.48 ms. These are
+same-member-length comparisons, not matched usable occupancy. The
+separate one-client trace measured 2.013 ms median for both arena
+barriers and 0.941 ms for the host WRITE round trip. Changing a page
+layout does not remove either interval. Measure the complete loop
+again before scoring a different protocol.
+
+**Keep the current two barriers.** The publisher seals the candidate
+with a witness, verifies its immutable pages and body, then writes and
+syncs both normal copies. The expanded Linux oracle materialized 216
+combinations of predecessor, successor, or torn selector copies with
+independent persistence of the successor root, logical page, and data
+grain. In 96 states, a successor selector won but missing metadata
+made import refuse. In 16 further states, successor metadata opened
+but the selected body failed its digest check. Cold metadata open is
+not a data scrub. These constructed images are not power-loss results.
+
+Compare two paths before writing a replacement publisher:
+
+| Path | Requirement and cost |
+| --- | --- |
+| Persist an ordered commit record | The record cannot be durable before its full closure. A plain positioned write, followed by one flush of both the closure and the record, does not impose that order. Keep the existing prepare barrier unless the actual member interface and backing chain can enforce and demonstrate the dependency. |
+| Persist complete bounded redo | A surviving copy must supply the exact missing bytes, including data, together with the predecessor, destination, birth, and authenticated successor. Charge the worst case before admission. A folded overwrite holds up to 64 × 4 KiB arena pages and one 128 KiB grain: 384 KiB per complete image before headers and copy accounting. That is a bound, not a measured write size. The older block-carrier redo trial has a 16-frame limit and is not a drop-in arena protocol. |
+
+A digest mismatch on its own cannot distinguish a partially persisted
+pre-acknowledgment write from damage after acknowledgment. A redo design
+must state which independently verified copies or durable floor make
+that distinction possible, and under which corruption and ordering
+assumptions. It must not discard an acknowledged winner to open an
+older view. Keep the predecessor, retained views, and held destinations
+protected until the single Pool authority selects and collects the new
+state. Reserve replay and repair space apart from foreground placement.
+
+First extend the persisted-subset oracle to a candidate contract. Vary
+partial copies, dependency reordering, loss after acknowledgment, a
+second owner taking over before collection, and a still-pinned retired
+birth. Reject any candidate that cannot recover exact acknowledged
+state or that exceeds its read, scratch, or placement bound. Run real
+mounted cuts before benchmarking. Then compare the complete overwrite
+and reuse loop against the two-barrier arena and OpenZFS with matched
+usable occupancy and durability. Keep separate host-wide READ and
+WRITE admission; a different commit protocol does not authorize another
+publisher or per-mount workers.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted folded-retirement comparison | `bc5455c80171f44cb3a8430721d2a7076141aa1c` |
+| Phase measurements and expanded persistence matrix | `f8416cc80f1fffc35a7dd388eb0cb2e456627821` on `work/selected-overwrite-arena` |
+| Expanded cold-oracle Linux transcript | `fd55980234c085aa538509c9295860d43133cf28b10997a85adbe30db6fcb777` |
+| Earlier block-carrier redo experiment | `1e57702cb363d6a641ff00edb195e88d223abb36` |
+
 #### Allocate control pages without using the data allocator
 
 Give control metadata its own bounded arena. Its free set is the complement

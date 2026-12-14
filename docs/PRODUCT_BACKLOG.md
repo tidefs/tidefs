@@ -19797,8 +19797,11 @@ calls combined. The [adjacent-frame trial](../validation/mounted-successor-ingre
 reduced that read cost and retained mounted damage refusal. It still scans
 all selected pages under the owner. The [packed-range trial](../validation/mounted-successor-ingress/README.md#pack-reclaim-rows-into-fewer-pages)
 reduced page reads, but rewrote more bytes and regressed dense writes after
-a short history. Keep both trials experimental. Price a bounded selected
-base and small debt additions before widening the route.
+a short history. Keep both trials experimental. Packing and folding the
+old queue do not return reusable member space. The [bounded overwrite
+arena](design/foreground-storage-redesign.md#price-publication-after-bounding-retirement)
+already tests reuse and fresh checks. Its matched comparison directs the
+next experiment to publication cost, with exact recovery as a gate.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An
