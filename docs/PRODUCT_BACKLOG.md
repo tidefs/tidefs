@@ -3473,10 +3473,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent 1c37, exact Linux filesystem mount and unmount JSON receipts.**
-Bind live filesystem carrier receipts to the selected Pool UUID and requested
-filesystem, and check the returned mount path. Preserve the existing text
-and kernel owner paths.
+**Linux live filesystem mount and unmount JSON identify the selected Pool.**
+The CLI checks the Pool name, UUID, operation, and filesystem before printing
+a success receipt. For mount, it also checks the returned path and access
+mode. The mounted lifecycle test verified both receipts with the same owner.
+Text output and the kernel-owner path are unchanged.
 
 **Linux FUSE inventory checks whether a parent mount hides a path.**
 A bind mount over a parent directory previously left the hidden root and
