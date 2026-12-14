@@ -48144,6 +48144,12 @@ for the old leader. A lone voter could not confirm a return. A pending
 edit still prevented the old holder from starting one. Prolonged outages
 or a killed holder can still leave the next writer blocked.
 
+**Taken — session 6952, clustered FUSE read after leader loss.**
+Check the first `pread` on an open file immediately after stopping the
+leader. Address premature `EIO` in the mounted read and filesystem queue
+without publishing partial replies or serving from one voter. Cover the
+election and refusal in `validation/clustered-filesystem`.
+
 **Clustered FUSE sync through an election.** The holder can now
 [recheck the final barrier](../openspec/changes/design-verified-tidefs/cluster-protocol.md#sync-after-a-filesystem-leader-disappears)
 when two voter connections close during an interrupted sweep. It does
