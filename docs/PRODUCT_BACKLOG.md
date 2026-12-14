@@ -4371,6 +4371,11 @@ without creating the clone or advancing the raw member frontier. Restoring
 the node allowed cloning and exact reopen. Snapshot inventory is unchanged;
 this bounded check does not replace full scrub.
 
+**Taken — session e384, validate the source map before ordinary volume snapshots.**
+Authenticate the source volume's top-level map before offline activation and
+again in the shared publication planner. Filesystem and clustered snapshot
+creation are unchanged.
+
 **Ordinary volume resize honors read-only access.** Linux offline resize
 previously shrank a read-only volume from 8 MiB to 4 MiB. Offline grow and
 shrink now refuse without writing the member, and live resize leaves the
