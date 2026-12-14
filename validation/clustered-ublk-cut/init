@@ -971,6 +971,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             busybox mount -t tmpfs -o mode=0755 tmpfs /run || fail 'shared host policy tmpfs'
             mkdir -p /run/tidefs/import
             pool_pages=32
+            [ "${off_node_preflight:-0}" != 1 ] || pool_pages=0
             [ "$peer_disk" != node-full ] || pool_pages=16
             tidefsctl pool cache-pack-pages "$pool_pages" --initialize || fail 'initialize node pages'
         fi
@@ -1600,7 +1601,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         ranges() {
             busybox awk -v inode="$inode" '$2 == "OFDLCK" && $4 == "WRITE" && $6 ~ (":" inode "$") {print $7 ":" $8}' /proc/locks
         }
-        [ "$(stat -c %s "$policy")" = 32 ] && [ "$baseline_p" = '72 8192' ] &&
+        expected_pages=32
+        [ "${off_node_preflight:-0}" != 1 ] || expected_pages=0
+        [ "$(stat -c %s "$policy")" = "$expected_pages" ] && [ "$baseline_p" = '72 8192' ] &&
             [ "$baseline_g" = '144 16384' ] || fail 'reader node cannot fit an extent'
         [ "$(cat "/sys/class/block/$peer_device/ro")" = 1 ] || fail 'off-node reader is not read-only'
         seq=$(cat "/sys/class/block/$peer_device/diskseq") || fail 'missing off-node disk identity'
@@ -1609,6 +1612,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
             result=admitted
         elif grep -Fxq 'cluster frame disk: cluster admission bypassed' /holder.log; then
             result=denied
+        elif [ "${off_node_preflight:-0}" = 1 ] &&
+             grep -Fq 'no available range in the node pack custody budget' /holder.log; then
+            result=local-bypass
         else
             cat /holder.log; fail 'not a cluster disk decision'
         fi

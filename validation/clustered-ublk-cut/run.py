@@ -505,6 +505,8 @@ def stage(opts, report, tmp):
                 role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
                 if opts.nvme_loss_modules and slot == DISK_OWNER:
                     role_env.write('nvme_cache_loss=1\n')
+                if opts.off_node_preflight and slot == DISK_OWNER:
+                    role_env.write('off_node_preflight=1\n')
                 role_env.write(f'other_pool={"a1" * 16}\nother_dataset={"b2" * 16}\n')
             if opts.read_window_order and slot == 6:
                 order = 'wide split' if opts.read_window_order == 'wide-first' else 'split wide'
@@ -2214,11 +2216,13 @@ def off_node_disk_credit(lab, votes):
         serial.write(f'{text}\n'.encode())
         serial.flush()
 
-    def ready(slot, admitted):
+    def ready(slot, admitted, *, local_bypass=False):
         lab.wait(f'reader {slot} disk admission', lambda: lab.has(slot, 'CUT-OFF-NODE-READY'), 90)
         rows = [line.split()[1:] for line in lab.lines[slot] if line.startswith('CUT-OFF-NODE-READY ')]
-        require(rows == [['admitted', '73728', '81920', '0:15']] if admitted
-                else rows == [['denied', '8192', '16384', '-']], f'reader {slot}: wrong admission {rows}')
+        expected = ['admitted', '73728', '81920', '0:15'] if admitted else [
+            'local-bypass' if local_bypass else 'denied', '8192', '16384', '-']
+        require(rows == [expected], f'reader {slot}: wrong admission {rows}; expected {expected}')
+        print(f'OFF-NODE reader={slot} admission={" ".join(rows[0])}', flush=True)
 
     def read(slot, source, hit, *, removed=False):
         start = len(lab.lines[slot])
@@ -2246,6 +2250,23 @@ def off_node_disk_credit(lab, votes):
             require(lab.has(slot, 'cluster frame source: grant returned at committed index'), 'missing source receipt')
 
     owner, contender = DISK_OWNER, DISK_CONTENDER
+    if lab.opts.off_node_preflight:
+        lab.spawn(owner, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-local-bypass')
+        ready(owner, False, local_bypass=True)
+        read(owner, SOURCE_SLOT, False)
+        lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='disk-healthy')
+        ready(contender, True)
+        read(contender, SECOND_SOURCE, False)
+        read(contender, SECOND_SOURCE, True)
+        read(owner, SOURCE_SLOT, False)
+        require({owner, contender}.issubset(lab.vm), 'both reader kernels must be alive during the probes')
+        stop(contender, 'READER')
+        read(owner, SOURCE_SLOT, False)
+        stop(owner, 'READER')
+        stop(SOURCE_SLOT, 'SOURCE')
+        stop(SECOND_SOURCE, 'SOURCE')
+        print('PASS: node disk refusal did not spend the cluster disk allowance', flush=True)
+        return
     second_credit = lab.opts.off_node_disk_credit == 2
     lab.spawn(owner, 'read-off-node-disk', SOURCE_SLOT, log_label='disk-owner')
     ready(owner, True)
@@ -4158,6 +4179,8 @@ def main():
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
     parser.add_argument('--nvme-loss-modules', type=Path,
                         help='with one off-node disk credit, remove the owner cache controller using matching NVMe modules')
+    parser.add_argument('--off-node-preflight', choices=['zero-pages'],
+                        help='start a peer reader with no node pages before a healthy off-node reader')
     parser.add_argument('--off-node-disk-credit', type=int, choices=[1, 2],
                         help='compare one or two cluster extents on two separate reader kernels')
     parser.add_argument('--cluster-disk-credit', choices=['return', 'loss'],
@@ -4448,6 +4471,9 @@ def main():
         opts.peer_ram_all_voters = True
         opts.peer_ram_process_loss = opts.cluster_disk_credit == 'loss'
         opts.guests = 7
+    if opts.off_node_preflight:
+        require(opts.off_node_disk_credit == 1 and not opts.nvme_loss_modules,
+                '--off-node-preflight needs one disk credit and two virtio tiers')
     if opts.nvme_loss_modules:
         require(opts.off_node_disk_credit == 1 and all((opts.nvme_loss_modules / name).is_file() for name in
                 ('hkdf.ko', 'nvme-auth.ko', 'nvme-keyring.ko', 'nvme-core.ko', 'nvme.ko')),
