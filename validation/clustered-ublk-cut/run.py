@@ -28,6 +28,7 @@ SECOND_SOURCE = 3
 SUCCESSOR_SOURCE = 1
 DISK_OWNER = 6
 DISK_CONTENDER = 7
+DISK_EXTRA = 8
 SOURCE_TEST_IP = '192.0.2.22'
 
 
@@ -133,7 +134,8 @@ def certificate_end(path):
 
 
 def tier_guest(opts, slot):
-    return opts.peer_disk and (slot == DISK_OWNER or (opts.off_node_disk_credit and slot == DISK_CONTENDER))
+    return opts.peer_disk and (slot == DISK_OWNER or (opts.off_node_disk_credit and slot == DISK_CONTENDER)
+                              or (opts.live_disk_surrender == 'lost' and slot == DISK_EXTRA))
 
 
 def stage(opts, report, tmp):
@@ -367,7 +369,8 @@ def stage(opts, report, tmp):
                       else [(SOURCE_SLOT, source_ip, 1, 2, target)])
             if opts.same_dataset_peer_ram or opts.off_node_disk_credit:
                 paired_target = DISK_CONTENDER if opts.off_node_disk_credit else target
-                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, paired_target),
+                second_target = DISK_EXTRA if opts.live_disk_surrender == 'lost' else paired_target
+                routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, second_target),
                                (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, paired_target)))
             for src, addr, sender, sink, target in routes:
                 if slot == src:
@@ -490,6 +493,8 @@ def stage(opts, report, tmp):
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
+            if opts.live_disk_surrender == 'lost' and slot <= 3:
+                role_env.write('export TIDEFS_TEST_DISK_SURRENDER_REPLY=drop\n')
             if opts.peer_ram_change_count and slot == 6:
                 role_env.write('initialize_ram_slots=1\n')
             if opts.zero_blocks:
@@ -504,7 +509,7 @@ def stage(opts, report, tmp):
                 role_env.write(f'peer_disk={opts.peer_disk}\ncluster_disk_credit={opts.cluster_disk_credit or ""}\n')
                 role_env.write(f'off_node_disk_credit={opts.off_node_disk_credit or 0}\n')
                 if opts.live_disk_surrender:
-                    role_env.write('live_disk_surrender=1\n')
+                    role_env.write(f'live_disk_surrender={opts.live_disk_surrender}\n')
                 if opts.nvme_loss_modules and slot == DISK_OWNER:
                     role_env.write('nvme_cache_loss=1\n')
                     if opts.nvme_local_drain:
@@ -2276,7 +2281,8 @@ def off_node_disk_credit(lab, votes):
     ready(owner, True)
     read(owner, SOURCE_SLOT, False)
     loss = lab.opts.nvme_loss_modules is not None
-    if lab.opts.live_disk_surrender:
+    lost_reply = lab.opts.live_disk_surrender == 'lost'
+    if lab.opts.live_disk_surrender and not lost_reply:
         lab.spawn(contender, 'read-off-node-disk', SECOND_SOURCE, log_label='before-surrender')
         ready(contender, False)
         stop(contender, 'READER')
@@ -2292,16 +2298,43 @@ def off_node_disk_credit(lab, votes):
                      lambda: lab.has(owner, 'CUT-NVME-NODE-PAGES'), 90)
             require(lab.has(owner, 'CUT-NVME-NODE-PAGES reused'),
                     'terminal disk failure left node pages held by the live reader')
-    if lab.opts.live_disk_surrender:
+    def disk_receipt():
+        start = len(lab.lines[owner])
+        command(owner, 'CHECK-SURRENDER')
+        prefix = 'CUT-DISK-SURRENDER '
+        lab.wait('exact surrender status on the still-attached reader',
+                 lambda: any(line.startswith(prefix) for line in lab.lines[owner][start:]), 90)
+        reports = [line.removeprefix(prefix) for line in lab.lines[owner][start:] if line.startswith(prefix)]
+        require(len(reports) == 1, f'wrong live surrender receipt: {reports}')
+        return reports[0]
+
+    def reply_event(outcome):
+        marker = f'CUT-SURRENDER-REPLY {outcome} '
+        return [(slot, line.removeprefix(marker)) for slot in votes for line in lab.lines[slot]
+                if line.startswith(marker)]
+
+    if lost_reply:
+        # The source kernels stay attached. The independent leader has
+        # committed before the fixture closes its response stream.
+        read(owner, SOURCE_SLOT, False, removed=True)
+        lab.wait('committed surrender response omitted', lambda: reply_event('omitted'), 90)
+        [(voter, evidence)] = reply_event('omitted')
+        match = re.fullmatch(r'voter=(\d+) grant=([1-9]\d*) index=([1-9]\d*)', evidence)
+        require(match and int(match[1]) == voter == SUCCESSOR_SOURCE,
+                f'wrong omission route: {voter} {evidence}')
+        grant, first_index = match[2], match[3]
+        require(disk_receipt() == 'none', 'original reader received the omitted reply')
+        starts = {slot: len(lab.lines[slot]) for slot in votes if slot != voter}
+        lab.take_down(voter, cut=True)
+        lab.wait('surviving voters elected a new leader', lambda: any(
+            'confirmed a fresh majority' in line for slot, i in starts.items() for line in lab.lines[slot][i:]), 90)
+        second_credit = True
+    elif lab.opts.live_disk_surrender:
         lab.take_down(SUCCESSOR_SOURCE, cut=True)
         read(owner, SOURCE_SLOT, False, removed=True)
-        command(owner, 'CHECK-SURRENDER')
-        lab.wait('exact surrender status on the still-attached reader',
-                 lambda: lab.has(owner, 'CUT-DISK-SURRENDER '), 90)
-        reports = [line.split()[1] for line in lab.lines[owner] if line.startswith('CUT-DISK-SURRENDER ')]
+        report = disk_receipt()
         second_credit = lab.opts.live_disk_surrender == 'reuse'
-        require(len(reports) == 1 and (reports[0].isdigit() if second_credit else reports[0] == 'none'),
-                f'wrong live surrender receipt: {reports}')
+        require(report.isdigit() if second_credit else report == 'none', f'wrong live surrender receipt: {report}')
     source = SECOND_SOURCE
     if lab.opts.live_disk_surrender:
         # A returned holder cannot reuse its on-disk grant checkpoint or
@@ -2312,7 +2345,26 @@ def off_node_disk_credit(lab, votes):
     lab.spawn(contender, 'read-off-node-disk', source, log_label='disk-contender')
     ready(contender, second_credit)
     read(contender, source, False)
-    read(owner, SOURCE_SLOT, not loss, removed=loss)
+    if lost_reply:
+        read(contender, source, True)
+        require(disk_receipt() == 'none', 'owner retried before another reader took the credit')
+        # The new guest boot also exceeds the sink's bounded retry pause.
+        read(owner, SOURCE_SLOT, False, removed=True)
+        lab.wait('survivor replayed the exact committed response', lambda: reply_event('replayed'), 90)
+        replays = reply_event('replayed')
+        require(len(replays) == 1 and replays[0][0] != voter and
+                replays[0][1] == f'voter={replays[0][0]} grant={grant} index={first_index}',
+                f'wrong surrender replay: {replays}')
+        require(disk_receipt() == first_index, 'reader recovered a different commit index')
+        lab.spawn(DISK_EXTRA, 'read-off-node-disk', SECOND_SOURCE, log_label='third-reader')
+        ready(DISK_EXTRA, False)
+        read(DISK_EXTRA, SECOND_SOURCE, False)
+        read(contender, source, True)
+        require({owner, contender, DISK_EXTRA}.issubset(lab.vm), 'lost the three live attachments')
+        stop(DISK_EXTRA, 'READER')
+        print(f'PASS: exact surrender receipt {first_index} after reply loss; no second disk credit', flush=True)
+    else:
+        read(owner, SOURCE_SLOT, not loss, removed=loss)
     read(contender, source, second_credit)
     require({owner, contender}.issubset(lab.vm), 'both reader kernels must be alive during the probes')
 
@@ -4211,7 +4263,7 @@ def main():
                         help='atomically replace the host count file before the same-dataset contender starts')
     parser.add_argument('--peer-ram-process-loss', action='store_true',
                         help='kill the warm owner in the same-dataset RAM scenario and check the lost grant')
-    parser.add_argument('--live-disk-surrender', choices=['held', 'reuse'],
+    parser.add_argument('--live-disk-surrender', choices=['held', 'reuse', 'lost'],
                         help='compare retained or reusable cluster credit after NVMe loss with the original reader live')
     parser.add_argument('--nvme-local-drain', choices=['reuse'],
                         help='prove the next read after NVMe removal releases its local node pages')
@@ -4527,7 +4579,7 @@ def main():
                 and not any(value is True for value in vars(opts).values()),
                 '--off-node-disk-credit requires an isolated RXE run with --blocks 3')
         opts.peer_disk = 'disk-only'
-        opts.guests = DISK_CONTENDER
+        opts.guests = DISK_EXTRA if opts.live_disk_surrender == 'lost' else DISK_CONTENDER
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.

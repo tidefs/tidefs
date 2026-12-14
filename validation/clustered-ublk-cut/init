@@ -938,8 +938,9 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         fi
         mount -t ext4 -o prjquota,grpquota "$tier_device" /tier || fail 'mount independent cache tier'
         reuse_quota=0
-        if [ "$mode:$slot:$source" = read-off-node-disk:7:1 ] ||
-           { [ "$mode:$slot:${live_disk_surrender:-0}" = read-off-node-disk:7:1 ] &&
+        if { [ "$mode:$slot:$source" = read-off-node-disk:7:1 ] &&
+             [ "${live_disk_surrender:-0}" != lost ]; } ||
+           { [ "$mode:$slot" = read-off-node-disk:7 && [ -n "${live_disk_surrender:-}" ] ] &&
              { [ -e /tier/private ] || [ -e /tier/neighbor ]; }; }; then
             [ -d /tier/private ] && [ -d /tier/neighbor ] || fail 'missing preserved quota roots'
             reuse_quota=1
@@ -1485,7 +1486,7 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         if [ "$mode" = read-off-node-disk ]; then
             case "$slot:$source" in
                 6:2) reader "$reader_2_holder" 2 /state/private "$source" >/holder.log 2>&1 &;;
-                7:3) reader "$reader_4_holder" 4 /state/private "$source" >/holder.log 2>&1 &;;
+                7:3|8:3) reader "$reader_4_holder" 4 /state/private "$source" >/holder.log 2>&1 &;;
                 7:1) mkdir -m 700 /state/disk-successor
                      socket=/state/disk-successor/block.sock
                      reader "$reader_6_holder" 6 /state/disk-successor "$source" >/holder.log 2>&1 &;;
