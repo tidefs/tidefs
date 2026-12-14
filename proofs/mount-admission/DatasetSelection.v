@@ -94,8 +94,8 @@ Proof. destruct r as [[b x|v]|]; destruct p; cbn; split; intros H;
  repeat match goal with H:_\/_ |- _ => destruct H | H:exists _,_ |- _=>destruct H | H:_/\_ |- _=>destruct H end;
  try congruence; eauto 8. Qed.
 
-(* Explicit-device dataset creation and property changes prepare metadata
-   after live routing but before taking an offline import claim. *)
+(* Explicit-device dataset creation, property changes, rename and destroy
+   prepare metadata after live routing but before taking an offline claim. *)
 Inductive offline_dataset_setup_result := ClaimForDatasetEdit | RefuseDatasetJson | RefuseDatasetText.
 Definition offline_dataset_setup (prepared json : bool) :=
   if prepared then ClaimForDatasetEdit else if json then RefuseDatasetJson else RefuseDatasetText.

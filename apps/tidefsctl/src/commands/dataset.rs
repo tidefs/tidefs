@@ -1967,7 +1967,7 @@ fn edit_offline_dataset<A, T>(
     let (devices, config, selected) = route_dataset_devices(
         pool, Some(devices), operation, object_type.command(operation), json, live_args.clone(),
     );
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let options = StoreOptions::default();
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devices, Path::new("/run/tidefs/import"), config.pool_uuid,
