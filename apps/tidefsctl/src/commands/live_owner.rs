@@ -1300,19 +1300,25 @@ fn print_live_owner_response(
     }
     let device_remove_json = route.json && (route.command, route.operation) == ("device", "remove");
     let device_replace_json = route.json && (route.command, route.operation) == ("device", "replace");
-    if device_remove_json || device_replace_json {
+    let device_rebuild_json = route.json && (route.command, route.operation) == ("device", "rebuild");
+    if device_remove_json || device_replace_json || device_rebuild_json {
+        let subject = if device_rebuild_json {
+            "device rebuild"
+        } else if device_replace_json {
+            "device replacement"
+        } else {
+            "device removal"
+        };
         if exit_code == 0 {
             let LivePoolAdminResponseBody::MachineJson(body) = &response.body else {
                 return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                    if device_replace_json {
-                        "expected a machine JSON device replacement receipt"
-                    } else {
-                        "expected a machine JSON device removal receipt"
-                    },
+                    format!("expected a machine JSON {subject} receipt"),
                 )));
             };
             let value = parse_live_owner_machine_json(body)?;
-            if device_replace_json {
+            if device_rebuild_json {
+                validate_live_device_rebuild_report(&value, route, true)?;
+            } else if device_replace_json {
                 validate_live_device_replacement_report(&value, route, true)?;
             } else {
                 validate_live_device_removal_report(&value, route, true)?;
@@ -1322,11 +1328,7 @@ fn print_live_owner_response(
         }
         if !matches!(&response.body, LivePoolAdminResponseBody::Error { .. }) {
             return Err(live_admin_error_to_request_error(LivePoolAdminError::malformed(
-                if device_replace_json {
-                    "failed live device replacement must carry an error, not a receipt"
-                } else {
-                    "failed live device removal must carry an error, not a receipt"
-                },
+                format!("failed live {subject} must carry an error, not a receipt"),
             )));
         }
     }
@@ -1498,6 +1500,11 @@ fn print_live_owner_response(
             if device_replace_json {
                 if let Some(value) = &detail {
                     validate_live_device_replacement_report(value, route, false)?;
+                }
+            }
+            if device_rebuild_json {
+                if let Some(value) = &detail {
+                    validate_live_device_rebuild_report(value, route, false)?;
                 }
             }
             Err(LiveOwnerRequestError::Owner { exit_code, message, detail })
@@ -2050,6 +2057,45 @@ fn validate_live_device_replacement_report(
         })
     {
         return Err(malformed("live device replacement report did not confirm an outcome matching the exit code"));
+    }
+    Ok(())
+}
+
+fn validate_live_device_rebuild_report(
+    value: &serde_json::Value,
+    route: &LivePoolRoute<'_>,
+    success: bool,
+) -> Result<(), LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
+    if !reply_confirms_pool(value, route) {
+        return Err(malformed("live device rebuild report did not confirm the requested Pool name and UUID"));
+    }
+    let (Some(LivePoolAdminArg::String(missing)), Some(LivePoolAdminArg::String(path))) = (
+        route.args.0.get("missing_device_guid"), route.args.0.get("new_device_path"),
+    ) else {
+        return Err(malformed("missing requested rebuild member or replacement path"));
+    };
+    let missing = parse_hex_uuid(missing);
+    if missing.is_none() || value["missing_device_guid"].as_str().and_then(parse_hex_uuid) != missing
+        || value["new_device_path"].as_str() != Some(path.as_str())
+    {
+        return Err(malformed("live device rebuild report did not confirm the requested missing member and replacement path"));
+    }
+    if value["operation"].as_str() != Some("rebuild")
+        || value["recovery_mode"].as_str() != Some("device-rebuild-only")
+        || value["namespace_read_only"].as_bool() != Some(true)
+    {
+        return Err(malformed("live device rebuild report did not confirm a rebuild-only, read-only namespace"));
+    }
+    let coherent = if success {
+        let new = value["new_device_guid"].as_str().and_then(parse_hex_uuid);
+        value["status"].as_str() == Some("completed") && new.is_some() && new != missing
+            && value["objects_failed"].as_u64() == Some(0)
+    } else {
+        matches!(value["status"].as_str(), Some("refused" | "incomplete"))
+    };
+    if !coherent || value["topology_committed"].as_bool() != Some(success) {
+        return Err(malformed("live device rebuild report did not confirm an outcome matching the exit code"));
     }
     Ok(())
 }

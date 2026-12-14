@@ -4641,17 +4641,29 @@ impl SharedPoolDatasetOwner {
             Err(err) => return live_admin_error(2, format!("device rebuild: {err}")),
         };
         let missing_guid_hex = live_admin_hex_encode(&missing_device_guid);
+        let (pool_name, pool_uuid) = {
+            let fs = self.borrow();
+            let pool = fs.store.pool();
+            (pool.config().name.clone(), pool.pool_guid())
+        };
         let refusal = |exit_code: i32,
                        message: String,
                        evidence: Option<
             tidefs_local_object_store::pool::DeviceReplacementResult,
         >| {
             if wants_json {
+                let evidence = evidence.filter(|result| {
+                    !result.old_member_present && result.old_device_guid == missing_device_guid
+                        && result.new_path.as_os_str() == new_device_path.as_os_str()
+                });
                 return LivePoolAdminResponse::error_machine_json(
                     exit_code,
                     message.clone(),
                     json!({
                         "status": "refused",
+                        "pool_name": pool_name,
+                        "pool_uuid": live_admin_hex_encode(&pool_uuid),
+                        "operation": "rebuild",
                         "recovery_mode": "device-rebuild-only",
                         "namespace_read_only": true,
                         "missing_device_guid": missing_guid_hex,
@@ -4792,10 +4804,13 @@ impl SharedPoolDatasetOwner {
                     message.clone(),
                     json!({
                         "status": "incomplete",
+                        "pool_name": pool_name,
+                        "pool_uuid": live_admin_hex_encode(&pool_uuid),
+                        "operation": "rebuild",
                         "recovery_mode": "device-rebuild-only",
                         "namespace_read_only": true,
-                        "missing_device_guid": missing_guid_hex,
-                        "new_device_path": new_device_path.display().to_string(),
+                        "missing_device_guid": live_admin_hex_encode(&result.old_device_guid),
+                        "new_device_path": result.new_path.display().to_string(),
                         "new_device_guid": live_admin_hex_encode(&result.new_device_guid),
                         "durable_device_index": result.device_index,
                         "objects_total": result.objects_total,
@@ -4831,10 +4846,13 @@ impl SharedPoolDatasetOwner {
             LivePoolAdminResponse::ok_machine_json(
                 json!({
                     "status": "completed",
+                    "pool_name": pool_name,
+                    "pool_uuid": live_admin_hex_encode(&pool_uuid),
+                    "operation": "rebuild",
                     "recovery_mode": "device-rebuild-only",
                     "namespace_read_only": true,
-                    "missing_device_guid": missing_guid_hex,
-                    "new_device_path": new_device_path.display().to_string(),
+                    "missing_device_guid": live_admin_hex_encode(&result.old_device_guid),
+                    "new_device_path": result.new_path.display().to_string(),
                     "new_device_guid": live_admin_hex_encode(&result.new_device_guid),
                     "durable_device_index": result.device_index,
                     "objects_total": result.objects_total,

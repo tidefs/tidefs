@@ -1142,6 +1142,25 @@ Qed.
 
 Print Assumptions live_device_replacement_report_requires_exact_paths_and_committed_detach.
 
+Definition live_missing_member_rebuild_report
+    success expected reply path reported_path member reported_member committed read_only shape :=
+  live_device_removal_report success expected reply path reported_path committed shape &&
+  Nat.eqb member reported_member && read_only.
+
+Theorem live_rebuild_report_requires_exact_pool_member_path_and_read_only_namespace
+    success expected reply path reported_path member reported_member committed read_only shape :
+  live_missing_member_rebuild_report success expected reply path reported_path member reported_member
+    committed read_only shape = true ->
+  reply = Some expected /\ path = reported_path /\ member = reported_member /\
+  committed = success /\ read_only = true /\ shape = true.
+Proof.
+  unfold live_missing_member_rebuild_report. rewrite !andb_true_iff, Nat.eqb_eq.
+  intros [[Report Member] ReadOnly].
+  apply live_device_removal_report_requires_exact_pool_path_and_commit in Report. tauto.
+Qed.
+
+Print Assumptions live_rebuild_report_requires_exact_pool_member_path_and_read_only_namespace.
+
 (* Row counts can both be zero; identity and both row arrays are still required. *)
 Definition live_snapshot_inventory expected reply (filesystem_rows volume_rows : bool) :=
   lists_pool true expected reply && filesystem_rows && volume_rows.
