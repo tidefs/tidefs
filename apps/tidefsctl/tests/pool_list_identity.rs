@@ -359,6 +359,49 @@ fn live_device_get_checks_exact_member_and_property_selection() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_dataset_set_preserves_outcome_when_stdout_fails() {
+    for (kind, target, name, key, set, value, display) in [
+        ("filesystem", "exact", "root", "space.quota", "space.quota=7MiB", json!(7 << 20), "7340032"),
+        ("volume", "exact/vol", "vol", "access.readonly", "access.readonly=on", json!(true), "on"),
+    ] {
+        let refusal = "owner refused the property update";
+        for (clear, refused) in [(false, false), (true, false), (false, true)] {
+            let response = if refused {
+                LivePoolAdminResponse::error(2, refusal)
+            } else {
+                LivePoolAdminResponse::ok_machine_json(json!({
+                    "ok": true, "operation": "set", "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+                    "type": kind, "name": name, "property": key, "clear": clear,
+                    "value": if clear { &Value::Null } else { &value },
+                    "display_value": if clear { "-" } else { display },
+                }).to_string())
+            };
+            let clear_assignment = format!("{key}=-");
+            let assignment = if clear { clear_assignment.as_str() } else { set };
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetSet,
+                LivePoolAdminOutput::MachineJson, response);
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &[kind, "set", target, assignment], true)
+                .stdout(Stdio::from(full)).output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains("failed to write live property update JSON to stdout:"), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+            if refused {
+                assert!(stderr.contains(refusal), "{stderr}");
+            } else {
+                let action = if clear { "cleared" } else { "set" };
+                assert!(stderr.contains(&format!("property {key:?} {action} on {kind} {target:?}")), "{stderr}");
+            }
+            assert!(!stderr.contains("7MiB") && !stderr.contains("7340032"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_dataset_set_checks_pool_target_and_typed_assignment() {
     let run = |assignment, response| {
         let root = tempfile::tempdir().unwrap();

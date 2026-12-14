@@ -15499,6 +15499,52 @@ fn live_dataset_create_and_resize_survive_failed_json_delivery() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_dataset_property_changes_survive_failed_json_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "property-receipt-delivery");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let volume = format!("{}/vol", pool.name);
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+    let pool_name = pool.name.clone();
+    let changes = [
+        ("filesystem", pool_name.as_str(), "space.quota", "space.quota=7MiB", serde_json::json!(7 << 20)),
+        ("volume", volume.as_str(), "access.readonly", "access.readonly=on", serde_json::json!(true)),
+    ];
+    let read = |kind: &str, target: &str, key: &str| json(ctl().args([kind, "get", target, key]))["value"].clone();
+    let write = |kind: &str, target: &str, key: &str, assignment: &str, action: &str| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let output = ctl().args([kind, "set", target, assignment, "--json"])
+            .stdout(Stdio::from(full)).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live property update JSON to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("property {key:?} {action} on {kind} {target:?}")), "{stderr}");
+        assert!(!stderr.contains("panicked") && !stderr.contains("7MiB") && !stderr.contains("7340032"), "{stderr}");
+    };
+    let before = changes.each_ref().map(|(kind, target, key, ..)| read(*kind, *target, *key));
+    for (kind, target, key, assignment, expected) in &changes {
+        write(*kind, *target, *key, *assignment, "set");
+        assert_eq!(read(*kind, *target, *key), *expected);
+    }
+    pool.export();
+    pool.mount_again(&[]);
+    for ((kind, target, key, _, expected), previous) in changes.iter().zip(&before) {
+        assert_eq!(read(*kind, *target, *key), *expected);
+        let assignment = format!("{key}=-");
+        write(*kind, *target, *key, &assignment, "cleared");
+        assert_eq!(read(*kind, *target, *key), *previous);
+    }
+    pool.export();
+    pool.mount_again(&[]);
+    for ((kind, target, key, ..), previous) in changes.iter().zip(before) {
+        assert_eq!(read(*kind, *target, *key), previous);
+    }
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_dataset_property_receipts_match_set_and_clear() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-receipts");
