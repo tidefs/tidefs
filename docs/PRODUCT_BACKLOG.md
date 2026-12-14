@@ -14729,6 +14729,11 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
+**Taken — snajpagent a013, check reservations on explicit same-size truncation.**
+Compare the Linux FUSE result with ext4 for `ftruncate` and for `O_TRUNC`
+on an empty preallocated file. Preserve the file bytes and record the
+observed release behavior after reopen. Growth remains out of scope.
+
 **Linux FUSE shrink releases the allocated suffix, including past the old EOF.**
 After an 8 KiB file with a `KEEP_SIZE` reservation shrank to 4 KiB, the
 baseline reported 56 blocks and the patched carrier reported 8, matching
