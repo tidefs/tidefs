@@ -508,12 +508,13 @@ impl FuseExportUnmount {
         // A mount below an overmounted directory can still appear in
         // mountinfo. On each step to the root, a sibling mounted on an
         // earlier component would intercept lookup before it reached us.
+        // A self-parented namespace root is the parent, not a sibling.
         for _ in rows {
             if row.id == row.parent {
                 return row.path == b"/";
             }
             if rows.iter().any(|other| {
-                other.parent == row.parent && other.id != row.id
+                other.parent == row.parent && other.id != row.id && other.id != row.parent
                     && (other.path == b"/" || other.path == row.path
                         || row.path.strip_prefix(other.path).is_some_and(|tail| tail.starts_with(b"/")))
             }) {

@@ -105,3 +105,31 @@ Proof.
 Qed.
 
 Print Assumptions covered_path_refuses_export_before_any_detach.
+
+(* The parsed mount table gives a unique ID to each mount. `covers_path`
+   abstracts equality or a prefix at a path-component boundary. A Linux
+   namespace root may point to itself, but is still the target's parent,
+   not a sibling that intercepts pathname lookup. *)
+Definition interfering_sibling target parent candidate candidate_parent covers_path :=
+  Nat.eqb candidate_parent parent &&
+  negb (Nat.eqb candidate target) &&
+  negb (Nat.eqb candidate parent) && covers_path.
+
+Theorem own_parent_is_not_a_cover target parent parent_parent covers_path :
+  interfering_sibling target parent parent parent_parent covers_path = false.
+Proof.
+  unfold interfering_sibling. rewrite Nat.eqb_refl.
+  destruct (Nat.eqb parent_parent parent), (Nat.eqb parent target); reflexivity.
+Qed.
+
+Theorem separate_sibling_still_covers target parent candidate :
+  candidate <> target -> candidate <> parent ->
+  interfering_sibling target parent candidate parent true = true.
+Proof.
+  intros Htarget Hparent. unfold interfering_sibling.
+  apply Nat.eqb_neq in Htarget. apply Nat.eqb_neq in Hparent.
+  now rewrite Nat.eqb_refl, Htarget, Hparent.
+Qed.
+
+Print Assumptions own_parent_is_not_a_cover.
+Print Assumptions separate_sibling_still_covers.
