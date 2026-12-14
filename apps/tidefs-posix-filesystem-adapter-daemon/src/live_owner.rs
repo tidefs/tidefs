@@ -1064,6 +1064,9 @@ impl SecondaryFilesystemMounts {
             return Err(format!("invalid filesystem mount path '{dataset}'"));
         }
         let parent_mount = if let Some(mount) = self.mounts.iter().find(|mount| mount.dataset == parent) {
+            if mount.session.guard.is_finished() {
+                return Err(format!("parent filesystem '{parent}' is no longer mounted"));
+            }
             &mount.unmount
         } else if self.primary.borrow().mounted_dataset_path() == parent {
             let Some(mount) = self.primary_mount.as_ref() else { return Ok(None); };
@@ -1071,7 +1074,9 @@ impl SecondaryFilesystemMounts {
         } else {
             return Ok(None);
         };
-        if FuseExportUnmount::visible_mount(&parent_mount.path)? != parent_mount.identity {
+        // A hidden mount still has its original ID, but pathname operations
+        // below it would reach the covering filesystem instead.
+        if !parent_mount.is_visible_for_report() {
             return Err(format!("parent filesystem '{parent}' is no longer mounted"));
         }
         let mut directory = parent_mount.path.clone();
