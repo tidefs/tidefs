@@ -52240,17 +52240,15 @@ identifies the first failed directory operation and, when available,
 the first failed route. All three mounted minority controls passed
 without changing retries, the handle limit, or grant return.
 
-**Taken — session 6952, classify passive clustered FUSE directory capture.**
-Run the 64-handle workload with the stopped-holder diagnostic, without
-injecting an outage. Preserve the first failed operation if it recurs.
-
 **Intermittent clustered FUSE directory capture remains open.** Earlier
 `--shared-directories` runs failed while opening additional handles, with
 all three journals on the same committed term at cleanup. That does not
 establish a fresh quorum at the time of failure. In 17 more runs with
 holder route and voter error tracing, all 64 handles passed and no
-directory observation failed. Capture a failing case with a trace before
-changing the retry policy; no product behavior changed in this check.
+directory observation failed. With the
+[stopped-holder report](../validation/clustered-filesystem/README.md#identify-the-first-failed-directory-observation),
+three more runs passed the 64-handle workload, and one stopped before
+mounting. Capture a failing run before changing the retry policy.
 
 **Fresh clustered FUSE directory capture after leader loss.** The
 [mounted test](../validation/clustered-filesystem/README.md#open-a-new-directory-handle-during-a-leader-election)

@@ -2074,6 +2074,13 @@ filesystem edit. The baseline `OPENDIR` trial also recovered and returned
 its grant, but did not identify the failed observation. These controlled
 cuts do not explain the earlier intermittent failure.
 
+With `--mounted --shared-directories`, three runs reached the 64-handle
+limit and preserved the captures across rename and cold voter restart.
+Each stopped holder reported a root `GETATTR` failure from the later,
+deliberate minority check. None failed while opening the additional
+handles. A fourth run stopped in the preliminary cold-pair election,
+before the holder started.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | CLI with the observation report | `18f53f3da585f87782b236e1d89e0edc29fd1227c1daa9b925bdf3ed61b6527a` |
@@ -2081,6 +2088,8 @@ cuts do not explain the earlier intermittent failure.
 | First `OPENDIR` failure | `c876e19a3a7315d9562111b93a651e19ed6af2aa3dffa777ce428fc0d57fd9d3` |
 | First `READDIR` failure | `a48a232c30590493a60253a0c7ca066404f29f6e9b8fa6ad0f416dea441f7653` |
 | First root `GETATTR` failure | `e47f91b5798987b3303971cd2587f8f85a7481ed9b45ee1ce191d69adc395901` |
+| Passing 64-handle logs (identical output) | `47289afe2aa2cf5f2cb12f2e193c1cf4c58d4bc33e85e1eb789ad35e0b97c585` |
+| 64-handle run stopped before mounting | `d171779684f787b5f6b699d50ede4c33242361e2b72ac13c52716c1d6bc8646d` |
 
 ### Stat an open file during a leader election
 
