@@ -17037,6 +17037,12 @@ same-mount stream matched the external control byte-for-byte, an attempt to
 reuse its name refused, and a read-only reopen recovered both the stream and
 its source file. Offline send and transport are unchanged.
 
+**Taken — snajpagent a013, bounded live full VFSSEND1 send to a file.**
+Write authenticated records to a private stage without retaining all payloads
+or a second encoded stream. Preserve the existing wire bytes and keep FUSE
+publication outside the Pool borrow. Incremental, VFSSEND2, offline and remote
+send are outside this slice.
+
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
 owner's working directory. With separate owner and caller directories,
