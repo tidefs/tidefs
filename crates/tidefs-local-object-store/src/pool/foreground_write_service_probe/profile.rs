@@ -78,6 +78,8 @@ pub struct Sample {
     pub nanos: [u64; STAGES],
     pub calls: [u64; STAGES],
     pub reclaim_pairs: Option<Vec<Option<ReclaimPair>>>,
+    // Selected payload bytes, then new page count, new payload bytes and index bytes.
+    pub reclaim_cost: [usize; 4],
 }
 
 impl Default for Sample {
@@ -86,6 +88,7 @@ impl Default for Sample {
             nanos: [0; STAGES],
             calls: [0; STAGES],
             reclaim_pairs: None,
+            reclaim_cost: [0; 4],
         }
     }
 }
@@ -130,22 +133,41 @@ pub fn record_reclaim_pair(pair: Option<ReclaimPair>) {
 }
 
 thread_local! {
-    static ADJACENT_RECLAIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RECLAIM_PROBE: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
-pub fn with_adjacent_reclaim<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
+pub fn with_reclaim_probe<T>(adjacent: bool, packed: bool, run: impl FnOnce() -> T) -> T {
+    struct Reset((bool, bool));
     impl Drop for Reset {
         fn drop(&mut self) {
-            ADJACENT_RECLAIM.set(self.0);
+            RECLAIM_PROBE.set(self.0);
         }
     }
-    let _reset = Reset(ADJACENT_RECLAIM.replace(enabled));
+    let _reset = Reset(RECLAIM_PROBE.replace((adjacent, packed)));
     run()
 }
 
 pub fn adjacent_reclaim_enabled() -> bool {
-    ADJACENT_RECLAIM.get()
+    RECLAIM_PROBE.get().0
+}
+
+pub fn packed_reclaim_enabled() -> bool {
+    RECLAIM_PROBE.get().1
+}
+
+pub fn record_reclaim_cost(before: usize, new_pages: usize, new_bytes: usize, index_bytes: usize) {
+    CURRENT.with_borrow_mut(|current| {
+        if let Some(sample) = current.as_mut() {
+            for (counter, value) in
+                sample
+                    .reclaim_cost
+                    .iter_mut()
+                    .zip([before, new_pages, new_bytes, index_bytes])
+            {
+                *counter += value;
+            }
+        }
+    });
 }
 
 pub fn take() -> Option<Sample> {

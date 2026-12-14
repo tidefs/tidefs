@@ -185,6 +185,13 @@ fn encode_paged(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
 ) -> Result<Option<PendingQueue>> {
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    use tidefs_local_object_store::pool::foreground_write_service_probe::profile;
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    let shift = if profile::packed_reclaim_enabled() { 4 } else { 0 };
+    #[cfg(not(all(target_os = "linux", feature = "native-checkpoint-probe")))]
+    let shift = 0;
+    let mut before = 0;
     let previous = mounted_write_phase!(ReclaimPageSweep, || {
         let current_rows = current.map(index_rows).transpose()?;
         let mut previous = std::collections::BTreeSet::new();
@@ -192,11 +199,10 @@ fn encode_paged(
             // Missing or damaged predecessor authority must not be silently
             // replaced. A selected page can be reused only after strict readback.
             #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
-            use tidefs_local_object_store::pool::foreground_write_service_probe::profile;
-            #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
             let trace_layout = profile::reclaim_layout_enabled();
             for (count, digest) in rows {
                 mounted_write_phase!(ReclaimPageRead, || read_page(runtime, keyspace, count, digest))?;
+                before += count * ENTRY_BYTES;
                 #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
                 if trace_layout {
                     let key = page_key(keyspace.dataset_id(), digest);
@@ -209,9 +215,18 @@ fn encode_paged(
         }
         Ok::<_, FileSystemError>(previous)
     })?;
-    Ok(mounted_write_phase!(ReclaimPageBuild, || {
-        encode_paged_from_checked_index(keyspace, queue, current, previous)
-    }))
+    let candidate = mounted_write_phase!(ReclaimPageBuild, || {
+        encode_paged_from_checked_index(keyspace, queue, current, previous, shift)
+    });
+    #[cfg(all(target_os = "linux", feature = "native-checkpoint-probe"))]
+    match &candidate {
+        Some(PendingQueue::Paged { index, pages }) => profile::record_reclaim_cost(
+            before, pages.len(), pages.iter().map(|(_, body)| body.len()).sum(), index.len()),
+        _ => profile::record_reclaim_cost(before, 0, 0, 0),
+    }
+    #[cfg(not(all(target_os = "linux", feature = "native-checkpoint-probe")))]
+    let _ = before;
+    Ok(candidate)
 }
 
 fn encode_paged_from_checked_index(
@@ -219,6 +234,7 @@ fn encode_paged_from_checked_index(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
     previous: std::collections::BTreeSet<[u8; 32]>,
+    prefix_shift: u8,
 ) -> Option<PendingQueue> {
     let mut index = Vec::new();
     index.extend_from_slice(INDEX_MAGIC);
@@ -243,7 +259,7 @@ fn encode_paged_from_checked_index(
     queue.for_each_ordered(|entry| {
         // A change cannot shift page boundaries in the next key prefix. The
         // secondary count limit also applies to an arbitrarily skewed prefix.
-        let next_prefix = entry.object_key.0[0];
+        let next_prefix = entry.object_key.0[0] >> prefix_shift;
         if prefix != Some(next_prefix) || page.len() == PAGE_ENTRIES * ENTRY_BYTES {
             finish(&mut page);
             prefix = Some(next_prefix);
@@ -370,6 +386,7 @@ pub(super) mod tests {
                 queue,
                 Some(&wave.index_bytes),
                 wave.pages.into_iter().map(|(digest, _)| digest).collect(),
+                0,
             )
         }
     }

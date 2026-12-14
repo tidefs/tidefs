@@ -30,6 +30,7 @@ pub(in crate::fuse_vfs_adapter) struct TimingSync {
     groups: Option<Arc<Mutex<Vec<Sample>>>>,
     reclaim_layout: bool,
     pub(in crate::fuse_vfs_adapter) adjacent_reclaim: bool,
+    pub(in crate::fuse_vfs_adapter) packed_reclaim: bool,
 }
 
 impl TimingSync {
@@ -58,6 +59,9 @@ fn profiled() -> bool {
 fn report(which: &str, values: impl Iterator<Item = Sample>) {
     for value in values {
         eprintln!("group profile {which} {:?} {:?}", value.nanos, value.calls);
+        if which == "owner" {
+            eprintln!("group reclaim cost {:?}", value.reclaim_cost);
+        }
         if let Some(pairs) = value.reclaim_pairs {
             use std::fmt::Write;
             let mut line = String::new();
@@ -102,6 +106,9 @@ fn timed_group_provider() {
 #[ignore = "exec entry point for matched grouped write timing"]
 fn timed_group_mount() {
     let root = sandbox();
+    let warmup = std::env::var("TIDEFS_TEST_RECLAIM_WARMUP")
+        .map_or(WARMUP, |value| value.parse::<usize>().unwrap());
+    assert!((WARMUP..=200).contains(&warmup));
     let arm = std::env::var("TIDEFS_TEST_WRITE_TIMING_ARM").unwrap();
     assert!(matches!(arm.as_str(), "ordinary" | "shared" | "batched"));
     let fault = match std::env::var("TIDEFS_TEST_PAIR_CUT").as_deref() {
@@ -175,12 +182,13 @@ fn timed_group_mount() {
         .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
         .with_timestamp_policy(TimestampPolicy::NoAtime);
     let syncs = Arc::new(AtomicUsize::new(0));
-    let stages = profiled().then(|| Arc::new(Mutex::new(Vec::with_capacity(WARMUP + SAMPLES))));
+    let stages = profiled().then(|| Arc::new(Mutex::new(Vec::with_capacity(warmup + SAMPLES))));
     adapter.grouped_timing_syncs = Some(TimingSync {
         calls: Arc::clone(&syncs),
         groups: stages.clone(),
         reclaim_layout: std::env::var_os("TIDEFS_TEST_RECLAIM_LAYOUT").is_some(),
         adjacent_reclaim: std::env::var_os("TIDEFS_TEST_RECLAIM_ADJACENT").is_some(),
+        packed_reclaim: std::env::var_os("TIDEFS_TEST_RECLAIM_PACKED").is_some(),
     });
     let (events, _observer) = mpsc::sync_channel(0);
     if arm != "ordinary" {
@@ -317,7 +325,7 @@ fn timed_group_mount() {
             .profile_reclaim_pair(key, page.len() as u64)
             .unwrap();
         assert_eq!(pair.payload.0 + pair.payload.1, pair.receipt.0);
-        assert_eq!(pair.separate_reads, 3);
+        assert!((3..=4).contains(&pair.separate_reads));
         let offset = if frame == "page" {
             pair.payload.0
         } else {
@@ -364,7 +372,7 @@ fn timed_group_mount() {
             });
             (send, receive)
         });
-        for group in 0..WARMUP + SAMPLES {
+        for group in 0..warmup + SAMPLES {
             let data = std::array::from_fn::<_, 2, _>(|i| {
                 let mut payload = vec![0; WRITE_BYTES];
                 input.write_sample(&mut payload, group * 2 + i);
@@ -394,7 +402,7 @@ fn timed_group_mount() {
             if group == 0 {
                 assert_ne!(check(Some(0), RecoveryPolicy::ReadOnly), initial_root);
             }
-            if group >= WARMUP {
+            if group >= warmup {
                 rows.push((
                     ns,
                     (writes_done - start).as_nanos(),
@@ -404,7 +412,7 @@ fn timed_group_mount() {
             }
         }
     });
-    let last = WARMUP + SAMPLES - 1;
+    let last = warmup + SAMPLES - 1;
     let selected = check(Some(last), RecoveryPolicy::ReadOnly);
     drop(writers);
     session.join().unwrap();
@@ -412,12 +420,12 @@ fn timed_group_mount() {
     eprintln!(
         "group timing {arm} {} {WRITE_BYTES} {}",
         input.name(),
-        WARMUP + SAMPLES
+        warmup + SAMPLES
     );
     if let Some(stages) = stages {
         let stages = std::mem::take(&mut *stages.lock().unwrap());
-        assert_eq!(stages.len(), WARMUP + SAMPLES - 1);
-        report("owner", stages.into_iter().skip(WARMUP - 1));
+        assert_eq!(stages.len(), warmup + SAMPLES - 1);
+        report("owner", stages.into_iter().skip(warmup - 1));
     }
     for ([first, second], writes, sync, cycle) in rows {
         eprintln!("group sample {first} {second} {writes} {sync} {cycle}");

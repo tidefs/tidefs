@@ -10708,13 +10708,17 @@ impl Filesystem for FuseVfsAdapter {
             }
             let ctx = Self::ctx_from_req(req);
             use tidefs_local_object_store::pool::foreground_write_service_probe::profile::{self, Stage};
-            let result = profile::with_adjacent_reclaim(syncs.adjacent_reclaim, || profile::measure(Stage::Barrier, || if let Some(mut cohort) = self.foreground_write_cohort.take() {
-                let result = cohort.sync_timed_group(self, &ctx);
-                self.foreground_write_cohort = Some(cohort);
-                result
-            } else {
-                self.dispatch_syncfs(&ctx)
-            }));
+            let result = profile::with_reclaim_probe(syncs.adjacent_reclaim, syncs.packed_reclaim, || {
+                profile::measure(Stage::Barrier, || {
+                    if let Some(mut cohort) = self.foreground_write_cohort.take() {
+                        let result = cohort.sync_timed_group(self, &ctx);
+                        self.foreground_write_cohort = Some(cohort);
+                        result
+                    } else {
+                        self.dispatch_syncfs(&ctx)
+                    }
+                })
+            });
             if result.is_ok() { syncs.record(); }
             return reply_empty_ok_or_errno(reply, result);
         }
