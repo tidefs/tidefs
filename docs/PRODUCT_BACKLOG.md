@@ -5287,6 +5287,11 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
+**Taken — snajpagent deeb, Linux aggregate inventory with a full owner socket queue.**
+Keep `pool list` and the shared aggregate inventory path from waiting for a
+full Unix listener queue. Report that candidate as an error while retaining
+verified rows from other owners. Leave connected exchanges unchanged.
+
 **Linux Pool startup does not wait on a full readiness socket queue.**
 The old readiness probe blocked in `connect` while the listener queue was
 full. It now reports not ready and returns to the launcher so the usual
