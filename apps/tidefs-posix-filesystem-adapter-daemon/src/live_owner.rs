@@ -5271,7 +5271,7 @@ mod tests {
             tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime),
         );
 
-        let mut property = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetGet, "tank");
+        let mut property = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetGet, "not-serving-pool");
         property.output = LivePoolAdminOutput::MachineJson;
         property.args = LivePoolAdminArgs([
             ("name".into(), LivePoolAdminArg::String("vol".into())),
@@ -5285,6 +5285,9 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&value).unwrap();
         assert_eq!(value["value"], 4 * 1024 * 1024);
         assert_eq!(value["readonly"], true);
+        assert_eq!(value["pool_uuid"], pool_uuid);
+        assert_eq!(value["pool_name"], "tank");
+        assert_eq!(value["name"], "vol");
         property.args.0.insert("name".into(), LivePoolAdminArg::String("fs".into()));
         assert_eq!(standalone_block_admin_request(&property, &runtime).exit_code, 1);
         property.command = LivePoolAdminCommand::PoolGet;

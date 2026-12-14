@@ -156,6 +156,69 @@ fn run_command(root: &Path, args: &[&str], json: bool) -> Output {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_dataset_get_checks_pool_object_type_and_property() {
+    let run = |kind: &str, target: &str, property: &str, response| {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::DatasetGet,
+            LivePoolAdminOutput::MachineJson, response);
+        let output = run_command(root.path(), &[kind, "get", target, property], true);
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output, report)
+    };
+    let root = json!({
+        "ok": true, "operation": "get", "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT,
+        "type": "filesystem", "name": "root", "property": "access.readonly", "value": false,
+    });
+    for (field, wrong, reason) in [
+        ("pool_uuid", json!(WRONG_UUID), "requested Pool name and UUID"),
+        ("pool", json!("other"), "requested Pool name and UUID"),
+        ("name", json!("other"), "requested dataset name and type"),
+        ("type", json!("volume"), "requested dataset name and type"),
+        ("property", json!("space.available"), "requested property selection"),
+        ("operation", json!("set"), "requested property selection"),
+    ] {
+        let mut reply = root.clone();
+        reply[field] = wrong;
+        let (output, report) = run("filesystem", "exact", "access.readonly", LivePoolAdminResponse::ok_machine_json(reply.to_string()));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert!(report.get("value").is_none(), "{report}");
+    }
+    for response in [
+        LivePoolAdminResponse::command_report_machine_json(1, root.to_string()),
+        LivePoolAdminResponse::error_machine_json(1, "get failed", root.to_string()),
+    ] {
+        let (output, report) = run("filesystem", "exact", "access.readonly", response);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(report.get("value").is_none(), "{report}");
+    }
+    let (output, report) = run("filesystem", "exact", "access.readonly", LivePoolAdminResponse::ok_machine_json(root.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, root);
+
+    let mut volume = root;
+    volume["type"] = json!("volume");
+    volume["name"] = json!("child/vol");
+    volume.as_object_mut().unwrap().remove("property");
+    volume.as_object_mut().unwrap().remove("value");
+    volume["items"] = json!([{"property":"space.capacity","value":4096}, {"property":"identity.guid","value":null}]);
+    let (output, report) = run("volume", "exact/child/vol", "all", LivePoolAdminResponse::ok_machine_json(volume.to_string()));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(report, volume);
+    volume["items"][0].as_object_mut().unwrap().remove("value");
+    let (output, report) = run("volume", "exact/child/vol", "all", LivePoolAdminResponse::ok_machine_json(volume.to_string()));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(report.get("items").is_none(), "{report}");
+
+    let (output, report) = run("volume", "exact/child/vol", "all", LivePoolAdminResponse::error(1, "missing volume"));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(report["error"], "missing volume", "{report}");
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_dataset_inventory_checks_each_batch_before_printing_or_merging() {
     let row = |pool: &str, uuid: &str| json!({
         "pool": pool, "pool_uuid": uuid, "name": pool, "path": "", "type": "filesystem",

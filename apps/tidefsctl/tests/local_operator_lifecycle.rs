@@ -10406,7 +10406,16 @@ fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
         let unmounted = json(ctl().args(["filesystem", "create", &target, "--no-mount"]));
         assert!(unmounted["mountpoint"].is_null());
     }
-    json(ctl().args(["filesystem", "get", &pool.name, "access.readonly"]));
+    let uuid = ready_pool_status(&pool.name)["pool_uuid"].clone();
+    let root = json(ctl().args(["filesystem", "get", &pool.name, "access.readonly"]));
+    assert_eq!(root["pool_uuid"], uuid, "{root}");
+    assert_eq!(root["pool_name"], pool.name, "{root}");
+    assert_eq!(root["name"], "root", "{root}");
+    let properties = json(ctl().args(["filesystem", "get", &nested, "all"]));
+    assert_eq!(properties["pool_uuid"], uuid, "{properties}");
+    assert_eq!(properties["name"], "root/abc/nested", "{properties}");
+    assert!(properties["items"].as_array().unwrap().iter()
+        .any(|row| row["property"] == "access.readonly"), "{properties}");
     let verify_names = |pool: &Pool, devices: bool| {
         let mut command = ctl();
         command.args(["dataset", "list", "--pool", &pool.name]);
@@ -11211,7 +11220,11 @@ fn ordinary_volume_resize_respects_readonly_source() {
 
     pool.mount_again(&[]);
     refuse(ctl().args(shrink).output().unwrap(), "live resize");
-    assert_eq!(json(ctl().args(["volume", "get", &volume, "space.capacity"]))["value"], 8 << 20);
+    let report = json(ctl().args(["volume", "get", &volume, "space.capacity"]));
+    assert_eq!(report["value"], 8 << 20, "{report}");
+    assert_eq!(report["pool_uuid"], ready_pool_status(&pool.name)["pool_uuid"], "{report}");
+    assert_eq!(report["pool_name"], pool.name, "{report}");
+    assert_eq!(report["type"], "volume", "{report}");
     pool.export();
 
     success(offline(&["volume", "set", &volume, "access.readonly=off"], &pool.member));
