@@ -13345,6 +13345,36 @@ Check size, times, data, usage, drain credit and the before/after-fold
 boundary before enabling a writer. This does not claim the shared manifest
 layout, native block replay, or hosted dirty-close batching.
 
+**Current prerequisite: distinguish a torn unselected append from damage to
+an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
+cases with the existing overwrite log, before introducing EOF entries. A
+VM received an `EIO` before the second intent head, with the first write
+already acknowledged. Both read-only mounts returned the first write with
+the second entry present but unselected. On copies with damage in that
+unselected payload header, payload footer, or entry header, native import
+refused all three; FUSE returned the exact first write in all three.
+
+The countercheck cut a separate VM after all 32 writes returned, then
+changed the corresponding second frame without changing the later heads.
+Native refused all three copies; FUSE mounted all three and returned only
+the first write. Neither read-only carrier changed any image. These were
+injected VM I/O failures and synthetic raw mutations, not power cuts.
+
+Do not relax the native scan to stop at the first invalid frame, and do
+not build the EOF writer on the existing userspace fallback. A cursor that
+only follows intact frames cannot prove the last parsed head was the last
+selected head. Verify the newest selection independently of damage to its
+append dependencies, bound the selected end, verify all selected rows,
+and permit suffix abandonment only when that authority excludes the suffix.
+Use an existing Pool selection or bounded redo authority where it can make
+that distinction; do not introduce a native-only selector. Keep EOF replay
+disabled until the real native/FUSE counterchecks agree in both directions.
+
+Guest b851 artifacts: `m3-native-eof-torn-control.rvwNAG`, checkset SHA-256
+`3a72a5af3601b593678f8d620ad8d49e5360361d6b2cb94d507a7eb55b65b50b`;
+validation `d35c15466` in the guest branch; package SHA-256
+`ed005e59bf4c15906ecb5d907dcd0e2a56409b7e775a0cdc646ea5599ff4596a`.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
