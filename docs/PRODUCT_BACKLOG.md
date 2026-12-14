@@ -4170,10 +4170,12 @@ encryption instead of pointing to a failed child's log. It does not create
 a mountpoint or change the member. Compatible labels still start or reuse
 the requested owner, and the child still validates the members it opens.
 
-**Taken — snajpagent bb61, validate foreground import label features before runtime setup.**
-Apply the existing filesystem feature policy to the selected foreground
-labels before creating runtime state. Keep the importer's checks on later
-opens and leave background and native kernel import unchanged.
+**Foreground Pool import checks label features before runtime setup.** On
+Linux, an unsupported feature bit previously left a Pool runtime directory
+behind. Foreground import now refuses unsupported features and device-level
+encryption before creating that directory or taking a claim. The importer
+still checks the labels it opens; supported imports and degraded mirror
+rebuild still work.
 
 **Fresh background Pool import reports invalid selected layouts before launch.**
 On Linux, a selected label whose committed-root extent lay outside its system
