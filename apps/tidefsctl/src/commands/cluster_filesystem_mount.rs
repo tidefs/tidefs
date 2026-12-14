@@ -100,7 +100,16 @@ impl ClusterFilesystem {
 }
 
 pub(super) fn run(args: Args) -> io::Result<()> {
+    use rustix::fs::{open, Mode, OFlags};
+
     let path = args.mountpoint.canonicalize()?;
+    // Keep the original directory alive across handoff so its inode cannot
+    // be recycled while waiting. This does not prevent an operator rename.
+    let target = std::fs::File::from(open(
+        &path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
     if std::fs::read_dir(&path)?.next().is_some()
         || args.cluster.state_dir.canonicalize()?.starts_with(&path)
     {
@@ -116,12 +125,21 @@ pub(super) fn run(args: Args) -> io::Result<()> {
             let serial = grant.serial;
             let mut queue = c.attach_filesystem_queue(h, grant, slot)?;
             let mut report = tidefs_posix_filesystem_adapter_daemon::QuorumMountReport::default();
-            let served = tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(
-                &path,
-                &mut queue,
-                rt,
-                &mut report,
-            );
+            let served = (|| {
+                let expected = target.metadata()?;
+                let current = std::fs::symlink_metadata(&path)?;
+                if !current.is_dir()
+                    || (expected.dev(), expected.ino()) != (current.dev(), current.ino())
+                {
+                    return Err(invalid("mount directory changed before attachment"));
+                }
+                tidefs_posix_filesystem_adapter_daemon::run_quorum_mount(
+                    &path,
+                    &mut queue,
+                    rt,
+                    &mut report,
+                )
+            })();
             // The blocking session has either stopped or failed before it attached.
             // Return an idle queue in both cases. An unresolved edit still makes
             // finish_unmounted fail and keeps the reservation pinned.

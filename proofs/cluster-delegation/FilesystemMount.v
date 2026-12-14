@@ -88,6 +88,15 @@ Theorem mounted_device_requires_second_check fuse_device now grant_confirmed :
   now = true /\ grant_confirmed = true.
 Proof. destruct fuse_device, now, grant_confirmed; simpl; intuition discriminate. Qed.
 
+(* A selected grant still needs the original mountpoint. Refusing the
+   replacement leaves the unused, idle queue eligible for exact return. *)
+Definition mountpoint_admits selected matches_original :=
+  selected && matches_original.
+
+Theorem replaced_mountpoint_refuses_attachment_and_permits_idle_return selected :
+  mountpoint_admits selected false = false /\ may_return Idle true = true.
+Proof. destruct selected; split; reflexivity. Qed.
+
 (* One attachment, one grant. Quiet steps include routing failures. The
    trace ends at the deadline or at completion. The history contains only
    committed events; seeing a recall is not a release. *)
