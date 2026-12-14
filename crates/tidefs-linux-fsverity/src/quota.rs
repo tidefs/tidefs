@@ -45,12 +45,12 @@ pub struct HardQuotaLimits {
     pub inodes: Option<u64>,
 }
 
-/// Allocate the whole range on this inode. Unlike POSIX emulation, this
-/// does not write zeroes on filesystems that lack native allocation.
+/// Allocate the whole range on this inode without extending its file size.
+/// Unlike POSIX emulation, this does not write zeroes if allocation is unsupported.
 pub fn reserve_extent(file: &File, bytes: u64) -> io::Result<()> {
     let len = libc::off_t::try_from(bytes).map_err(|_| io::ErrorKind::InvalidInput)?;
     // SAFETY: the live descriptor is borrowed; the offsets are passed by value.
-    if unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, len) } == -1 {
+    if unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, len) } == -1 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
