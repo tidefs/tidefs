@@ -59,6 +59,22 @@ Theorem resize_requires_both_writable_views valid inspected recovered :
   inspected = false /\ recovered = false.
 Proof. destruct valid, inspected, recovered; simpl; intuition discriminate. Qed.
 
+(* An ordinary resize cannot change the root of the enrolled dataset.
+   A binding for a sibling does not revoke local authority over this target. *)
+Definition admits_ordinary_resize (valid : bool) (bound : option nat) (target : nat) :=
+  valid && match bound with Some dataset => negb (dataset =? target) | None => true end.
+
+Theorem voter_bound_resize_refuses_before_activation valid target :
+  admits_ordinary_resize valid (Some target) target = false.
+Proof. unfold admits_ordinary_resize. now rewrite Nat.eqb_refl, andb_false_r. Qed.
+
+Theorem sibling_binding_does_not_block_resize valid sibling target :
+  sibling <> target -> admits_ordinary_resize valid (Some sibling) target = valid.
+Proof.
+  intro distinct. unfold admits_ordinary_resize.
+  now rewrite (proj2 (Nat.eqb_neq _ _) distinct), andb_true_r.
+Qed.
+
 (* Growth retains the old map, either directly or below a new entry node.
    A sparse volume has no map to read. A referenced node must authenticate
    in the read-only inspection and again in the recovered view. *)

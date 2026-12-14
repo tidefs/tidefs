@@ -2445,6 +2445,15 @@ impl PoolRuntime {
                 "requested capacity already matches committed capacity",
             ));
         }
+        if self
+            .root
+            .replicated_volume
+            .is_some_and(|binding| binding.dataset == volume.dataset_id)
+        {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "replicated volume requires the voter quorum",
+            ));
+        }
         if capacity_bytes < volume.root.geometry.capacity_bytes {
             check_volume_shrink_tail(&self.pool, &volume.root, capacity_bytes)?;
         } else {
