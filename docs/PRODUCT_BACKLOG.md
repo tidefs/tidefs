@@ -28898,6 +28898,10 @@ cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
 trial does not qualify RAM-hit latency parity or performance against
 kernel RBD. No runtime change landed.
 
+**Taken — Pool cache delivery: test ordered disk credit on two reader nodes.**
+Give both Linux guests independent disk, quotas and page policies. Check
+concurrent denial and new admission after exact return; no runtime changes.
+
 **Experimental — order a separate disk allowance for each clustered dataset.**
 In the [Linux ublk replay trial](../validation/clustered-ublk-cut/README.md#order-disk-credit-with-the-read-grant),
 one 64 KiB disk allowance survived reader loss and a restart of all three
