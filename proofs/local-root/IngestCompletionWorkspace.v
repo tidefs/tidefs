@@ -230,3 +230,30 @@ Print Assumptions exact_selected_completion_can_only_retire.
 Print Assumptions witness_needs_both_span_copies_and_closures.
 Print Assumptions witness_survives_either_span_copy_loss.
 End OrderedPublication.
+
+Module LandingRange.
+
+(* The exclusion keeps its exact address through I1/R0 and I1/R1.
+   Layout is ordered: hold, root slot, receipt slot, I1, I0. Widths
+   include framing for the records and alignment for each reservation.
+   The caller has already checked that the enclosing gap is legal. *)
+Definition fits capacity hold root_slot receipt_slot successor predecessor :=
+  hold + root_slot + receipt_slot + successor + predecessor <=? capacity.
+
+Theorem funded_landing_leaves_hold_untouched capacity hold root_slot receipt_slot successor predecessor
+    base offset :
+  fits capacity hold root_slot receipt_slot successor predecessor = true ->
+  base + hold <= offset < base + hold + root_slot + receipt_slot ->
+  offset < base + capacity /\ ~ (base <= offset < base + hold).
+Proof. unfold fits. intros Paid Landing. apply Nat.leb_le in Paid. lia. Qed.
+
+Theorem funded_landing_ends_before_both_inventories hold root_slot receipt_slot successor predecessor
+    base offset :
+  base + hold <= offset < base + hold + root_slot + receipt_slot ->
+  ~ (base + hold + root_slot + receipt_slot <= offset <
+     base + hold + root_slot + receipt_slot + successor + predecessor).
+Proof. lia. Qed.
+
+Print Assumptions funded_landing_leaves_hold_untouched.
+Print Assumptions funded_landing_ends_before_both_inventories.
+End LandingRange.

@@ -1053,6 +1053,16 @@ root and receipt would still have to reach selection, and retrying an
 ordinary control append spends a fresh prefix. The ordered trial reserves
 addresses for the control frames too.
 
+Keep the completion landing range separate from the exact selected hold.
+`I1/R0` still needs the old root's exact hold, and the inventory decoder
+rejects retained records that overlap it. Reserve the landing slots and
+both encoded inventories before the first write. Count each slot's full
+frame, and count the descriptor and aligned inventory for each image.
+The landing slots remain outside both ordinary append windows. `I1`
+names those same frames; it does not copy them again. A future installer
+must also prove custody and fund retirement before selecting the
+assignment. The fixture verifies layout and selection, not that grant.
+
 The ordered publication model below permits `I1/R0` only for an inventory
 that preserves the entire predecessor closure and contains the exact
 completion. Different selector generations prove neither. This is a

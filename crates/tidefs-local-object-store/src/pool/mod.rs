@@ -23315,12 +23315,25 @@ mod tests {
         r1.payload_digest = digest32(new.as_bytes());
         let wire = pool.prepare_single_raw_checkpoint(&mut r1, Some(&r0)).unwrap();
         pool.sync_all().unwrap();
+        let image = || {
+            use std::io::Read;
+
+            let mut reader = fs::File::open(path).unwrap().take(64 << 20);
+            let mut digest = blake3::Hasher::new();
+            std::io::copy(&mut reader, &mut digest).unwrap();
+            digest.finalize()
+        };
         let identity = crate::store::BlockStoreIdentity { pool_guid: pool.pool_guid, device_guid: pool.device_guids[0] };
         let store = pool.raw_primary_store_mut();
         let high_water = store.get(crate::pool_receipt_generation_high_water_key()).unwrap();
         let old_frontier = store.raw_member_next_record().unwrap();
         let r0_location = store.location_of(canonical_root_receipt_key()).unwrap();
-        let (i0, [new_root, r1_location]) = store.install_excluded_root_prepare_for_test(new.as_bytes(), &wire);
+        let before = image();
+        // A payload that fills the slot without its framing cannot fit.
+        assert!(matches!(store.install_excluded_root_prepare_for_test(&[0; 4096], &wire), Err(StoreError::NoSpace)));
+        assert_eq!(image(), before, "a short landing reservation must not stage I0");
+        let (i0, [new_root, r1_location], hold) = store.install_excluded_root_prepare_for_test(new.as_bytes(), &wire).unwrap();
+        assert_eq!(hold.end, new_root.record_offset);
         let i1 = store.span_slots_for_test();
         drop(pool);
 
@@ -23366,25 +23379,18 @@ mod tests {
             assert_eq!(store.span_slots_for_test(), slots, "inspection must not repair the span copies");
             #[cfg(target_os = "linux")]
             {
-                use std::io::Read;
-
-                let image = || {
-                    let mut read = fs::File::open(path).unwrap().take(64 << 20);
-                    let mut digest = blake3::Hasher::new();
-                    let mut buf = [0; 65536];
-                    loop {
-                        let count = read.read(&mut buf).unwrap();
-                        if count == 0 { break; }
-                        digest.update(&buf[..count]);
-                    }
-                    digest.finalize()
-                };
                 let before = image();
                 let closed = closed().unwrap();
                 let align = 4096;
                 let start = new_root.record_offset;
                 let outside = start..start + align;
-                let inside = start - align..start;
+                let inside = hold.start - align..hold.start;
+                if slots == i0 || slots == i1 {
+                    closed.verify_ingest_startup_hold(hold.clone()).unwrap();
+                    assert_eq!(closed.read_ingest_startup_root().unwrap().0, old.as_bytes());
+                } else {
+                    assert!(closed.verify_ingest_startup_hold(hold.clone()).is_err());
+                }
                 if installed {
                     // Even when R0 still wins, a frame retained by I1 is not
                     // scratch. Mixed I0/I1 also fails settled admission.
@@ -23409,14 +23415,6 @@ mod tests {
         // Even when recovery resolves I1 from one copy, the writer cannot
         // publish any part of R1 until both copies agree. Also exercise a
         // settled live capture whose copies change before the selection.
-        let image = || {
-            use std::io::Read;
-
-            let mut reader = fs::File::open(path).unwrap().take(64 << 20);
-            let mut digest = blake3::Hasher::new();
-            std::io::copy(&mut reader, &mut digest).unwrap();
-            digest.finalize()
-        };
         let mixed_left = [i0[0], i1[1]];
         let mixed_right = [i1[0], i0[1]];
         for (admitted, observed) in [(mixed_left, mixed_left), (mixed_right, mixed_right), (i1, i0)] {
@@ -23449,6 +23447,14 @@ mod tests {
         assert_eq!(cold.raw_primary_store().location_of(canonical_root_receipt_key()), Some(r1_location));
         assert_eq!(cold.raw_primary_store().raw_member_next_record(), Some(old_frontier + 2));
         drop(cold);
+        #[cfg(target_os = "linux")]
+        {
+            let before = image();
+            let closed = closed().unwrap();
+            closed.verify_ingest_startup_hold(hold.clone()).unwrap();
+            assert_eq!(closed.read_ingest_startup_root().unwrap().0, new.as_bytes());
+            assert_eq!(image(), before);
+        }
         write_spans(i0);
         assert_invalid_options_reason_contains(inspect(), "selected raw canonical receipt birth is absent");
     }
