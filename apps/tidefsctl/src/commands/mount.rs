@@ -430,7 +430,7 @@ fn scan_device_pool_config(
     pool_name: &str,
     devices: &[PathBuf],
     operation: &str,
-) -> tidefs_pool_scan::PoolConfig {
+) -> (tidefs_pool_scan::PoolConfig, tidefs_pool_scan::SelectedLabelFeatures) {
     let selected = match tidefs_pool_scan::scan_labels_with_offsets(devices) {
         Ok(selected) => selected,
         Err(err) => {
@@ -462,7 +462,7 @@ fn scan_device_pool_config(
         );
         process::exit(1);
     }
-    config
+    (config, selected.features)
 }
 
 fn build_mount_runtime(
@@ -994,13 +994,19 @@ fn start_userspace(
         eprintln!("tidefsctl {operation}: explicit member devices are required");
         process::exit(1);
     };
-    let existing_config = scan_device_pool_config(&args.pool_name, devices, operation);
+    let (existing_config, selected_features) = scan_device_pool_config(&args.pool_name, devices, operation);
     if let Some(expected) = expected_pool_uuid.filter(|uuid| *uuid != existing_config.pool_uuid) {
         eprintln!(
             "tidefsctl {operation}: selected Pool UUID {} differs from opened Pool UUID {}",
             hex_uuid(&expected),
             hex_uuid(&existing_config.pool_uuid),
         );
+        process::exit(1);
+    }
+    // Refuse incompatible discovery labels before setup. The importer still
+    // checks the labels it opens; discovery does not grant custody.
+    if let Err(error) = tidefs_pool_import::verify_selected_filesystem_label_features(&selected_features) {
+        eprintln!("tidefsctl {operation}: {error}");
         process::exit(1);
     }
 
