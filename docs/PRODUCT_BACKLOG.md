@@ -6233,6 +6233,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, require success for the live snapshot stdout acknowledgement.**
+Do not open or stream the temporary snapshot file after an unsuccessful
+owner reply. Keep named output and offline extraction unchanged.
+
 **Live snapshot list JSON checks every row before printing.**
 The CLI rejects the whole report if a filesystem or volume snapshot row is
 invalid. A successful empty inventory is valid; failures report errors
