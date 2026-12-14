@@ -2377,6 +2377,96 @@ fn snapshot_send_refuses_v2_header_ids_before_discovery_on_v1() {
 
 #[cfg(feature = "replication-io")]
 #[test]
+fn offline_vfssend1_stages_below_the_payload_memory_limit() {
+    use std::os::unix::process::CommandExt;
+    use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    const MIB: usize = 1 << 20;
+    const PAYLOAD: usize = 56 * MIB;
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "send-offline-bounded");
+    File::options().write(true).open(&pool.member).unwrap().set_len(512 << 20).unwrap();
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let members = std::slice::from_ref(&pool.member);
+    let base = {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path().join("fixture-root"), members, &pool.name, PoolRedundancyPolicy::default(),
+            StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.create_file("/anchor", 0o644).unwrap();
+        fs.write_file("/anchor", 0, b"small unchanged base payload").unwrap();
+        fs.sync_all().unwrap();
+        let base = fs.create_snapshot("base").unwrap().source_root;
+        fs.create_file("/delta", 0o644).unwrap();
+        let mut chunk = vec![0; MIB];
+        for i in 0..(PAYLOAD / MIB) {
+            blake3::Hasher::new().update(&i.to_le_bytes()).finalize_xof().fill(&mut chunk);
+            fs.write_file("/delta", (i * MIB) as u64, &chunk).unwrap();
+            fs.sync_all().unwrap();
+        }
+        fs.close_mounted().unwrap();
+        base
+    };
+    let key = [base.transaction_id, base.generation, base.superblock_checksum.get()]
+        .into_iter().flat_map(u64::to_le_bytes).map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let claim = Path::new("/run/tidefs/import")
+        .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let output_dir = work.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    let destination = output_dir.join("stream.vfs");
+    let send = |incremental, fail_write| {
+        let mut command = ctl();
+        // Keep allocator address reservations from dominating the process limit.
+        command.env("MALLOC_ARENA_MAX", "1");
+        command.args(["snapshot", "send", &pool.name, "--devices"]).args(members)
+            .arg("--output").arg(&destination);
+        if incremental {
+            command.args(["--incremental", "--from-root", &key]);
+        }
+        // SAFETY: this changes only the child's limits and signal disposition before exec.
+        unsafe {
+            command.pre_exec(move || {
+                let resource = if fail_write { libc::RLIMIT_FSIZE } else { libc::RLIMIT_AS };
+                let n = if fail_write { (2 << 20) + 17 } else { 96 << 20 };
+                let limit = libc::rlimit { rlim_cur: n, rlim_max: n };
+                if (fail_write && libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR)
+                    || libc::setrlimit(resource, &limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.output().unwrap()
+    };
+    for incremental in [false, true] {
+        let stdout = success(send(incremental, false));
+        assert!(String::from_utf8_lossy(&stdout).contains("format=vfssend1"));
+        let bytes = fs::read(&destination).unwrap();
+        let stream = ChangedRecordExport::decode(&bytes).unwrap();
+        assert_eq!(stream.incremental, incremental);
+        assert_eq!(stream.from_root.as_ref(), incremental.then_some(&base));
+        assert!(stream.payload_bytes >= PAYLOAD as u64);
+        assert!(!claim.exists() && !pool.mount.exists());
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 1);
+        fs::remove_file(&destination).unwrap();
+        let refused = send(incremental, true);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("File too large"), "{refused:?}");
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
+        assert!(!claim.exists());
+        assert_eq!(digest(), before);
+    }
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
 fn offline_snapshot_send_reads_committed_roots_without_writing() {
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
