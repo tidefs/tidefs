@@ -4384,10 +4384,11 @@ object under `--json`, without inventory or a verified generation. The
 canonical provisioning tests covered mismatched roots at the same
 generation, damaged retained data, and unchanged media and text diagnostics.
 
-**Taken — snajpagent bb61, report canonical Pool creation when JSON delivery fails.**
-Distinguish a verified new member from a provisioning refusal if stdout fails.
-Report the confirmed identity or original refusal on stderr without changing
-member contents or dropping the original refusal exit status.
+**Canonical Pool creation preserves the outcome when JSON delivery fails.**
+On Linux with stdout redirected to `/dev/full`, creation reported the Pool and
+member IDs, verified generation and root digest on stderr and exited with status
+1. Reopening the member confirmed those values. Invalid sizes and attempts to
+recreate an existing member retained their original diagnostics and exit codes.
 
 **Early offline dataset refusals preserve JSON output.** A missing or blank
 member, or a member that belongs to a different Pool, now returns the existing
