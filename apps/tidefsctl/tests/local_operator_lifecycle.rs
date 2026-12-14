@@ -3044,10 +3044,14 @@ fn explicit_snapshot_commands_refuse_a_blank_member_substituted_after_discovery(
 
 #[test]
 #[ignore = "requires /dev/full, /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn fresh_import_preserves_ready_owner_when_json_stdout_fails() {
+fn fresh_import_preserves_ready_owner_when_stdout_fails() {
     let work = tempfile::tempdir().unwrap();
-    for (mounted, read_only) in [(false, true), (true, false)] {
-        let suffix = if mounted { "import-stdout-mounted" } else { "import-stdout-headless" };
+    for (mounted, read_only, json_receipt, suffix) in [
+        (false, true, true, "import-json-headless"),
+        (true, false, true, "import-json-mounted"),
+        (false, true, false, "import-text-headless"),
+        (true, false, false, "import-text-mounted"),
+    ] {
         let pool = Pool::new(work.path(), suffix);
         let created = json(pool.create().arg("--no-mount"));
         let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
@@ -3057,7 +3061,10 @@ fn fresh_import_preserves_ready_owner_when_json_stdout_fails() {
                 .arg(&pool.member).output().unwrap());
         }
         let mut import = ctl();
-        import.args(["pool", "import", &pool.name, "--json", "--devices"]).arg(&pool.member);
+        import.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member);
+        if json_receipt {
+            import.arg("--json");
+        }
         if mounted {
             import.arg("--mountpoint").arg(&pool.mount);
         } else {
@@ -3072,7 +3079,9 @@ fn fresh_import_preserves_ready_owner_when_json_stdout_fails() {
         let pid = owner["pid"].as_u64().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("failed to write JSON receipt to stdout:") && stderr.contains("No space left on device"), "{stderr}");
+        let format = if json_receipt { "JSON" } else { "text" };
+        assert!(stderr.contains(&format!("failed to write {format} receipt to stdout:"))
+            && stderr.contains("No space left on device"), "{stderr}");
         assert!(!stderr.contains("panicked"), "{stderr}");
         assert!(stderr.contains(&format!("Pool '{}' ({uuid}) was imported", pool.name)), "{stderr}");
         let mode = if read_only { "read-only" } else { "read-write" };
