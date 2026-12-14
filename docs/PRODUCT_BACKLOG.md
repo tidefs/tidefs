@@ -7339,6 +7339,11 @@ does not identify the cause of the uncut signed restart failure.
 | Installed CLI | `ff8e7426a70bc9f4a5feb2892c64e6c6df88100860d58d663629ef9c1e2fa835` |
 | Control, candidate and healthy consoles and switch traces | `3dfec643109b6ba51f73926541f6aa739a787fbfbac27761f8740b510fb7d696` |
 
+**Taken — session nine, missing optional block frame-source state directory.**
+Check Linux voter reopen when the protected source state directory is absent.
+Keep invalid configurations and strict enrollment refused. Do not start a
+source, create new holder state, or return an existing grant to restore quorum.
+
 **Fixed — an occupied optional frame port no longer stops block voter reopen.**
 In the [installed test](../validation/clustered-ublk-cut/README.md#occupied-optional-frame-port-during-voter-reopen),
 the old voter exited and left no majority. The new voter reopened without
