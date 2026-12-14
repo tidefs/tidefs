@@ -788,7 +788,7 @@ fn handle_pool_create(
             ),
         ),
     };
-    use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator};
+    use tidefs_pool_import::create::{CreateError, PoolCreateConfig, PoolCreator};
 
     PoolCreator::validate_name_length(&pool_name)
         .unwrap_or_else(|error| refuse(Some("tidefsctl pool create"), &error.to_string()));
@@ -882,8 +882,18 @@ fn handle_pool_create(
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(err) => {
-            eprintln!("tidefsctl: pool create failed: {err}");
             drop(automatic_mount);
+            // These variants arise only while acquiring the member roster,
+            // before envelope publication or any member write.
+            if json
+                && matches!(
+                    err,
+                    CreateError::DeviceLockBusy { .. } | CreateError::DeviceLockFailed { .. }
+                )
+            {
+                refuse(None, &err.to_string());
+            }
+            eprintln!("tidefsctl: pool create failed: {err}");
             process::exit(1);
         }
     };

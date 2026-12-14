@@ -35,3 +35,12 @@ Qed.
 
 Print Assumptions first_unacquired_member_refuses.
 Print Assumptions acquired_members_do_not_authorize_an_incomplete_roster.
+
+Definition reports_create_not_started (members : list lock_result) : bool :=
+  match admit members with FormatAllowed => false | _ => true end.
+
+Theorem member_lock_refusal_truthfully_reports_not_started members :
+  reports_create_not_started members = true -> may_write members = false.
+Proof. unfold reports_create_not_started, may_write. destruct (admit members); congruence. Qed.
+
+Print Assumptions member_lock_refusal_truthfully_reports_not_started.
