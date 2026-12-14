@@ -6,6 +6,7 @@
 //! pool state, activate placement, or infer missing producer evidence.
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -609,17 +610,7 @@ fn handle_explain(args: StorageIntentExplainArgs) {
     let subject = subject_from_args(&input.subject, &args);
     let report = build_report(&input, subject, source, args.successor_boundary);
 
-    if args.json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(raw) => println!("{raw}"),
-            Err(err) => {
-                eprintln!("tidefsctl storage-intent explain: failed to format JSON: {err}");
-                process::exit(1);
-            }
-        }
-    } else {
-        print!("{}", render_report_text(&report));
-    }
+    write_report_stdout("explain", args.json, &report, || render_report_text(&report), None);
 }
 
 fn handle_policy(cmd: StorageIntentPolicyCommand) {
@@ -637,11 +628,8 @@ fn handle_policy_set(args: StorageIntentPolicySetArgs) {
     let report = build_policy_dry_run_report(&document, None);
     write_policy_document_if_requested(&document, args.output.as_deref(), "set");
 
-    if args.json {
-        print_json_or_exit("tidefsctl storage-intent policy set", &document);
-    } else {
-        print!("{}", render_policy_source_text(&document, &report));
-    }
+    write_report_stdout("policy set", args.json, &document,
+        || render_policy_source_text(&document, &report), args.output.as_deref());
 }
 
 fn handle_policy_clear(args: StorageIntentPolicyClearArgs) {
@@ -655,21 +643,15 @@ fn handle_policy_clear(args: StorageIntentPolicyClearArgs) {
     let report = build_policy_dry_run_report(&document, None);
     write_policy_document_if_requested(&document, args.output.as_deref(), "clear");
 
-    if args.json {
-        print_json_or_exit("tidefsctl storage-intent policy clear", &document);
-    } else {
-        print!("{}", render_policy_source_text(&document, &report));
-    }
+    write_report_stdout("policy clear", args.json, &document,
+        || render_policy_source_text(&document, &report), args.output.as_deref());
 }
 
 fn handle_policy_show(args: StorageIntentPolicyShowArgs) {
     let document = read_policy_document(&args.input, "show");
     let report = build_policy_dry_run_report(&document, None);
-    if args.json {
-        print_json_or_exit("tidefsctl storage-intent policy show", &document);
-    } else {
-        print!("{}", render_policy_source_text(&document, &report));
-    }
+    write_report_stdout("policy show", args.json, &document,
+        || render_policy_source_text(&document, &report), None);
 }
 
 fn handle_policy_dry_run(args: StorageIntentPolicyDryRunArgs) {
@@ -680,11 +662,8 @@ fn handle_policy_dry_run(args: StorageIntentPolicyDryRunArgs) {
         .map(|path| read_current_envelope(path, "dry-run"));
     let report = build_policy_dry_run_report(&document, current.as_ref());
 
-    if args.json {
-        print_json_or_exit("tidefsctl storage-intent policy dry-run", &report);
-    } else {
-        print!("{}", render_policy_dry_run_text(&report));
-    }
+    write_report_stdout("policy dry-run", args.json, &report,
+        || render_policy_dry_run_text(&report), None);
 }
 
 fn policy_document_from_set(args: &StorageIntentPolicySetArgs) -> PolicySourceDocument {
@@ -892,13 +871,34 @@ fn write_policy_document_if_requested(
     }
 }
 
-fn print_json_or_exit<T: Serialize>(command: &str, value: &T) {
-    match serde_json::to_string_pretty(value) {
-        Ok(raw) => println!("{raw}"),
-        Err(err) => {
-            eprintln!("{command}: failed to format JSON: {err}");
+fn write_report_stdout<T: Serialize>(
+    operation: &str,
+    json: bool,
+    value: &T,
+    render_text: impl FnOnce() -> String,
+    staged_output: Option<&Path>,
+) {
+    let report = if json {
+        serde_json::to_string_pretty(value).unwrap_or_else(|err| {
+            eprintln!("tidefsctl storage-intent {operation}: failed to format JSON: {err}");
             process::exit(1);
+        })
+    } else {
+        render_text()
+    };
+    let delivered = {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(report.as_bytes())
+            .and_then(|()| if json { stdout.write_all(b"\n") } else { Ok(()) })
+            .and_then(|()| stdout.flush())
+    };
+    if let Err(error) = delivered {
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "tidefsctl storage-intent {operation}: failed to write report to stdout: {error}");
+        if let Some(path) = staged_output {
+            let _ = writeln!(stderr, "tidefsctl storage-intent {operation}: wrote staged policy document to {path:?}");
         }
+        process::exit(1);
     }
 }
 

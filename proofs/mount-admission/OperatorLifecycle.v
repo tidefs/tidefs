@@ -268,6 +268,22 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 Print Assumptions live_read_text_requires_complete_delivery.
 Print Assumptions live_read_text_failure_never_copies_rows.
 
+(* The storage-intent report follows any requested file write. A delivery
+   failure reports only its staged destination, never the document or a
+   policy activation. Reports without a staged file have no destination. *)
+Definition storage_intent_report_delivery {Path Report : Type}
+    (staged_output : option Path) (_report : Report) written flushed :=
+  if live_status_text_delivered true written flushed then (0, None)
+  else (1, staged_output).
+
+Theorem storage_intent_delivery_failure_keeps_staged_path_only
+    {Path Report : Type} (staged_output : option Path) (report : Report) written flushed :
+  written = false \/ flushed = false ->
+  storage_intent_report_delivery staged_output report written flushed = (1, staged_output).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions storage_intent_delivery_failure_keeps_staged_path_only.
+
 (* Offline export can verify labels without releasing custody. Delivery
    failure must not turn that result into a complete export. *)
 Inductive OfflineExportOutcome := LabelsAndClaimComplete | LabelsOnly | ExportFailed.
