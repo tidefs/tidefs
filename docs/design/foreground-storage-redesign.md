@@ -479,6 +479,49 @@ publisher or per-mount workers.
 | Expanded cold-oracle Linux transcript | `fd55980234c085aa538509c9295860d43133cf28b10997a85adbe30db6fcb777` |
 | Earlier block-carrier redo experiment | `1e57702cb363d6a641ff00edb195e88d223abb36` |
 
+#### Keep both barriers on the file-backed member
+
+The file-backed arena has no qualified shortcut for ordered persistence.
+Linux can submit a selector-range synchronous write without writing out
+an earlier dirty range in the same file. On the tested ext4 member, a
+single `RWF_DSYNC` on the selector did exactly that.
+
+The fixture used a fresh regular file on the same disposable ext4 and
+virtio-SCSI backing as the arena comparison. It traced guest block
+requests for two prewritten, nonadjacent 4 KiB ranges representing the
+body and selector. Each arm ran six times across two runs.
+
+| Arm | Before writing the selector | Before the selector sync returned | After a final cleanup sync |
+| --- | --- | --- | --- |
+| Whole-file `fdatasync` at both boundaries | Body write and flush issued | Selector write and flush issued | Exact bytes |
+| Selector `RWF_DSYNC` alone | No body write | Selector write and flush issued, still no body write | Body write and flush issued; exact bytes |
+| `sync_file_range` with both waits, then selector `RWF_DSYNC` | Body write issued, no flush | Selector write and flush issued | Exact bytes |
+
+The selector-only result rules out replacing the prepare barrier with
+`RWF_DSYNC`. The range wait submits the body earlier but does not
+flush the device cache before selector submission. The guest reported a
+write-back cache and Force Unit Access (FUA) support. FUA makes its own
+request durable; it does not order earlier writes ahead of it. Linux's
+block-layer `REQ_PREFLUSH` can enforce that dependency for previously
+completed requests, but the file-backed arena does not submit those
+requests itself. `cache=none` in QEMU is not a substitute for the
+missing request. The guest also advertised no atomic-write unit.
+An untorn selector by itself would still not guarantee persistence of
+its distant body and pages.
+
+The trace observes request issue and syscall return, not persistence in
+the hypervisor or on physical media. It did not mount TideFS, measure
+performance, or cut power. Keep both arena barriers and their exact
+verification. Evaluate improvements that retain both dependencies before
+considering an interface that needs a different backing or format.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Fixture `validation/mounted-overwrite-arena/trace-order.py` on `work/selected-overwrite-arena` | `fee48539dc64ef2ede626d1d788803105c12356c` |
+| Two identical trace summaries on Linux `7.0.0-44-generic` | `9b0c4988dc3aafde443aa02378562bb7fef1c42c186fd80e97dea02505707ce0` |
+| Guest disk capabilities; Proxmox disk configuration | `2da2dabda588798d9a368373c859145ffd89c3d46919c537cd23331e9cb08609`; `fa69c1e310e71821900148b7a4e9ef89ab90add47494da7698ea8028c1951e95` |
+| Linux v7.0 source | [`generic_write_sync`](https://github.com/torvalds/linux/blob/v7.0/include/linux/fs.h#L2472-L2477), [`ext4_sync_file`](https://github.com/torvalds/linux/blob/v7.0/fs/ext4/fsync.c#L133-L171), [write-back cache control](https://github.com/torvalds/linux/blob/v7.0/Documentation/block/writeback_cache_control.rst) |
+
 #### Keep an acknowledged redo generation from rolling back
 
 Do not replace the two-barrier arena publisher with a scan for the newest
