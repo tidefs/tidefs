@@ -24,6 +24,87 @@ use replay_roster::{digest, fixture, uuid_hex, AMBIGUOUS, CAPACITY};
 const NAME: &str = "replay-roster";
 
 #[test]
+#[ignore = "requires /dev/full and an isolated Linux guest with writable TideFS runtime directories"]
+fn cached_owner_and_active_label_refusals_preserve_json_when_stdout_fails() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    File::create(&member).unwrap().set_len(CAPACITY).unwrap();
+    let pool = format!("routing-evidence-{}", work.path().file_name().unwrap().to_string_lossy());
+    let created = PoolCreator::create_pool(std::slice::from_ref(&member), &PoolCreateConfig {
+        pool_name: pool.clone(), pool_guid: None, redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None, clustered: false,
+    }).unwrap();
+    let uuid = uuid_hex(&created.pool_guid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let root = Path::new("/run/tidefs/pools");
+    fs::create_dir_all(root).unwrap();
+    let target = format!("{pool}@saved");
+    let request = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TMPDIR", work.path())
+            .args(["snapshot", "get", &target, "identity.guid", "--json", "--devices"])
+            .arg(&member);
+        command
+    };
+    for cached in [true, false] {
+        let manifest_dir = if cached {
+            // A cached record is sufficient to block offline access even when
+            // the member is EXPORTED and the socket does not exist.
+            let dir = tempfile::tempdir_in(root).unwrap();
+            let manifest = serde_json::json!({
+                "pool_name": pool, "pool_uuid": uuid,
+                "socket_path": dir.path().join("absent.sock"),
+            });
+            fs::write(dir.path().join("owner.json"), manifest.to_string()).unwrap();
+            Some(dir)
+        } else {
+            // Change only the test member's label state. There is no owner
+            // record or import claim, so the ACTIVE label itself must refuse.
+            let member = File::options().read(true).write(true).open(&member).unwrap();
+            let mut raw = vec![0; POOL_LABEL_SIZE];
+            member.read_exact_at(&mut raw, 0).unwrap();
+            let layout = decode_device_layout_v1_bytes(&raw).unwrap().unwrap();
+            let mut label = decode_label(&raw).unwrap();
+            assert_eq!(label.pool_state, PoolState::Exported);
+            label.pool_state = PoolState::Active;
+            let roster = [label.device_guid];
+            let label = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), None).unwrap();
+            encode_label_with_all_extensions(&label, Some(&layout), Some(&roster), None, &mut raw).unwrap();
+            for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
+                member.write_all_at(&raw, offset).unwrap();
+            }
+            member.sync_all().unwrap();
+            None
+        };
+        let before = digest(&member);
+        let normal = request().output().unwrap();
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = request().stdout(full).output().unwrap();
+        drop(manifest_dir);
+
+        assert_eq!(digest(&member), before);
+        assert!(!claim.exists(), "{}", claim.display());
+        assert!(!work.path().join("tidefs-offline-pools").exists());
+        assert_eq!(normal.status.code(), Some(1), "{normal:?}");
+        assert!(normal.stderr.is_empty(), "{normal:?}");
+        let report: serde_json::Value = serde_json::from_slice(&normal.stdout).unwrap();
+        assert_eq!(report["pool_uuid"], uuid, "{report}");
+        assert_eq!(report["owner_required"], true, "{report}");
+        if cached {
+            assert_eq!(report["cached_import_state"], true, "{report}");
+        } else {
+            assert_eq!(report["state"], "ACTIVE", "{report}");
+        }
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "cached={cached} routing refusal stdout failure: {stderr}");
+        assert!(stderr.contains("failed to write live owner routing refusal to stdout"), "{stderr}");
+        assert!(failed.stderr.ends_with(&normal.stdout), "{stderr}");
+    }
+}
+
+#[test]
 fn pool_scan_stdout_failure_is_a_cli_error() {
     use tidefs_local_member::{FreshMember, MemberIdentity, LABEL_AREA_BYTES};
 
