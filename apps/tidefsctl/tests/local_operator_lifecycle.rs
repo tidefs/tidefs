@@ -13776,6 +13776,44 @@ fn list_props_selects_root_and_nested_filesystem_live_and_offline() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount permissions, and writable TideFS runtime directories"]
+fn live_list_props_reports_stdout_failure_without_copying_rows() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-list-props-output");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let volume = format!("{}/vol", pool.name);
+    json(ctl().args(["volume", "create", &volume, "--size", "4MiB"]));
+
+    for (surface, route, target, family, property) in [
+        ("pool", "pool", pool.name.as_str(), "perf", "perf.write-workers"),
+        ("filesystem", "dataset", pool.name.as_str(), "access", "access.readonly"),
+        ("volume", "dataset", volume.as_str(), "access", "access.readonly"),
+    ] {
+        let args = [surface, "list-props", target, "--family", family];
+        let before = success(ctl().args(args).output().unwrap());
+        let text = String::from_utf8_lossy(&before);
+        assert!(text.lines().any(|row| row.starts_with(property)), "{text}");
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let failed = ctl().args(args).stdout(Stdio::from(full)).output().unwrap();
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {error}");
+        assert!(error.starts_with(&format!("tidefsctl {route} list-props: failed to write live property text to stdout:")), "{error}");
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert_eq!(success(ctl().args(args).output().unwrap()), before);
+
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let refused = ctl().args([surface, "list-props", target, "--family", "not-a-family"])
+            .stdout(Stdio::from(full)).output().unwrap();
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{error}");
+        assert!(error.contains("unknown family 'not-a-family'"), "{error}");
+        assert!(!error.contains("failed to write"), "{error}");
+    }
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_filesystem_properties_use_the_selected_named_root() {
     let work = tempfile::tempdir().unwrap();
