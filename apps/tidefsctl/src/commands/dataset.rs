@@ -2727,8 +2727,15 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
         )
     };
     result.unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
+    let confirmation = if assignment.clear {
+        format!("cleared '{key}' (now using default/inherited value)")
+    } else {
+        format!("{key} = {}", crate::output::property(&assignment.value))
+    };
+    let qualified = tidefs_dataset_lifecycle::qualified_dataset_name(&target.pool, &target.dataset);
+    let outcome = format!("property request completed for '{qualified}': {confirmation}");
     if args.json {
-        print_json_or_exit(serde_json::json!({
+        let report = encode_json_or_exit(&serde_json::json!({
             "ok": true,
             "operation": "set",
             "pool": target.pool,
@@ -2739,10 +2746,9 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             "display_value": assignment.value.to_string(),
             "clear": assignment.clear,
         }));
-    } else if assignment.clear {
-        println!("cleared '{}' (now using default/inherited value)", key);
+        write_dataset_stdout(command, &report, Some(&outcome));
     } else {
-        println!("{} = {}", key, crate::output::property(&assignment.value));
+        write_dataset_stdout(command, &confirmation, Some(&outcome));
     }
 }
 

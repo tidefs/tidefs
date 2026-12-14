@@ -265,6 +265,26 @@ Proof. apply live_export_json_output_failure_preserves_outcome. Qed.
 
 Print Assumptions offline_upgrade_output_failure_preserves_report_and_failures.
 
+(* A dataset setter completes after the Pool claim is released. The
+   confirmation applies to both an actual edit and a validated no-op. *)
+Definition offline_dataset_set_delivery {Receipt : Type}
+    (completed : option Receipt) (released written flushed : bool) :=
+  offline_snapshot_confirmation completed released written flushed.
+
+Theorem offline_dataset_set_stdout_failure_keeps_confirmation {Receipt : Type}
+    (receipt : Receipt) written flushed :
+  written = false \/ flushed = false ->
+  offline_dataset_set_delivery (Some receipt) true written flushed = (1, Some receipt).
+Proof. apply offline_snapshot_stdout_failure_preserves_committed_outcome. Qed.
+
+Theorem offline_dataset_set_cannot_confirm_while_claim_held {Receipt : Type}
+    (completed : option Receipt) written flushed :
+  offline_dataset_set_delivery completed false written flushed = (1, None).
+Proof. apply offline_snapshot_cannot_confirm_without_export. Qed.
+
+Print Assumptions offline_dataset_set_stdout_failure_keeps_confirmation.
+Print Assumptions offline_dataset_set_cannot_confirm_while_claim_held.
+
 (* The owner has already decided whether to attach or detach. Failure to
    deliver its JSON must report that decision, not invent a carrier failure. *)
 Inductive FilesystemCarrierOutcome := MountCompleted | UnmountCompleted | CarrierRefused.
