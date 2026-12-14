@@ -126,6 +126,11 @@ pub enum FileSystemError {
         hold_count: u32,
         hold_tag: Option<String>,
     },
+    /// Explicit deletion committed, but reclaim handoff did not finish.
+    SnapshotDeleteHandoffFailed {
+        snapshot: String,
+        source: Box<FileSystemError>,
+    },
     /// A manual prune stopped after zero or more completed deletions.
     SnapshotPruneInterrupted {
         completed: Vec<String>,
@@ -394,6 +399,10 @@ impl fmt::Display for FileSystemError {
                 }
             }
             Self::DirectoryNotEmpty { path } => write!(f, "directory is not empty: {path}"),
+            Self::SnapshotDeleteHandoffFailed { snapshot, source } => write!(
+                f,
+                "snapshot '{snapshot}' was deleted, but reclaim handoff failed: {source}; reopen the filesystem"
+            ),
             Self::SnapshotPruneInterrupted { completed, failed, source } => {
                 write!(f, "stopped at snapshot '{failed}': {source}")?;
                 format_prune_completion(f, completed)
@@ -557,7 +566,8 @@ impl std::error::Error for FileSystemError {
         match self {
             Self::Store(err) | Self::PublishOutcomeUncertain { source: err, .. } => Some(err),
             Self::PoolRuntime(err) => Some(err),
-            Self::SnapshotPruneInterrupted { source, .. }
+            Self::SnapshotDeleteHandoffFailed { source, .. }
+            | Self::SnapshotPruneInterrupted { source, .. }
             | Self::SnapshotPruneHandoffFailed { source, .. }
             | Self::SnapshotPruneGroupInterrupted { source, .. } => Some(source.as_ref()),
             _ => None,

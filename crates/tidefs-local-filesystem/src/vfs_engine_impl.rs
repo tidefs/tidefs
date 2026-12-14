@@ -3037,6 +3037,9 @@ impl VfsLocalFileSystem {
                     Ok(summary) => {
                         live_admin_ok_text(format!("{} destroyed", snapshot_summary_line(&summary)))
                     }
+                    Err(err @ FileSystemError::SnapshotDeleteHandoffFailed { .. }) => {
+                        live_admin_error(1, format!("snapshot destroy: {err}"))
+                    }
                     Err(err) => live_admin_error(
                         1,
                         format!("snapshot destroy: failed to destroy '{target}': {err}"),

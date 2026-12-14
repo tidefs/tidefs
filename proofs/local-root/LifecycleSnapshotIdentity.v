@@ -439,3 +439,26 @@ Proof. split; reflexivity. Qed.
 Print Assumptions unconfirmed_prune_group_has_no_new_report_or_handoff.
 Print Assumptions confirmed_prune_group_is_reported_despite_handoff_failure.
 Print Assumptions confirmed_single_prune_with_failed_handoff_reports_and_stops.
+
+(* Explicit deletion can fail before selection, at an unknown selector,
+   or during handoff after confirmed selection. Only the last reports a
+   deletion and additionally requires reopening before more mutations. *)
+Definition single_destroy_reports_deleted (outcome : PruneGroupOutcome) :=
+  match outcome with PruneGroupSelected => true | _ => false end.
+
+Definition single_destroy_must_reopen (outcome : PruneGroupOutcome) (handoff_ok : bool) :=
+  match outcome with
+  | PruneGroupSelected => negb handoff_ok
+  | PruneGroupSelectionUnknown => true
+  | _ => false
+  end.
+
+Theorem confirmed_destroy_with_failed_handoff_reports_deletion_and_requires_reopen :
+  single_destroy_reports_deleted PruneGroupSelected = true /\
+  single_destroy_must_reopen PruneGroupSelected false = true.
+Proof. split; reflexivity. Qed.
+
+Theorem uncertain_destroy_does_not_report_confirmed_deletion :
+  single_destroy_reports_deleted PruneGroupSelectionUnknown = false /\
+  single_destroy_must_reopen PruneGroupSelectionUnknown true = true.
+Proof. split; reflexivity. Qed.

@@ -2005,7 +2005,7 @@ fn destroy_offline_filesystem_snapshot(
     let result = require_admitted_snapshot_filesystem(&fs, dataset)
         .and_then(|()| require_writable_snapshot_root(&fs))
         .and_then(|()| require_admitted_snapshot_reference(fs.pool_runtime(), &target.target, snapshot))
-        .and_then(|()| fs.delete_snapshot_for_offline_export(snapshot_name_in_target(target))
+        .and_then(|()| fs.delete_snapshot(snapshot_name_in_target(target))
             .map_err(|error| error.to_string()));
     if fs.mutation_requires_reopen() {
         return Err(OfflineSnapshotError::NeedsReopen(

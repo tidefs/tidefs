@@ -11034,9 +11034,17 @@ impl PoolDatasetOwner {
     }
 
     pub fn delete_snapshot(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {
-        self.ensure_mutation_allowed("delete mounted filesystem snapshot")?;
         let (summary, record) = self.delete_snapshot_without_deadlist(name, Err)?;
-        self.enqueue_released_snapshot_deadlist(&record)?;
+        if let Err(source) = self.enqueue_released_snapshot_deadlist(&record) {
+            self.arm_mutation_reopen_fence();
+            return Err(FileSystemError::SnapshotDeleteHandoffFailed {
+                snapshot: snapshot::snapshot_record_catalog_name_for_dataset(
+                    &record,
+                    self.mounted_dataset_path(),
+                ),
+                source: Box::new(source),
+            });
+        }
         Ok(summary)
     }
 
@@ -11075,17 +11083,6 @@ impl PoolDatasetOwner {
             self.object_keyspace(),
         )
         .map(drop)
-    }
-
-    /// Delete after offline admission has revalidated the source and retained
-    /// reference. If reclaim handoff fails after selection, fence this owner.
-    pub fn delete_snapshot_for_offline_export(&mut self, name: &str) -> Result<SnapshotSummary> {
-        let (summary, record) = self.delete_snapshot_without_deadlist(name, Err)?;
-        if let Err(error) = self.enqueue_released_snapshot_deadlist(&record) {
-            self.arm_mutation_reopen_fence();
-            return Err(error);
-        }
-        Ok(summary)
     }
 
     /// Authenticate a rollback target and check the selected quota and reservation totals without writing.
