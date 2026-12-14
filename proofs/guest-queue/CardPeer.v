@@ -322,6 +322,27 @@ Theorem launch_after_capability_drop first second unprivileged dropped sealed :
 Proof. unfold launch. rewrite !Bool.andb_true_iff. intuition. Qed.
 End PacketBootstrap.
 
+Module PairedPool.
+(* One existing import claim covers both independently checked exports.
+   A return is certification of the export, not just of one DMA drain. *)
+Definition issue claimed block_authorized file_authorized block_saved file_saved :=
+  claimed && block_authorized && file_authorized && block_saved && file_saved.
+
+Definition handback block_drained file_drained exported exited :=
+  block_drained && file_drained && exported && exited.
+
+Theorem paired_grants_require_both claimed block_authorized file_authorized block_saved file_saved :
+  issue claimed block_authorized file_authorized block_saved file_saved = true ->
+  claimed = true /\ block_authorized = true /\ file_authorized = true /\
+    block_saved = true /\ file_saved = true.
+Proof. unfold issue. rewrite !Bool.andb_true_iff. intuition. Qed.
+
+Theorem paired_return_requires_both block_drained file_drained exported exited :
+  handback block_drained file_drained exported exited = true ->
+  block_drained = true /\ file_drained = true /\ exported = true /\ exited = true.
+Proof. unfold handback. rewrite !Bool.andb_true_iff. intuition. Qed.
+End PairedPool.
+
 (* The Wishbone slave checks the sequence and the link checks the session.
    Here a commit may have taken effect even when the bus master has no
    confirmation. Neither a missing generation word nor a later failed

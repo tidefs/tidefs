@@ -75,6 +75,9 @@ def verify_frame_port(port, fd, owner_mac, interfaces):
 
 def deployment(config):
     mapping = plan(config['map'])
+    paired = config.get('shared_pool', False)
+    if type(paired) is not bool:
+        raise LaunchRefused('expected a boolean shared_pool')
     ports, fds, pools, histories, interfaces = [], set(), set(), set(), set()
     for key, kind in zip(PORTS, ('Volume', 'Filesystem'), strict=True):
         port = config[key]
@@ -89,7 +92,7 @@ def deployment(config):
         info = history.stat(follow_symlinks=False)
         identity = info.st_dev, info.st_ino
         pool = bytes(selection['pool'])
-        if len(pool) != 16 or pool in pools or identity in histories:
+        if len(pool) != 16 or (not paired and pool in pools) or identity in histories:
             raise LaunchRefused('the two owners need separate Pools and histories')
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise LaunchRefused('expected a private enrolled history')
@@ -104,6 +107,16 @@ def deployment(config):
             fds.add(fd)
         verify_frame_port(port, ethernet, bytes(selection['owner']), interfaces)
         ports.append((selection, history, ethernet, root_fd, approved_root(port, selection)))
+    if paired:
+        block, file = (port[0] for port in ports)
+        if (len(pools) != 1 or block['devices'] != file['devices']
+                or block['pool_name'] != file['pool_name'] or block['dataset'] == file['dataset']
+                or block['attachment'] == file['attachment']
+                or any('@' in selection['name'] or 'retired_session' in selection
+                       for selection in (block, file))
+                or any(next(iter(selection['export'].values()))['read_only'] is not False
+                       for selection in (block, file))):
+            raise LaunchRefused('shared_pool requires two live writable datasets on one exact roster')
     return mapping, ports
 
 
@@ -139,6 +152,13 @@ def launch(config, fences):
         stack.callback(os.close, serial)
         with os.fdopen(ports[1][3], 'rb', buffering=0) as credential:
             root = secret(credential.fileno())
+        if config.get('shared_pool', False):
+            from paired_owner import run
+            try:
+                run(config['peer'], mapping, ports, fences, serial, root, emit, serve)
+            finally:
+                root[:] = bytes(len(root))
+            return
         owners, reports = [], {}
         try:
             for key, (selection, history, ethernet, root_fd, _) in zip(b'BF', ports, strict=True):

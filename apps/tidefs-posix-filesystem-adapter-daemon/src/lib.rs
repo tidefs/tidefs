@@ -89,7 +89,7 @@ pub mod fuse_vfs_adapter;
 #[cfg(all(target_os = "linux", target_endian = "little"))]
 mod named_guest;
 #[cfg(all(target_os = "linux", target_endian = "little"))]
-pub use named_guest::run_named_guest;
+pub use named_guest::{run_named_guest, run_named_guest_with_owner};
 pub mod handler_prelude;
 pub mod live_owner;
 pub mod lock_dispatch;

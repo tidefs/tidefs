@@ -31,7 +31,7 @@ named-pool = [
 [target.'cfg(target_os = "linux")'.dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "net"] }
 tidefs-local-filesystem = { workspace = true, optional = true }
 tidefs-local-member = { path = "../../../crates/tidefs-local-member", optional = true }
 tidefs-local-object-store = { workspace = true, optional = true }

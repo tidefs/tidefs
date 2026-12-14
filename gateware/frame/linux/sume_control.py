@@ -112,14 +112,18 @@ def supervisor_request(control):
             os.close(fd)
 
 
-def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_back=None):
+def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_back=None,
+          paired_grants=None):
     if len(mapping) != 128:
         raise ValueError('invalid board map length')
     # Keep only public identity, session and generation off the board.
-    live, retired = {}, {}
+    live, retired, pending = {}, {}, []
     boot = []
-    for key, owner in zip(b'BF', owners, strict=True):
-        if control is None:
+    for index, (key, owner) in enumerate(zip(b'BF', owners, strict=True)):
+        if paired_grants is not None:
+            owner.settimeout(120)
+            grant, identity = paired_grants[index], None
+        elif control is None:
             owner.settimeout(120)
             grant, identity = receive(owner, GRANT), None
         else:
@@ -172,6 +176,19 @@ def serve(fd, mapping, owners, fences, control=None, *, admitted=None, handed_ba
             owner, identity, session, opened = live.pop(key)
             exchange(fd, RETIRE_BLOCK if key == ord('B') else RETIRE_FILE)
             owner.sendall(b'C' if replacing else b'D')
+            if paired_grants is not None:
+                # The shared import is still serving the other port after
+                # the first drain. Do not wait for a receipt until both stop.
+                if replacing:
+                    raise ValueError('paired owner does not support live replacement')
+                pending.append((key, owner, session, opened))
+                if live:
+                    continue
+                for given, channel, number, generation in pending:
+                    if channel.recv(1):
+                        raise ValueError('unexpected data after paired retirement')
+                    handed_back(given, int.from_bytes(number, 'little'), int.from_bytes(generation, 'little'))
+                continue
             receipt = receive(owner, REPORT.size) if replacing else None
             if owner.recv(1):
                 raise ValueError('unexpected data after retirement')

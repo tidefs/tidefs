@@ -869,9 +869,19 @@ For a TAP, set `frame_tap` to the expected kernel interface name. Use distinct T
 names without packet information, vnet headers, or multiple queues. The
 launcher checks the inherited TAP binding before starting either owner;
 the supervisor is responsible for the frame format and network topology.
-Each owner needs its own standalone Pool. In `file`, set `root_fd` to an
+By default each port uses a separate Pool. In `file`, set `root_fd` to an
 inherited pipe containing exactly 32 root key bytes followed by EOF. Put
 no keys in the JSON.
+
+For two live writable datasets in one Pool, set top-level `shared_pool`
+to `true`. Both selections must name the same Pool UUID, name, and member
+roster, but use distinct datasets, ports, and enrolled histories. The
+launcher admits both datasets before boot and uses one mounted Pool owner
+for both ports. It confirms neither handback until both ports drain and
+the worker closes and exports the Pool. Run `--shared-pool` to check
+wrong-dataset refusal and both devices across a cold reattach. This mode
+does not yet accept snapshots, read-only selections, live replacement,
+or explicit recovery. Independent Pools keep their existing lifecycle.
 
 The top-level `map` contains `region` (511 for this design), the virtio-fs
 mount `tag`, and `block` and `file` objects. Each object supplies

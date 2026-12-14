@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{prepare_mount, MountConfig, PreparedMount};
 use std::io;
+use tidefs_local_filesystem::SharedPoolDatasetOwner;
 
 /// Serve one explicitly selected Pool filesystem with the same owner,
 /// access probe and POSIX callbacks as the host mount. The trusted caller
@@ -8,11 +9,28 @@ use std::io;
 /// Pass the actual mounted dataset ID and Pool generation to the transport.
 /// Return the post-close generation only after successful label export.
 pub fn run_named_guest(
+    config: MountConfig,
+    persona: (u32, u32),
+    serve: impl FnOnce(
+        [u8; 16],
+        u64,
+        &mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>,
+    ) -> io::Result<()>,
+) -> Result<u64, String> {
+    run_named_guest_with_owner(config, persona, |dataset, generation, _, dispatch| {
+        serve(dataset, generation, dispatch)
+    })
+}
+
+/// The selected filesystem dispatcher and any additional dataset handles
+/// use the same mounted owner. The callback must release all handles on return.
+pub fn run_named_guest_with_owner(
     mut config: MountConfig,
     persona: (u32, u32),
     serve: impl FnOnce(
         [u8; 16],
         u64,
+        &SharedPoolDatasetOwner,
         &mut dyn FnMut(&[u8], bool, usize) -> io::Result<Vec<u8>>,
     ) -> io::Result<()>,
 ) -> Result<u64, String> {
@@ -92,25 +110,30 @@ pub fn run_named_guest(
             return finish(Err(error), import.release_for_recovery());
         }
     };
-    let served = serve(dataset, opened, &mut |frame, forget, capacity| {
-        if barrier_failed {
-            return Err(io::Error::other("guest filesystem requires recovery"));
-        }
-        let reply = guest.dispatch(frame, forget, capacity)?;
-        if !forget && frame.len() >= 40 && reply.len() >= 16 {
-            let opcode = u32::from_le_bytes(frame[4..8].try_into().unwrap());
-            let error = i32::from_le_bytes(reply[4..8].try_into().unwrap());
-            // FSYNC, FLUSH, FSYNCDIR or SYNCFS failed at the storage boundary.
-            // Unlike client errors, do not attempt a second implicit flush.
-            if matches!(opcode, 20 | 25 | 30 | 50) && error == -libc::EIO {
-                barrier_failed = true;
-                shared_pool_owner
-                    .borrow_mut()
-                    .fence_external_mutation_authority();
+    let served = serve(
+        dataset,
+        opened,
+        &shared_pool_owner,
+        &mut |frame, forget, capacity| {
+            if barrier_failed {
+                return Err(io::Error::other("guest filesystem requires recovery"));
             }
-        }
-        Ok(reply)
-    });
+            let reply = guest.dispatch(frame, forget, capacity)?;
+            if !forget && frame.len() >= 40 && reply.len() >= 16 {
+                let opcode = u32::from_le_bytes(frame[4..8].try_into().unwrap());
+                let error = i32::from_le_bytes(reply[4..8].try_into().unwrap());
+                // FSYNC, FLUSH, FSYNCDIR or SYNCFS failed at the storage boundary.
+                // Unlike client errors, do not attempt a second implicit flush.
+                if matches!(opcode, 20 | 25 | 30 | 50) && error == -libc::EIO {
+                    barrier_failed = true;
+                    shared_pool_owner
+                        .borrow_mut()
+                        .fence_external_mutation_authority();
+                }
+            }
+            Ok(reply)
+        },
+    );
     // The ring, mapping, and VMM connection have all gone away. Release the
     // dispatcher's in-memory references before closing the ordinary owner.
     let needs_recovery =

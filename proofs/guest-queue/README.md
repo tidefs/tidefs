@@ -174,6 +174,11 @@ startup transition requires both sockets, a non-root service account,
 no retained capabilities, and a barrier against privilege gain. The
 carrier checks the resulting process credentials, not the kernel itself.
 
+`PairedPool` checks the paired admission and return gates. Both typed
+datasets and durable busy records are required for admission; two port
+drains, export and worker exit are required for a clean return. It uses
+the existing exclusive import claim, not a second Pool writer.
+
 `FileAccess.restricted_file_grant` combines the session restriction with
 resolved catalog access. Under either restriction, the [mount model](../mount-admission/MountLabelActivation.v)
 allows neither a writable reopen nor label writes on export. Correct catalog

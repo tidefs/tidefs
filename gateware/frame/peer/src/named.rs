@@ -6,7 +6,9 @@
 use super::{io, link::Link, Block, Filesystem, Grant, Volume};
 use std::path::{Path, PathBuf};
 use tidefs_guest_volume::{volume_serial, StableIo};
-use tidefs_local_filesystem::RootAuthenticationKey;
+use tidefs_local_filesystem::{
+    MountedAccessReadonlyProbe, PoolDatasetOwner, RootAuthenticationKey, SharedPoolDatasetOwner,
+};
 use tidefs_local_member::{linux_block_sectors, DatasetId};
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, StoreOptions};
 use tidefs_pool_import::{
@@ -15,7 +17,7 @@ use tidefs_pool_import::{
 };
 use tidefs_pool_runtime::{PoolRuntime, PoolVolume};
 use tidefs_posix_filesystem_adapter_daemon::{
-    run_named_guest, MountAuthority, MountConfig, MountRuntimeOptions,
+    run_named_guest, run_named_guest_with_owner, MountAuthority, MountConfig, MountRuntimeOptions,
 };
 
 const BLOCK: usize = 4096;
@@ -44,12 +46,48 @@ fn error(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-struct Disk {
-    volume: PoolVolume,
-    runtime: PoolRuntime,
+enum Runtime<'a> {
+    Standalone(PoolRuntime),
+    Mounted {
+        owner: &'a SharedPoolDatasetOwner,
+        wire_generation: u64,
+    },
 }
 
-impl Volume for Disk {
+struct Disk<'a> {
+    volume: PoolVolume,
+    runtime: Runtime<'a>,
+}
+
+impl Disk<'_> {
+    fn using<T>(
+        &mut self,
+        work: impl FnOnce(&mut PoolVolume, &PoolRuntime) -> io::Result<T>,
+    ) -> io::Result<T> {
+        match &self.runtime {
+            Runtime::Standalone(runtime) => work(&mut self.volume, runtime),
+            Runtime::Mounted { owner, .. } => work(&mut self.volume, owner.borrow().pool_runtime()),
+        }
+    }
+
+    fn stage<T>(
+        &mut self,
+        work: impl FnOnce(&mut PoolVolume, &PoolRuntime) -> io::Result<T>,
+    ) -> io::Result<T> {
+        match &self.runtime {
+            Runtime::Standalone(runtime) => work(&mut self.volume, runtime),
+            Runtime::Mounted { owner, .. } => {
+                let mut selected = owner.borrow_mut();
+                let runtime = selected
+                    .pool_runtime_mut("stage card volume edit")
+                    .map_err(error)?;
+                work(&mut self.volume, runtime)
+            }
+        }
+    }
+}
+
+impl Volume for Disk<'_> {
     fn read_only(&self) -> bool {
         self.volume.export_read_only()
     }
@@ -57,48 +95,57 @@ impl Volume for Disk {
         self.volume.geometry().capacity_bytes
     }
     fn generation(&self) -> u64 {
-        self.runtime.generation()
+        match &self.runtime {
+            Runtime::Standalone(runtime) => runtime.generation(),
+            Runtime::Mounted {
+                wire_generation, ..
+            } => *wire_generation,
+        }
     }
     fn discard(&mut self, first: u64, blocks: u64) -> io::Result<()> {
-        self.volume
-            .plan_bounded_local_zero(first, blocks, false)
-            .stage_under_owner(&self.runtime)
-            .map_err(io::Error::other)?;
+        self.stage(|volume, runtime| {
+            volume
+                .plan_bounded_local_zero(first, blocks, false)
+                .stage_under_owner(runtime)
+                .map_err(io::Error::other)
+        })?;
         self.flush()
     }
     fn write_zeroes(&mut self, at: u64, len: usize) -> io::Result<()> {
         let first = at / BLOCK as u64;
         let skip = (at % BLOCK as u64) as usize;
-        if skip == 0 && len % BLOCK == 0 {
-            self.volume
-                .plan_bounded_local_zero(first, (len / BLOCK) as u64, true)
-                .stage_under_owner(&self.runtime)
-                .map_err(io::Error::other)?;
-        } else {
-            // Hold the sole writer while replacing both edges in one edit.
-            let mut window = self
-                .volume
-                .read_blocks(&self.runtime, first, (skip + len).div_ceil(BLOCK) as u64)
-                .map_err(io::Error::other)?;
-            window[skip..skip + len].fill(0);
-            self.volume
-                .write_blocks_preserving_zero_mappings(&self.runtime, first, &window)
-                .map_err(io::Error::other)?;
-        }
+        self.stage(|volume, runtime| {
+            if skip == 0 && len % BLOCK == 0 {
+                volume
+                    .plan_bounded_local_zero(first, (len / BLOCK) as u64, true)
+                    .stage_under_owner(runtime)
+                    .map_err(io::Error::other)?;
+            } else {
+                let mut window = volume
+                    .read_blocks(runtime, first, (skip + len).div_ceil(BLOCK) as u64)
+                    .map_err(io::Error::other)?;
+                window[skip..skip + len].fill(0);
+                volume
+                    .write_blocks_preserving_zero_mappings(runtime, first, &window)
+                    .map_err(io::Error::other)?;
+            }
+            Ok(())
+        })?;
         self.flush()
     }
 }
-impl StableIo for Disk {
+impl StableIo for Disk<'_> {
     fn read_at(&mut self, at: u64, len: usize) -> io::Result<Vec<u8>> {
         let skip = at as usize % BLOCK;
-        let mut bytes = self
-            .volume
-            .read_blocks(
-                &self.runtime,
-                at / BLOCK as u64,
-                (skip + len).div_ceil(BLOCK) as u64,
-            )
-            .map_err(io::Error::other)?;
+        let mut bytes = self.using(|volume, runtime| {
+            volume
+                .read_blocks(
+                    runtime,
+                    at / BLOCK as u64,
+                    (skip + len).div_ceil(BLOCK) as u64,
+                )
+                .map_err(io::Error::other)
+        })?;
         if skip != 0 {
             bytes.copy_within(skip..skip + len, 0);
         }
@@ -110,30 +157,39 @@ impl StableIo for Disk {
         let skip = at as usize % BLOCK;
         // mediated_request has checked the whole sector range. The private
         // export pin excludes another writer between the read and publish.
-        let mut window;
-        let payload = if skip == 0 && data.len() % BLOCK == 0 {
-            data
-        } else {
-            window = self
-                .volume
-                .read_blocks(
-                    &self.runtime,
-                    first,
-                    (skip + data.len()).div_ceil(BLOCK) as u64,
-                )
-                .map_err(io::Error::other)?;
-            window[skip..skip + data.len()].copy_from_slice(data);
-            &window
-        };
-        self.volume
-            .write_blocks(&self.runtime, first, payload)
-            .map_err(io::Error::other)?;
+        self.stage(|volume, runtime| {
+            let mut window;
+            let payload = if skip == 0 && data.len() % BLOCK == 0 {
+                data
+            } else {
+                window = volume
+                    .read_blocks(runtime, first, (skip + data.len()).div_ceil(BLOCK) as u64)
+                    .map_err(io::Error::other)?;
+                window[skip..skip + data.len()].copy_from_slice(data);
+                &window
+            };
+            volume
+                .write_blocks(runtime, first, payload)
+                .map_err(io::Error::other)
+        })?;
         self.flush()
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.volume
-            .flush(&mut self.runtime)
-            .map_err(io::Error::other)
+        match &mut self.runtime {
+            Runtime::Standalone(runtime) => self.volume.flush(runtime).map_err(io::Error::other),
+            Runtime::Mounted {
+                owner,
+                wire_generation,
+            } => {
+                owner
+                    .flush_mounted_volume(&mut self.volume)
+                    .map_err(error)?;
+                // The sibling may publish between sectors. Only a stable
+                // block barrier advances the block attachment's wire floor.
+                *wire_generation = owner.borrow().pool_runtime().generation();
+                Ok(())
+            }
+        }
     }
 }
 
@@ -173,12 +229,8 @@ impl Target<'_> {
         confirm(token)
     }
 
-    fn disk(&self, owner: &mut PoolImportOwner, view: AdmittedPoolOpen) -> io::Result<Disk> {
-        let pool = owner
-            .open_fixed_roster_pool(self.metadata, &StoreOptions::default(), view)
-            .map_err(error)?;
-        let runtime = PoolRuntime::open(pool).map_err(error)?;
-        self.check(&runtime)?;
+    fn volume(&self, runtime: &PoolRuntime) -> io::Result<PoolVolume> {
+        self.check(runtime)?;
         let volume = if self.name.contains('@') {
             runtime.open_volume_snapshot_export(self.name)
         } else {
@@ -191,7 +243,59 @@ impl Target<'_> {
         {
             return Err(error("expected a 4 KiB volume"));
         }
-        Ok(Disk { volume, runtime })
+        Ok(volume)
+    }
+
+    fn disk(
+        &self,
+        owner: &mut PoolImportOwner,
+        view: AdmittedPoolOpen,
+    ) -> io::Result<Disk<'static>> {
+        let pool = owner
+            .open_fixed_roster_pool(self.metadata, &StoreOptions::default(), view)
+            .map_err(error)?;
+        let runtime = PoolRuntime::open(pool).map_err(error)?;
+        let volume = self.volume(&runtime)?;
+        Ok(Disk {
+            volume,
+            runtime: Runtime::Standalone(runtime),
+        })
+    }
+
+    fn mount_config(
+        &self,
+        owner: PoolImportOwner,
+        read_only: bool,
+        key: RootAuthenticationKey,
+    ) -> MountConfig {
+        let snapshot = self.name.rsplit_once('@');
+        let cfg = &owner.imported().config;
+        MountConfig {
+            backing_dir: self.metadata.to_owned(),
+            mountpoint: PathBuf::new(),
+            pool_name: Some(cfg.pool_name.clone()),
+            pool_uuid: Some(self.pool),
+            pool_redundancy_policy:
+                tidefs_local_object_store::PoolRedundancyPolicy::from_label_policy(
+                    cfg.redundancy_policy,
+                ),
+            foreground: true,
+            debug: false,
+            read_only,
+            rebuild_only: false,
+            writeback_cache: false,
+            coherency_profile: Default::default(),
+            block_devices: Some(self.devices.to_vec()),
+            import_owner: Some(owner),
+            dataset_path: Some(snapshot.map_or(self.name, |(path, _)| path).to_owned()),
+            encryption: None,
+            snapshot_name: snapshot.map(|(_, name)| name.to_owned()),
+            mount_authority: MountAuthority::standalone(),
+            runtime: MountRuntimeOptions {
+                root_authentication_key: Some(key),
+                ..MountRuntimeOptions::default()
+            },
+        }
     }
 
     /// First probe without performing writable recovery. Recheck the
@@ -220,7 +324,10 @@ impl Target<'_> {
             }
             let capacity = probe.capacity();
             let floor = probe.generation();
-            self.confirm_recovery(&probe.runtime)?;
+            let Runtime::Standalone(runtime) = &probe.runtime else {
+                unreachable!()
+            };
+            self.confirm_recovery(runtime)?;
             drop(probe);
             let view = if read_only {
                 AdmittedPoolOpen::ReadOnly
@@ -318,33 +425,7 @@ impl Target<'_> {
                 return Err(e);
             }
         };
-        let cfg = &owner.imported().config;
-        let config = MountConfig {
-            backing_dir: self.metadata.to_owned(),
-            mountpoint: PathBuf::new(),
-            pool_name: Some(cfg.pool_name.clone()),
-            pool_uuid: Some(self.pool),
-            pool_redundancy_policy:
-                tidefs_local_object_store::PoolRedundancyPolicy::from_label_policy(
-                    cfg.redundancy_policy,
-                ),
-            foreground: true,
-            debug: false,
-            read_only,
-            rebuild_only: false,
-            writeback_cache: false,
-            coherency_profile: Default::default(),
-            block_devices: Some(self.devices.to_vec()),
-            import_owner: Some(owner),
-            dataset_path: Some(snapshot.map_or(self.name, |(path, _)| path).to_owned()),
-            encryption: None,
-            snapshot_name: snapshot.map(|(_, name)| name.to_owned()),
-            mount_authority: MountAuthority::standalone(),
-            runtime: MountRuntimeOptions {
-                root_authentication_key: Some(key),
-                ..MountRuntimeOptions::default()
-            },
-        };
+        let config = self.mount_config(owner, read_only, key);
         run_named_guest(config, persona, |dataset, generation, dispatch| {
             if dataset != self.dataset || generation < floor {
                 return Err(error("filesystem changed during open"));
@@ -372,6 +453,132 @@ impl Target<'_> {
                 return Err(error("incomplete filesystem handback"));
             }
             Ok(())
+        })
+        .map_err(error)
+    }
+
+    /// First shared carrier: two live writable datasets, one ordinary
+    /// import, and one common close. No live replacement or partial recovery.
+    pub fn serve_pair(
+        &self,
+        file_target: &Target<'_>,
+        links: [Link<'_>; 2],
+        key: RootAuthenticationKey,
+        persona: (u32, u32),
+        ready: impl FnOnce(Geometry, u64) -> io::Result<(Grant, Grant)>,
+    ) -> io::Result<u64> {
+        if self.pool != file_target.pool
+            || self.pool_name != file_target.pool_name
+            || self.devices != file_target.devices
+            || self.metadata != file_target.metadata
+            || self.locks != file_target.locks
+            || self.dataset == file_target.dataset
+            || [self, file_target]
+                .iter()
+                .any(|target| target.name.contains('@') || target.confirm_root.is_some())
+        {
+            return Err(error(
+                "paired attachment requires one ordinary Pool roster and two live datasets",
+            ));
+        }
+        let mut owner = pool_import_owned_for_filesystem_mount(
+            self.devices,
+            self.locks,
+            false,
+            Some((self.pool, self.pool_name)),
+        )
+        .map_err(error)?;
+        let checked = (|| {
+            let probe = owner
+                .open_mounted_pool(
+                    self.metadata,
+                    &StoreOptions::default(),
+                    AdmittedPoolOpen::MountAccessProbe,
+                )
+                .map_err(error)?;
+            let runtime = PoolRuntime::open(probe).map_err(error)?;
+            let floor = file_target.check(&runtime)?.max(self.check(&runtime)?);
+            let volume = self.volume(&runtime)?;
+            if volume.export_read_only() {
+                return Err(error("paired volume is read-only"));
+            }
+            let capacity = volume.geometry().capacity_bytes;
+            drop(volume);
+            drop(runtime);
+            let probe = owner
+                .open_mounted_pool(
+                    self.metadata,
+                    &StoreOptions::default(),
+                    AdmittedPoolOpen::MountAccessProbe,
+                )
+                .map_err(error)?;
+            if PoolDatasetOwner::probe_mounted_access_on_pool(probe, file_target.name, Some(key))
+                .map_err(error)?
+                != MountedAccessReadonlyProbe::Resolved(false)
+            {
+                return Err(error("paired filesystem is not a live writable dataset"));
+            }
+            Ok((floor, capacity))
+        })();
+        let (floor, capacity) = match checked {
+            Ok(pin) => pin,
+            Err(problem) => {
+                owner.release_for_recovery().map_err(error)?;
+                return Err(problem);
+            }
+        };
+        let serial = volume_serial(self.pool, DatasetId(self.dataset));
+        let config = file_target.mount_config(owner, false, key);
+        run_named_guest_with_owner(config, persona, |dataset, generation, owner, dispatch| {
+            if dataset != file_target.dataset || generation < floor {
+                return Err(error("filesystem changed during paired open"));
+            }
+            let volume = {
+                let current = owner.borrow();
+                self.volume(current.pool_runtime())?
+            };
+            if volume.export_read_only() || volume.geometry().capacity_bytes != capacity {
+                return Err(error("volume changed during paired open"));
+            }
+            let mut disk = Disk {
+                volume,
+                runtime: Runtime::Mounted {
+                    owner,
+                    wire_generation: generation,
+                },
+            };
+            let (block_grant, file_grant) = ready(
+                Geometry {
+                    read_only: false,
+                    capacity,
+                    serial,
+                },
+                generation,
+            )?;
+            if block_grant.generation != generation || file_grant.generation != generation {
+                return Err(error("wrong paired grant generation"));
+            }
+            let mut block = Block::new(block_grant, serial);
+            let mut file = Filesystem::new(file_grant);
+            Link::serve_pair([&links[0], &links[1]], |index, bytes| {
+                match (index, bytes) {
+                    (0, Some(bytes)) => {
+                        if let Some(reply) = block.exchange(&mut disk, bytes)? {
+                            links[0].send(reply.bytes)?;
+                        }
+                        Ok(())
+                    }
+                    (1, Some(bytes)) => {
+                        if let Some(reply) = file.exchange(bytes, &mut *dispatch)? {
+                            links[1].send(reply.bytes)?;
+                        }
+                        Ok(())
+                    }
+                    (0, None) if block.drained() => Ok(()),
+                    (1, None) if file.finished() => Ok(()),
+                    _ => Err(error("incomplete paired handback")),
+                }
+            })
         })
         .map_err(error)
     }
