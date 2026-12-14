@@ -1879,6 +1879,16 @@ fn dispatch_request(
                     1,
                     "pool-wide repair or device changes require a single filesystem mount",
                 );
+            } else if let (Some(operation), Some(primary)) = (mounted_mutation, &mounts.primary_mount) {
+                if let Some(response) = read_only_pool_repair_gate(&request, manifest) {
+                    return response;
+                }
+                if !manifest.rebuild_only && !primary.is_visible_for_report() {
+                    return LivePoolAdminResponse::error(
+                        1,
+                        format!("{operation} requires a visible direct filesystem mount"),
+                    );
+                }
             }
             Some(mounts)
         } else {
