@@ -159,6 +159,33 @@ cache notification, reclamation and disconnect. Preserve stale handle and
 cache-generation checks, atomic append, cross-directory rename and overlapping
 copy semantics. A source-order edge alone is not evidence of a lock cycle.
 
+### Test one engine turn for file sync
+
+On ordinary Linux FUSE, one file sync already holds its reconciliation
+stripe from dirty capture through settlement. But it gives up the engine
+mutex between pre-flush and the explicit durability barrier. A request
+that wins the gap can make the second acquisition return `EINTR` after ten
+10 ms polls, even though no caller interrupted the sync. Try keeping one
+engine turn for the two stages. Do not remove the pre-flush, its error
+mapping, or the final filesystem sync and guarantee check. Engine contention
+before entry already blocks on the pre-flush; it need not start a second
+wait between stages. Leave the optional block-volume copy on the established
+`block_volume -> engine` lock order. Recheck live Pool obligations in the
+final sync as before. Other frontends can change the Pool without taking
+this adapter's engine mutex.
+
+Keep dirty retirement outside the engine guard and inside the inode
+stripe. No successful pre-flush alone can retire dirty state. Check held
+sync versus a same-inode write and an unrelated admin/engine caller, and
+assert both original error paths still retain dirty state and identify the
+right stage. Test file `fsync` and `fdatasync` using the real Linux mount;
+reopen after a cut and compare exact acknowledged bytes. Pair the ordinary
+archive prefix through its last directory sync, with the same two fresh
+readback passes. Keep the change only if it removes a demonstrated spurious
+interruption or materially improves the explicit file-sync pass without
+regressing the durable workload or unrelated progress. This experiment
+cannot replace the per-close member barrier or qualify OpenZFS parity.
+
 ## Clustered POSIX: Pool custody, synchronous RPC, and local advisory locks
 
 The `cluster` build separates the two
