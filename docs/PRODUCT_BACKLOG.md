@@ -4885,6 +4885,11 @@ Identify the opened Pool in `snapshot scrub --devices --json` results. Check
 same-name exported Pools and distinguish scan failures from refusals before
 inspection. Keep live scrub and snapshot mutations unchanged.
 
+**Taken — snajpagent 326b, exact Pool identity in live snapshot scrub JSON.**
+Bind live filesystem and volume snapshot scrub reports to the admitted
+Pool name and UUID. Check both clean and failed reports before printing.
+Keep text, typed refusals, and exported snapshot scrub unchanged.
+
 **Exported Pools can scrub retained volume snapshots.** Linux QA verified two
 snapshots on an exported mirror. After damage to a single copy of a payload
 retained only by the older snapshot, `snapshot scrub --devices` refused that
