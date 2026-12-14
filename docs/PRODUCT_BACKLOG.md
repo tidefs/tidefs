@@ -5678,6 +5678,11 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
+**Taken — snajpagent deeb, preserve offline bookmark receipts when claim removal fails.**
+After verifying exported labels, preserve the original root or named
+filesystem bookmark create/delete receipt on stderr if claim removal fails.
+Keep exit 1 and empty stdout; do not change refusals or live routing.
+
 **Offline bookmark edits preserve their receipts when stdout fails.**
 On Linux, bookmark creation and deletion now return status 1 and report the
 completed change on stderr instead of panicking. Cold mirror reopens verified
