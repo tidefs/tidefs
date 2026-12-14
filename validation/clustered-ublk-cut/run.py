@@ -203,7 +203,7 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram else 2
+    reader_count = 6 if opts.same_dataset_peer_ram else 4 if opts.stream_sibling else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
@@ -345,6 +345,8 @@ def stage(opts, report, tmp):
             if opts.same_dataset_peer_ram:
                 routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4),
                                (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6)))
+            if opts.stream_sibling:
+                routes.append((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4))
             for src, addr, sender, sink in routes:
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
@@ -364,6 +366,9 @@ def stage(opts, report, tmp):
                         reader['range_reads'] = True
                     if opts.read_window_queue == 'stream':
                         reader['range_stream'] = True
+                    if opts.stream_sibling:
+                        reader['range_reads'] = True
+                        reader['range_stream'] = opts.stream_sibling == 'stream' and sink == 2
                     (role / f'reader-{src}.json').write_text(json.dumps(reader))
         for file in deployment.parent.iterdir():
             shutil.copyfile(file, role / file.name)
@@ -455,10 +460,10 @@ def stage(opts, report, tmp):
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
                                       f'source_route_expiry={opts.source_route_expiry or ""}\n'
-                                      f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
+                                      f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram or opts.stream_sibling else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram == "initialize-guard" or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.stream_sibling or opts.replacement_reader or opts.reader_host_ram == "initialize-guard" or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
@@ -648,7 +653,7 @@ class Lab:
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
-                                    'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'write-recall', 'write-successor')
+                                    'handoff-fragment', 'read-same-dataset-ram', 'read-stream-sibling', 'read-held-recall', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
                 'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority',
@@ -894,12 +899,15 @@ class Lab:
                         if self.range_quorum_cut and slot <= 3 and dest <= 3 and segment and 19201 in segment[:2]:
                             self.range_dropped += 1
                             continue
-                        if self.opts.read_window_order and slot == 6 and dest <= 3 and tcp and tcp[1] == 19202:
+                        if (self.opts.read_window_order or self.opts.stream_sibling) and slot == 6 and dest <= 3 and tcp and tcp[1] == 19202:
                             port, _, _, payload = tcp
                             flow = (dest, port)
                             alpn = (b'tidefs-range-witness/1' if self.opts.read_window_queue == 'stream'
                                     else b'tidefs-read/1')
-                            if offers_alpn(payload, alpn):
+                            if self.opts.stream_sibling:
+                                if offers_alpn(payload, b'tidefs-range-witness/1'):
+                                    self.range_flows.add(flow)
+                            elif offers_alpn(payload, alpn):
                                 self.range_flows.add(flow)
                             elif flow in self.range_flows and payload.startswith(b'\x17\x03'):
                                 self.range_data[flow] += 1
@@ -1030,7 +1038,7 @@ class Lab:
                                 self.opts.idle_reader_return or self.opts.reader_start_stop or
                                 self.opts.reader_host_refusal or self.opts.late_reader_host_refusal or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
-                                    self.opts.fragment_recall or self.opts.geometry_local):
+                                    self.opts.fragment_recall or self.opts.stream_sibling or self.opts.geometry_local):
                                 self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
@@ -2097,6 +2105,70 @@ def return_recovery(lab, original_leader, expiry_window):
     print(f'PASS: exact return receipt {indices[0]} recovered after writer kernel cut; successor exact', flush=True)
 
 
+def stream_sibling(lab, source):
+    def command(text):
+        stdin = lab.vm[6].stdin
+        stdin.write(text.encode() + b'\n')
+        stdin.flush()
+
+    def await_reader(marker, seconds=45):
+        lab.wait(marker, lambda: lab.has(6, marker), seconds, holders=(6, 7))
+
+    await_reader('CUT-SIBLING-PRIMED')
+    require(all(lab.roce[s, 6] > 0 and lab.roce[6, s] > 0 for s in (source, SECOND_SOURCE)),
+            'both reader grants must prime with real peer traffic')
+    order = ['SOLO', 'OVERLAP'] if not lab.opts.stream_sibling_reverse else ['OVERLAP', 'SOLO']
+    for batch, kind in enumerate(order + list(reversed(order)) + order, 1):
+        at = len(lab.lines[6])
+        rx, tcp, flows = lab.roce.copy(), lab.traffic.copy(), lab.range_flows.copy()
+        marker = f'CUT-SIBLING-DONE SIBLING-{kind}'
+        command(f'SIBLING-{kind}')
+        lab.wait(marker, lambda: marker in lab.lines[6][at:], 40, holders=(6,))
+        [raw] = [line for line in lab.lines[6][at:] if line.startswith('CUT-WIDE-BATCH ')]
+        count, duration, *samples = map(int, raw.split()[1:])
+        require(count == len(samples) == 64 and min(samples) > 0 and sum(samples) <= duration,
+                'partial or invalid timed sibling batch')
+        loads = [line.split()[1:] for line in lab.lines[6][at:] if line.startswith('CUT-SIBLING-LOAD-DONE ')]
+        if kind == 'OVERLAP':
+            [(exact, rejected)] = loads
+            require(int(exact) >= 8 and rejected == '0', 'load did not continue alongside the probe')
+        else:
+            require(not loads, 'unexpected load in solo probe')
+            exact = '0'
+        dials = len(lab.range_flows - flows)
+        require((0 < dials < int(exact)) if kind == 'OVERLAP' and lab.opts.stream_sibling == 'stream'
+                else dials == 0, 'incorrect stream use in timed window')
+        require(rx == lab.roce and any(lab.traffic[s, 6] > tcp[s, 6] for s in (1, 2, 3)),
+                'expected warm hits and live voter traffic')
+        print(f'SIBLING-SAMPLES {batch} {kind} {duration} {exact} {dials} ' + ' '.join(map(str, samples)),
+              flush=True)
+    rx = lab.roce.copy()
+    command('SIBLING-RECALL')
+    await_reader('CUT-SIBLING-RECALL-ARMED')
+    lab.spawn(7, 'handoff-fragment')
+    lab.wait('writer ticket waiting on retained opener', lambda: lab.has(7, 'CUT-FRAGMENT-WRITER-QUEUED'),
+             30, holders=(6, 7))
+    started = time.monotonic()
+    await_reader('CUT-SIBLING-RECALLED')
+    require(not lab.has(6, 'CUT-SIBLING-RETURNED') and not lab.successor_write_calls,
+            'writer served while reader opener was still held')
+    require(rx == lab.roce, 'recall workload fetched new peer payload')
+    command('CLOSE-SIBLING-OPENER')
+    await_reader('CUT-SIBLING-RETURNED')
+    lab.wait('both peer grants returned and writer verified old and new data',
+             lambda: all(lab.has(s, 'cluster frame source: grant returned at committed index')
+                         for s in (source, SECOND_SOURCE)) and 7 not in lab.vm, 90, holders=(6, 7))
+    for line in lab.lines[6]:
+        if line.startswith('CUT-SIBLING-LOAD-DONE ') and line.endswith(' 1'):
+            print(f'RECALL {line}', flush=True)
+    require(sum(line.startswith('CUT-SIBLING-LOAD-DONE ') and line.endswith(' 1') for line in lab.lines[6]) == 2,
+            'missing both live load refusal markers')
+    require(lab.has(7, 'writer grant returned at committed index'), 'successor writer did not return')
+    check_successor(lab, 7, 'handoff-fragment', lab.opts.blocks)
+    print(f'PASS: both warm readers and sources returned; queued writer verified exact data; '
+          f'queue-to-verified-ms={(time.monotonic() - started) * 1000:.3f}', flush=True)
+
+
 def same_dataset_peer_ram(lab, source):
     def command(text):
         serial = lab.vm[6].stdin
@@ -2834,7 +2906,7 @@ def run(opts, tmp, expiry_window):
         require(lab.has(5, 'CUT-LONE-REFUSED') and not leader() and lab.lone_acquire_fin and
                 lab.traffic[first, 5], 'no completed acquisition send and refusal at the lone voter')
         source = SOURCE_SLOT
-        if opts.same_dataset_peer_ram:
+        if opts.same_dataset_peer_ram or opts.stream_sibling:
             lab.spawn(source, 'reopen')
             lab.wait('majority before paired sources', lambda: leader() is not None, 90)
             lab.spawn(SECOND_SOURCE, 'source')
@@ -2930,6 +3002,8 @@ def run(opts, tmp, expiry_window):
             mode = 'read-minority'
         elif opts.warm_minority_read:
             mode = 'read-warm-minority'
+        elif opts.stream_sibling:
+            mode = 'read-stream-sibling'
         elif opts.same_dataset_peer_ram:
             mode = 'read-same-dataset-ram'
         elif opts.failed_drain:
@@ -2953,6 +3027,9 @@ def run(opts, tmp, expiry_window):
         lab.spawn(6, mode, source if opts.rxe_root else 0)
         if opts.hold_source_recall:
             read_during_source_recall(lab, source)
+            return
+        if opts.stream_sibling:
+            stream_sibling(lab, source)
             return
         if opts.same_dataset_peer_ram:
             same_dataset_peer_ram(lab, source)
@@ -3959,6 +4036,10 @@ def main():
                         help='mask ublk control after grant acquisition; check exact return and writer handoff')
     parser.add_argument('--reader-start-stop', action='store_true',
                         help='stop the reader while its pre-device source check is pending')
+    parser.add_argument('--stream-sibling', choices=['control', 'stream'],
+                        help='time a warm sibling next to one QD1 reader, then recall both')
+    parser.add_argument('--stream-sibling-reverse', action='store_true',
+                        help='start with the overlapping sibling window')
     parser.add_argument('--same-dataset-peer-ram', action='store_true',
                         help='deny a concurrent same-dataset peer cache, then reuse the allowance after return')
     parser.add_argument('--failed-drain', action='store_true', help='keep an opener beyond the recalled reader’s drain deadline')
@@ -4037,6 +4118,12 @@ def main():
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires RXE and --blocks 2 without other scenario or cache options')
         opts.reader_host_ram = 'free'
+    require(not opts.stream_sibling_reverse or opts.stream_sibling, '--stream-sibling-reverse needs a sibling run')
+    if opts.stream_sibling:
+        require(opts.blocks == 2 and opts.rxe_root and opts.reader_host_ram == 'none' and
+                opts.reader_cache_frames is None and not opts.read_window_order and
+                not any(type(v) is bool and v and k != 'stream_sibling_reverse' for k, v in vars(opts).items()),
+                '--stream-sibling requires RXE and --blocks 2 without other scenarios')
     if opts.same_dataset_peer_ram:
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in (
@@ -4236,7 +4323,7 @@ def main():
             require(opts.blocks == 2 and opts.rxe_root and not conflicting and
                     opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                     f'--{recovery.replace("_", "-")} requires the isolated two-block RXE fixture')
-    opts.guests = (7 if opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    opts.guests = (7 if opts.stream_sibling or opts.reader_return_reissue or opts.source_return_reissue else 3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.cancel_writer_ticket or opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    6 if opts.return_reissue or opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.service_reissue or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)

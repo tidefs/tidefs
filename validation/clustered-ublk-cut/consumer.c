@@ -203,6 +203,44 @@ static int read_window(const char *disk, unsigned long populated, int wide, size
     }
     return fflush(stdout) == EOF;
 }
+/* Keep one QD1 reader active until the sibling batch ends or recall refuses
+ * a new 32 KiB request. The first successful I/O arms the host fixture. */
+static int sibling_load(const char *disk, const char *stop_path, int recall) {
+    enum { BYTES = 8 * BLOCK };
+    _Alignas(BLOCK) unsigned char page[BYTES];
+    unsigned char want[WINDOW_BYTES];
+    expected_window(want, 2);
+    int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd < 0) fail("open sibling load", FIRST);
+    const uint64_t deadline = monotonic_ns() + 45000000000ULL;
+    unsigned exact = 0;
+    int refused = 0;
+    for (;;) {
+        if (!recall && access(stop_path, F_OK) == 0) break;
+        if (monotonic_ns() >= deadline) { errno = ETIMEDOUT; fail("sibling load deadline", FIRST); }
+        memset(page, 0x55, sizeof(page));
+        ssize_t got = pread(fd, page, sizeof(page), (off_t)(FIRST - 1) * BLOCK);
+        if (got == sizeof(page)) {
+            if (memcmp(page, want, sizeof(page))) { errno = EILSEQ; fail("sibling load bytes", FIRST); }
+            if (++exact == 1) {
+                puts("CUT-SIBLING-LOAD-ACTIVE");
+                if (fflush(stdout)) fail("announce active sibling load", FIRST);
+            }
+        } else if (recall && got == -1 && errno == EIO) {
+            for (size_t i = 0; i < sizeof(page); ++i) {
+                if (page[i] != 0x55) { errno = EILSEQ; fail("recall published a prefix", FIRST); }
+            }
+            refused = 1;
+            break;
+        } else {
+            fail("sibling load unexpected read result", FIRST);
+        }
+    }
+    if (close(fd)) fail("close sibling load", FIRST);
+    if (!exact || (recall && !refused)) { errno = EIO; fail("missing exact read or recall refusal", FIRST); }
+    printf("CUT-SIBLING-LOAD-DONE %u %d\n", exact, refused);
+    return fflush(stdout) == EOF;
+}
 /* Separate Linux reads during re-election, never a retry of an RPC. */
 static int range_recover(const char *disk) {
     enum { BYTES = 8 * BLOCK };
@@ -615,6 +653,10 @@ int main(int argc, char **argv) {
                            (range ? 8 : 32) * BLOCK,
                            !strcmp(argv[1], "time-wide") ? WINDOW_SAMPLES : 1);
     }
+    if (argc == 4 && !strcmp(argv[1], "sibling-load"))
+        return sibling_load(argv[2], argv[3], 0);
+    if (argc == 4 && !strcmp(argv[1], "sibling-recall"))
+        return sibling_load(argv[2], NULL, 1);
     if (argc == 4 && !strcmp(argv[1], "range-recover") && !strcmp(argv[3], "2"))
         return range_recover(argv[2]);
     if (argc == 4 && !strcmp(argv[1], "range-refuse")) {

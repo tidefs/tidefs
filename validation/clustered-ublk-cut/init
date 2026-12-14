@@ -141,6 +141,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
     if [ "$mode" = source ]; then remote=$source_target; else remote=$source; fi
     if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
+    if [ "$mode" = read-stream-sibling ]; then remote="$remote $second_source"; fi
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
     done
@@ -908,7 +909,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-stream-sibling|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1447,6 +1448,80 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replacement reader left a socket or device'
         echo 'CUT-REPLACEMENT-RETURNED'
         poweroff -f
+    fi
+    if [ "$mode" = read-stream-sibling ]; then
+        second_socket=/state/reader4/block.sock
+        mkdir -m 700 /state/reader4
+        reader "$reader_4_holder" 4 /state/reader4 "$second_source" >/sibling.log 2>&1 &
+        sibling=$!
+        i=0
+        until grep -Fq 'managed block endpoint serving' /sibling.log; do
+            if ! kill -0 "$sibling" || [ "$i" = 300 ]; then cat /sibling.log; fail 'sibling not ready'; fi
+            i=$((i+1)); sleep 0.1
+        done
+        for disk in ublkb0 ublkb1; do
+            [ "$(cat "/sys/class/block/$disk/ro")" = 1 ] &&
+                [ "$(cat "/sys/class/block/$disk/queue/max_sectors_kb")" = 32 ] || fail 'wrong sibling read queues'
+            consumer direct-sweep "/dev/$disk" "$count" || { cat /holder.log /sibling.log; fail 'prime both readers'; }
+        done
+        a_seq=$(cat /sys/class/block/ublkb0/diskseq)
+        b_seq=$(cat /sys/class/block/ublkb1/diskseq)
+        echo 'CUT-SIBLING-PRIMED'
+        wait_load() {
+            i=0
+            until grep -Fxq 'CUT-SIBLING-LOAD-ACTIVE' "$2"; do
+                if ! kill -0 "$1" || [ "$i" = 300 ]; then cat "$2"; fail 'load did not start'; fi
+                i=$((i+1)); sleep .02
+            done
+        }
+        while IFS= read -r action </dev/ttyS0; do
+            case "$action" in
+                SIBLING-SOLO|SIBLING-OVERLAP)
+                    load=
+                    if [ "$action" = SIBLING-OVERLAP ]; then
+                        rm -f /run/sibling-stop
+                        consumer sibling-load /dev/ublkb0 /run/sibling-stop >/load.log 2>&1 & load=$!
+                        wait_load "$load" /load.log
+                    fi
+                    consumer time-wide /dev/ublkb1 "$count" || { cat /sibling.log; fail 'exact sibling batch'; }
+                    if [ -n "$load" ]; then
+                        kill -0 "$load" || { cat /load.log; fail 'load ended before timed batch'; }
+                        : >/run/sibling-stop
+                        wait "$load" || { cat /load.log; fail 'overlap failed'; }
+                        cat /load.log
+                    fi
+                    kill -0 "$pid" && kill -0 "$sibling" &&
+                        [ "$(cat /sys/class/block/ublkb0/diskseq)" = "$a_seq" ] &&
+                        [ "$(cat /sys/class/block/ublkb1/diskseq)" = "$b_seq" ] || fail 'timed reader changed disk'
+                    echo "CUT-SIBLING-DONE $action";;
+                SIBLING-RECALL)
+                    # Retain an opener until the waiter proves it didn't serve.
+                    exec 3</dev/ublkb0
+                    busybox dmesg -n 3 || fail 'quiet expected recall EIO'
+                    consumer sibling-recall /dev/ublkb0 2 3<&- >/load-a.log 2>&1 & load_a=$!
+                    consumer sibling-recall /dev/ublkb1 2 3<&- >/load-b.log 2>&1 & load_b=$!
+                    wait_load "$load_a" /load-a.log
+                    wait_load "$load_b" /load-b.log
+                    echo 'CUT-SIBLING-RECALL-ARMED'
+                    wait "$load_a" && wait "$load_b" || { cat /load-a.log /load-b.log; fail 'reader load did not refuse recall'; }
+                    cat /load-a.log /load-b.log
+                    echo 'CUT-SIBLING-RECALLED'
+                    IFS= read -r action </dev/ttyS0 && [ "$action" = CLOSE-SIBLING-OPENER ] || fail 'missing opener release'
+                    exec 3<&-
+                    wait "$pid" && wait "$sibling" || { cat /holder.log /sibling.log; fail 'reader did not return'; }
+                    for log in /holder.log /sibling.log; do
+                        cat "$log"
+                        grep -Fq 'quorum recall observed' "$log" || fail 'reader did not observe recall'
+                        check_reader_return "$log"
+                    done
+                    [ ! -S "$socket" ] && [ ! -S "$second_socket" ] &&
+                        [ ! -e /sys/class/block/ublkb0 ] && [ ! -e /sys/class/block/ublkb1 ] || fail 'reader survived return'
+                    echo 'CUT-SIBLING-RETURNED'
+                    poweroff -f;;
+                *) fail 'invalid sibling command';;
+            esac
+        done
+        fail 'missing sibling command'
     fi
     if [ "$mode" = read-same-dataset-ram ]; then
         second_socket=/state/reader4/block.sock
