@@ -750,6 +750,40 @@ establish performance or support for F2FS pack backing.
 | F2FS-loop write console | `6ced230d8a0429eb7841a098dca8b58cd7d8628b41b3f74ab3757bb7ba64e514` |
 | F2FS-loop cold console | `fb58b13d9c9669cc9723e71e3e227d1b8beb325b7fdf03a8c59cf924abf69cb3` |
 
+## Refuse backing on a sibling ublk disk
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL sibling-backing`.
+The original live owner serves two volumes. The test puts a writable
+ext4 filesystem on the sibling, then tries to configure a pack directory
+on it while both disks remain open. Stock `tidefs/tidefs@1eeaca6c1`
+timed out with an unknown result after both disks started serving.
+
+`tidefs/tidefs@9b4438160` refuses any ublk disk found in the completed
+backing graph. A sibling shares the original Pool lock, and the kernel
+block graph does not describe the storage used by arbitrary ublk
+servers. The checked rule in `VolumeHandleRetirement.v` excludes nodes
+classified as ublk from every admitted dependency path. It assumes
+truthful kernel identities and a stable block graph.
+
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@a791bce10` refused the
+sibling path and its bind alias before selecting a directory. The
+original disk then moved a pack on independent storage. Both original
+file descriptors synced new writes without changing either disk
+sequence. After a VM kill, a separate boot matched the full 64 MiB
+original volume and its 64 MiB snapshot, and the full 32 MiB sibling.
+The stale pack attachment instance was refused. Plain placement,
+self-backing, stacked backing, and the independent XFS log control
+passed. The loop control stopped before the refusal on its first run;
+it passed with the unchanged binary and fixture on retry. This does
+not change write ordering or establish timing parity.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `625d2bdec159d1e6dccbea48b1e51255419250be7ea14913644ccacff5e32343` |
+| Integration release CLI | `3e0d6ff62aa39ec805344ae7e7153c603c17b80657b325f05a5ef19c0234c170` |
+| Sibling write console | `8eb7822dd821062b715f9220798c853677b08f59f81cef4c07072f1603ae2d3c` |
+| Sibling cold console | `aefd0f1128ab3db3ffd2b63ebb838429126323c668bb6d8f57eb1ed5778fcc71` |
+
 ## Refuse an unidentified loop source
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`
