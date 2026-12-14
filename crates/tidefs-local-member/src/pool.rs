@@ -571,9 +571,23 @@ impl Walk<'_> {
         &mut self,
         root: RecoveredRoot,
         usage: CatalogUse,
+        voter_prior: Option<&PoolView<'_>>,
     ) -> Result<(Catalog, Retirements, Vec<u8>), Error> {
         for p in root.roots.refs() {
             self.live(p)?;
+        }
+        // Both views are from this locked observation. Keep marking the
+        // current graph, even if its namespace was decoded in the prior root.
+        if let Some(prior) = voter_prior.filter(|prior| {
+            prior.root.roots.catalog == root.roots.catalog && prior.catalog.len() == 1
+        }) {
+            if let Some((id, Dataset::Filesystem(fs))) = prior.catalog.first_key_value() {
+                // A valid voter catalog has no retirement rows. Check the
+                // separately decoded rows in the caller before taking this path.
+                fs.mark_shared(self)?;
+                return Ok((Catalog::from([(*id, Dataset::Filesystem(fs.clone()))]),
+                    Retirements::new(), Vec::new()));
+            }
         }
         let bytes = self.reader.read_frame(&root.roots.catalog)?;
         let mut datasets = Catalog::new();
@@ -720,7 +734,12 @@ impl MemberReader {
                 retained: &mut retained,
                 defer_data,
             };
-            let (catalog, mut records, bytes) = walk.catalog(root, usage)?;
+            let voter_prior = if matches!(&goal, WalkGoal::Voter(..)) && retired.is_empty() {
+                view.as_ref()
+            } else {
+                None
+            };
+            let (catalog, mut records, bytes) = walk.catalog(root, usage, voter_prior)?;
             let read_only_catalog = (matches!(usage, CatalogUse::PinReadOnlyCatalog)
                 && scanned.roots.last() == Some(&root)).then_some(bytes);
             if let Some(prior) = &view {

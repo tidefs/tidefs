@@ -90,6 +90,18 @@ pub(super) struct Filesystem {
     inodes: Inodes,
 }
 impl Filesystem {
+    // Re-register every edge under the current descriptor's frontier.
+    // The existing voter checklist still owes verification of all payloads.
+    pub(super) fn mark_shared(&self, walk: &mut Walk<'_>) -> Result<(), Error> {
+        for p in [self.manifest, self.dir, self.table] {
+            walk.shared_frame(p)?;
+        }
+        for p in self.inodes.values() {
+            walk.verify_local_data(*p)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn voter_live_frames(&self) -> u64 {
         // Catalog, allocator, lifecycle, manifest, names and inode table.
         // Hard links share one data frame per inode, even for empty files.

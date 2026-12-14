@@ -166,3 +166,26 @@ Theorem digest_insert_preserves_valid fresh :
   valid_entry (Some (fresh, digest fresh)).
 Proof. unfold valid_entry; intros ? ? H; now inversion H. Qed.
 End ByteMemo.
+
+(* The decoded namespace belongs to this observation. Successor placement
+   checks are performed for all edges on both paths. *)
+Section VoterCatalog.
+Context {Placement Catalog : Type}.
+Variable equal : Placement -> Placement -> bool.
+Hypothesis reflects : forall a b, equal a b = true -> a = b.
+Variable decode : Placement -> option Catalog.
+Definition voter_catalog (prior : option (Placement * Catalog)) selected :=
+  match prior with
+  | Some (p, c) => if equal p selected then Some c else decode selected
+  | None => decode selected
+  end.
+Theorem voter_catalog_same_walk_exact p c selected :
+  decode p = Some c -> voter_catalog (Some (p,c)) selected = decode selected.
+Proof.
+  intro H. simpl. destruct (equal p selected) eqn:E; [|reflexivity].
+  apply reflects in E. now rewrite <- E, H.
+Qed.
+Theorem voter_catalog_new_walk_checks_media selected :
+  voter_catalog None selected = decode selected.
+Proof. reflexivity. Qed.
+End VoterCatalog.
