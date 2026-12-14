@@ -21649,6 +21649,11 @@ It checks the destroy witness on the retained singleton before Store replay.
 Linux file and loop tests refused both nonzero witness images, left the
 member unchanged, and released the import record. Native custody is unchanged.
 
+**Taken — snajpagent: check a disjoint landing range for held completion.**
+Bound the fixture's control frames and both inventory images before
+writing. Check that the real closed Pool reader preserves the same hold
+through `I1/R0` and `I1/R1`. No writer API or hold retirement.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
