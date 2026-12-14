@@ -39,6 +39,7 @@ pub(super) struct Active {
     pub start: u64,
     pub end: u64,
     checkpoint_metadata_end: Option<u64>,
+    hold: Option<(u64, u64)>,
     repair_copy: Option<u64>,
 }
 
@@ -142,6 +143,7 @@ impl Active {
         let mut chain = Chain::new(id, selection, predecessor, limit);
         let mut checkpoint = None;
         let mut checkpoint_metadata_end = None;
+        let mut hold = None;
         let mut active_end = limit;
         while let Some(offset) = chain.descriptor_offset().map_err(invalid)? {
             let mut bytes = [0; DESCRIPTOR_LEN];
@@ -164,6 +166,7 @@ impl Active {
                     if blake3::hash(&payload).as_bytes() != &digest {
                         return Err(invalid("selected raw checkpoint digest differs"));
                     }
+                    hold = super::raw_inventory::decode_hold(&payload, offset..metadata_end, start..end, limit)?;
                     active_start = start;
                     active_end = end;
                     checkpoint_metadata_end = Some(metadata_end);
@@ -171,6 +174,7 @@ impl Active {
                         device_end: limit,
                         metadata: offset..metadata_end,
                         window: start..end,
+                        hold: hold.map(|(start, end)| start..end),
                         payload,
                     });
                 }
@@ -196,6 +200,7 @@ impl Active {
                 start: active_start,
                 end: active_end,
                 checkpoint_metadata_end,
+                hold,
                 repair_copy: copies
                     .iter()
                     .position(|copy| *copy != Some(selection))
@@ -217,6 +222,10 @@ impl Active {
 
     pub(super) fn needs_repair(self) -> bool {
         self.repair_copy.is_some()
+    }
+
+    pub(super) fn held_workspace(self) -> Option<Range<u64>> {
+        self.hold.map(|(start, end)| start..end)
     }
 
     pub(super) fn excludes_checkpoint_range(self, range: &Range<u64>, limit: u64) -> bool {
@@ -312,7 +321,7 @@ impl Active {
         let Some((descriptor, start)) = successor(self.start, cursor, self.end) else {
             return Ok(None);
         };
-        self.transition(descriptor, self.start..cursor, start..self.end, Vec::new())
+        self.transition(descriptor, self.start..cursor, start..self.end, Vec::new(), self.end)
             .map(Some)
     }
 
@@ -332,6 +341,7 @@ impl Active {
         } else {
             held.push(DATA_START..stop);
         }
+        held.extend(self.held_workspace());
         Ok(free_gaps(limit, held))
     }
 
@@ -374,9 +384,13 @@ impl Active {
         self,
         descriptor: u64,
         window: Range<u64>,
-        payload: Vec<u8>,
+        mut payload: Vec<u8>,
+        limit: u64,
     ) -> Result<Transition> {
-        self.transition(descriptor, window.clone(), window, payload)
+        if let Some(hold) = self.held_workspace() {
+            super::raw_inventory::append_hold(&mut payload, hold)?;
+        }
+        self.transition(descriptor, window.clone(), window, payload, limit)
     }
 
     #[cfg(test)]
@@ -388,7 +402,7 @@ impl Active {
         retained: Vec<Range<u64>>,
     ) -> Result<Option<Transition>> {
         Self::checkpoint_window(limit, payload.len() as u64, descriptor, retained)
-            .map(|window| self.checkpoint_transition(descriptor, window, payload))
+            .map(|window| self.checkpoint_transition(descriptor, window, payload, limit))
             .transpose()
     }
 
@@ -398,6 +412,7 @@ impl Active {
         range: Range<u64>,
         window: Range<u64>,
         payload: Vec<u8>,
+        limit: u64,
     ) -> Result<Transition> {
         let checkpoint_metadata_end = if payload.is_empty() {
             None
@@ -407,6 +422,14 @@ impl Active {
                     .ok_or_else(|| invalid("raw checkpoint metadata end overflows"))?,
             )
         };
+        let hold = if let Some(end) = checkpoint_metadata_end {
+            super::raw_inventory::decode_hold(&payload, offset..end, window.clone(), limit)?
+        } else {
+            None
+        };
+        if self.hold.is_some() && self.hold != hold {
+            return Err(invalid("raw checkpoint changed its held workspace"));
+        }
         let (selection, bytes) = self
             .selection
             .following_descriptor(self.id, offset, range.start, range.end, &payload)
@@ -419,6 +442,7 @@ impl Active {
                 start: window.start,
                 end: window.end,
                 checkpoint_metadata_end,
+                hold,
                 repair_copy: None,
             },
             payload,
@@ -772,6 +796,7 @@ pub(super) struct Checkpoint {
     pub device_end: u64,
     pub metadata: Range<u64>,
     pub window: Range<u64>,
+    pub hold: Option<Range<u64>>,
     pub payload: Vec<u8>,
 }
 

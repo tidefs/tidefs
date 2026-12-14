@@ -8,9 +8,44 @@ use super::{
 };
 use crate::ObjectKey;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 pub(super) use super::raw_inventory_wire::Layout;
 use super::raw_inventory_wire::{Inventory, Kind, Row, HEADER, OMISSION_ENTRY};
+
+// Old readers, including the native writer, refuse the marked address
+// width. Keep the fixture extension in the descriptor-authenticated image.
+const HOLD_FLAG: u8 = 0x80;
+pub(super) const HOLD_BYTES: usize = 16;
+
+pub(super) fn append_hold(payload: &mut Vec<u8>, hold: Range<u64>) -> Result<()> {
+    if payload.len() > raw_span::MAX_CHECKPOINT_BYTES - HOLD_BYTES
+        || !payload.get(HEADER - 1).is_some_and(|width| (1..=8).contains(width))
+    {
+        return Err(invalid("raw checkpoint cannot encode its held workspace"));
+    }
+    payload[HEADER - 1] |= HOLD_FLAG;
+    payload.extend_from_slice(&hold.start.to_le_bytes());
+    payload.extend_from_slice(&hold.end.to_le_bytes());
+    Ok(())
+}
+
+pub(super) fn decode_hold(payload: &[u8], metadata: Range<u64>, window: Range<u64>, limit: u64) -> Result<Option<(u64, u64)>> {
+    if payload.get(HEADER - 1).is_none_or(|&byte| byte & HOLD_FLAG == 0) {
+        return Ok(None);
+    }
+    let tail = payload.get(HEADER..).and_then(|bytes| bytes.last_chunk::<HOLD_BYTES>())
+        .ok_or_else(|| invalid("truncated raw checkpoint held workspace"))?;
+    let start = u64::from_le_bytes(tail[..8].try_into().unwrap());
+    let end = u64::from_le_bytes(tail[8..].try_into().unwrap());
+    if !super::raw_span_wire::valid_window(start, end, limit)
+        || (start < window.end && window.start < end)
+        || (start < metadata.end && metadata.start < end)
+    {
+        return Err(invalid("invalid raw checkpoint held workspace"));
+    }
+    Ok(Some((start, end)))
+}
 
 impl Layout {
     pub(super) fn encoded_len(
@@ -93,7 +128,7 @@ pub(super) fn encode(
 }
 
 pub(super) fn decode(
-    checkpoint: raw_span::Checkpoint,
+    mut checkpoint: raw_span::Checkpoint,
 ) -> Result<(
     StoreIndex,
     StoreHistory,
@@ -101,6 +136,10 @@ pub(super) fn decode(
     u64,
     RawMirrorOmissions,
 )> {
+    if checkpoint.hold.is_some() {
+        checkpoint.payload.truncate(checkpoint.payload.len() - HOLD_BYTES);
+        checkpoint.payload[HEADER - 1] &= !HOLD_FLAG;
+    }
     let inventory = Inventory::decode(&checkpoint.payload).map_err(invalid)?;
     let mut omitted = RawMirrorOmissions::new();
     for entry in inventory.omissions.chunks_exact(OMISSION_ENTRY) {
@@ -130,6 +169,9 @@ pub(super) fn decode(
         crate::record_wire::record_overhead_for_format(crate::RECORD_FORMAT_VERSION),
     ) {
         let row = row.map_err(invalid)?;
+        if checkpoint.hold.as_ref().is_some_and(|hold| row.start < hold.end && hold.start < row.end) {
+            return Err(invalid("raw checkpoint record overlaps its held workspace"));
+        }
         if !sequences.insert(row.sequence) {
             return Err(invalid("invalid raw checkpoint record"));
         }

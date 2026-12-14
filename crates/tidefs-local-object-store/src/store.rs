@@ -10864,6 +10864,12 @@ impl LocalObjectStore {
         let Some(payload_len) = inventory_layout.encoded_len(&projected, &mirror_omissions) else {
             return Ok(None);
         };
+        let hold = active.held_workspace();
+        let hold_bytes = hold.as_ref().map_or(0, |_| raw_inventory::HOLD_BYTES);
+        let payload_len = payload_len + hold_bytes;
+        if payload_len > raw_span::MAX_CHECKPOINT_BYTES {
+            return Ok(None);
+        }
         let payload_len = payload_len as u64;
         let staging = active.checkpoint_staging_gaps(
             self.current_offset,
@@ -10871,11 +10877,16 @@ impl LocalObjectStore {
             self.raw_checkpoint_locations(&self.history)?,
         )?;
         let minimum = active.end.saturating_sub(self.current_offset);
+        let retained_locations = |history: &StoreHistory| -> Result<Vec<_>> {
+            let mut locations = self.raw_checkpoint_locations(history)?;
+            locations.extend(hold.clone());
+            Ok(locations)
+        };
         let mut placement = raw_span::Active::plan_direct_checkpoint(
             limit,
             payload_len,
             &staging,
-            self.raw_checkpoint_locations(&projected)?,
+            retained_locations(&projected)?,
         );
         let direct = placement.as_ref().map_or(0, |(_, window)| window.end - window.start);
         let required = grant_demand.map(|bytes| {
@@ -10893,7 +10904,7 @@ impl LocalObjectStore {
                     let len = Self::checked_record_total_len_u64(record.payload_len);
                     (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
                 })
-            }).collect();
+            }).chain(hold.clone().map(|range| (range, false))).collect();
             let pressure_floor = if let Some(width) = required {
                 Some(width)
             } else if retired_live_pair && self.pool_member_append_capacity()
@@ -10950,7 +10961,7 @@ impl LocalObjectStore {
                     limit,
                     payload_len,
                     descriptor,
-                    self.raw_checkpoint_locations(&projected)?,
+                    retained_locations(&projected)?,
                 ).map(|window| (descriptor, window));
             }
         }
@@ -10973,11 +10984,11 @@ impl LocalObjectStore {
             &retained_retirements,
             self.next_sequence,
             &mirror_omissions,
-        )?.filter(|bytes| bytes.len() as u64 == payload_len)
+        )?.filter(|bytes| (bytes.len() + hold_bytes) as u64 == payload_len)
             .ok_or(StoreError::InvalidOptions {
                 reason: "final raw checkpoint differs from its planned inventory length",
             })?;
-        let transition = active.checkpoint_transition(descriptor, window, payload)?;
+        let transition = active.checkpoint_transition(descriptor, window, payload, limit)?;
         Ok(Some(RawCheckpointPlan {
             transition, projected, index: projected_index, retained_retirements, mirror_omissions,
             completed, omitted_keys, omitted, copies, online, epoch: active.epoch(),

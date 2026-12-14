@@ -139,6 +139,26 @@ Proof. reflexivity. Qed.
 Print Assumptions observed_workspace_is_outside_the_entire_append_window.
 Print Assumptions observed_workspace_requires_settled_authority.
 
+(* Installing the fixture is separate. Ordinary checkpoint succession
+   carries the same reservation, and all placements avoid it. *)
+Definition preserves_hold held next append metadata copies :=
+  (start held =? start next) && (width held =? width next) &&
+  observes_exclusion true held append metadata copies.
+
+Theorem successor_carries_hold_and_avoids_it held next append metadata copies :
+  preserves_hold held next append metadata copies = true ->
+  held = next /\ disjoint held append = true /\ disjoint held metadata = true /\
+  forall copy, In copy copies -> disjoint held copy = true.
+Proof.
+  unfold preserves_hold, observes_exclusion; rewrite !andb_true_iff.
+  intros [[S W] [[[_ A] M] C]].
+  apply Nat.eqb_eq in S, W. split.
+  - destruct held, next; simpl in *; congruence.
+  - repeat split; try assumption. exact (proj1 (forallb_forall _ _) C).
+Qed.
+
+Print Assumptions successor_carries_hold_and_avoids_it.
+
 Theorem staging_cannot_write_into_the_return bytes unheld scratch returning protected at_byte :
   funds_reclaim bytes unheld scratch returning protected = true ->
   start scratch <= at_byte < start scratch + width scratch ->
