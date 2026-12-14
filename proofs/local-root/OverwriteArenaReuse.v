@@ -184,3 +184,25 @@ Proof. intros Present Absent Same. subst destination. contradiction. Qed.
 
 Print Assumptions folded_overwrite_preserves_drain_credit.
 Print Assumptions folded_grain_is_not_a_placement_input.
+
+(* Retirement rows and free grains are separate admission currencies. A
+   verified fold consumes one retired row while adding its successor. At
+   row pressure it preserves the budget for both placement slots. *)
+Definition fold_for_pressure free retired slots limit :=
+  (free <? slots) || (limit <=? retired + slots).
+
+Theorem row_pressure_triggers_even_with_free_grains free retired slots limit :
+  limit <= retired + slots -> fold_for_pressure free retired slots limit = true.
+Proof. intros Pressure. unfold fold_for_pressure. apply Nat.leb_le in Pressure.
+  now rewrite Pressure, orb_true_r. Qed.
+
+Theorem eligible_fold_preserves_two_grant_rows free retired limit :
+  0 < retired -> retired + 2 <= limit ->
+  let after := if fold_for_pressure free retired 2 limit then S retired - 1 else S retired in
+  after + 2 <= limit.
+Proof. intros Nonempty Bounded. unfold fold_for_pressure.
+  destruct (free <? 2), (limit <=? retired + 2) eqn:Rows; cbn; try lia.
+  apply Nat.leb_gt in Rows. lia. Qed.
+
+Print Assumptions row_pressure_triggers_even_with_free_grains.
+Print Assumptions eligible_fold_preserves_two_grant_rows.

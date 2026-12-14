@@ -684,3 +684,74 @@ is low. Preserve a refusal as a failed arm and report the quiescent
 selected state where available. Do not score the successful prefix or
 retry a refused request. Equal contents and member length still do not
 imply equal allocator headroom; report the latter at every point.
+
+### Retirement rows ran out before data grains
+
+The first run completed every 32- and 64-grain arm. At 256 grains, all
+12 arena arms refused an overwrite with `EAGAIN` after 128 successful
+writes, including warmup. The selected graph still had 126 free grains
+and 128 retired rows. The OpenZFS arms completed. There is no throughput
+result for the refused arms.
+
+The writer admitted for both data and retirement rows but folded an
+eligible retirement only when free grains were scarce. The candidate
+also folds at 126 selected retired rows, leaving two slots for pending
+placements. This uses the existing verified retirement path. The fold
+still cannot reclaim a retained or read-pinned birth, and a write cannot
+use the grain retired by its own publication. The two selector barriers
+and metadata charge stay unchanged.
+
+The rerun completed all 54 arms with exact live and retained bytes after
+reimport. At 256 grains, both arena modes ended with 128 free grains and
+126 retired rows. The arena reused addresses under later births. This
+fix prevents exhaustion on qualifying workloads; it does not yet recover
+progress on a Pool that imports at the hard row limit with free grains,
+or establish progress when no retirement is eligible.
+
+The tables report medians across the three rotations and the individual
+runs. Each completed arena overwrite still used one publication and two
+guest flushes. Treat the noisy one-client results as diagnostic. In the
+two-client largest row, OpenZFS still led at 46.04 MiB/s and 6.53 ms p95.
+The default arena reached 27.69 MiB/s at 15.49 ms p95; early reply reached
+36.12 MiB/s at 9.30 ms p95. End headroom was 31.5 MiB on the arena and
+about 39 MiB on OpenZFS. Equal member length and content narrowed the
+comparison without matching allocator geometry or device behavior.
+
+| Grains | Clients | Arm | MiB/s | p95 (ms) | Runs MiB/s | Runs p95 (ms) | Guest flushes |
+| ---: | ---: | --- | ---: | ---: | --- | --- | --- |
+| 32 | 1 | arena | 15.40 | 13.88 | 8.90, 15.40, 19.72 | 35.89, 13.88, 8.45 | 384, 384, 384 |
+| 32 | 1 | arena-live | 12.11 | 17.53 | 12.11, 6.25, 20.03 | 17.53, 53.20, 9.09 | 384, 384, 384 |
+| 32 | 1 | OpenZFS standard | 18.52 | 10.80 | 16.12, 18.52, 24.00 | 15.07, 10.80, 7.09 | 192, 192, 192 |
+| 32 | 2 | arena | 26.68 | 12.18 | 21.87, 28.87, 26.68 | 18.98, 10.49, 12.18 | 768, 768, 768 |
+| 32 | 2 | arena-live | 35.40 | 8.97 | 33.48, 36.95, 35.40 | 10.16, 8.97, 8.86 | 768, 768, 768 |
+| 32 | 2 | OpenZFS standard | 49.12 | 6.70 | 46.11, 54.65, 49.12 | 7.31, 5.43, 6.70 | 326, 192, 287 |
+| 64 | 1 | arena | 18.34 | 10.08 | 15.99, 18.34, 19.09 | 12.75, 10.08, 9.21 | 384, 384, 384 |
+| 64 | 1 | arena-live | 21.58 | 7.98 | 15.31, 21.85, 21.58 | 14.11, 7.87, 7.98 | 384, 384, 384 |
+| 64 | 1 | OpenZFS standard | 22.10 | 10.08 | 23.99, 22.10, 19.13 | 8.64, 10.82, 10.08 | 192, 193, 192 |
+| 64 | 2 | arena | 25.33 | 12.11 | 25.09, 25.33, 27.80 | 12.23, 12.11, 10.66 | 768, 768, 768 |
+| 64 | 2 | arena-live | 30.88 | 9.80 | 30.88, 34.75, 27.31 | 9.80, 8.82, 14.77 | 768, 768, 768 |
+| 64 | 2 | OpenZFS standard | 41.07 | 10.03 | 37.27, 49.65, 41.07 | 10.56, 6.62, 10.03 | 323, 316, 350 |
+| 256 | 1 | arena | 9.22 | 32.75 | 12.20, 3.54, 9.22 | 16.92, 94.84, 32.75 | 384, 384, 384 |
+| 256 | 1 | arena-live | 13.15 | 27.47 | 13.15, 5.18, 20.71 | 27.47, 84.48, 8.64 | 384, 384, 384 |
+| 256 | 1 | OpenZFS standard | 3.95 | 95.92 | 20.24, 3.36, 3.95 | 9.48, 148.24, 95.92 | 192, 193, 198 |
+| 256 | 2 | arena | 27.69 | 15.49 | 30.18, 21.95, 27.69 | 9.30, 15.49, 15.98 | 768, 768, 768 |
+| 256 | 2 | arena-live | 36.12 | 9.30 | 36.12, 36.80, 35.97 | 9.21, 9.30, 9.74 | 768, 768, 768 |
+| 256 | 2 | OpenZFS standard | 46.04 | 6.53 | 40.99, 57.26, 46.04 | 10.03, 4.89, 6.53 | 262, 192, 192 |
+
+A focused regression writes through the row threshold, verifies exact
+newer births and retained seed bytes, and reopens the same member. The
+Rocq model checks that the pressure test can trigger with free grains and
+that an eligible fold preserves two vacant row credits. It assumes an
+eligible fold; it does not prove selection or protect an uncollected read
+pin. Existing mounted pin, corruption, and process-cut cases cover the
+unchanged authority paths.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Equal-content runner before row-pressure fix | `283b2ef6f2b37db0ef6b168b8108d6b83a05fc28` |
+| Row-pressure fix | `a989668c1eab26234f0c81607db8f58f3419e926` |
+| Mounted Linux baseline: 42 completed, 12 refused | `c77aef631ae2ef1964d46ad99f52363fdc66579294d6980706170884c431b812` |
+| Mounted Linux rerun: all 54 completed | `2dd579165945a8b41f06bea4ced33d4f1b9dd81b8c192b23e9347364490f59a3` |
+| 211 focused Rust checks passed, two ignored | `b0d2168745e027845424f279f8d21e772b74f9e8ffcbab585e46759dbab8d3da` |
+| Rocq compile and kernel check; 14 closed results | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
+| Default mounted regression; opt-in mounted regression | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `e72507d8146fcf6008a6394fd451959558a43f7a480ada6ed8ecf1df7ff3d5c9` |

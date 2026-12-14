@@ -575,6 +575,45 @@ fn combined_publication_respects_pins_and_releases_only_after_collection() {
 }
 
 #[test]
+fn large_grid_reuses_retired_births_before_exhausting_rows() {
+    use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member");
+    crate::overwrite_arena::seed::create_disposable(&path, "arena-qa-row-pressure", ID, DATASET, &KEY, 256).unwrap();
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let body = |byte| vec![byte; GRAIN_BYTES as usize].into_boxed_slice();
+    let mut seen = std::collections::BTreeMap::new();
+    let mut folds = 0;
+    for i in 1..=144_u8 {
+        let work = writer.reserve(key, body(i)).unwrap().expect("retirement rows must turn over");
+        let placed = writer.collect(work.run()).unwrap().unwrap();
+        let previous = seen.insert(placed.grain, placed.birth);
+        if let Some(previous) = previous { assert!(placed.birth > previous); }
+        let result = writer.begin_overwrite(key, placed, i64::from(i)).unwrap().run();
+        if let Some(freed) = writer.finish_publication(result).unwrap() {
+            assert_ne!(freed, placed.grain);
+            assert!(freed > 1, "seed grain must stay retained");
+            folds += 1;
+        }
+        assert!(writer.state().retired.len() <= 126);
+    }
+    assert_eq!(folds, 18);
+    assert_eq!(seen.len(), 127, "the writer must reuse earlier destinations");
+    writer.export().unwrap();
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    for (view, expected) in [(ReadView::Live, 144), (ReadView::Retained(1), b'A')] {
+        let ReadAdmission::Ready(work) = writer.reserve_read(view, key, 0..1).unwrap() else { panic!("recover exact view") };
+        let ReadReply::Bytes(reply) = writer.collect_read(work.run()).unwrap() else { panic!("exact read reply") };
+        assert_eq!(reply.bytes(), &[expected]);
+    }
+    writer.export().unwrap();
+}
+
+#[test]
 fn lost_publication_completion_fences_live_admission_even_after_media_selection() {
     use super::writer::{ReadView, Writer};
     let dir = tempfile::tempdir().unwrap();
