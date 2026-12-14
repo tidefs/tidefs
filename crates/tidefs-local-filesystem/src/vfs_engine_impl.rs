@@ -2912,7 +2912,7 @@ impl VfsLocalFileSystem {
             Err(response) => return response,
         };
         let (result, outcome) = if command == LivePoolAdminCommand::SnapshotHold {
-            (fs.hold_snapshot(name), "held")
+            (fs.hold_live_snapshot(name), "held")
         } else {
             (fs.release_snapshot(name), "released")
         };

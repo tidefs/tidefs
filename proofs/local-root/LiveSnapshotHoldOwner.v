@@ -95,3 +95,18 @@ Proof.
 Qed.
 
 Print Assumptions secondary_hold_requires_visible_mount_and_positive_count.
+
+(* This is admission, before the existing synchronous publication. A failed
+   root check must not start a hold-count update. *)
+Definition live_hold_after_admission (verified : bool) (count : nat) :=
+  if verified then S count else count.
+
+Theorem live_hold_does_not_increment_unverified_root verified count :
+  live_hold_after_admission verified count = S count -> verified = true.
+Proof.
+  destruct verified; cbn; [reflexivity|].
+  induction count; [discriminate|].
+  intro impossible. apply IHcount. now injection impossible.
+Qed.
+
+Print Assumptions live_hold_does_not_increment_unverified_root.
