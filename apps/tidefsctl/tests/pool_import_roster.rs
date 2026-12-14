@@ -645,7 +645,7 @@ fn offline_export_requires_the_complete_roster() {
     let pool = PoolCreator::create_pool(&members, &config).unwrap();
     let before = members.each_ref().map(|member| digest(member));
     let claim_name = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let claim = Path::new("/run/tidefs/import").join(claim_name);
+    let claim = Path::new("/run/tidefs/import").join(&claim_name);
     let cli = || Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
     let status = |paths: &[PathBuf]| {
         let output = cli().args(["pool", "status", NAME, "--json", "--devices"])
@@ -653,11 +653,14 @@ fn offline_export_requires_the_complete_roster() {
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
-    let export = |paths: &[PathBuf], force| {
+    let export = |paths: &[PathBuf], force, json| {
         let mut command = cli();
         command.args(["pool", "export", NAME]);
         if force {
             command.arg("--force");
+        }
+        if json {
+            command.arg("--json");
         }
         command.arg("--devices").args(paths).output().unwrap()
     };
@@ -665,19 +668,31 @@ fn offline_export_requires_the_complete_roster() {
         let subset = std::slice::from_ref(member);
         let report = status(subset);
         assert_eq!(report["health"], "DEGRADED", "{report}");
-        let outputs = [false, true].map(|force| export(subset, force));
-        assert!(outputs.iter().all(|output| output.status.code() == Some(1)), "{outputs:?}");
-        for output in outputs {
-            assert!(output.stdout.is_empty(), "{output:?}");
-            assert!(String::from_utf8_lossy(&output.stderr)
-                .contains("offline export requires the complete Pool roster"), "{output:?}");
+        for force in [false, true] {
+            let reason = "offline export requires the complete Pool roster";
+            let text = export(subset, force, false);
+            assert_eq!(text.status.code(), Some(1), "{text:?}");
+            assert!(text.stdout.is_empty(), "{text:?}");
+            assert!(String::from_utf8_lossy(&text.stderr).contains(reason), "{text:?}");
+            let output = export(subset, force, true);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["attempted_pool_uuid"], claim_name, "{report}");
+            assert!(report.get("state").is_none() && report.get("pool_uuid").is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
             assert!(!claim.exists(), "{}", claim.display());
             assert_eq!(members.each_ref().map(|path| digest(path)), before);
         }
     }
     for force in [false, true] {
-        let output = export(&members, force);
+        let output = export(&members, force, true);
         assert!(output.status.success(), "{output:?}");
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt["pool_uuid"], claim_name, "{receipt}");
+        assert_eq!(receipt["state"], "Exported", "{receipt}");
+        assert!(receipt.get("attempted_pool_uuid").is_none(), "{receipt}");
         assert!(!claim.exists(), "{}", claim.display());
         let report = status(&members);
         assert_eq!(report["health"], "ONLINE", "{report}");

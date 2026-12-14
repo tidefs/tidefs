@@ -5880,6 +5880,7 @@ fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
         assert_eq!(report["ok"], false, "{report}");
         assert_eq!(report["operation"], "export", "{report}");
         assert!(report.get("state").is_none(), "{report}");
+        assert!(report.get("attempted_pool_uuid").is_none(), "{report}");
         assert!(report["error"].as_str().unwrap().contains("every supplied device must be a selected Pool member"), "{report}");
         assert!(!writes_member);
         assert_eq!(digest(), before);
