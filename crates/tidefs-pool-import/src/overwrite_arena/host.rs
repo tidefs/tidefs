@@ -50,6 +50,13 @@ pub(super) fn serve_compact_lane(
     gates: &[(Identity, u64, &Path)], writeback: Option<fn(&File, u64, u64)>,
     protected: Option<ProtectedWrite>,
 ) -> io::Result<()> {
+    // Hold the namespace inode until serve_inner closes the listener and
+    // joins its worker threads. A socket name can disappear before then.
+    let _writer = if lane == Lane::Write {
+        Some(claim_compact_write(directory)?)
+    } else {
+        None
+    };
     let trace = if lane == Lane::Write { timing::Trace::open()? } else { None };
     let paired_read = lane == Lane::Write && std::env::var_os("TIDEFS_COMPACT_QA_PAIR_READ").is_some();
     let scratch_bytes = (1 + usize::from(paired_read)) * GRAIN_BYTES as usize;
@@ -83,6 +90,25 @@ pub(super) fn serve_compact_lane(
         }
         Ok(())
     })
+}
+
+#[cfg(feature = "compact-arena-qa")]
+fn claim_compact_write(directory: &Path) -> io::Result<File> {
+    use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
+
+    let dir = File::from(open(
+        directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    check_private_directory(&dir.metadata()?)?;
+    match flock(&dir, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(dir),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(io::Error::other(
+            "compact WRITE broker already owns this socket directory",
+        )),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub use service::serve;
@@ -248,7 +274,10 @@ fn flags() -> SocketFlags { SocketFlags::CLOEXEC | SocketFlags::NONBLOCK }
 fn invalid(reason: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, reason) }
 
 fn private_directory(path: &Path) -> io::Result<()> {
-    let meta = path.symlink_metadata()?;
+    check_private_directory(&path.symlink_metadata()?)
+}
+
+fn check_private_directory(meta: &std::fs::Metadata) -> io::Result<()> {
     if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
         return Err(invalid("arena worker directory must be private and root-owned"));
     }
