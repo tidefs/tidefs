@@ -20,7 +20,7 @@ pub struct InstallArgs {
     /// Dedicated whole Linux block device of the same size (no symlink)
     #[arg(long)]
     target_device: PathBuf,
-    /// Publish labels on an interrupted target only if its labels are blank and its payload already matches
+    /// Finish an interrupted install with matching payload, a blank primary and a blank or matching backup
     #[arg(long)]
     resume: bool,
 }

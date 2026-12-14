@@ -9,13 +9,13 @@ Follow [initial voter provisioning](../validation/clustered-ublk-cut/README.md#p
 to issue host-owned credentials, verify an exported seed, and generate
 the public deployment bundle. Use your own keys, addresses, and dedicated
 blank member disks. You do not need the test runner or its credentials.
-If seed installation is interrupted before either Pool label is written,
+If seed installation is interrupted before the primary Pool label is written,
 repeat `cluster volume-install-seed` with `--resume`, using the same
-offline source, trusted report, and dedicated target. The command syncs
-and verifies the existing payload and writes only the labels. If it
-refuses because the payload differs or a label region is not blank, do
-not enroll or clear that target. Use blank media if you cannot confirm
-that the original install completed.
+offline source, trusted report, and dedicated target. The primary label
+region must be blank. The backup region must be blank or match the source
+exactly. The command syncs and verifies the existing payload, then writes
+only the missing labels. If it refuses, do not enroll or clear that target.
+Use blank media if you cannot confirm that the original install completed.
 
 Keep the original seed and its verification report, the complete public
 deployment bundle, and each voter's recorded journal ID. Keep the actual

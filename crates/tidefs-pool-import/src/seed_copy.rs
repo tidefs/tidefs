@@ -106,7 +106,7 @@ fn stamp(md: Metadata) -> (u64, i64, i64, i64, i64) {
 pub enum SeedInstallMode {
     /// Copy onto an entirely blank disk.
     Blank,
-    /// Publish only the labels after an interrupted copy of the exact payload.
+    /// Publish missing labels after an interrupted copy of the exact payload.
     Resume,
 }
 
@@ -208,7 +208,7 @@ fn transfer(
     let mut bytes = vec![0; CHUNK];
     let mut seen = vec![0; CHUNK];
     let payload = || extents(PREFIX as u64, backup);
-    match mode {
+    let write_backup = match mode {
         SeedInstallMode::Blank => {
             for (offset, len) in extents(0, backup + POOL_LABEL_SIZE as u64) {
                 target.read_exact_at(&mut seen[..len], offset)?;
@@ -223,18 +223,28 @@ fn transfer(
                     target.write_all_at(&bytes[..len], offset)?;
                 }
             }
+            true
         }
         SeedInstallMode::Resume => {
-            for (offset, len) in [(0, leading.len()), (backup, trailing.len())] {
-                target.read_exact_at(&mut seen[..len], offset)?;
-                if seen[..len].iter().any(|&byte| byte != 0) {
-                    return Err(bad(
-                        "target label regions are not blank; no write performed",
-                    ));
-                }
+            target.read_exact_at(&mut seen[..leading.len()], 0)?;
+            if seen[..leading.len()].iter().any(|&byte| byte != 0) {
+                return Err(bad(
+                    "target primary label region is not blank; no write performed",
+                ));
+            }
+            let existing = &mut seen[..trailing.len()];
+            target.read_exact_at(existing, backup)?;
+            if existing.iter().all(|&byte| byte == 0) {
+                true
+            } else if existing == trailing {
+                false
+            } else {
+                return Err(bad(
+                    "target backup label region does not match the verified seed; no write performed",
+                ));
             }
         }
-    }
+    };
     target.sync_all()?;
     for (offset, len) in payload() {
         source.read_exact_at(&mut bytes[..len], offset)?;
@@ -251,9 +261,10 @@ fn transfer(
         }
     }
     unchanged()?;
-    // The scanner can select one intact label. Publish neither until every
-    // other byte has been synced and verified against the held source.
-    for (offset, label) in [(backup, trailing), (0, leading)] {
+    // The scanner can select one intact label. Publish nothing until the
+    // payload is durable and verified; do not rewrite an exact backup.
+    let labels = write_backup.then_some((backup, trailing)).into_iter();
+    for (offset, label) in labels.chain([(0, leading)]) {
         target.write_all_at(label, offset)?;
         target.sync_all()?;
         target.read_exact_at(&mut seen[..label.len()], offset)?;

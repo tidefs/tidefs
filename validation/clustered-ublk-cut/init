@@ -61,12 +61,14 @@ source=0
 successor_probe=0
 test_expiry=
 rx_route_cut=0
+seed_backup_cut=0
 for word in $(cat /proc/cmdline); do
     case "$word" in
         tfs_mode=*) mode=${word#*=};;
         tfs_test_expiry=*) test_expiry=${word#*=};;
         tfs_source=*) source=${word#*=};;
         tfs_rx_route_cut=1) rx_route_cut=1;;
+        tfs_seed_backup_cut=1) seed_backup_cut=1;;
         tfs_successor_probe=*) successor_probe=${word#*=};;
     esac
 done
@@ -278,11 +280,36 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
                 cat /refusal
                 fail 'installer reused a partial seed'
             fi
+            if [ "$seed_backup_cut" = 1 ]; then
+                status=0
+                strace -s 0 -o /seed-backup.trace -e trace=pwrite64,fsync \
+                    -e inject=pwrite64:signal=SIGKILL:when=2 \
+                    tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
+                    --seed-report /seed-report.json --target-device /dev/vdb --resume >/seed-cut.out 2>&1 || status=$?
+                cat /seed-backup.trace
+                sectors=$(cat /sys/block/vdb/size) || fail 'read seed member capacity'
+                if [ "$status" != 137 ] ||
+                    ! grep -q "^pwrite64(.*, 262144, $((sectors * 512 - 262144))) *= 262144$" /seed-backup.trace ||
+                    ! grep -Fq 'killed by SIGKILL' /seed-backup.trace; then
+                    cat /seed-cut.out
+                    fail 'did not cut after writing the backup label'
+                fi
+            fi
             echo 'CUT-SEED-INTERRUPTED'
             poweroff -f
         fi
         if [ "$mode" = seed-resume ]; then
-            if tidefsctl cluster volume-seed tidecutseed/test --devices /dev/vdb >/refusal 2>&1; then
+            if [ "$seed_backup_cut" = 1 ]; then
+                sectors=$(cat /sys/block/vdb/size) || fail 'read seed member capacity'
+                tail_block=$((sectors / 8 - 64))
+                busybox dd if=/dev/vdb of=/primary bs=4096 count=2 2>/dev/null || fail 'read primary'
+                busybox dd if=/dev/zero of=/zero-primary bs=4096 count=2 2>/dev/null || fail 'make zero primary'
+                busybox cmp /primary /zero-primary || fail 'primary was written before cut'
+                busybox dd if=/dev/vdb of=/backup bs=4096 skip="$tail_block" count=64 2>/dev/null || fail 'read backup'
+                busybox dd if=/dev/vdc of=/source-backup bs=4096 skip="$tail_block" count=64 2>/dev/null || fail 'read source backup'
+                busybox cmp /backup /source-backup || fail 'backup did not survive the cut'
+                echo 'CUT-SEED-BACKUP-ONLY'
+            elif tidefsctl cluster volume-seed tidecutseed/test --devices /dev/vdb >/refusal 2>&1; then
                 fail 'interrupted seed became discoverable on reboot'
             fi
             check_resume_refusal() {
@@ -306,16 +333,31 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
             check_resume_refusal /seed-report.json 'target payload does not match the verified seed'
             busybox dd if=/saved of=/dev/vdb bs=4096 seek=2 count=1 conv=notrunc 2>/dev/null || fail 'restore payload'
 
+            if [ "$seed_backup_cut" = 1 ]; then
+                # Damage padding in the backup, not its decoded label identity.
+                # Recovery must check the complete region, including padding.
+                backup_end=$((sectors * 512 - 1))
+                busybox dd if=/dev/vdb of=/last-byte bs=1 skip="$backup_end" count=1 2>/dev/null || fail 'save backup padding'
+                if grep -Fq x /last-byte; then different=y; else different=x; fi
+                printf '%s' "$different" | busybox dd of=/dev/vdb bs=1 seek="$backup_end" conv=notrunc 2>/dev/null || fail 'damage backup padding'
+                check_resume_refusal /seed-report.json 'target backup label region does not match the verified seed'
+                busybox dd if=/last-byte of=/dev/vdb bs=1 seek="$backup_end" conv=notrunc 2>/dev/null || fail 'restore backup padding'
+            fi
+
             strace -s 0 -o /seed-resume.trace -e trace=pwrite64,fsync,fdatasync \
                 tidefsctl cluster volume-install-seed tidecutseed/test --source /dev/vdc \
                 --seed-report /seed-report.json --target-device /dev/vdb --resume >/installed-seed.json || fail seed-resume
             cat /seed-resume.trace
-            [ "$(grep -c '^pwrite64(' /seed-resume.trace)" = 2 ] || fail 'resume wrote more than two labels'
-            sectors=$(cat /sys/block/vdb/size) || fail 'read seed member capacity'
-            grep -q "^pwrite64(.*, 262144, $((sectors * 512 - 262144))) *= 262144$" /seed-resume.trace || fail 'resume missed backup label'
+            if [ "$seed_backup_cut" = 1 ]; then
+                [ "$(grep -c '^pwrite64(' /seed-resume.trace)" = 1 ] || fail 'resume did not write only the primary'
+            else
+                [ "$(grep -c '^pwrite64(' /seed-resume.trace)" = 2 ] || fail 'resume did not write two labels'
+                sectors=$(cat /sys/block/vdb/size) || fail 'read seed member capacity'
+                grep -q "^pwrite64(.*, 262144, $((sectors * 512 - 262144))) *= 262144$" /seed-resume.trace || fail 'resume missed backup label'
+            fi
             grep -q '^pwrite64(.*, 8192, 0) *= 8192$' /seed-resume.trace || fail 'resume missed primary label'
             busybox cmp /dev/vdc /dev/vdb || fail 'resumed member differs from the original seed'
-            check_resume_refusal /seed-report.json 'target label regions are not blank'
+            check_resume_refusal /seed-report.json 'target primary label region is not blank'
             tidefsctl cluster volume-seed tidecutseed/test --devices /dev/vdb >/installed-report.json || fail 'reopen resumed seed'
             busybox cmp /installed-report.json /installed-seed.json || fail 'resumed seed report differs'
             [ ! -e /state/private/voter ] || fail 'resume created a voter journal'

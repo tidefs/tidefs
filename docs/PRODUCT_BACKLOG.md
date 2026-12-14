@@ -50036,12 +50036,25 @@ physical power-cut result.
 | Installed CLI | `443f5fa2fb4b6e58f3bba45f45893d611b99b81e32cf02c3ab8e59a7f3fc0724` |
 | Process cut and fresh provisioning consoles | `f5ae3386abc805872657e83cd734054fc021a5af8794a6f2572cd24ee0759932` |
 
-**Taken — session nine, interrupted block seed with only its backup label.**
-Cut the installed process after writing the backup but before writing
-primary. On a dedicated offline target with a zero primary region, require
-the entire backup region and synced payload to match the trusted source
-before writing only the primary. Keep nonmatching or torn labels refused;
-no filesystem seed, writable import, or enrollment changes.
+**Fixed — finish a block seed after the backup label's sync.** If the
+primary region is zero and the backup matches the verified source byte
+for byte, `--resume` checks the entire synced payload and writes only the
+primary. It still refuses a nonblank primary, changed payload, or a
+nonzero backup that differs from the source. It does not repair torn
+labels or enroll a voter.
+
+The [installed Linux backup-cut check](../validation/clustered-ublk-cut/README.md#clustered-ublk-all-voter-machine-cut)
+rebooted the same disk before the primary write. The preceding build
+refused the exact backup. The candidate refused a one-byte backup change
+without modifying the disk, then wrote only the 8 KiB primary region after
+the test restored that byte. The full member matched the source, and the
+previous cut before either label still passed. This is not a physical
+power-cut result.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `35c0bf07d9eba4ab57deb0dfc2c4435c9ecb80bb68d36609226ee5b1c17d0735` |
+| Both candidate cut consoles | `83ea27a5b904f1b11c306596cd2c3d2e7bebd25fad4eda7cafd69498358cca9a` |
 
 `11a860247` adds `cluster volume-create-deployment`: publish the checked
 public bundle without reading private keys or replacing an existing name.

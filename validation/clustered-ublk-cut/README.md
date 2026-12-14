@@ -90,6 +90,12 @@ resumes. The test checks the two label writes, compares the full member
 with the original seed, then reopens it through the CLI. This is a
 process cut followed by a reboot, not a physical power cut.
 
+Use `--seed-install-interrupt backup --blocks 1 --member-mib 192` to also
+cut after the backup label's sync and before the primary write. The next
+boot verifies the exact backup and blank primary. Resume refuses a changed
+backup or payload, then writes only the primary once both regions match
+their expected state. The test compares the full member with the seed.
+
 Run with `--holder-expiry --blocks 2 --member-mib 192` to check recovery
 with an expired, unused holder certificate. The runner writes and verifies
 two blocks through ublk, then kills all three voters. It advances only the
@@ -320,14 +326,14 @@ offline regular image. The installer holds an exclusive kernel claim and
 verifies the payload before writing either Pool label. It does not enroll
 the voter.
 
-If installation stops before writing either Pool label, rerun the same
-command with `--resume`. This mode checks that both label regions are zero
-and that the entire synced payload matches the verified source before
-writing the labels. It does not write payload bytes. If it refuses,
+If installation stops before writing the primary Pool label, rerun the
+same command with `--resume`. This mode requires a blank primary region,
+a blank or exact backup region, and a synced payload that matches the
+verified source byte for byte. It writes only the missing labels. If it refuses,
 do not clear the disk or enroll it. Seed discovery alone does not establish
 that both labels were written. If you cannot confirm that the original
 install completed, use a blank target. Resume does not repair missing
-payload or incomplete labels.
+payload or torn labels.
 
 Generate one public deployment bundle from the trusted report and issued
 certificates. Use the actual addresses and exact certificate SANs of your
