@@ -15445,7 +15445,46 @@ no raw-member access by the holder and no lower ublk device. Linux
 7.3.8 can service buffered reads and mappings above the native request
 queue. A first candidate must refuse those accesses at the originating
 kernel, not depend on a cooperative `O_DIRECT` caller. No runtime path
-or physical fence is established yet.
+or physical fence is established yet. The [native completion model](../proofs/cluster-delegation/NativeBlockCompletion.v)
+is on `master` at `557e5128c`. Coq 8.20.1 checked eleven closed
+properties: stop and completion share one gate; exact settlement cannot
+reopen it; returning custody needs a joined device and no live consumers;
+a delayed result cannot complete a request on a successor attachment.
+These are model properties, not Linux cache-admission or product evidence.
+The ordinary native block/OpenZFS comparator could not build this source
+against Ubuntu `7.0.0-44-generic`: module parameter access and `bvec_iter`
+differ from the packaged kernel. No timings were produced. Keep that
+attempt separate from the matched runs below.
+
+**Signed candidate: local and guest handoff, circuit checks, and clustered cuts.**
+The disconnected receiver installed `15b951b52fe760bedcc70ae56f6120cab07b3bdd`
+(tree `46c32b330c5ad18e69e7572414755d11d3026644`). On Linux 7.3.8, the
+packaged host carriers passed VM cuts after acknowledgment and during
+recovery, corrupt-frame refusal, FUSE/native VFS and ublk/native block
+handoff, eight mirror selector-erasure and rebuild runs, and the mounted
+read-only prefix, sync-growth, reused empty inventory and live-read damage
+runs. The installed guest carriers passed named and pinned virtiofs reset
+and handback, and vhost-user-blk in-flight reset, barrier failure and
+selector failure. Source-to-circuit checks covered 26 comparator cases,
+four hash traces, five verifier traces and file-backed receipt joins.
+
+The same package passed clustered FUSE warm-stream lost reply and minority
+refusal, virtiofs lost edit reply with the old grant retained, guest block
+lost receipt followed by exact host ublk handback, guest block minority
+refusal, and host ublk writer-machine loss with no successor under the
+old grant. These Linux VMs shared one physical host. These tests do not
+qualify independent physical fencing, clustered native VFS or block,
+physical power interruption, FPGA storage, or a release. The evidence
+belongs to this candidate, not to a later revision of `master`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed-transfer payload | `2d93cbb617ff35f1f314d943388665b312e4a8f5f12234c69298cf2c7b1c8718` |
+| Mirror recovery results manifest | `1125af65ac063b2efbc0bf1ada5fc5b6df4e1e2515f4beeae295e4124e3b26ff` |
+| Native VFS carrier results manifest | `cb135649ba5a4fbcd31dbdfedaf6391c6b2a7b41a4595b9de3e263e57e9e011e` |
+| Guest carrier results manifest | `cd17aa4d248d41fb2be6c7173fe28a821ef8d75e804934bfba5255152f0ce1ed` |
+| Correspondence results manifest | `aaff57e162c76b627aceb3b5be9c6a67b59832a6379261f78c9b470a3d291d99` |
+| Clustered cut results manifest | `9c5c23d4dd14ccd5e763421a661439743d374201a538c99e4bbed89b9aeb7371` |
 
 **Live metadata, not these older transactions, dominates the tested rename cost.**
 The signed `921ccfd9df` install ran 33 durable cross-parent moves between
