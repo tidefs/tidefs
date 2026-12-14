@@ -4385,10 +4385,14 @@ removed. On Linux, both CLI entry points rejected either flag without
 creating a runtime directory or import claim, and the member image stayed
 unchanged. Ordinary supervised import and FUSE property reads passed.
 
-**Taken — snajpagent deeb, exact retained Pool name for local `block guest`.**
-Bind the requested Pool name as well as its UUID when claiming the fixed
-roster for local guest service. Refuse a mismatched retained label before
-reserving the socket or opening a writable backend.
+**Local `block guest` binds retained custody to the requested Pool name.**
+A matched Linux member-replacement test kept the Pool UUID and changed only
+its authenticated name after guest discovery. The old path took ordinary
+custody and reached the read-only Pool probe before refusing. The guest now
+checks the reopened member name with its UUID during fixed-roster admission,
+before returning custody to the socket or backend path. The refusal named
+both Pools, released the import claim, and left both images unchanged. The
+ordinary guest socket handshake still passed with the matching member.
 
 **Local `block guest` reserves its socket before opening a Pool writer.**
 The command is registered as local-only instead of panicking in debug
