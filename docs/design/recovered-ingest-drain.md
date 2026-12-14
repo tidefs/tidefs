@@ -1100,6 +1100,10 @@ retirement. This design establishes no equal-guarantee performance gain.
 
 ### Retire the frozen head in the completion root
 
+The current filesystem intent owner requires reopen after a failed final
+head sync. It cannot append or retire the uncertain head in the same
+owner. That fence does not record a successful freeze on disk.
+
 For the first singleton, finish one entire frozen stream birth or do not
 use this path. Select its final mapping and a **closed-through record**
 in the same canonical root. The record is durable log retirement for

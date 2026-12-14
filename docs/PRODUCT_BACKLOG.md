@@ -21363,9 +21363,10 @@ It stops before receipt repair, pending-deletion cleanup or mutation
 admission. Closed inspection remains available. No production installer
 or serving freeze is enabled.
 
-**Taken — snajpagent: fence the mounted intent owner after a failed head barrier.**
-Exercise the existing `IntentLog::flush_and_sync` consumer with a failed
-barrier after head append. No new freeze record or acknowledgement mode.
+**A failed final intent-head sync fences the filesystem owner.**
+It refuses further intent writes, fsync and commit until reopen. In the
+Linux file and loop-device tests, reopen replayed the surviving prefix.
+No new freeze record or acknowledgement mode is enabled.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)

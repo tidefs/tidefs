@@ -697,12 +697,20 @@ struct IntentLogRawStateAuthority;
 
 #[cfg(test)]
 thread_local! {
+    static TEST_FAIL_NEXT_HEAD_BARRIER: std::cell::Cell<bool> = const {
+        std::cell::Cell::new(false)
+    };
     static TEST_FAIL_NEXT_CLEAR_BEFORE_RETIRE: std::cell::Cell<bool> = const {
         std::cell::Cell::new(false)
     };
     static TEST_FAIL_NEXT_CLEAR_AFTER_RETIRE: std::cell::Cell<bool> = const {
         std::cell::Cell::new(false)
     };
+}
+
+#[cfg(test)]
+pub(crate) fn inject_next_intent_head_barrier_failure() {
+    TEST_FAIL_NEXT_HEAD_BARRIER.with(|failure| failure.set(true));
 }
 
 #[cfg(test)]
@@ -836,6 +844,14 @@ impl IntentLogRawStateAuthority {
     }
 
     fn sync_all(store: &mut LocalObjectStore) -> Result<()> {
+        #[cfg(test)]
+        if TEST_FAIL_NEXT_HEAD_BARRIER.with(|failure| failure.replace(false)) {
+            return Err(store_io_err(
+                "sync intent head",
+                store.root(),
+                std::io::Error::other("injected intent head barrier failure"),
+            ));
+        }
         store.sync_all().map_err(FileSystemError::from)
     }
 }

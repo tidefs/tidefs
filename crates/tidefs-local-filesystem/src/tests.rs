@@ -10069,6 +10069,58 @@ fn sync_write_intent_appends_and_commit_clears() {
     cleanup(&root);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_intent_head_barrier_fences_the_filesystem_owner() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let member = if let Some(path) = std::env::var_os("TIDEFS_TEST_INTENT_HEAD_BARRIER_MEMBER") {
+        let path = PathBuf::from(path);
+        assert!(path.metadata().unwrap().file_type().is_block_device());
+        path
+    } else {
+        let image = dir.path().join("member.img");
+        std::fs::File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        image
+    };
+    let open = || LocalFileSystem::open_with_block_devices(
+        dir.path().join("metadata"), std::slice::from_ref(&member), StoreOptions::durable(),
+        RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    let mut fs = open();
+    let inode = fs.create_file("/f", 0o644).unwrap().inode_id;
+    fs.commit().unwrap();
+    let payload = b"one exact prefix";
+    let write = |fs: &mut LocalFileSystem, offset, bytes: &[u8]| {
+        fs.sync_write_intent(inode, offset, bytes.len() as u64, checksum64(bytes), bytes)
+    };
+    crate::intent_log::inject_next_intent_head_barrier_failure();
+    assert!(matches!(write(&mut fs, 0, payload), Err(FileSystemError::Store(StoreError::Io {
+        operation: "sync intent head", ..
+    }))));
+    let frontier = fs.store.pool().raw_member_next_records();
+    let store = fs.store.pool().raw_primary_store();
+    let head = store.location_of(crate::object_keys::intent_log_head_object_key()).unwrap();
+    assert_eq!(store.get_at_location(head).unwrap(), 1_u64.to_le_bytes());
+    assert_eq!(fs.filesystem.intent_log.pending_flush_count(), 0);
+    assert!(fs.mutation_requires_reopen());
+    assert!(matches!(write(&mut fs, 0, b"would replace the prefix"), Err(FileSystemError::MutationRequiresReopen { .. })));
+    assert!(matches!(fs.fsync_file("/f"), Err(FileSystemError::MutationRequiresReopen { .. })));
+    assert!(matches!(fs.commit(), Err(FileSystemError::MutationRequiresReopen { .. })));
+    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+    assert_eq!(fs.store.pool().raw_primary_store().location_of(head.key), Some(head));
+    drop(fs);
+
+    let mut reopened = open();
+    assert!(!reopened.mutation_requires_reopen());
+    assert_eq!(reopened.read_file("/f").unwrap(), payload);
+    assert!(reopened.filesystem.intent_log.is_empty());
+    reopened.write_file("/f", 0, b"new").unwrap();
+    reopened.fsync_file("/f").unwrap();
+    assert_eq!(reopened.read_file_range("/f", 0, 3).unwrap(), b"new");
+}
+
 const PRE_PUBLISH_CRASH_STAGE: &str = "before-root-publication";
 
 pub(super) fn seed_durable_write_before_replay(root: &Path) {
