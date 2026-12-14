@@ -662,6 +662,88 @@ fn offline_integrity_reports_both_filesystem_and_claim_release_failures() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
+fn offline_dataset_get_reports_read_and_claim_release_failures() {
+    let work = tempfile::tempdir().unwrap();
+    let library = import_claim_unlink_fault(work.path());
+    for (kind, property) in [("filesystem", "access.readonly"), ("volume", "space.capacity")] {
+        let name = format!("{kind}-get-claim-release");
+        let target = format!("{name}/data");
+        let missing = format!("{name}/missing");
+        let member = work.path().join(format!("{kind}.img"));
+        File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
+        let ctl = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+                .env("TMPDIR", work.path());
+            command
+        };
+        let created = ctl().args(["pool", "create", &name, "--no-mount", "--file-devices", "--json", "--devices"])
+            .arg(&member).output().unwrap();
+        assert!(created.status.success(), "{created:?}");
+        let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let claim = Path::new("/run/tidefs/import").join(uuid);
+        let mut create = ctl();
+        create.args([kind, "create", &target]);
+        if kind == "volume" {
+            create.args(["--size", "8MiB"]);
+        }
+        let created = create.arg("--devices").arg(&member).output().unwrap();
+        assert!(created.status.success(), "{created:?}");
+        let before = digest(&member);
+        let surface = format!("{kind} get");
+        let get = |dataset: &str, json: bool, fail_release: bool| {
+            assert!(!claim.exists(), "{}", claim.display());
+            let mut command = ctl();
+            command.args([kind, "get", dataset, property, "--devices"]).arg(&member);
+            if json {
+                command.arg("--json");
+            }
+            if fail_release {
+                command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+            }
+            let output = command.output().unwrap();
+            if fail_release {
+                assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+                fs::remove_file(&claim).unwrap();
+            } else {
+                assert!(!claim.exists());
+            }
+            assert_eq!(digest(&member), before);
+            output
+        };
+        let refused = |output: std::process::Output, json: bool| {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            if !json {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                return String::from_utf8(output.stderr).unwrap();
+            }
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let error = report["error"].as_str().unwrap();
+            assert_eq!(report, serde_json::json!({"ok": false, "command": surface, "operation": "get", "error": error}));
+            error.to_owned()
+        };
+        let missing_error = refused(get(&missing, true, false), true);
+        if kind == "volume" {
+            assert_eq!(missing_error, "dataset not found in catalog");
+        } else {
+            assert!(missing_error.contains("absent from the canonical catalog"), "{missing_error}");
+        }
+        for json in [true, false] {
+            let error = refused(get(&missing, json, true), json);
+            assert!(error.contains(&missing_error) && error.contains("release import lock"), "{error}");
+        }
+        let release_error = refused(get(&target, true, true), true);
+        assert!(release_error.contains("release import lock"), "{release_error}");
+        let success = get(&target, true, false);
+        assert!(success.status.success(), "{success:?}");
+        let row: serde_json::Value = serde_json::from_slice(&success.stdout).unwrap();
+        assert_eq!(row["value"], if kind == "volume" { serde_json::json!(8 << 20) } else { serde_json::json!(false) });
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
 fn offline_extract_preserves_failures_and_withholds_output_until_claim_release() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
