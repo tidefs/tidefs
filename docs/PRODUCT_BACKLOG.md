@@ -4808,11 +4808,11 @@ filesystem, including a Pool with no root filesystem. Validate the name and
 writable policy before activation and recheck the selected filesystem on
 recovery. Preserve live, volume, canonical, and snapshot destroy behavior.
 
-**Taken — snajpagent 326b, filesystem snapshot destroy on exported Pools.**
-Delete only the selected root or named filesystem's retained snapshot on
-the exact exported roster. Refuse missing, held, and read-only targets
-before activation, and revalidate the admitted snapshot before deletion.
-Keep volume and live deletion behavior unchanged.
+**Exported Pools can delete a filesystem snapshot without mounting it.**
+Linux deleted a child snapshot while preserving the same-named root
+snapshot, a held child snapshot, and a bookmark. Held, missing, bookmark,
+and read-only requests left the member unchanged. Child and root deletions
+survived reopen with the Pool still exported. Volume deletion is unchanged.
 
 **Offline volume snapshot create and destroy validate before writing.**
 On Linux, the old commands modified members while refusing invalid requests.

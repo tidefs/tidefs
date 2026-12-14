@@ -876,6 +876,11 @@ with `tidefsctl pool import` to use the restored filesystem. `snapshot receive`
 does not restore streams into a Pool. Rollback uses a snapshot already retained
 on the selected Pool; it is not a way to import a stream.
 
+On an exported Pool, `tidefsctl snapshot destroy POOL/FILESYSTEM@SNAPSHOT
+--devices MEMBER...` deletes the selected filesystem snapshot without
+mounting the filesystem. Held snapshots and snapshots on read-only
+filesystems are refused. This command does not delete clones or bookmarks.
+
 To repair a damaged copy of a root filesystem block on a local two-member
 mirror, use the mounted Pool owner:
 
