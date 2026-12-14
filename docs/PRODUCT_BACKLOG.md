@@ -3789,9 +3789,13 @@ encryption instead of pointing to a failed child's log. It does not create
 a mountpoint or change the member. Compatible labels still start or reuse
 the requested owner, and the child still validates the members it opens.
 
-**Taken — snajpagent deeb, selected layout checks before fresh background Pool import.**
-Use the selected-copy layout and committed-root extent checks before preparing
-a background owner, preserving exact-handle checks in the child.
+**Fresh background Pool import reports invalid selected layouts before launch.**
+On Linux, a selected label whose committed-root extent lay outside its system
+area previously started a child and returned a generic owner-exit error.
+Fresh import now applies the same check as live-owner reuse. The regression
+verified JSON diagnostics for the bad extent and a corrupt layout checksum,
+unchanged member bytes, and no mountpoint or claim. An intact member still
+mounted. The child's checks on opened members are unchanged.
 
 **Fresh background Pool import reports divergent transaction groups before launch.**
 On Linux, two mirror labels with different committed transaction groups used
