@@ -104,6 +104,12 @@ before deleting the first target. An unreadable manifest during read-only
 admission prevents writable activation, even if an earlier target was valid.
 This checks manifest authority, not every retained file payload.
 
+A mounted owner that cannot couple reclaim to deletion (including a raw
+mirror) checks every selected manifest before deleting the first target.
+It still publishes deletions individually, so a later publication failure
+can leave a confirmed prefix. Coupled singleton pruning continues to check
+manifests as it stages each group.
+
 Source: `crates/tidefs-local-filesystem/src/snapshot.rs` prune_snapshots, SnapshotRetentionPolicy.
 
 ### 1.6 Object-protection contract

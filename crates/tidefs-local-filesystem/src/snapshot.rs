@@ -1775,6 +1775,14 @@ impl LocalFileSystem {
         // check it here before reporting retained snapshots as valid.
         if names.is_empty() {
             self.ensure_snapshot_authority_consistent()?;
+        } else if !crate::checkpoint_retirement_enabled(self.store.pool()) {
+            // These carriers derive reclaim after selection. Refuse an unreadable
+            // later target before publishing any part of the pruning plan.
+            for name in &names {
+                let (_, record) = self.snapshot_for_deletion(name)?;
+                self.ensure_snapshot_record_authority(record)?;
+                self.check_snapshot_manifest(record)?;
+            }
         }
         self.apply_snapshot_prune(names, report)
     }

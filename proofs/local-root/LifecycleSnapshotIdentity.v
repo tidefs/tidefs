@@ -413,10 +413,22 @@ Section OfflinePruneAdmission.
     intros Present Unreadable. unfold admit_prune.
     now rewrite (unreadable_prune_target_refuses_write_activation recovered bad Present Unreadable).
   Qed.
+
+  Definition noncoupled_mounted_prune (targets : list target) :=
+    if prune_manifests_admitted targets then targets else [].
+
+  Theorem unreadable_target_blocks_noncoupled_mounted_prune targets bad :
+    In bad targets -> manifest_readable bad = false ->
+    noncoupled_mounted_prune targets = [].
+  Proof.
+    intros Present Unreadable. unfold noncoupled_mounted_prune.
+    now rewrite (unreadable_prune_target_refuses_write_activation targets bad Present Unreadable).
+  Qed.
 End OfflinePruneAdmission.
 
 Print Assumptions unreadable_prune_target_refuses_write_activation.
 Print Assumptions unreadable_recovered_prune_target_prevents_first_delete.
+Print Assumptions unreadable_target_blocks_noncoupled_mounted_prune.
 
 (* One checkpoint changes visibility for the whole group. Its reclaim handoff
    may fail, but cannot undo a confirmed deletion or authorize an unknown one. *)
