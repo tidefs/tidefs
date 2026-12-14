@@ -5616,6 +5616,11 @@ The old CLI accepted a writable success receipt for `--read-only`. The CLI
 now rejects receipts that contradict `--read-only` or `--no-mount` in both
 text and JSON. Matching receipts and real headless imports still work.
 
+**Taken — snajpagent bb61, confirm the requested mountpoint in live import receipts.**
+When a caller supplies `--mountpoint`, require the successful reuse receipt
+to identify that directory in both text and JSON. Preserve relative paths
+and aliases of the current mount.
+
 **Fresh background Pool import reports the owner's effective access.**
 On Linux, the old import receipt reported writable even though a persisted
 `access.readonly` property made the same owner read-only. Text and JSON now
