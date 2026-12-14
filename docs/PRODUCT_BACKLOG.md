@@ -4104,10 +4104,13 @@ verify that refusal does not create a mountpoint or claim or change the
 members. A distinct roster still imports. Read-only import and live-owner
 reuse bypass this launcher check; the child still validates its own roster.
 
-**Taken — snajpagent bb61, report missing durable members before background Pool import.**
-Name missing member indices before fresh writable launch when the selected
-labels carry a durable roster. Leave legacy labels, read-only recovery, and
-live-owner reuse unchanged.
+**Fresh writable background Pool import reports missing durable members.**
+When the selected labels carry a durable roster, text and JSON errors list
+the missing member indices before owner launch. Linux tests verify that
+refusal leaves both member images unchanged and creates no mountpoint or
+claim. A complete roster still imports, and a survivor can still identify
+an existing owner. The new check does not apply to read-only recovery or
+legacy labels without a durable roster.
 
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
