@@ -1160,3 +1160,32 @@ signer. This run does not qualify clustered block recovery or throughput.
 | Signed transfer manifest | `6d51167d9a26fa927e85627d4a2cee49a031a262b873b662492807f4705d5876` |
 | Receiver runtime manifest | `3c368c1df5c480fadc19772a6620109bd090144b1fedc83b862819e9239e016e` |
 | Offline install and local recovery log | `93e82695f4f6f05abf2f987044d886a57bedbd9c362fdf8365f86522acb54a0a` |
+
+<a id="offline-verified-bb73a1a3"></a>
+
+### Signed receiver with standalone mirror FLUSH
+
+On December 14, 2026 UTC, the locked GitHub build of
+`tidefs/tidefs@bb73a1a358368306dd2a2bef891abb4b45ff9ce4` passed installation on a fresh disconnected
+receiver with packaged Linux 7.3.8. The receiver verified 28 closure
+paths and rejected six invalid transfers before import and two signed
+substitutions before publishing a profile. Local VM cuts and corruption
+checks, FUSE-to-native hardlink recovery, and ublk-to-native replay of
+2,048 acknowledged blocks passed. The same CLI passed the [standalone
+mirror FLUSH checks](../standalone-volume-read-progress/README.md#signed-deepest-mirror-flush).
+
+On stock Linux `6.8.0-147-generic`, the isolated receiver also checked
+JSON and text discovery refusal for missing and blank members and a
+wrong Pool name. Ordinary and forced export refused an extra member.
+Exact-member discovery and export succeeded. The fixture found no
+member-byte change or retained import claim. This is not a retest of
+every live administration fix. The transfer used the QA signer, not an
+official release signer.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `3ab4f66bf98422431122139d4f22a0de540f38e7f2d70c2c2afce65be3ba56fb` |
+| Signed transfer manifest | `61cb81b93295771e6124867f715bdf35a415bb37556d5db1daf17c188fa8fa53` |
+| Receiver runtime manifest | `5fc6872e6a2f63db8c18f3d14cfd3b7ec23b7b978e68a73485e8db6c441e0209` |
+| Offline install and local recovery | `96e086e1e66777aebc4d9d14a2745a0074afb7f17ca9aa2cd90ee39f9edc6ba0` |
+| Discovery and export | `a90b86bd82686420a85d3f808188fd2c043551079dbdc0d741dfe29c4ab58010` |

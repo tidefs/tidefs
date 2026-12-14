@@ -343,6 +343,35 @@ the second bottom-node read. Repeat with `--short-mirror-map` to check
 fallback and exact reopen. `--flush-pair success --pair-mirror` still
 requires one selecting generation on both members.
 
+### Signed deepest mirror FLUSH
+
+The [disconnected install of `tidefs/tidefs@bb73a1a3`](../offline-transfer/README.md#offline-verified-bb73a1a3)
+ran the checked-in fixture through two actual Linux ublk devices on
+packaged Linux 7.3.8. The sibling write synced during the held deepest
+map read. With a short read injected on the peer, the fixture observed
+guarded fallback as well as overlap. Neither primary FLUSH replied
+early. Both subsequent cold attaches verified the updated bytes and
+adjacent holes. The first short-read trial stopped at an assertion that
+expected no overlap and did not verify fallback or reopen.
+
+The paired success arm selected generation 8 on both members and all
+three volumes reopened byte-for-byte. In a separate one-member selector
+fault, both FLUSH requests returned `EIO` and both retries stayed fenced.
+A fresh attach recovered the complete successor in this trial. The
+fixture also permits the exact predecessor, but not a mixture. This is
+an injected I/O failure, not a physical power cut or throughput result.
+
+Rocq and `rocqchk` checked `DirtyVolumeMap` on the tested revision. The
+model bounds the two-path read and requires the owner, root, and observed
+node births to agree before using its result. It does not prove media
+persistence or measure scheduling progress.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Four-arm ublk repeat | `cca4172bf8e7997b561c1c8fa90c30b7bec892d11dae23431ddab386180ffc51` |
+| Initial run with the short-read assertion stop | `8a6fcb1eb1c119698144570ddd69393475cb8da13c110df8f6a094e9aa617e92` |
+| Combined Rocq check | `7c15d37475987637d47ba3806c1cdfa508dc440fa3b4b12c3f393873745db830` |
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to
