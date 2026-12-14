@@ -1233,7 +1233,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1480,6 +1480,39 @@ write|write-host-refusal|write-late-host-refusal|write-return-crash|write-after-
         check_reader_return
         [ ! -e "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'corrected reader left a socket or device'
         echo 'CUT-READER-SOURCE-NAME-RECOVERED'
+        poweroff -f
+        exit 0
+    fi
+    if [ "$mode" = read-idle-pipe ]; then
+        busybox mkfifo -m 600 /reader-stderr || fail 'make reader stderr pipe'
+        exec 4<>/reader-stderr
+        consumer fill-source-pipe || fail 'fill reader stderr pipe'
+        reader "$reader_2_holder" 2 /state/private "$source" 2>/reader-stderr 4>&- &
+        pid=$!
+        attempts=0
+        while kill -0 "$pid" && [ "$attempts" -lt 8 ]; do
+            attempts=$((attempts+1))
+            sleep 1
+        done
+        consumer check-source-pipe || fail 'stderr changed during the unused reader return'
+        [ ! -e /sys/class/block/ublkb0 ] || fail 'idle reader allocated a device'
+        if kill -0 "$pid"; then
+            cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fq 'pipe_write' || fail 'reader did not block on stderr'
+            grant_view CUT-IDLE-READER-PIPE-GRANTS
+            grep -Fq "\"holder\":\"$reader_2_holder\"" /cache-grants.log || fail 'stderr blocked after grant return'
+            echo 'CUT-IDLE-READER-PIPE-BLOCKED'
+            poweroff -f
+            exit 0
+        fi
+        status=0
+        wait "$pid" || status=$?
+        [ "$status" = 1 ] && [ ! -S "$socket" ] || fail 'idle reader did not exit with a clean refusal'
+        set -- /state/private/*.returned
+        [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing drained reader checkpoint'
+        grant_view CUT-IDLE-READER-PIPE-GRANTS
+        grep -Fq '"grants":[]' /cache-grants.log || fail 'unused reader grant was not returned'
+        echo 'CUT-IDLE-READER-PIPE-RETURNED'
+        echo 'CUT-IDLE-READER-RETURNED'
         poweroff -f
         exit 0
     fi

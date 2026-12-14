@@ -3126,9 +3126,15 @@ def run(opts, tmp, expiry_window):
                 lab.wait(marker, lambda: lab.has(6, marker), 60, holders=(6,))
                 lab.cut_attach_pair = False
             else:
-                lab.spawn(6, 'read-idle-return', source)
+                lab.spawn(6, 'read-idle-pipe' if opts.idle_reader_pipe_full else 'read-idle-return', source)
             lab.wait('unused reader RAM and committed return', lambda: 6 not in lab.vm, 90, holders=(6,))
-            require(lab.has(6, 'CUT-IDLE-READER-RETURNED') and lab.has(6, 'CUT-READER-CACHE-DRAINED') and
+            if opts.idle_reader_pipe_full:
+                require(not lab.has(6, 'CUT-IDLE-READER-PIPE-BLOCKED'),
+                        'a full stderr pipe retained the unused reader grant')
+                require(lab.has(6, 'CUT-IDLE-READER-PIPE-RETURNED'),
+                        'did not confirm the unused reader return with stderr full')
+            require(lab.has(6, 'CUT-IDLE-READER-RETURNED') and
+                    (opts.idle_reader_pipe_full or lab.has(6, 'CUT-READER-CACHE-DRAINED')) and
                     any(lab.traffic[s, 6] for s in votes) and not any(lab.roce.values()),
                     'no exact idle return with reachable voters and no frame delivery')
             if opts.late_reader_host_refusal:
@@ -4166,6 +4172,8 @@ def main():
                         help='check the managed RAM slot while the recalled Linux opener is still live')
     parser.add_argument('--idle-reader-return', action='store_true',
                         help='start a reader without a paired source grant; check return and a distinct writer')
+    parser.add_argument('--idle-reader-pipe-full', action='store_true',
+                        help='with --idle-reader-return, leave the reader stderr pipe full and blocking')
     parser.add_argument('--reader-source-name', action='store_true',
                         help='refuse a wrong source name, then read with the corrected route')
     parser.add_argument('--reader-host-refusal', action='store_true',
@@ -4249,11 +4257,13 @@ def main():
         require(opts.blocks == 2 and opts.rxe_root and not other and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--reader-acquire-cut requires RXE and --blocks 2 without another scenario')
+    require(not opts.idle_reader_pipe_full or opts.idle_reader_return,
+            '--idle-reader-pipe-full requires --idle-reader-return')
     if opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal:
         selected = next(name for name in ('idle_reader_return', 'reader_start_stop', 'late_reader_host_refusal', 'reader_host_refusal')
                         if getattr(opts, name))
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != selected}
+                       if type(value) is bool and value and name not in (selected, 'idle_reader_pipe_full')}
         require(opts.rxe_root and opts.blocks == 2 and not conflicting and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 f'--{selected.replace("_", "-")} requires RXE and --blocks 2 without other scenario or cache options')

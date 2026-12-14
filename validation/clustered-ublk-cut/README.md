@@ -102,6 +102,15 @@ After reboot, the retry must return the same report without writing the
 member. This also checks refusal when the payload, either label, or the
 required write order does not match the seed.
 
+### Unused reader return with a full stderr pipe
+
+Run with `--rxe-root RXE_TREE --idle-reader-return --idle-reader-pipe-full
+--blocks 2 --member-mib 192`. With no source grant, the reader must refuse
+before allocating a ublk device. Leave its stderr pipe full, blocking and
+unread. The reader must exit with status 1, save the drained checkpoint, and
+return its grant. Check the return with `volume-status`: the next writer
+must read both original blocks, sync a third, and verify all three.
+
 ### Frame source with a full stderr pipe
 
 Run with `--rxe-root RXE_TREE --source-pipe-full --blocks 2 --member-mib 192`.

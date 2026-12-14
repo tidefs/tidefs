@@ -7579,10 +7579,22 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, unused reader return with full stderr.**
-On Linux the reader waiting for its stderr pipe kept its committed read grant
-after the pre-device source check refused. Remove the diagnostic dependency
-from the return path without changing drain or quorum requirements.
+**Fixed — a full stderr pipe no longer strands an unused block reader grant.**
+In the [installed Linux check](../validation/clustered-ublk-cut/README.md#unused-reader-return-with-a-full-stderr-pipe),
+the prior CLI blocked in a pipe write and quorum still reported its read
+grant even though the reader had not allocated a device. The candidate kept
+the pipe full and blocking, saved the drained checkpoint, returned the grant
+and exited with status 1. Quorum reported no grants. A distinct writer read
+the two original blocks, synced a third, verified all three and returned.
+The ordinary idle return and two-block restart over software RXE also passed.
+The Rocq check keeps pin completion, checkpoint and committed return as
+requirements even when the diagnostic is dropped.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `bfa08a5523e8d4355dd704c7199b0393bae2683cfd80b53fb095fc84ec75f0c3` |
+| Prior CLI console archive | `5ee07ea8aba907102c386f40fb2e213d99dfc1b14494a1b55e09b1bec9ec5580` |
+| Candidate console and switch archive | `2c1ae497ffaa8cb36c68ec199ca522bf54e46f309ce607c2ef774248b5d14939` |
 
 **Fixed — a full stderr pipe no longer stops the clustered block frame source.**
 The block voter and its source use the existing nonblocking pipe writer.
