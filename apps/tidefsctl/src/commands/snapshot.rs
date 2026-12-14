@@ -2273,6 +2273,8 @@ fn list_exported_pool_snapshots(
     devices: &[PathBuf],
     json: bool,
 ) -> SnapshotInventory {
+    use tidefs_pool_import::ImportError;
+
     let config = read_snapshot_pool_config(pool, devices)
         .unwrap_or_else(|error| volume_snapshot_exit("list", error, json));
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
@@ -2287,65 +2289,66 @@ fn list_exported_pool_snapshots(
     let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
         .unwrap_or_else(|error| volume_snapshot_exit("list", error, json));
     let options = StoreOptions::default();
-    let inspected = tidefs_pool_import::with_exported_read_only_pool(
+    let inspect = |read_only: Pool| -> Result<SnapshotInventory, String> {
+        if read_only.config().name != pool {
+            return Err("opened member name no longer matches the requested Pool".into());
+        }
+        let mut inventory = SnapshotInventory::new(&read_only);
+        let mut runtime = PoolRuntime::open(read_only)
+            .map_err(|error| format!("read-only Pool open failed: {error}"))?;
+        let has_root = runtime
+            .dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID)
+            .is_some_and(|root| root.kind == tidefs_pool_runtime::DatasetRootKind::Filesystem);
+        let named: Vec<_> = runtime
+            .dataset_catalog()
+            .list_all()
+            .into_iter()
+            .filter(|(path, _, kind, _, _, _)| {
+                path != "root" && *kind == tidefs_dataset_lifecycle::DatasetType::Filesystem
+            })
+            .map(|(path, ..)| path)
+            .collect();
+        inventory.volumes = runtime
+            .list_volume_snapshots()
+            .map_err(|error| format!("failed to list volume snapshots: {error}"))?;
+        if !has_root && named.is_empty() {
+            return Ok(inventory);
+        }
+        let key = super::required_root_authentication_key("snapshot list")?;
+        for path in named {
+            inventory.filesystems.extend(
+                LocalFileSystem::inspect_named_filesystem_snapshots(&mut runtime, &path, key)
+                    .map_err(|error| {
+                    format!("failed to inspect filesystem '{path}' snapshots: {error}")
+                })?,
+            );
+        }
+        if has_root {
+            let fs = LocalFileSystem::inspect_read_only_pool(
+                runtime.into_pool(),
+                options.clone(),
+                key,
+            )
+            .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+            inventory.filesystems
+                .extend(fs.list_snapshots_extended_checked().map_err(|error| {
+                    format!("failed to list filesystem snapshots: {error}")
+                })?);
+        }
+        Ok(inventory)
+    };
+    let inspected = tidefs_pool_import::try_with_exported_read_only_pool(
         devices,
         std::path::Path::new("/run/tidefs/import"),
         config.pool_uuid,
         &metadata_dir,
         &options,
-        |read_only| {
-            if read_only.config().name != pool {
-                return Err("opened member name no longer matches the requested Pool".into());
-            }
-            let mut inventory = SnapshotInventory::new(&read_only);
-            let mut runtime = PoolRuntime::open(read_only)
-                .map_err(|error| format!("read-only Pool open failed: {error}"))?;
-            let has_root = runtime
-                .dataset_root(tidefs_pool_runtime::ROOT_DATASET_ID)
-                .is_some_and(|root| root.kind == tidefs_pool_runtime::DatasetRootKind::Filesystem);
-            let named: Vec<_> = runtime
-                .dataset_catalog()
-                .list_all()
-                .into_iter()
-                .filter(|(path, _, kind, _, _, _)| {
-                    path != "root" && *kind == tidefs_dataset_lifecycle::DatasetType::Filesystem
-                })
-                .map(|(path, ..)| path)
-                .collect();
-            inventory.volumes = runtime
-                .list_volume_snapshots()
-                .map_err(|error| format!("failed to list volume snapshots: {error}"))?;
-            if !has_root && named.is_empty() {
-                return Ok(inventory);
-            }
-            let key = super::required_root_authentication_key("snapshot list")?;
-            for path in named {
-                inventory.filesystems.extend(
-                    LocalFileSystem::inspect_named_filesystem_snapshots(&mut runtime, &path, key)
-                        .map_err(|error| {
-                        format!("failed to inspect filesystem '{path}' snapshots: {error}")
-                    })?,
-                );
-            }
-            if has_root {
-                let fs = LocalFileSystem::inspect_read_only_pool(
-                    runtime.into_pool(),
-                    options.clone(),
-                    key,
-                )
-                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-                inventory.filesystems
-                    .extend(fs.list_snapshots_extended_checked().map_err(|error| {
-                        format!("failed to list filesystem snapshots: {error}")
-                    })?);
-            }
-            Ok(inventory)
-        },
+        |read_only| inspect(read_only).map_err(|msg| ImportError::Inspection { msg }),
     );
     match inspected {
-        Ok(Ok(snapshots)) => snapshots,
-        Ok(Err(error)) => volume_snapshot_exit("list", error, json),
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+        Ok(snapshots) => snapshots,
+        Err(ImportError::Inspection { msg }) => volume_snapshot_exit("list", msg, json),
+        Err(ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
                 "snapshot",
                 "list",

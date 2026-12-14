@@ -1371,22 +1371,7 @@ pub fn with_exported_pool_inspection<T>(
 /// Open the selected exported roster read-only, retaining the members
 /// checked under the import claim. Every supplied path must select a
 /// member. Never replace a preexisting import record. Finish all member I/O
-/// in the callback.
-pub fn with_exported_read_only_pool<T>(
-    device_paths: &[PathBuf],
-    lock_dir: &Path,
-    expected_pool: [u8; 16],
-    metadata_dir: &Path,
-    options: &StoreOptions,
-    inspect: impl FnOnce(Pool) -> T,
-) -> Result<T, ImportError> {
-    try_with_exported_read_only_pool(device_paths, lock_dir, expected_pool, metadata_dir, options, |pool| {
-        Ok(inspect(pool))
-    })
-}
-
-/// Like [`with_exported_read_only_pool`], but also retains an inspection error
-/// if releasing the diagnostic claim fails after the callback returns.
+/// in the callback. Report both failures if inspection and claim release fail.
 pub fn try_with_exported_read_only_pool<T>(
     device_paths: &[PathBuf],
     lock_dir: &Path,
