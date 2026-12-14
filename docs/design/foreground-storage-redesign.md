@@ -2827,11 +2827,39 @@ publisher calls, not physical device reads. Both paths verified one
 new body per grain submitted. Compact's measured fold-turn p95 was
 3.68–5.13 ms, compared with 3.71–4.94 ms on its delta turns.
 
-The improvement warrants testing bounded, disjoint same-Pool body
-preparation under one selector. Keep the singleton comparison as a
-control. Test whether overlap improves throughput without adding
-barriers, delaying an idle write, or weakening exact recovery. These
-runs do not qualify power-loss behavior or a product runtime.
+#### Ordered same-Pool overlap
+
+The private `--write-overlap` mode admits two disjoint write flights,
+with at most three grains in flight for this fixture. It reserves each
+publication's sequence after its body sequences and before admitting
+the next flight. The second body can complete while the first worker
+or the publisher is held. Only the ready head can select. The Linux
+process cuts recovered neither write, just the first, or both,
+according to which normal selector had moved. Losing the first
+terminal reply fenced the mount without selecting the staged second
+body. A one-flight control failed to stage that second body.
+
+Each mixed arm ran three times. One writer overwrote 256 KiB in
+`alpha`; the other overwrote 128 KiB in `beta`. Each performed 192
+timed writes with explicit `fsync`. Both TideFS arms selected 384
+updates and recorded 768 device flushes per timed run.
+
+| Data capacity (grains) | Immediate tree | Compact with overlap | OpenZFS, same-size member | OpenZFS, filled to match headroom |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 29.40 / 15.56 | 48.89 / 10.46 | 54.53 / 17.00 | 23.00 / 27.24 |
+| 256 | 28.36 / 16.18 | 50.16 / 9.58 | 54.36 / 9.84 | 58.90 / 16.50 |
+
+Cells show MiB/s and p95 write-plus-sync latency in ms. The mixed
+comparison includes both the format change and the scheduling change.
+It does not isolate a speedup from overlap alone. Single-client
+comparisons with the same compact binary varied across repeats. One
+repeat at 64 grains lost 9% throughput on 128 KiB writes with overlap
+enabled. Leave `--write` at one flight. Keep both modes experimental.
+
+The next comparison should isolate the cost of the selecting barriers
+from body execution and test a different publication contract only
+with exact recovery evidence. These runs do not qualify power-loss
+behavior or a product runtime.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -2873,6 +2901,8 @@ runs do not qualify power-loss behavior or a product runtime.
 | Matched compact comparison runner and seed | `71b36bb3b012473ddc8f9b73f80ae22fa85cee53` |
 | Manifest for 48 clean runs, 24 trace runs, and regression evidence | `3d42fad68cc7a51752956aa2320f11004b9b14844e7d653d5ed70b35a5527bf8` |
 | Compact comparison result summary | `aa3def024e31d62cd6930e34d01ec6168cc8cd1c2032063d1daee5307bccc993` |
+| Mixed compact overlap runtime and mounted harness | `ef83a146d1d5a4477f4c10eb35c2cd5bbef64645` |
+| Mixed runs, idle controls, and fault and proof manifest | `d3199c574f3ebb470db970cd58675413c2352bd4960c5a646f39337956134076` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 

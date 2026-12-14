@@ -21610,8 +21610,11 @@ three checkpoint folds, selector process cuts, and a lost WRITE
 completion. The private mount also passed whole two-grain WRITE and
 recovery through a checkpoint switch. Single-client compact writes,
 including folds, ran 13–33% faster than immediate-tree TideFS and
-10–22% slower than same-size OpenZFS. Keep the runtime experimental.
-Test bounded same-Pool overlap and preserve the singleton baseline.
+10–22% slower than same-size OpenZFS. The opt-in two-flight path
+recovers the exact selected prefix after either publication is cut.
+Its mixed writes ran 8–10% below same-size OpenZFS in throughput.
+Idle controls varied, so retain one-flight admission by default and
+keep the runtime experimental.
 
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
