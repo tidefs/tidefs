@@ -45,6 +45,24 @@ Theorem volume_snapshot_needs_both_writable_views inspected recovered :
   inspected = false /\ recovered = false.
 Proof. destruct inspected, recovered; simpl; intuition discriminate. Qed.
 
+(* Deletion requires a valid reclaim graph and a candidate count within the
+   plan limit, both before activation and again in the recovered view. *)
+Definition admits_volume_snapshot_delete verified candidates limit :=
+  verified && (candidates <=? limit).
+
+Theorem damaged_retained_map_refuses_delete_preflight candidates limit :
+  admits_volume_snapshot_delete false candidates limit = false.
+Proof. reflexivity. Qed.
+
+Theorem volume_snapshot_delete_requires_both_reclaim_plans
+    inspected recovered initial count limit :
+  admits_volume_snapshot_delete inspected initial limit &&
+  admits_volume_snapshot_delete recovered count limit = true ->
+  inspected = true /\ recovered = true /\ initial <= limit /\ count <= limit.
+Proof.
+  unfold admits_volume_snapshot_delete. rewrite !andb_true_iff, !Nat.leb_le. tauto.
+Qed.
+
 (* One source filesystem keyspace, held by its exclusive Pool writer. The
    occupancy predicate is true if any transaction key it would write is
    already present (including a receipt or a partial preparation). This

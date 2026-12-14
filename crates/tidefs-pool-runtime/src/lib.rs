@@ -2808,10 +2808,12 @@ impl PoolRuntime {
         })
     }
 
-    /// Check the exact snapshot and catalog lineage without writing the Pool,
-    /// and return the typed reference to revalidate before publishing.
+    /// Validate the snapshot, catalog lineage and reclaim candidates without
+    /// writing the Pool. The writer rechecks them after recovery.
     pub fn check_volume_snapshot_destroy(&self, path: &str) -> Result<DatasetRootRef> {
-        self.plan_volume_snapshot_destroy(path).map(|(reference, _, _)| reference)
+        let (reference, next, _) = self.plan_volume_snapshot_destroy(path)?;
+        self.prepare_volume_release(reference, &next)?;
+        Ok(reference)
     }
 
     fn plan_volume_snapshot_destroy(
@@ -3563,23 +3565,32 @@ impl PoolRuntime {
         released_reference: DatasetRootRef,
         next: CanonicalPoolRoot,
     ) -> Result<u64> {
-        if next.volume_reclaim_cursors.len() >= MAX_PENDING_VOLUME_RECLAIM_PLANS {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "released-volume reclaim plan limit reached",
-            ));
-        }
-        let candidates = volume_reclaim_candidates(&self.pool, released_reference, &next)?;
-        if candidates.len() > MAX_VOLUME_RECLAIM_PLAN_KEYS {
-            return Err(PoolRuntimeError::InvalidVolume(
-                "released-volume reclaim plan exceeds the bounded object limit",
-            ));
-        }
+        let candidates = self.prepare_volume_release(released_reference, &next)?;
         if candidates.is_empty() {
             self.publish_administrative_root(next)?;
             return Ok(0);
         }
         self.publish_nonempty_volume_reclaim_plans(released_reference, next, &candidates)?;
         Ok(candidates.len() as u64)
+    }
+
+    fn prepare_volume_release(
+        &self,
+        released_reference: DatasetRootRef,
+        next: &CanonicalPoolRoot,
+    ) -> Result<Vec<ObjectKey>> {
+        if next.volume_reclaim_cursors.len() >= MAX_PENDING_VOLUME_RECLAIM_PLANS {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "released-volume reclaim plan limit reached",
+            ));
+        }
+        let candidates = volume_reclaim_candidates(&self.pool, released_reference, next)?;
+        if candidates.len() > MAX_VOLUME_RECLAIM_PLAN_KEYS {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "released-volume reclaim plan exceeds the bounded object limit",
+            ));
+        }
+        Ok(candidates)
     }
 
     fn publish_nonempty_volume_reclaim_plans(
