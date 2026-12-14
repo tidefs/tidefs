@@ -15771,6 +15771,63 @@ mod tests {
     }
 
     #[test]
+    fn mounted_prefix_replans_a_cancelled_page_after_selecting_the_dirty_image() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
+        for image in &images {
+            OpenOptions::new().create_new(true).write(true).open(image).unwrap().set_len(64 << 20).unwrap();
+        }
+        let mut owner = PoolRuntime::open_block_devices(
+            dir.path(), &images, "tank", PoolRedundancyPolicy::Replicated { copies: 2 }, &StoreOptions::default(),
+        ).unwrap();
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"previous",
+        ).unwrap();
+        create_volume(&mut owner, "vol", 31);
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        let start = u64::from(BLOCKS) - 1;
+        let first = vec![3; usize::from(BLOCKS) * BLOCK];
+        volume.write_blocks(&owner, 0, &first).unwrap();
+        let mut body = [5; 3 * BLOCK];
+        body[..BLOCK].fill(0);
+        let write = ClassifiedVolumeWrite::classify_bounded_local(&body);
+        assert!(volume.plan_local_write(start, write).mounted_prefix_for_writeback(&owner).is_none());
+        owner.root.file_reservations.set(ROOT_DATASET_ID, 4096).unwrap();
+        let overlap = ClassifiedVolumeWrite::classify_bounded_local(&first);
+        assert!(volume.plan_local_write(0, overlap).mounted_prefix_for_writeback(&owner).is_none());
+        assert!(volume.plan_bounded_local_zero(start, 1, false).mounted_prefix_for_writeback(&owner).is_none());
+        let generation = owner.generation();
+        let held = owner.pending_payload.total();
+        let mut edit = volume.plan_local_write(start, write);
+        // A refused drain must not apply any of the crossing request.
+        owner.root.file_reservations.set(ROOT_DATASET_ID, 64 << 20).unwrap();
+        let prefix = edit.mounted_prefix_for_writeback(&owner).unwrap();
+        assert!(matches!(prefix.flush(&mut owner), Err(PoolRuntimeError::Store(StoreError::NoSpace))));
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pending_payload.total(), held);
+        assert_eq!(volume.read_blocks(&owner, start, 3).unwrap(), [[3; BLOCK], [0; BLOCK], [0; BLOCK]].concat());
+
+        owner.root.file_reservations.set(ROOT_DATASET_ID, 4096).unwrap();
+        let mut edit = volume.plan_local_write(start, write);
+        let prefix = edit.mounted_prefix_for_writeback(&owner).unwrap();
+        prefix.flush(&mut owner).unwrap();
+        assert_eq!(owner.generation(), generation + 1);
+        assert_eq!(owner.pending_payload.total(), 0);
+        assert!(edit.can_capture_fresh_leaves());
+        let mut edit = edit.capture_fresh_leaves(&owner).unwrap().prepare().unwrap();
+        edit.stage_under_owner(&owner).unwrap();
+        assert_eq!(volume.read_blocks(&owner, start, 3).unwrap(), body);
+        volume.flush(&mut owner).unwrap();
+        drop(volume);
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, start - 1, 1).unwrap(), [3; BLOCK]);
+        assert_eq!(volume.read_blocks(&owner, start, 3).unwrap(), body);
+    }
+
+    #[test]
     fn guarded_idle_writeback_keeps_mirror_grant_and_sibling_claim() {
         let dir = tempfile::tempdir().unwrap();
         let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];

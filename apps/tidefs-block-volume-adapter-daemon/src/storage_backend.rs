@@ -2104,6 +2104,8 @@ mod ublk_io_backend_tests {
 
         // Inject the result at the boundary between the idle turn and FLUSH.
         backend.writeback_error = Some(BackendError::NoSpace);
+        assert!(matches!(backend.write_blocks(0, &[0x59; 4096], 4096), Err(BackendError::NoSpace)));
+        assert!(matches!(backend.discard_blocks(0, 1, 4096), Err(BackendError::NoSpace)));
         backend.service_writeback(false);
         assert!(matches!(backend.flush(), Err(BackendError::NoSpace)));
         assert_eq!(owner.borrow().pool_runtime().generation(), before);
@@ -2112,6 +2114,7 @@ mod ublk_io_backend_tests {
         assert!(owner.borrow().pool_runtime().generation() > before);
 
         backend.writeback_error = Some(BackendError::Io(std::io::Error::from_raw_os_error(libc::EIO)));
+        assert!(matches!(backend.write_zeroes(0, 1, 4096), Err(BackendError::Io(e)) if e.raw_os_error() == Some(libc::EIO)));
         backend.service_writeback(true);
         assert!(matches!(backend.final_flush(), Err(BackendError::Io(e)) if e.raw_os_error() == Some(libc::EIO)));
     }
