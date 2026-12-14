@@ -20217,6 +20217,10 @@ checks one receipted dependency, not a complete hold or workspace.
 Linux verified exact fit and refusal one request or one framed byte
 short, before reading dependency frames. Closure membership remains open.
 
+**Taken — snajpagent: verify closed ingest workspace exclusion.**
+Check one aligned range against the settled raw inventory and the entire
+ordinary append window. Do not grant a reservation or write authority.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
