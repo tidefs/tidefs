@@ -3895,9 +3895,13 @@ that a repeated missing path is refused without disclosing it, while a single
 missing path still permits partial evidence. The backing check still catches
 aliases. Ordinary inventory and import are unchanged.
 
-**Taken — snajpagent ba0690, check retained Linux segment diagnostic ranges.**
-Do not report a committed root from overlapping members of one Pool.
-Keep label facts and check disjoint and overlapping loop windows on Linux.
+**Linux segment diagnostics withhold roots from overlapping members.**
+`diag --devices` checks the byte ranges of the retained members before looking
+for a segment-format root. Overlapping loop windows now return label facts
+only; adjacent windows still report TXG 41 in the Linux regression. Both input
+orders preserve the backing image and redact paths. This check assumes stable
+Linux backing geometry; it does not establish independence through arbitrary
+stacked devices or change Store import.
 
 **Pool assembly rejects indices outside the declared roster.** The previous
 Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied

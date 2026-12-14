@@ -253,6 +253,75 @@ fn offline_pool_evidence_refuses_repeated_paths_even_if_unreadable() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires root and Linux loop devices in an isolated guest"]
+fn offline_segment_root_refuses_overlapping_loop_members() {
+    use std::path::PathBuf;
+
+    struct ReadOnlyLoop(PathBuf);
+    impl ReadOnlyLoop {
+        fn attach(image: &Path, offset: u64) -> Self {
+            let output = Command::new("losetup")
+                .args(["--find", "--show", "--read-only", "--offset"])
+                .arg(offset.to_string())
+                .arg("--sizelimit")
+                .arg(MEMBER_BYTES.to_string())
+                .arg(image)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            Self(String::from_utf8(output.stdout).unwrap().trim().into())
+        }
+    }
+    impl Drop for ReadOnlyLoop {
+        fn drop(&mut self) {
+            let status = Command::new("losetup").arg("--detach").arg(&self.0).status().unwrap();
+            assert!(status.success(), "could not release own loop {:?}", self.0);
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let a = temp.path().join("member-a");
+    let b = temp.path().join("member-b");
+    write_member(&a, 0, PoolState::Exported, Some(40));
+    write_member(&b, 1, PoolState::Exported, Some(41));
+    let a = fs::read(a).unwrap();
+    let b = fs::read(b).unwrap();
+
+    // At the overlapping offset, the first member's backup label lies
+    // before the second member's first byte. Both still have valid labels.
+    for (offset, expected) in [(MEMBER_BYTES, Some(41)), (MEMBER_BYTES - 128 * 1024, None)] {
+        let image = temp.path().join(format!("private-image-{offset}"));
+        let file = File::create(&image).unwrap();
+        file.write_all_at(&a, 0).unwrap();
+        file.write_all_at(&b, offset).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        let before = fs::read(&image).unwrap();
+        let first = ReadOnlyLoop::attach(&image, 0);
+        let second = ReadOnlyLoop::attach(&image, offset);
+        for paths in [[first.0.as_path(), second.0.as_path()], [second.0.as_path(), first.0.as_path()]] {
+            let report = diag(&paths);
+            let entry = &report["entries"][0];
+            assert_eq!(entry["state"], "EXPORTED", "{report}");
+            assert_eq!(entry["device_count"], 2, "{report}");
+            assert_eq!(entry["latest_txg"], serde_json::json!(expected), "{report}");
+            if expected.is_some() {
+                assert_eq!(report["availability"], "available", "{report}");
+                assert_eq!(entry["committed_root_count"], 1, "{report}");
+            } else {
+                assert_eq!(report["availability"], "limited", "{report}");
+                assert_eq!(entry["committed_root_count"], 0, "{report}");
+                assert_eq!(entry["fact_set"], "exported-label-only-overlapping-member-ranges", "{report}");
+            }
+            assert!(!report.to_string().contains("/dev/loop"));
+            assert!(!report.to_string().contains("private-image"));
+        }
+        assert_eq!(fs::read(&image).unwrap(), before);
+    }
+}
+
+#[test]
 fn offline_pool_evidence_requires_root_agreement_at_the_latest_txg() {
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join("root-agreement-first");
