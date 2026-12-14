@@ -3514,10 +3514,11 @@ capacity when a parent mount hides a directly mounted named filesystem.
 The Pool owner and physical capacity remain visible. Removing the cover
 restores the path and filesystem capacity.
 
-**Taken — snajpagent 1c37, Linux local FUSE lazy-detach export control.**
-Reproduce the intermittent connection abort after closing the last file
-reference to a lazily detached root. Distinguish the visibility regression
-from a clean export; do not treat a failed carrier join as a clean drain.
+**Linux FUSE confirms normal device closure after a receive abort.**
+Closing the last reference after lazy detach could make a normal export
+fail. In Linux QA, 5 of 32 runs failed before the fix; all 32 exported and
+reopened with the original file after the fix. Five explicit connection
+aborts still stopped the owner with an error and left both labels unchanged.
 
 **Live Pool status checks the managed Linux FUSE root mount.**
 The running session used to supply a mountpoint and carrier capacity even
