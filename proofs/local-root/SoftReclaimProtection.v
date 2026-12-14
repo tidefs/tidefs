@@ -105,3 +105,12 @@ Theorem stale_idle_envelope_cannot_advance {A : Type} generation cursor superblo
   generation = false \/ cursor = false \/ superblock = false \/ manifest = false \/ authenticated = false ->
   finish_idle_envelope (admit_idle_envelope generation cursor superblock manifest authenticated) old next debt = (old, debt).
 Proof. intro Stale. now rewrite (idle_envelope_refuses_stale_or_unverified _ _ _ _ _ Stale). Qed.
+
+Definition admit_attached_idle_envelope attached writable same_cursor exact :=
+  attached && writable && same_cursor && exact.
+
+Theorem replaced_or_readonly_attachment_cannot_advance {A : Type}
+    attached writable same_cursor exact (old next : A) debt :
+  attached = false \/ writable = false \/ same_cursor = false ->
+  finish_idle_envelope (admit_attached_idle_envelope attached writable same_cursor exact) old next debt = (old, debt).
+Proof. destruct attached, writable, same_cursor, exact; cbn; intuition discriminate. Qed.

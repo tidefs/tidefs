@@ -2346,6 +2346,7 @@ struct IdleReclaimProtection {
 #[derive(Debug)]
 struct IdleReclaimPreparation {
     pool_generation: u64,
+    identity: Arc<()>,
     roots: std::vec::IntoIter<CommittedRootSummary>,
     current_walk: Option<recovery::CanonicalReclaimWalk>,
     keys: HashSet<ObjectKey>,
@@ -2353,6 +2354,7 @@ struct IdleReclaimPreparation {
 
 struct IdleReclaimEnvelope {
     generation: u64,
+    cursor: Arc<()>,
     root: CommittedRootSummary,
     keyspace: FilesystemObjectKeyspace,
     key: RootAuthenticationKey,
@@ -2894,26 +2896,27 @@ impl SharedPoolOwnerGuard<'_> {
         let primary = self.owner.mounted_dataset_id();
         *after = self.next_idle_reclaim_dataset(*after);
         let next = after.unwrap_or(primary);
-        if next == primary {
-            return self.idle_reclaim_slice(max_items, max_checks, max_check_time);
-        }
+        Ok(self.with_idle_reclaim_dataset(next, |owner| {
+            owner.idle_reclaim_slice(max_items, max_checks, max_check_time)
+        }).transpose()?.unwrap_or_default())
+    }
 
-        self.owner.owner.select_attached_filesystem(next);
+    fn with_idle_reclaim_dataset<T>(
+        &mut self, dataset: [u8; 16], work: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let primary = self.owner.mounted_dataset_id();
+        if dataset == primary {
+            return Some(work(self));
+        }
+        if !self.owner.parked_filesystems.contains_key(&dataset) {
+            return None;
+        }
+        self.owner.owner.select_attached_filesystem(dataset);
         let enabled = self.owner.filesystem.recovery_policy.allows_any_mutation()
             && self.owner.reclaim_queue_depth() != 0
-            && self
-                .owner
-                .mounted_access_readonly()
-                .is_ok_and(|read_only| !read_only)
-            && self
-                .owner
-                .ensure_mutation_allowed("reclaim attached filesystem")
-                .is_ok();
-        let result = if enabled {
-            self.idle_reclaim_slice(max_items, max_checks, max_check_time)
-        } else {
-            Ok(IdleReclaimSlice::default())
-        };
+            && self.owner.mounted_access_readonly().is_ok_and(|read_only| !read_only)
+            && self.owner.ensure_mutation_allowed("reclaim attached filesystem").is_ok();
+        let result = enabled.then(|| work(self));
         self.owner.owner.select_attached_filesystem(primary);
         result
     }
@@ -4300,46 +4303,48 @@ impl SharedPoolDatasetOwner {
             .map_err(FileSystemError::PoolRuntime)
     }
 
-    /// One ordinary scheduler turn. Only the primary's inline envelope can
-    /// detach; child rotation and the guarded pressure paths are unchanged.
+    /// One scheduler turn in the existing Pool rotation. Reading an
+    /// envelope off-owner is not permission to advance a replacement cursor.
     pub fn try_idle_reclaim_pool_slice(
         &self, after: &mut Option<[u8; 16]>, max_items: usize, max_checks: usize, max_check_time: Duration,
     ) -> Result<Option<(IdleReclaimSlice, bool)>> {
         let Some(mut owner) = self.try_borrow_mut() else { return Ok(None); };
         let next = owner.next_idle_reclaim_dataset(*after);
-        let plan = if max_items != 0 && next.is_none_or(|id| id == self.dataset) {
-            owner.owner.owner.capture_idle_reclaim_envelope()
+        let dataset = next.unwrap_or(self.dataset);
+        let plan = if max_items != 0 {
+            owner.with_idle_reclaim_dataset(dataset, |owner| owner.owner.owner.capture_idle_reclaim_envelope()).flatten()
         } else {
             None
         };
-        if let Some(IdleReclaimEnvelope { generation, root, keyspace, key, births, read }) = plan {
+        if let Some(plan) = plan {
             drop(owner);
-            let walk = read.read_pair().ok().flatten()
-                .and_then(|bytes| recovery::CanonicalReclaimWalk::from_inline_envelope(&root, keyspace, key, bytes));
+            let walk = plan.read.read_pair().ok().flatten().and_then(|bytes| {
+                recovery::CanonicalReclaimWalk::from_inline_envelope(&plan.root, plan.keyspace, plan.key, bytes)
+            });
+            // Count the attempted turn even if the owner is now busy; no
+            // raw pin or reference to a mounted engine crosses this wait.
             let Some(mut current) = self.try_borrow_mut() else {
-                // A competing borrow did not grant retirement authority, but
-                // it must not make us skip the next child on every busy tick.
                 *after = next;
                 return Ok(None);
             };
-            let engine = &mut current.owner.owner;
-            let still_current = engine.idle_reclaim_envelope_current(generation, &root, keyspace, births);
-            let slice = IdleReclaimSlice { preparing: true, ..IdleReclaimSlice::default() };
-            if !still_current {
-                *after = next;
-                return Ok(Some((slice, current.has_pool_idle_reclaim_work())));
-            }
-            if let Some(walk) = walk {
+            let guarded = current.with_idle_reclaim_dataset(dataset, |owner| {
+                let engine = &mut owner.owner.owner;
+                if !engine.idle_reclaim_envelope_current(plan.generation, &plan.cursor, &plan.root, plan.keyspace, plan.births) {
+                    return None;
+                }
+                let Some(walk) = walk else {
+                    // A verification refusal passes no bytes to the strict walk.
+                    return Some(owner.idle_reclaim_slice(max_items, max_checks, max_check_time));
+                };
                 let cursor = engine.filesystem.idle_reclaim_preparation.as_mut().expect("checked current cursor");
                 cursor.roots.next();
                 walk.protect_envelope(&mut cursor.keys);
                 cursor.current_walk = Some(walk);
-                *after = next;
-                return Ok(Some((slice, current.has_pool_idle_reclaim_work())));
-            }
-            // The ordinary walk decides how an unverifiable envelope
-            // affects reclaim. It receives none of the speculative bytes.
-            owner = current;
+                None
+            }).flatten();
+            *after = next;
+            let slice = guarded.transpose()?.unwrap_or(IdleReclaimSlice { preparing: true, ..IdleReclaimSlice::default() });
+            return Ok(Some((slice, current.has_pool_idle_reclaim_work())));
         }
         let slice = owner.idle_reclaim_pool_slice(after, max_items, max_checks, max_check_time)?;
         Ok(Some((slice, owner.has_pool_idle_reclaim_work())))
@@ -9314,7 +9319,8 @@ impl PoolDatasetOwner {
         let [superblock, manifest] = Self::idle_reclaim_envelope_keys(root, keyspace);
         let (births, read) = self.store.pool().prepare_current_member_metadata_pair([superblock, manifest]).ok().flatten()?;
         Some(IdleReclaimEnvelope {
-            generation, root: root.clone(), keyspace, key: self.filesystem.root_authentication_key, births, read,
+            generation, cursor: Arc::clone(&plan.identity), root: root.clone(), keyspace,
+            key: self.filesystem.root_authentication_key, births, read,
         })
     }
 
@@ -9323,13 +9329,13 @@ impl PoolDatasetOwner {
     }
 
     fn idle_reclaim_envelope_current(
-        &self, generation: u64, root: &CommittedRootSummary, keyspace: FilesystemObjectKeyspace,
+        &self, generation: u64, cursor: &Arc<()>, root: &CommittedRootSummary, keyspace: FilesystemObjectKeyspace,
         births: [RawReceiptIdentity; 2],
     ) -> bool {
         self.store.generation() == generation && self.object_keyspace() == keyspace
             && !self.store.publication_requires_reopen() && self.has_idle_reclaim_work()
             && self.filesystem.idle_reclaim_preparation.as_ref().is_some_and(|p| {
-                p.pool_generation == generation && p.current_walk.is_none()
+                p.pool_generation == generation && Arc::ptr_eq(&p.identity, cursor) && p.current_walk.is_none()
                     && p.roots.as_slice().first() == Some(root)
             })
             && Self::idle_reclaim_envelope_keys(root, keyspace).into_iter().zip(births).all(|(key, birth)| {
@@ -9355,6 +9361,9 @@ impl PoolDatasetOwner {
             };
             self.filesystem.idle_reclaim_preparation = Some(IdleReclaimPreparation {
                 pool_generation,
+                // No replacement walk (including one after detach/reopen)
+                // can reuse a live observation of the previous cursor.
+                identity: Arc::new(()),
                 roots: retained.into_iter(),
                 current_walk: None,
                 keys,
