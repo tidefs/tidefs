@@ -137,6 +137,35 @@ Proof. reflexivity. Qed.
 
 Print Assumptions failed_mount_preparation_reports_not_started.
 
+(* Once member initialization is attempted, a failed write or sync does not
+   establish either successful creation or that the media remained unchanged. *)
+Section InitialMemberWrites.
+Context {PoolId : Type}.
+Inductive member_create_report :=
+| MemberWritesNotStarted
+| MemberInitializationUnconfirmed (attempted : PoolId)
+| MemberInitializationComplete (pool : PoolId).
+
+Definition report_member_create (attempt : option (PoolId * bool)) :=
+  match attempt with
+  | None => MemberWritesNotStarted
+  | Some (pool, false) => MemberInitializationUnconfirmed pool
+  | Some (pool, true) => MemberInitializationComplete pool
+  end.
+
+Theorem failed_member_initialization_keeps_attempted_identity pool :
+  report_member_create (Some (pool, false)) = MemberInitializationUnconfirmed pool.
+Proof. reflexivity. Qed.
+
+Theorem member_creation_receipt_requires_complete_initialization attempt pool :
+  report_member_create attempt = MemberInitializationComplete pool ->
+  attempt = Some (pool, true).
+Proof. destruct attempt as [[id []]|]; simpl; congruence. Qed.
+
+Print Assumptions failed_member_initialization_keeps_attempted_identity.
+Print Assumptions member_creation_receipt_requires_complete_initialization.
+End InitialMemberWrites.
+
 (* An exclusive envelope create is attempted after read-only member
    admission. Both envelope syncs must pass before any member write. *)
 Definition encrypted_member_writes preflight vacant file_synced dir_synced :=

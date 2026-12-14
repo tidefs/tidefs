@@ -883,6 +883,34 @@ fn handle_pool_create(
         Ok(outcome) => outcome,
         Err(err) => {
             drop(automatic_mount);
+            if let CreateError::MemberInitializationUnconfirmed { pool_guid, source } = &err {
+                let pool_guid = hex_guid(pool_guid);
+                let recovery = if encrypt_pool {
+                    "inspect the supplied members before retrying; retain the encryption envelope"
+                } else {
+                    "inspect the supplied members before retrying"
+                };
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": false,
+                            "kind": "member_initialization_unconfirmed",
+                            "pool_name": pool_name,
+                            "attempted_pool_guid": pool_guid,
+                            "members_may_have_changed": true,
+                            "error": source.to_string(),
+                            "recovery": recovery,
+                        })
+                    );
+                } else {
+                    eprintln!("tidefsctl: pool create failed: {source}");
+                    eprintln!(
+                        "Pool '{pool_name}' ({pool_guid}) creation is unconfirmed; members may have changed; {recovery}"
+                    );
+                }
+                process::exit(1);
+            }
             // These variants arise only while acquiring the member roster,
             // before envelope publication or any member write.
             if json

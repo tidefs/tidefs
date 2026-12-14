@@ -199,6 +199,12 @@ pub enum CreateError {
     },
     /// Pool-owned object-store bootstrap rejected the media.
     Store(StoreError),
+    /// Member initialization failed after entering the write phase. The
+    /// attempted UUID identifies the operation, not a confirmed usable Pool.
+    MemberInitializationUnconfirmed {
+        pool_guid: [u8; 16],
+        source: Box<CreateError>,
+    },
     /// No devices were specified.
     NoDevices,
     /// The requested redundancy policy cannot be satisfied by the device set.
@@ -279,6 +285,7 @@ impl std::fmt::Display for CreateError {
                 device_path.display()
             ),
             Self::Store(error) => write!(f, "Pool object-store bootstrap failed: {error}"),
+            Self::MemberInitializationUnconfirmed { source, .. } => write!(f, "{source}"),
             Self::InvalidRedundancyPolicy {
                 policy,
                 device_count,
@@ -317,6 +324,7 @@ impl std::error::Error for CreateError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::DeviceLockFailed { source, .. } => Some(source),
+            Self::MemberInitializationUnconfirmed { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }
@@ -1183,65 +1191,73 @@ impl PoolCreator {
                 ),
             })?;
         }
-        if zero_devices {
-            for handle in &mut handles {
-                handle.zero_all_bytes()?;
-            }
-        }
-
-        // Phase 3: establish at least one valid topology label on each member.
-        // A retry preserves an already-valid copy and fills only a blank peer;
-        // it never overwrites a conflicting or corrupt copy.
-        for (i, label) in labels.iter().enumerate() {
-            let device_layout = &device_layouts[i];
-            let label1_offset = handles[i]
-                .capacity_bytes
-                .saturating_sub(POOL_LABEL_SIZE as u64);
-            match &label_states[i] {
-                CreationLabelState::Blank => {
-                    handles[i].write_label_at(label, Some(device_layout), 0)?;
-                    handles[i].write_label_at(label, Some(device_layout), label1_offset)?;
+        // A failed write or sync can leave a discoverable but incomplete Pool.
+        let (root_pointer, commitment_hash) = (|| -> Result<_, CreateError> {
+            if zero_devices {
+                for handle in &mut handles {
+                    handle.zero_all_bytes()?;
                 }
-                CreationLabelState::Retry {
-                    leading_blank,
-                    trailing_blank,
-                    ..
-                } => {
-                    if *leading_blank {
+            }
+
+            // Phase 3: establish at least one valid topology label on each member.
+            // A retry preserves an already-valid copy and fills only a blank peer;
+            // it never overwrites a conflicting or corrupt copy.
+            for (i, label) in labels.iter().enumerate() {
+                let device_layout = &device_layouts[i];
+                let label1_offset = handles[i]
+                    .capacity_bytes
+                    .saturating_sub(POOL_LABEL_SIZE as u64);
+                match &label_states[i] {
+                    CreationLabelState::Blank => {
                         handles[i].write_label_at(label, Some(device_layout), 0)?;
-                    }
-                    if *trailing_blank {
                         handles[i].write_label_at(label, Some(device_layout), label1_offset)?;
                     }
+                    CreationLabelState::Retry {
+                        leading_blank,
+                        trailing_blank,
+                        ..
+                    } => {
+                        if *leading_blank {
+                            handles[i].write_label_at(label, Some(device_layout), 0)?;
+                        }
+                        if *trailing_blank {
+                            handles[i].write_label_at(label, Some(device_layout), label1_offset)?;
+                        }
+                    }
                 }
             }
-        }
 
-        // Phase 4: Pool owns the immutable Store identity and generation-zero
-        // marker. It rereads every exact label before mutation and every Store
-        // copy after sync.
-        bootstrap_labelled_pool(bootstrap_admission)?;
+            // Phase 4: Pool owns the immutable Store identity and generation-zero
+            // marker. It rereads every exact label before mutation and every Store
+            // copy after sync.
+            bootstrap_labelled_pool(bootstrap_admission)?;
 
-        // Phase 5: create initial committed root (epoch 1, txg 1).
-        let (region_bytes, commitment_hash) = initial_commit_region();
-        let root_pointer = RootPointer::new(CommitGroupId(INITIAL_TXG), 0);
-        let system_area = encode_initial_system_area(&pool_guid)?;
+            // Phase 5: create initial committed root (epoch 1, txg 1).
+            let (region_bytes, commitment_hash) = initial_commit_region();
+            let root_pointer = RootPointer::new(CommitGroupId(INITIAL_TXG), 0);
+            let system_area = encode_initial_system_area(&pool_guid)?;
 
-        // Write the userspace VBCR region and kmod-readable committed-root
-        // system area: VCRL, duplicate VCRP pointer records, and VRBT.
-        for handle in &mut handles {
-            handle.write_commit_region(&region_bytes)?;
-            handle.write_system_area(&system_area)?;
-        }
+            // Write the userspace VBCR region and kmod-readable committed-root
+            // system area: VCRL, duplicate VCRP pointer records, and VRBT.
+            for handle in &mut handles {
+                handle.write_commit_region(&region_bytes)?;
+                handle.write_system_area(&system_area)?;
+            }
 
-        // Phase 6: converge both label copies only after Store bootstrap and
-        // initial fixed-region roots are durable.
-        for (i, label) in labels.iter().enumerate() {
-            let device_layout = &device_layouts[i];
-            let label1_offset = handles[i].capacity_bytes - POOL_LABEL_SIZE as u64;
-            handles[i].write_label_at(label, Some(device_layout), 0)?;
-            handles[i].write_label_at(label, Some(device_layout), label1_offset)?;
-        }
+            // Phase 6: converge both label copies only after Store bootstrap and
+            // initial fixed-region roots are durable.
+            for (i, label) in labels.iter().enumerate() {
+                let device_layout = &device_layouts[i];
+                let label1_offset = handles[i].capacity_bytes - POOL_LABEL_SIZE as u64;
+                handles[i].write_label_at(label, Some(device_layout), 0)?;
+                handles[i].write_label_at(label, Some(device_layout), label1_offset)?;
+            }
+            Ok((root_pointer, commitment_hash))
+        })()
+        .map_err(|source| CreateError::MemberInitializationUnconfirmed {
+            pool_guid,
+            source: Box::new(source),
+        })?;
 
         let committed_root = CommittedRoot::new(root_pointer, commitment_hash, INITIAL_TXG, 0);
 
