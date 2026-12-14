@@ -22997,6 +22997,11 @@ claim could not be released. Text and JSON still report failure without a
 successful receipt. An exact retry succeeded in both modes. Live destroy
 and unconfirmed publication reports are unchanged.
 
+**Taken — snajpagent ba0690, preserve offline Pool destroy and claim release failures.**
+When offline tombstone publication or discovery-area zeroing fails and its
+ordinary import claim cannot be released, report both failures without a
+terminal receipt. Verify exact retries; leave live destroy unchanged.
+
 **Offline Pool destroy receipts identify the confirmed Pool.** Successful
 JSON includes the exact UUID, including when a retry uses the retained
 zeroing witness after both discovery labels are gone. Wrong-name and
