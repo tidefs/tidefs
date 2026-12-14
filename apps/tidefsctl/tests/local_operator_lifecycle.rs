@@ -14737,6 +14737,84 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_filesystem_rollback_refreshes_open_file_and_cached_names() {
+    use std::io::{Read, Seek};
+    use std::os::unix::fs::MetadataExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "live-rollback-cache");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let saved = pool.mount.join("saved");
+    let current = pool.mount.join("current");
+    let old = vec![0x39; 8192];
+    let new = vec![0xa5; 12288];
+    let sync_root = || {
+        File::open(saved.parent().unwrap())
+            .unwrap()
+            .sync_all()
+            .unwrap()
+    };
+    fs::write(&saved, &old).unwrap();
+    File::open(&saved).unwrap().sync_all().unwrap();
+    sync_root();
+    let target = format!("{}@before", pool.name);
+    success(
+        ctl()
+            .args(["snapshot", "create", &target])
+            .output()
+            .unwrap(),
+    );
+
+    fs::write(&saved, &new).unwrap();
+    File::open(&saved).unwrap().sync_all().unwrap();
+    fs::rename(&saved, &current).unwrap();
+    sync_root();
+    let mut opened = File::open(&current).unwrap();
+    let inode = opened.metadata().unwrap().ino();
+    let read = |file: &mut File| {
+        file.rewind().unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(read(&mut opened), new);
+    assert_eq!(fs::metadata(&current).unwrap().ino(), inode);
+    assert_eq!(
+        fs::metadata(&saved).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    let rollback = success(
+        ctl()
+            .args(["snapshot", "rollback", &target])
+            .output()
+            .unwrap(),
+    );
+    assert!(String::from_utf8_lossy(&rollback).contains("rolled back to snapshot 'before'"));
+    assert_eq!(read(&mut opened), old);
+    assert_eq!(opened.metadata().unwrap().len(), old.len() as u64);
+    assert_eq!(fs::metadata(&saved).unwrap().ino(), inode);
+    assert_eq!(fs::read(&saved).unwrap(), old);
+    assert_eq!(
+        fs::metadata(&current).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    drop(opened);
+    pool.export();
+
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&saved).unwrap(), old);
+    assert_eq!(fs::metadata(&saved).unwrap().ino(), inode);
+    assert_eq!(
+        fs::metadata(&current).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_rollback_does_not_restore_a_captured_orphan() {
     use std::io::Read;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
