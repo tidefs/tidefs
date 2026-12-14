@@ -5,7 +5,7 @@
 //! sends CP01-framed CreateRequests, and verifies PoolLabelV1 labels on disk.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -20,7 +20,8 @@ use tidefs_storage_node::server::{StorageNode, StorageNodeConfig};
 use tidefs_transport::{NodeInfo, Transport, TransportAddr};
 
 const CLUSTER_POOL_MAGIC: &[u8; 4] = b"CP01";
-const TEST_DEVICE_BYTES: u64 = 1_048_576; // 1 MiB (>MIN_DEVICE_BYTES)
+const TEST_DEVICE_BYTES: u64 =
+    tidefs_local_filesystem::DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -574,7 +575,7 @@ fn cluster_pool_import_binds_request_guid_to_members() {
     use tidefs_types_pool_label_core::PoolState;
 
     let dir = tempfile::tempdir().unwrap();
-    let device = make_test_device(dir.path(), "member", 2 * TEST_DEVICE_BYTES);
+    let device = make_test_device(dir.path(), "member", TEST_DEVICE_BYTES);
     let actual = [0xC1; 16];
     let other = [0xC2; 16];
     let locks = dir.path().join("locks");
@@ -645,109 +646,116 @@ fn cluster_pool_import_binds_request_guid_to_members() {
 
 #[test]
 fn cluster_pool_create_import_and_restart_reimport() {
-    // Phase 1: create cluster pool on two nodes
+    check_cluster_pool_restart_order([1, 2]);
+}
+
+#[test]
+fn cluster_pool_restart_varied_order_nodes_reimport() {
+    check_cluster_pool_restart_order([2, 1]);
+}
+
+fn check_cluster_pool_restart_order(restart_order: [u64; 2]) {
+    use tidefs_types_pool_label_core::PoolState;
+
     let dir = tempfile::tempdir().expect("temp dir");
-    let dev0 = make_test_device(dir.path(), "node1-dev0", TEST_DEVICE_BYTES);
-    let dev1 = make_test_device(dir.path(), "node2-dev0", TEST_DEVICE_BYTES);
-
-    let pool_guid: [u8; 16] = [0xE1; 16];
+    let pool_guid = [0xE1; 16];
     let pool_name = "restart-pool";
-
-    let server1 = TestServer::spawn(1, scratch_store_paths("cpre-s1", 1));
-    let server2 = TestServer::spawn(2, scratch_store_paths("cpre-s2", 1));
-
-    let mut client = Transport::new(9995);
-    let sid1 = connect_client(&mut client, 1, server1.addr());
-    let sid2 = connect_client(&mut client, 2, server2.addr());
-
-    let create_req = |target: u64, dev: &std::path::Path, gi: u32| ClusterPoolCreateRequest {
-        request_id: 1,
-        pool_guid,
-        pool_name: pool_name.to_string(),
-        target_node_id: target,
-        node_devices: vec![NodeDeviceSpec {
-            device_path: dev.to_string_lossy().to_string(),
-            local_device_index: 0,
-            global_device_index: gi,
-            capacity_bytes: TEST_DEVICE_BYTES,
-            failure_domain: FailureDomain {
-                device: 0,
-                node: target,
-                chassis: 0,
-                rack: 0,
-                zone: 0,
-                region: 0,
+    let devices = [
+        make_test_device(dir.path(), "node1-dev0", TEST_DEVICE_BYTES),
+        make_test_device(dir.path(), "node2-dev0", TEST_DEVICE_BYTES),
+    ];
+    let launch = |node_id, phase| {
+        // CP01 leaves a successful import record. Isolate each simulated
+        // node's claims, and use fresh claim state at restart. This test
+        // checks root recovery, not stale-claim takeover.
+        TestServer::spawn_with_import_dir(
+            node_id,
+            vec![dir.path().join(format!("store-{node_id}"))],
+            Some(dir.path().join(format!("locks-{phase}-{node_id}"))),
+        )
+    };
+    let import_local = |server: &TestServer, node_id, member: &Path| {
+        let mut client = Transport::new(node_id);
+        let session = connect_client(&mut client, node_id, server.addr());
+        let response = send_import_request(
+            &mut client,
+            session,
+            &ClusterPoolImportRequest {
+                request_id: 2,
+                pool_guid,
+                target_node_id: node_id,
+                device_paths: vec![member.to_str().unwrap().to_owned()],
+                read_only: false,
             },
-        }],
-        redundancy: ClusterRedundancy::None,
-        placement: ClusterPlacementPolicy::Stripe,
-        allow_file_devices: true,
+        );
+        assert!(response.success, "node {node_id} import: {response:?}");
+        assert_eq!(response.request_id, 2);
+        assert_eq!(response.node_id, node_id);
+        assert_eq!(response.pool_guid, pool_guid);
+        response.committed_root_epoch.expect("committed root epoch")
     };
 
-    let create_resp1 = send_create_request(&mut client, sid1, &create_req(1, &dev0, 0));
-    let create_resp2 = send_create_request(&mut client, sid2, &create_req(2, &dev1, 1));
-    assert!(
-        create_resp1.success,
-        "node 1 create: {:?}",
-        create_resp1.error
-    );
-    assert!(
-        create_resp2.success,
-        "node 2 create: {:?}",
-        create_resp2.error
-    );
+    let servers = [launch(1, "initial"), launch(2, "initial")];
+    let mut creator = Transport::new(9995);
+    let mut original_epochs = [0; 2];
+    for (index, (server, member)) in servers.iter().zip(&devices).enumerate() {
+        let node_id = index as u64 + 1;
+        let session = connect_client(&mut creator, node_id, server.addr());
+        let response = send_create_request(
+            &mut creator,
+            session,
+            &ClusterPoolCreateRequest {
+                request_id: 1,
+                pool_guid,
+                pool_name: pool_name.into(),
+                target_node_id: node_id,
+                node_devices: vec![NodeDeviceSpec {
+                    device_path: member.to_str().unwrap().to_owned(),
+                    local_device_index: 0,
+                    global_device_index: index as u32,
+                    capacity_bytes: TEST_DEVICE_BYTES,
+                    failure_domain: FailureDomain {
+                        device: 0,
+                        node: node_id,
+                        chassis: 0,
+                        rack: 0,
+                        zone: 0,
+                        region: 0,
+                    },
+                }],
+                redundancy: ClusterRedundancy::None,
+                placement: ClusterPlacementPolicy::Stripe,
+                allow_file_devices: true,
+            },
+        );
+        assert!(response.success, "node {node_id} create: {response:?}");
+        original_epochs[index] = import_local(server, node_id, member);
+    }
+    drop(creator);
+    drop(servers); // Join both server threads before restarting either node.
 
-    // Import pool directly to verify committed root is established.
-    let import_dir = dir.path().join("import-locks");
-    std::fs::create_dir_all(&import_dir).expect("create import lock dir");
-    let imported = tidefs_pool_import::pool_import(
-        &[dev0.clone(), dev1.clone()],
-        &import_dir,
-        false,
-        None,
-        None,
-    )
-    .expect("initial pool import");
-    assert!(
-        imported.stats.committed_root_epoch.is_some(),
-        "committed root epoch must be present after create"
-    );
-    assert_eq!(imported.config.pool_uuid, pool_guid, "pool UUID matches");
-
-    // Phase 2: full power loss (stop both servers)
-    server1.stop.store(true, Ordering::Relaxed);
-    server2.stop.store(true, Ordering::Relaxed);
-    thread::sleep(Duration::from_millis(200));
-
-    // Phase 3: restart -- scan labels to prove durability
-    let device_paths: Vec<PathBuf> = vec![dev0.clone(), dev1.clone()];
-    let scan_results = tidefs_pool_scan::scan_labels(&device_paths).expect("scan after restart");
-    assert_eq!(
-        scan_results.len(),
-        2,
-        "both devices should have labels after restart"
-    );
-    for r in &scan_results {
-        assert!(r.label_valid, "label must be valid: {}", r.label_status);
-        assert_eq!(r.pool_guid, Some(pool_guid));
-        assert_eq!(r.pool_name.as_deref(), Some(pool_name));
+    let labels = tidefs_pool_scan::scan_labels(&devices).expect("scan after stop");
+    assert_eq!(labels.len(), 2);
+    for label in labels {
+        assert!(label.label_valid, "{}", label.label_status);
+        assert_eq!(label.pool_guid, Some(pool_guid));
+        assert_eq!(label.pool_name.as_deref(), Some(pool_name));
+        assert_eq!(label.pool_state, Some(PoolState::Active));
     }
 
-    // Phase 4: re-import the pool after restart to prove full recovery.
-    // Use a separate lock dir (simulates stale-lock cleanup after restart).
-    let reimport_dir = dir.path().join("import-locks-restart");
-    std::fs::create_dir_all(&reimport_dir).expect("create reimport lock dir");
-    let reimported =
-        tidefs_pool_import::pool_import(&device_paths, &reimport_dir, false, None, None)
-            .expect("re-import after restart");
-    assert!(
-        reimported.stats.committed_root_epoch.is_some(),
-        "committed root epoch must survive restart"
-    );
-    assert_eq!(
-        reimported.config.pool_uuid, pool_guid,
-        "pool GUID must survive restart"
-    );
+    // Both nodes share a clustered Pool UUID, but their independently
+    // created local members are not one local roster.
+    let mut restarted = Vec::new();
+    for node_id in restart_order {
+        let index = node_id as usize - 1;
+        let server = launch(node_id, "restart");
+        assert_eq!(
+            import_local(&server, node_id, &devices[index]),
+            original_epochs[index],
+            "node {node_id} must recover its committed root after restart",
+        );
+        restarted.push(server);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -797,10 +805,10 @@ fn cluster_pool_import_fails_on_unlabeled_device_after_restart() {
     let resp = send_create_request(&mut client, sid1, &req);
     assert!(resp.success, "node 1 create: {:?}", resp.error);
 
-    server1.stop.store(true, Ordering::Relaxed);
-    thread::sleep(Duration::from_millis(100));
+    drop(client);
+    drop(server1);
 
-    // After restart: scan both devices. The unlabeled one must fail scan.
+    // After shutdown: scan both devices. The unlabeled one must fail scan.
     let scan_both = tidefs_pool_scan::scan_labels(&[dev0.clone(), dev1.clone()]);
     // scan_labels succeeds even when some devices are unlabeled — it reports
     // per-device results and the unlabeled one has label_valid=false.
@@ -820,6 +828,19 @@ fn cluster_pool_import_fails_on_unlabeled_device_after_restart() {
         "unlabeled device status must be explicit: {}",
         scan[1].label_status
     );
+
+    let locks = dir.path().join("import-locks");
+    let before = [std::fs::read(&dev0).unwrap(), std::fs::read(&dev1).unwrap()];
+    let refused =
+        tidefs_pool_import::pool_import(&[dev0.clone(), dev1.clone()], &locks, false, None, None)
+            .unwrap_err();
+    assert!(
+        matches!(refused, tidefs_pool_import::ImportError::Assembly { msg }
+        if msg.contains("every supplied device to be a selected Pool member"))
+    );
+    assert!(!locks.exists());
+    assert_eq!(std::fs::read(&dev0).unwrap(), before[0]);
+    assert_eq!(std::fs::read(&dev1).unwrap(), before[1]);
 
     // Node 1's labeled device alone imports fine (safe partial recovery).
     let single_import = tidefs_pool_import::pool_import(
@@ -915,124 +936,24 @@ fn cluster_pool_import_refuses_mismatched_guid_after_restart() {
     );
     assert!(resp_b.success, "pool B create: {:?}", resp_b.error);
 
-    server1.stop.store(true, Ordering::Relaxed);
-    server2.stop.store(true, Ordering::Relaxed);
-    thread::sleep(Duration::from_millis(100));
+    drop(client);
+    drop(server1);
+    drop(server2);
 
-    // After restart: attempt to import both devices as one pool.
-    let import_dir = dir.path().join("import-locks");
-    std::fs::create_dir_all(&import_dir).expect("create import lock dir");
-    let result = tidefs_pool_import::pool_import(&[dev_a, dev_b], &import_dir, false, None, None);
-    assert!(result.is_err(), "import must fail on GUID mismatch");
-    let err = result.unwrap_err().to_string();
+    // Neither member of a mixed-Pool selection may be activated.
+    let locks = dir.path().join("import-locks");
+    let before = [
+        std::fs::read(&dev_a).unwrap(),
+        std::fs::read(&dev_b).unwrap(),
+    ];
+    let refused =
+        tidefs_pool_import::pool_import(&[dev_a.clone(), dev_b.clone()], &locks, false, None, None)
+            .unwrap_err();
     assert!(
-        err.contains("multiple pools")
-            || err.contains("belong to")
-            || err.contains("mismatch")
-            || err.contains("uuid")
-            || err.contains("GUID")
-            || err.contains("guid")
-            || err.contains("inconsistent"),
-        "error must indicate GUID mismatch / multiple pools, got: {err}"
+        matches!(refused, tidefs_pool_import::ImportError::SuperblockDisagreement { field, .. }
+        if field == "pool_uuid")
     );
-}
-
-#[test]
-fn cluster_pool_restart_varied_order_nodes_reimport() {
-    // Prove that restart order does not affect pool recovery: stop all
-    // nodes, restart with node 2 scanned first, then node 1, and verify
-    // pool labels survive and re-import succeeds irrespective of order.
-    let dir = tempfile::tempdir().expect("temp dir");
-    let dev0 = make_test_device(dir.path(), "node1-dev0", TEST_DEVICE_BYTES);
-    let dev1 = make_test_device(dir.path(), "node2-dev0", TEST_DEVICE_BYTES);
-
-    let pool_guid: [u8; 16] = [0xE2; 16];
-    let pool_name = "varorder-pool";
-
-    let server1 = TestServer::spawn(1, scratch_store_paths("cpvo-s1", 1));
-    let server2 = TestServer::spawn(2, scratch_store_paths("cpvo-s2", 1));
-
-    let mut client = Transport::new(9992);
-    let sid1 = connect_client(&mut client, 1, server1.addr());
-    let sid2 = connect_client(&mut client, 2, server2.addr());
-
-    let create_req = |target: u64, dev: &std::path::Path, gi: u32| ClusterPoolCreateRequest {
-        request_id: 1,
-        pool_guid,
-        pool_name: pool_name.to_string(),
-        target_node_id: target,
-        node_devices: vec![NodeDeviceSpec {
-            device_path: dev.to_string_lossy().to_string(),
-            local_device_index: 0,
-            global_device_index: gi,
-            capacity_bytes: TEST_DEVICE_BYTES,
-            failure_domain: FailureDomain {
-                device: 0,
-                node: target,
-                chassis: 0,
-                rack: 0,
-                zone: 0,
-                region: 0,
-            },
-        }],
-        redundancy: ClusterRedundancy::None,
-        placement: ClusterPlacementPolicy::Stripe,
-        allow_file_devices: true,
-    };
-
-    let create_resp1 = send_create_request(&mut client, sid1, &create_req(1, &dev0, 0));
-    let create_resp2 = send_create_request(&mut client, sid2, &create_req(2, &dev1, 1));
-    assert!(
-        create_resp1.success,
-        "node 1 create: {:?}",
-        create_resp1.error
-    );
-    assert!(
-        create_resp2.success,
-        "node 2 create: {:?}",
-        create_resp2.error
-    );
-
-    // Import the pool to establish committed root.
-    let import_dir = dir.path().join("import-locks");
-    std::fs::create_dir_all(&import_dir).expect("create import lock dir");
-    let imported = tidefs_pool_import::pool_import(
-        &[dev0.clone(), dev1.clone()],
-        &import_dir,
-        false,
-        None,
-        None,
-    )
-    .expect("initial pool import");
-    assert!(imported.stats.committed_root_epoch.is_some());
-
-    // Full power loss.
-    server1.stop.store(true, Ordering::Relaxed);
-    server2.stop.store(true, Ordering::Relaxed);
-    thread::sleep(Duration::from_millis(200));
-
-    // Varied restart order: scan/import node 2 first, then node 1.
-    let scan2 = tidefs_pool_scan::scan_labels(&[dev1.clone()]).expect("scan node 2 first");
-    assert_eq!(scan2.len(), 1);
-    assert!(scan2[0].label_valid);
-    assert_eq!(scan2[0].pool_guid, Some(pool_guid));
-
-    let scan1 = tidefs_pool_scan::scan_labels(&[dev0.clone()]).expect("scan node 1 second");
-    assert_eq!(scan1.len(), 1);
-    assert!(scan1[0].label_valid);
-    assert_eq!(scan1[0].pool_guid, Some(pool_guid));
-
-    // Re-import both devices, proving order independence.
-    let reimport_dir = dir.path().join("import-locks-restart");
-    std::fs::create_dir_all(&reimport_dir).expect("create reimport lock dir");
-    let reimported = tidefs_pool_import::pool_import(
-        &[dev1.clone(), dev0.clone()],
-        &reimport_dir,
-        false,
-        None,
-        None,
-    )
-    .expect("re-import after restart (varied order)");
-    assert!(reimported.stats.committed_root_epoch.is_some());
-    assert_eq!(reimported.config.pool_uuid, pool_guid);
+    assert!(!locks.exists());
+    assert_eq!(std::fs::read(&dev_a).unwrap(), before[0]);
+    assert_eq!(std::fs::read(&dev_b).unwrap(), before[1]);
 }
