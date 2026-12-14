@@ -1038,6 +1038,12 @@ receipt choices. `I1` changes reachability, not the logical choice:
    past an unresolved or contradictory pair and do not rewrite an
    inventory or frame still reachable from any surviving selector.
 
+   The Store's existing receipt selector now rechecks both fixed span
+   copies before it writes a witness for an inventory-only prepare. It
+   compares the retained choice without rereading the inventory. A
+   mismatched copy fences the owner until reopen. This gate does not
+   install `I1` or establish custody for a held range.
+
 An external payload pointer would not solve this on its own: a control
 root and receipt would still have to reach selection, and retrying an
 ordinary control append spends a fresh prefix. The ordered trial reserves

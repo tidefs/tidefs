@@ -23305,8 +23305,41 @@ mod tests {
             }
         }
 
-        // Select the real sealed receipt on the fixture Store without running
-        // writable Pool open's unrelated cleanup. No payload append follows.
+        // Even when recovery resolves I1 from one copy, the writer cannot
+        // publish any part of R1 until both copies agree. Also exercise a
+        // settled live capture whose copies change before the selection.
+        let image = || {
+            use std::io::Read;
+
+            let mut reader = fs::File::open(path).unwrap().take(64 << 20);
+            let mut digest = blake3::Hasher::new();
+            std::io::copy(&mut reader, &mut digest).unwrap();
+            digest.finalize()
+        };
+        let mixed_left = [i0[0], i1[1]];
+        let mixed_right = [i1[0], i0[1]];
+        for (admitted, observed) in [(mixed_left, mixed_left), (mixed_right, mixed_right), (i1, i0)] {
+            write_spans(admitted);
+            let mut store = LocalObjectStore::open_block_device_writable_existing(path, options.clone(), identity).unwrap();
+            assert_eq!(store.find_raw_canonical_prepare(&wire).unwrap(), Some(r1_location.sequence));
+            write_spans(observed);
+            let before = image();
+            assert_invalid_options_reason_contains(
+                store.select_raw_canonical_prepare(r1_location.sequence, &wire),
+                "raw checkpoint predecessor selection changed",
+            );
+            assert_eq!(image(), before, "refusal must not write even a receipt witness");
+            write_spans(i1);
+            let before = image();
+            assert_invalid_options_reason_contains(
+                store.select_raw_canonical_prepare(r1_location.sequence, &wire),
+                "raw span transition requires reopening the Pool member",
+            );
+            assert_eq!(image(), before);
+        }
+
+        // A fresh Store can select the same sealed birth without running
+        // writable Pool cleanup or appending replacement bytes.
         let mut store = LocalObjectStore::open_block_device_writable_existing(path, options.clone(), identity).unwrap();
         store.select_raw_canonical_prepare(r1_location.sequence, &wire).unwrap();
         drop(store);
