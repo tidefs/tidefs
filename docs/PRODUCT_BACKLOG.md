@@ -6396,6 +6396,10 @@ roster. A Linux CLI check verified the configured value before and after the
 claim, refusal without partial output while it was held, and unchanged member
 bytes. Filesystem authentication, live routing, and the setter are unchanged.
 
+**Taken — snajpagent bb61, preserve offline `pool set --devices` confirmations when stdout fails.**
+Distinguish a confirmed setting or clear from a failed update. Keep live
+owner routing and the offline export checks unchanged.
+
 **Read-only exported Pool observations preserve existing import records.**
 On Linux, Pool and filesystem property reads, snapshot listing, and local
 snapshot send now refuse when a dead owner's import record remains. The
