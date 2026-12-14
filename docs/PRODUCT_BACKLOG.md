@@ -39966,12 +39966,13 @@ keeping or rolling back a synced 16 MiB post-snapshot file left room for
 unlink and rollback reached the same 101 MiB. The retained witness was exact
 in all arms. These are refill results, not physical-byte accounting.
 
-**Taken — session e384, retain reclaim work for payload discarded by local filesystem rollback.**
-Start with the singleton root demonstrated above. The publication already
-diffs the authenticated predecessor and successor manifests for metadata;
-check how to hand off discarded payload without losing it on reopen or
-releasing a chunk still selected by another retained root. Keep the queue
-and recovery floor bounded; repeat the physical refill comparison.
+**Bounded singleton root rollback preserves discarded-payload reclaim work.**
+When all omitted payload keys fit the existing checkpoint limits, rollback
+selects the reclaim queue with the new filesystem root. Retained snapshots
+still protect their payload. In the matched singleton comparison, rollback
+rose from 101 to 111 MiB of synced refill and matched unlink. Larger
+differences, deduplication, mirrors and named-filesystem deletion are not
+covered by this result.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent

@@ -40,3 +40,33 @@ bound on reclamation latency. `statvfs` alone did not expose the singleton gap.
 
 CLI SHA-256: `fdd30c70463fc624a307830028d37c3776600acf5347c537845c25e86a8cc487`.
 Six-arm log SHA-256: `13aaf543bbb40e5b9ba6714c320f528bb9b1e3832d422a54c8193d37e588adf9`.
+
+## Matched singleton result
+
+On `6fb7305e4` and that same source plus the rollback queue change, the
+singleton results were:
+
+| Action | Parent synced refill | Candidate synced refill |
+| --- | ---: | ---: |
+| Keep | 105,906,176 | 105,906,176 |
+| Unlink | 116,391,936 | 116,391,936 |
+| Roll back | 105,906,176 | 116,391,936 |
+
+The candidate recovered the 10 MiB refill gap in this paired run. Its
+rollback and unlink arms also reported the same available bytes after
+reopen: 112,062,464. The witness and snapshot checks passed in all arms.
+The separate checkpoint test found the new queue after a cold read-only
+reopen, verified a later snapshot after a reclaim attempt, and confirmed
+that a prepublication I/O failure left the old root and queue unchanged.
+
+The change covers root filesystems on single raw members with deduplication
+disabled when the full payload difference fits the existing bounded
+checkpoint. It does not fix reclaim for larger differences, mirrors, or
+destroyed named filesystems.
+
+Paired log SHA-256:
+
+| Build | Log |
+| --- | --- |
+| Parent | `9b80c4f5dc1bdcdbc0a1dfbd5aec0f50477cc7e99926412a946b475bcaf8d12f` |
+| Candidate | `8a795d45e65f9a8a26684bc20899ab57070dd66d7e78c43a4010de390ed6db9d` |
