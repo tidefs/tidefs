@@ -4112,9 +4112,11 @@ failure object under `--json`. The Linux check covered `dataset list`,
 without inventory rows or property values, unchanged member bytes, and
 the existing text diagnostics when JSON is not requested.
 
-**Taken — snajpagent bb61, report offline dataset inventory setup failures.**
-Preserve the requested output format when offline `dataset list`,
-`filesystem list`, or `volume list` cannot prepare its metadata directory.
+**Offline dataset inventory setup failures preserve JSON output.**
+When metadata directory creation fails, `dataset list`, `filesystem list`,
+and `volume list` report the error without returning inventory rows. The Linux
+tests verified that the member stayed unchanged, no import claim remained,
+and each command returned its expected inventory after a retry.
 
 **Offline Store inspection counts admitted members, not input paths.** The
 Linux FUSE regression reproduced a passing integrity report for a mirror with
