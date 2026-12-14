@@ -3627,11 +3627,28 @@ impl SharedPoolDatasetOwner {
         })
     }
 
-    fn sync_open_directory(&self, path: &str) -> Result<()> {
+    fn sync_open_directory(&self, inode: InodeId) -> Result<()> {
         let mut owner = self.lock_selected();
         let withdraw = || self.open_file_reads.lock().unwrap().fill(None);
         owner
-            .fsync_directory_with_withdrawal(path, &withdraw)
+            .sync_directory_with_withdrawal(
+                |owner| {
+                    if !owner.inode_id_is_allocated(inode) {
+                        return Err(FileSystemError::NotFound {
+                            path: format!("dir-inode:{}", inode.get()),
+                        });
+                    }
+                    let is_directory =
+                        owner.with_stored_inode(inode, |record| record.kind() == NodeKind::Dir)?;
+                    if !is_directory {
+                        return Err(FileSystemError::CorruptState {
+                            reason: "open directory handle does not reference a directory",
+                        });
+                    }
+                    Ok(inode)
+                },
+                &withdraw,
+            )
             .inspect_err(|_| withdraw())
     }
 
@@ -18649,24 +18666,35 @@ impl PoolDatasetOwner {
     /// Per §6.6 of the design spec, this must also cover rename atomicity:
     /// after a crash, either the old name or the new name exists, never both.
     pub fn fsync_directory(&mut self, path: impl AsRef<str>) -> Result<()> {
-        self.fsync_directory_with_withdrawal(path.as_ref(), &|| {})
+        let path = path.as_ref();
+        self.sync_directory_with_withdrawal(
+            |owner| {
+                let attr = owner.stat(path)?;
+                if attr.kind() != NodeKind::Dir {
+                    return Err(FileSystemError::NotDirectory {
+                        path: path.to_string(),
+                    });
+                }
+                Ok(attr.inode_id)
+            },
+            &|| {},
+        )
     }
 
-    fn fsync_directory_with_withdrawal(&mut self, path: &str, withdraw: &impl Fn()) -> Result<()> {
+    fn sync_directory_with_withdrawal(
+        &mut self,
+        resolve: impl FnOnce(&Self) -> Result<InodeId>,
+        withdraw: &impl Fn(),
+    ) -> Result<()> {
         self.ensure_mutation_allowed("synchronize directory")?;
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
         let started = Instant::now();
-        let attr = self.stat(path)?;
-        if attr.kind() != NodeKind::Dir {
-            return Err(FileSystemError::NotDirectory {
-                path: path.to_string(),
-            });
-        }
-        if !self.directory_has_pending_sync_work(attr.inode_id) {
+        let inode = resolve(self)?;
+        if !self.directory_has_pending_sync_work(inode) {
             self.record_fsync_stats(started);
             self.record_full_local_placement_ack_receipt(
                 LocalAckOperation::FsyncDirectory,
-                LocalAckReceiptTarget::inode(attr.inode_id.get()),
+                LocalAckReceiptTarget::inode(inode.get()),
                 None,
             );
             return Ok(());
@@ -18677,8 +18705,8 @@ impl PoolDatasetOwner {
         // A memory-only create batch already lives in this root candidate.
         // Keep it queued until commit verifies the selected root, but do not
         // write a second copy simply to retire it in the same barrier.
-        if log.has_pending_namespace_for_dir(attr.inode_id)
-            && !log.has_only_volatile_creates_for_dir(attr.inode_id)
+        if log.has_pending_namespace_for_dir(inode)
+            && !log.has_only_volatile_creates_for_dir(inode)
         {
             self.flush_mounted_intents(true)?;
             self.filesystem
@@ -18699,7 +18727,7 @@ impl PoolDatasetOwner {
         self.record_fsync_stats(started);
         self.record_full_local_placement_ack_receipt(
             LocalAckOperation::FsyncDirectory,
-            LocalAckReceiptTarget::inode(attr.inode_id.get()),
+            LocalAckReceiptTarget::inode(inode.get()),
             None,
         );
         Ok(())

@@ -8657,9 +8657,9 @@ impl VfsEngine for VfsLocalFileSystem {
         if self.read_only {
             return Ok(());
         }
-        let path = self.inode_path(dh.inode_id)?;
+        // opendir stored the real dataset inode. The handle can outlive its name.
         self.fs
-            .sync_open_directory(&path)
+            .sync_open_directory(dh.inode_id)
             .map_err(|e| map_errno(&e))
     }
 
@@ -21429,17 +21429,64 @@ mod tests {
             .mkdir(root, b"fsyncdir-removed", 0o755, &ctx())
             .unwrap();
         let dh = engine.opendir(dir.inode_id, &ctx()).unwrap();
-
         engine.rmdir(root, b"fsyncdir-removed", &ctx()).unwrap();
 
+        assert_eq!(engine.fsyncdir(&dh, false, &ctx()), Err(Errno::ENOENT));
+        assert_eq!(engine.fsyncdir(&dh, true, &ctx()), Err(Errno::ENOENT));
+        engine.releasedir(&dh).unwrap();
+        assert_eq!(engine.fsyncdir(&dh, false, &ctx()), Err(Errno::EBADF));
+    }
+
+    #[test]
+    fn fsyncdir_displaced_directory_does_not_publish_its_replacement() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let replaced = engine
+            .mkdir(root, b"destination", 0o755, &ctx())
+            .unwrap();
+        let retained = engine.opendir(replaced.inode_id, &ctx()).unwrap();
+        let source = engine.mkdir(root, b"source", 0o755, &ctx()).unwrap();
+        let moved = engine.opendir(source.inode_id, &ctx()).unwrap();
+        engine
+            .rename(root, b"source", root, b"destination", 0, &ctx())
+            .unwrap();
+        engine.fsyncdir(&retained, false, &ctx()).unwrap();
+
+        engine.fs.borrow_mut().set_auto_commit(false).unwrap();
+        let (_, new_file) = engine
+            .create(source.inode_id, b"pending", 0o640, O_RDWR, &ctx())
+            .unwrap();
+        engine.release(&new_file).unwrap();
+        let before = engine.fs.borrow().fsync_stats_snapshot();
+        engine.fsyncdir(&retained, false, &ctx()).unwrap();
+        let after = engine.fs.borrow().fsync_stats_snapshot();
         assert_eq!(
-            engine.fsyncdir(&dh, false, &ctx()).unwrap_err(),
-            Errno::ENOENT
+            after.fsync_do_commit_fallback_count,
+            before.fsync_do_commit_fallback_count
         );
-        assert_eq!(
-            engine.fsyncdir(&dh, true, &ctx()).unwrap_err(),
-            Errno::ENOENT
-        );
+        let owner = engine.fs.borrow();
+        assert!(owner.is_state_dirty());
+        let ack = owner.latest_local_ack_receipt().expect("directory sync receipt");
+        assert_eq!(ack.target.inode_id, Some(replaced.inode_id.get()));
+        drop(owner);
+
+        engine.fsyncdir(&moved, false, &ctx()).unwrap();
+        assert!(!engine.fs.borrow().is_state_dirty());
+        engine.releasedir(&retained).unwrap();
+        engine.releasedir(&moved).unwrap();
+    }
+
+    #[test]
+    fn fsyncdir_named_root_uses_the_real_directory_inode() {
+        let (engine, _td) = temp_dataset_fs("held-dir-dataset");
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let dh = engine.opendir(root, &ctx()).unwrap();
+        assert_ne!(root, dh.inode_id);
+        let (_, file) = engine.create(root, b"child", 0o644, O_RDWR, &ctx()).unwrap();
+        engine.release(&file).unwrap();
+        engine.fsyncdir(&dh, false, &ctx()).unwrap();
+        let ack = engine.fs.borrow().latest_local_ack_receipt().expect("directory sync receipt");
+        assert_eq!(ack.target.inode_id, Some(dh.inode_id.get()));
         engine.releasedir(&dh).unwrap();
     }
 
