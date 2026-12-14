@@ -1329,6 +1329,9 @@ evidence that it used combined file preparation.
      owner withheld clean export. Recovery kept every synced file byte
      and the old volume. Protect the cost of publishing the accepted
      block write while spending the grant. Require both orders to finish.
+     **Taken — session six:** turn both orders into a repeatable mounted
+     `local-volume-snapshot-identity` regression. Check FUSE conversion,
+     ublk sync, export and recovery together on a fresh two-member mirror.
      **[Protect a pending sync across reclaim](design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).**
      Runtime: reproduce the [one-entry removal at root 2,266](../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt).
      Require the queue plan to leave the pending volume's full publication
