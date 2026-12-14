@@ -5867,11 +5867,12 @@ preserved the newest snapshot and live bytes across export and reopen.
 The mirror still commits deletions individually; a later commit failure can
 leave a completed prefix. Grouped singleton pruning is unchanged.
 
-**Taken — snajpagent 841f, refuse unreadable kept manifests before mirror prune.**
-On a complete raw mirror, check the retained manifests read by released-root
-reclaim before selecting the first deletion. Cover manual live prune and
-the corresponding explicit-member preflight without changing grouped
-singleton pruning or scrubbing snapshot data.
+**Mirrored prune checks kept primary manifests before deleting.**
+On Linux, corrupting only the primary manifest of the newest snapshot left
+all three snapshots selected, both live and offline. The offline refusal
+wrote nothing to either member. After repair, both routes pruned exactly the
+two older snapshots and preserved the newest snapshot and live bytes. This
+does not scrub file data or change grouped singleton pruning.
 
 **Named manual snapshot pruning awaits faster root pruning.** In five
 alternating runs on the same six-vCPU Linux 6.8.0-147 guest, optimized TideFS
