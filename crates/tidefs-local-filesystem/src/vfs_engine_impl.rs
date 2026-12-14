@@ -7968,12 +7968,26 @@ impl VfsEngine for VfsLocalFileSystem {
         Ok(attr)
     }
 
-    fn readlink(&self, inode: InodeId, _ctx: &RequestCtx) -> std::result::Result<Vec<u8>, Errno> {
-        let path = self.inode_path(inode)?;
-        self.fs.borrow().read_symlink(&path).map_err(|e| match e {
-            FileSystemError::NotFile { .. } => Errno::EINVAL,
-            _ => map_errno(&e),
-        })
+    fn readlink(&self, inode: InodeId, ctx: &RequestCtx) -> std::result::Result<Vec<u8>, Errno> {
+        // A subtree engine must not resolve an inode outside its mounted view.
+        if self.dataset_root_path.is_some() {
+            self.inode_path(inode)?;
+        }
+        let target = {
+            let fs = self.fs.borrow();
+            if !fs.inode_id_is_allocated(inode) {
+                return Err(Errno::ENOENT);
+            }
+            let record = fs.inode(inode).map_err(|e| map_errno(&e))?;
+            if record.kind() != NodeKind::Symlink {
+                return Err(Errno::EINVAL);
+            }
+            fs.read_content(inode, &record).map_err(|e| map_errno(&e))?
+        };
+        if self.timestamp_policy != TimestampPolicy::Noatime {
+            let _ = self.record_read_access(inode, ctx);
+        }
+        Ok(target)
     }
 
     fn mknod(

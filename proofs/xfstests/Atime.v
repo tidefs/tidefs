@@ -53,6 +53,30 @@ Lemma strict_access now t : access t <> now ->
 Proof. destruct t as [a m c]. cbn; intro Ne. unfold delta; cbn. rewrite !Z.eqb_refl. destruct (Z.eqb_spec a now); cbn; congruence. Qed.
 Theorem noatime_read w nodir isdir now t : read_time w nodir isdir Never now t = t.
 Proof. unfold read_time. now rewrite andb_false_r. Qed.
+
+(* Readlink observes the link inode, not the referent. Errors do not record
+   access. The regular read policy governs a successfully read link. *)
+Definition readlink_times (succeeded writable : bool) p now (link referent : @stamp Z) :=
+  (if succeeded then read_time writable false false p now link else link, referent).
+
+Theorem strict_readlink_changes_only_link_atime now link referent :
+  readlink_times true true Strict now link referent =
+    (Times now (modify link) (change link), referent).
+Proof. reflexivity. Qed.
+
+Theorem refused_or_readonly_readlink_preserves_times success writable p now link referent :
+  success = false \/ writable = false ->
+  readlink_times success writable p now link referent = (link, referent).
+Proof. intros [-> | ->]; [reflexivity | now destruct success]. Qed.
+
+Theorem noatime_readlink_preserves_times success writable now link referent :
+  readlink_times success writable Never now link referent = (link, referent).
+Proof. destruct success; [unfold readlink_times; now rewrite noatime_read | reflexivity]. Qed.
+
+Print Assumptions strict_readlink_changes_only_link_atime.
+Print Assumptions refused_or_readonly_readlink_preserves_times.
+Print Assumptions noatime_readlink_preserves_times.
+
 Definition write_time (now : Z) t := Times (access t) now now.
 Definition rename_time (now : Z) t := Times (access t) (modify t) now.
 Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->
