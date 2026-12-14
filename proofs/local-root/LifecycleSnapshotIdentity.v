@@ -2,6 +2,19 @@
 From Stdlib Require Import Arith Bool List Lia PeanoNat.
 Import ListNotations.
 
+(* A qualified bookmark edit can cross from read-only admission to the
+   writer only for the same filesystem and entry on a writable root. *)
+Definition recovered_bookmark_may_edit (same_filesystem same_entry writable : bool) :=
+  same_filesystem && same_entry && writable.
+
+Theorem recovered_bookmark_requires_same_entry_in_same_filesystem
+    same_filesystem same_entry writable :
+  recovered_bookmark_may_edit same_filesystem same_entry writable = true ->
+  same_filesystem = true /\ same_entry = true /\ writable = true.
+Proof. destruct same_filesystem, same_entry, writable; cbn; intuition discriminate. Qed.
+
+Print Assumptions recovered_bookmark_requires_same_entry_in_same_filesystem.
+
 (* One source filesystem keyspace, held by its exclusive Pool writer. The
    occupancy predicate is true if any transaction key it would write is
    already present (including a receipt or a partial preparation). This

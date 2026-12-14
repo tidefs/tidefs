@@ -359,7 +359,7 @@ pub enum SnapshotBookmarkCommand {
 /// `snapshot bookmark create <pool> <bookmark> <source> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotBookmarkCreateArgs {
-    /// POOL BOOKMARK SOURCE, or POOL/FILESYSTEM@BOOKMARK SOURCE on a live mount
+    /// POOL BOOKMARK SOURCE, or POOL/FILESYSTEM@BOOKMARK SOURCE
     #[arg(
         value_name = "POOL_BOOKMARK_SOURCE",
         num_args = 2..=3,
@@ -389,7 +389,7 @@ pub struct SnapshotBookmarkCreateArgs {
 /// `snapshot bookmark delete <pool> <bookmark> [--devices <dev>...]`
 #[derive(Args, Debug)]
 pub struct SnapshotBookmarkDeleteArgs {
-    /// POOL BOOKMARK, or POOL/FILESYSTEM@BOOKMARK on a live mount
+    /// POOL BOOKMARK, or POOL/FILESYSTEM@BOOKMARK
     #[arg(value_name = "POOL_AND_BOOKMARK", num_args = 1..=2, required = true)]
     pub operands: Vec<String>,
 
@@ -2456,7 +2456,7 @@ fn delete_admitted_bookmark(
     fs.delete_bookmark(bookmark).map_err(|error| error.to_string())
 }
 
-fn route_qualified_live_bookmark(raw: &str, source: Option<&str>, devices: Option<&[PathBuf]>) -> ! {
+fn handle_qualified_bookmark(raw: &str, source: Option<&str>, devices: Option<&[PathBuf]>) {
     let operation = if source.is_some() { "bookmark create" } else { "bookmark delete" };
     let target = parse_named_snapshot_target(raw)
         .and_then(|target| {
@@ -2466,23 +2466,33 @@ fn route_qualified_live_bookmark(raw: &str, source: Option<&str>, devices: Optio
             Ok(target)
         })
         .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    let (_, bookmark) = target.target.rsplit_once('@').expect("parsed bookmark target");
     // Omit the legacy `bookmark` argument. An old owner must reject the
     // request, not treat the child bookmark as an edit to the Pool root.
-    let mut args = super::live_owner::live_admin_args([("target", LivePoolAdminArg::String(target.target))]);
+    let mut args = super::live_owner::live_admin_args([("target", LivePoolAdminArg::String(target.target.clone()))]);
     if let Some(source) = source {
         args.0.insert("source".into(), LivePoolAdminArg::String(source.to_owned()));
     }
-    if let Some(devices) = devices {
-        let config = scan_device_pool_config(&target.pool, devices, operation);
-        super::live_owner::route_or_refuse_active_for_uuid_with_args(
-            "snapshot", operation, &target.pool, config.pool_uuid,
-            config.state == tidefs_types_pool_label_core::PoolState::Active, args,
+    let Some(devices) = devices else {
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "snapshot", operation, &target.pool, false, args,
         );
-        volume_snapshot_exit(operation, "qualified bookmark edits require a live mounted filesystem".into(), false);
+    };
+    if let Some(source) = source {
+        let summary = change_exported_filesystem_snapshot(
+            &target.pool, &target.source, devices, operation, args,
+            |fs| fs.check_bookmark_create(bookmark, source).map(ControlFlow::Continue).map_err(|error| error.to_string()),
+            |fs, admitted| create_admitted_bookmark(fs, bookmark, source, admitted),
+        ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+        print_bookmark_created(&target.target, &summary);
+    } else {
+        let summary = change_exported_filesystem_snapshot(
+            &target.pool, &target.source, devices, operation, args,
+            |fs| fs.check_bookmark_delete(bookmark).map(ControlFlow::Continue).map_err(|error| error.to_string()),
+            |fs, admitted| delete_admitted_bookmark(fs, bookmark, admitted),
+        ).unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+        print_bookmark_deleted(&target.target, &summary);
     }
-    super::live_owner::route_unique_reachable_owner_with_format_and_args(
-        "snapshot", operation, &target.pool, false, args,
-    );
 }
 
 fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
@@ -2491,7 +2501,7 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
     if args.backing_dir.is_none() {
         if let [target, source] = args.operands.as_slice() {
             if target.contains('@') {
-                route_qualified_live_bookmark(target, Some(source), args.devices.as_deref());
+                return handle_qualified_bookmark(target, Some(source), args.devices.as_deref());
             }
         }
     }
@@ -2516,8 +2526,9 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(
+        change_exported_filesystem_snapshot(
             pool,
+            "root",
             devices,
             "bookmark create",
             live_args,
@@ -2546,9 +2557,13 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
     };
     let summary =
         result.unwrap_or_else(|error| volume_snapshot_exit("bookmark create", error, false));
+    print_bookmark_created(&summary.name, &summary);
+}
+
+fn print_bookmark_created(name: &str, summary: &BookmarkSummary) {
     println!(
         "bookmark '{}' created from '{}' (source tx={}, source gen={}, created gen={})",
-        summary.name,
+        name,
         summary.source_snapshot,
         summary.source_transaction_id,
         summary.source_generation,
@@ -2562,7 +2577,7 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
     if args.backing_dir.is_none() {
         if let [target] = args.operands.as_slice() {
             if target.contains('@') {
-                route_qualified_live_bookmark(target, None, args.devices.as_deref());
+                return handle_qualified_bookmark(target, None, args.devices.as_deref());
             }
         }
     }
@@ -2583,8 +2598,9 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(
+        change_exported_filesystem_snapshot(
             pool,
+            "root",
             devices,
             "bookmark delete",
             live_args,
@@ -2612,9 +2628,13 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
     };
     let summary =
         result.unwrap_or_else(|error| volume_snapshot_exit("bookmark delete", error, false));
+    print_bookmark_deleted(&summary.name, &summary);
+}
+
+fn print_bookmark_deleted(name: &str, summary: &SnapshotSummary) {
     println!(
         "bookmark '{}' deleted (source tx={}, source gen={}, created gen={})",
-        summary.name,
+        name,
         summary.source_transaction_id,
         summary.source_generation,
         summary.created_at_generation
@@ -2694,8 +2714,9 @@ fn change_snapshot_hold(
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(
-            pool, devices, operation, live_args,
+        change_exported_filesystem_snapshot(
+            pool,
+            "root", devices, operation, live_args,
             |fs| inspect_snapshot_hold_change(fs, &name, adjustment)
                 .map(ControlFlow::Continue)
                 .map_err(|error| format!("failed to {operation} '{name}': {error}")),
@@ -2753,8 +2774,16 @@ fn require_writable_snapshot_root(fs: &LocalFileSystem) -> Result<(), String> {
     Ok(())
 }
 
-fn change_exported_snapshot_root<A, T>(
+fn require_admitted_snapshot_filesystem(fs: &LocalFileSystem, dataset: [u8; 16]) -> Result<(), String> {
+    if fs.mounted_dataset_id() != dataset {
+        return Err(format!("filesystem '{}' changed identity during writable recovery", fs.mounted_dataset_path()));
+    }
+    Ok(())
+}
+
+fn change_exported_filesystem_snapshot<A, T>(
     pool: &str,
+    filesystem: &str,
     devices: &[PathBuf],
     operation: &str,
     live_args: LivePoolAdminArgs,
@@ -2793,20 +2822,22 @@ fn change_exported_snapshot_root<A, T>(
             return Err("opened member name no longer matches the requested Pool".into());
         }
         let key = super::required_root_authentication_key(&format!("snapshot {operation}"))?;
-        let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
-            .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+        let fs = LocalFileSystem::open_mounted_on_pool(
+            read_only, filesystem, options.clone(), LocalStorageAllocatorPolicy::default(), key,
+            RecoveryPolicy::ReadOnly,
+        ).map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
         let plan = inspect(&fs)?;
         if matches!(plan, ControlFlow::Continue(_)) {
             require_writable_snapshot_root(&fs)?;
         }
-        Ok((key, plan))
+        Ok((key, fs.mounted_dataset_id(), plan))
     })();
-    let (key, admitted) = match preflight {
-        Ok((_, ControlFlow::Break(report))) => {
+    let (key, dataset, admitted) = match preflight {
+        Ok((_, _, ControlFlow::Break(report))) => {
             owner.export().map_err(|error| format!("release read-only import claim: {error}"))?;
             return Ok(report);
         }
-        Ok((key, ControlFlow::Continue(admitted))) => (key, admitted),
+        Ok((key, dataset, ControlFlow::Continue(admitted))) => (key, dataset, admitted),
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -2825,7 +2856,7 @@ fn change_exported_snapshot_root<A, T>(
     }
     let mut fs = match LocalFileSystem::open_mounted_on_pool(
         writable,
-        "root",
+        filesystem,
         options,
         LocalStorageAllocatorPolicy::default(),
         key,
@@ -2834,7 +2865,9 @@ fn change_exported_snapshot_root<A, T>(
         Ok(fs) => fs,
         Err(error) => return Err(release_snapshot_claim_for_recovery(owner, format!("writable filesystem open failed: {error}"))),
     };
-    let result = require_writable_snapshot_root(&fs).and_then(|()| change(&mut fs, admitted));
+    let result = require_admitted_snapshot_filesystem(&fs, dataset)
+        .and_then(|()| require_writable_snapshot_root(&fs))
+        .and_then(|()| change(&mut fs, admitted));
     if fs.mutation_requires_reopen() {
         let error = result.err().unwrap_or_else(|| "filesystem requires reopen".into());
         drop(fs);
@@ -3016,8 +3049,9 @@ fn handle_prune(args: SnapshotPruneArgs) {
     };
     let report = if let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) {
         let pool = args.pool.as_deref().expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(
+        change_exported_filesystem_snapshot(
             pool,
+            "root",
             devices,
             "prune",
             live_args,
