@@ -22144,6 +22144,17 @@ fn offline_integrity_preserves_a_dead_owners_import_record() {
 #[test]
 #[ignore = "requires an isolated Linux guest with writable TideFS runtime directories"]
 fn offline_integrity_refuses_a_name_changed_after_discovery() {
+    check_offline_pool_name_change("integrity-check", false);
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with cc and writable TideFS runtime directories"]
+fn offline_status_preserves_name_mismatch_when_claim_release_fails() {
+    check_offline_pool_name_change("status", false);
+    check_offline_pool_name_change("status", true);
+}
+
+fn check_offline_pool_name_change(operation: &str, fail_release: bool) {
     use rustix::fs::{flock, FlockOperation};
     use std::os::unix::fs::{symlink, FileExt};
     use tidefs_types_pool_label_core::{
@@ -22153,7 +22164,7 @@ fn offline_integrity_refuses_a_name_changed_after_discovery() {
     };
 
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "integrity-name");
+    let pool = Pool::new(work.path(), "inspection-name");
     File::options()
         .write(true)
         .open(&pool.member)
@@ -22161,11 +22172,9 @@ fn offline_integrity_refuses_a_name_changed_after_discovery() {
         .set_len(64 << 20)
         .unwrap();
     let created = json(pool.create().arg("--no-mount"));
-    json(
-        ctl()
-            .args(["filesystem", "create", &pool.name, "--devices"])
-            .arg(&pool.member),
-    );
+    if operation == "integrity-check" {
+        json(ctl().args(["filesystem", "create", &pool.name, "--devices"]).arg(&pool.member));
+    }
 
     let replacement = work.path().join("renamed.img");
     fs::copy(&pool.member, &replacement).unwrap();
@@ -22213,11 +22222,20 @@ fn offline_integrity_refuses_a_name_changed_after_discovery() {
     let check = |name| {
         let mut command = ctl();
         command
-            .args(["pool", "integrity-check", name, "--devices"])
+            .args(["pool", operation, name, "--devices"])
             .arg(&selected);
         command
     };
-    assert_eq!(json(&mut check(&pool.name))["pass"], true);
+    let assert_success = |report: Value, name: &str| {
+        if operation == "status" {
+            assert_eq!(report["pool_name"], name, "{report}");
+            assert_eq!(report["health"], "ONLINE", "{report}");
+        } else {
+            assert_eq!(report["pass"], true, "{report}");
+            assert_eq!(report["pool"], name, "{report}");
+        }
+    };
+    assert_success(json(&mut check(&pool.name)), &pool.name);
     let digest = |path| {
         blake3::Hasher::new()
             .update_reader(File::open(path).unwrap())
@@ -22227,9 +22245,18 @@ fn offline_integrity_refuses_a_name_changed_after_discovery() {
     let before = [digest(&pool.member), digest(&replacement)];
     let lock_dir = Path::new("/run/tidefs/import");
     let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let mut command = check(&pool.name);
+    if fail_release {
+        let library = work.path().join("fail-import-claim.so");
+        assert!(Command::new("cc").args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+            .arg(&library)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+            .status().unwrap().success());
+        command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+    }
     let gate = File::open(lock_dir).unwrap();
     flock(&gate, FlockOperation::LockExclusive).unwrap();
-    let mut child = check(&pool.name)
+    let mut child = command
         .arg("--json")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -22244,7 +22271,7 @@ fn offline_integrity_refuses_a_name_changed_after_discovery() {
         if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
             let _ = child.kill();
             panic!(
-                "integrity check did not reach import admission: {:?}",
+                "Pool inspection did not reach import admission: {:?}",
                 child.wait_with_output().unwrap()
             );
         }
@@ -22262,33 +22289,34 @@ fn offline_integrity_refuses_a_name_changed_after_discovery() {
         if Instant::now() >= deadline {
             let _ = child.kill();
             panic!(
-                "integrity check did not return after admission: {:?}",
+                "Pool inspection did not return after admission: {:?}",
                 child.wait_with_output().unwrap()
             );
         }
         thread::sleep(Duration::from_millis(5));
     }
     let output = child.wait_with_output().unwrap();
-    assert!(!claim.exists(), "{output:?}");
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "reselected Pool name was not refused: {output:?}"
-    );
+    if fail_release {
+        assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+        fs::remove_file(&claim).unwrap();
+    } else {
+        assert!(!claim.exists(), "{output:?}");
+    }
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["pass"], false, "{report}");
-    assert!(report.get("pool_uuid").is_none(), "{report}");
-    assert!(report.get("verifier").is_none(), "{report}");
-    assert!(
-        report["error"].as_str().unwrap().contains(&format!(
-            "opened members belong to Pool '{other}', not '{}'",
-            pool.name
-        )),
-        "{report}"
-    );
-    let control = json(&mut check(other));
-    assert_eq!(control["pass"], true, "{control}");
-    assert_eq!(control["pool"], other);
+    let error = report["error"].as_str().unwrap();
+    if operation == "status" {
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("health").is_none(), "{report}");
+        assert!(error.contains(&format!("devices belong to pool '{other}', not '{}'", pool.name)), "{report}");
+    } else {
+        assert_eq!(report["pass"], false, "{report}");
+        assert!(report.get("pool_uuid").is_none() && report.get("verifier").is_none(), "{report}");
+        assert!(error.contains(&format!("opened members belong to Pool '{other}', not '{}'", pool.name)), "{report}");
+    }
+    assert_eq!(error.contains("release import lock"), fail_release, "{report}");
+    assert_success(json(&mut check(other)), other);
     assert!(!claim.exists());
     assert_eq!([digest(&pool.member), digest(&replacement)], before);
 }
