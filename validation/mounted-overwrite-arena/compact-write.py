@@ -68,12 +68,11 @@ class Case:
         return proc
 
     def lane(self, lane, hold=False, stage=None, hint_error=False, hold_tail=None, held_pool=0,
-             protected=False, hold_unread=None, trace_file="write.rows", prepaid=False, tail_pool=None):
+             protected=False, hold_unread=None, trace_file="write.rows", prepaid=False):
         # The first writable epoch leaves grain 3 as the first free row.
         gates = (*self.ids[held_pool][:2], 3, self.path) if hold else ()
         if hold_tail is not None:
-            tail_pool = held_pool if tail_pool is None else tail_pool
-            gates += (*self.ids[tail_pool][:2], 5, hold_tail)
+            gates += (*self.ids[held_pool][:2], 5, hold_tail)
         cap = 1 if self.pair and not (self.overlap or self.group) and lane == "write" else 2
         env = self.cut_env(0, stage) if stage else None
         if lane == "write" and (self.write_trace or self.group):
@@ -519,42 +518,53 @@ def protected_owner_death(case, held, prepaid=False):
 def prepaid_saturation(case, held, prepaid):
     assert prepaid
     peer = 1 - held
-    peer_gate = case.path / "held-peer"
-    peer_gate.mkdir()
     case.lane("read")
     initial = case.choices(held)
     case.mount(held, valid=False, separate=True, prepaid=True, refusal=b"compact WRITE startup grant:")
     assert case.choices(held) == initial
     assert not (case.locks / case.ids[held][0]).exists()
-    case.lane("write", held_pool=held, prepaid=True, hold_tail=peer_gate, tail_pool=peer)
+    case.lane("write", held_pool=held, prepaid=True)
     lead = case.mount(held, separate=True, prepaid=True)
-    # Hold the peer's second wide write (grains 5/6). The attempt at a
-    # narrow WRITE is disjoint and would otherwise fit the mount's two
-    # flights. It must not reach the broker or advance the local frontier.
-    guest = case.mount(peer, separate=True, prepaid=True)
+    guest = case.mount(peer, cut="before-witness", generation=5, separate=True, prepaid=True)
     exact(case.alpha(peer, ord("Z")), b"")
     assert case.head(peer) == (4, 15, 2, 3)
+    before = case.choices(peer)
+    (case.path / "arm").touch(exist_ok=False)
     alpha = case.alpha(peer, ord("Q"))
-    until((peer_gate / "started").exists, "peer wide provider did not enter its gate")
+    until((case.path / "cut-ready").exists, "peer publisher did not park before the witness")
+
+    # The worker returned success, but the one-job peer must still
+    # charge its placement until publication completes.
+    trace = case.path / "write.rows"
+    wire = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
+    until(lambda: trace.stat().st_size >= 2 * wire["BROKER"].size, "pre-publication broker receipts missing")
+    first, second = wire["broker_rows"](trace)
+    check_width_receipt(first, case.ids[peer], guest.pid, 1, 3, 2, 1)
+    check_width_receipt(second, case.ids[peer], guest.pid, 4, 5, 2, 1)
+    case.grain(peer, 5, ord("Q"))
+    case.grain(peer, 6, ord("q"))
     fails(case.write(peer, "beta", ord("U")), errno.EAGAIN)
-    assert alpha.poll() is None and case.head(peer) == (4, 15, 2, 3)
+    assert alpha.poll() is None and case.choices(peer) == before
+    case.grain(peer, 7, 0)
     exact(case.alpha(held, ord("W")), b"")
     assert case.head(held) == (4, 15, 2, 3)
     case.check_alpha(held, ord("W"))
-    (peer_gate / "release").touch(exist_ok=False)
+    assert alpha.poll() is None and case.choices(peer) == before
+    until(lambda: trace.stat().st_size >= 3 * wire["BROKER"].size, "other Pool's broker receipt missing")
+    one, two, leader = wire["broker_rows"](trace)
+    assert (one, two) == (first, second)
+    check_width_receipt(leader, case.ids[held], lead.pid, 1, 3, 2, 1)
+
+    (case.path / "cut-release").touch(exist_ok=False)
     exact(alpha, b"")
     assert case.head(peer) == (5, 16, 2, 6)
     exact(case.write(peer, "beta", ord("Y")), b"")
     assert case.head(peer) == (6, 17, 2, 8)
     # The third body must not reclaim a still-live or retained grain.
     case.grain(peer, 7, ord("Y"))
-    trace = case.path / "write.rows"
-    wire = runpy.run_path(str(pathlib.Path(__file__).with_name("write-phases.py")))
     until(lambda: trace.stat().st_size >= 4 * wire["BROKER"].size, "prepaid saturation receipts missing")
-    first, leader, second, tail = wire["broker_rows"](trace)
-    check_width_receipt(first, case.ids[peer], guest.pid, 1, 3, 2, 1)
-    check_width_receipt(leader, case.ids[held], lead.pid, 1, 3, 2, 1)
-    check_width_receipt(second, case.ids[peer], guest.pid, 4, 5, 2, 1)
+    one, two, three, tail = wire["broker_rows"](trace)
+    assert (one, two, three) == (first, second, leader)
     check_width_receipt(tail, case.ids[peer], guest.pid, 7, 7, 1, 1)
     case.check_wire(peer, [2 * GRAIN, 2 * GRAIN, GRAIN, GRAIN])
     case.stop(held, lead)
@@ -566,7 +576,7 @@ def prepaid_saturation(case, held, prepaid):
         for grain, original in enumerate(b"ABC"):
             case.grain(idx, grain, original)
         case.stop(idx, cold)
-    print(f"PASS held Pool {peer}: prepaid pressure refused before posting", flush=True)
+    print(f"PASS held Pool {peer}: prepaid pressure refused after worker success and before selection", flush=True)
 
 
 def check_restart_receipts(rows, ids, held, new_pid, peer_pid, *, peer_epoch=2):

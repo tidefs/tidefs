@@ -209,9 +209,12 @@ body use the existing transport. The grant remains charged through
 publication on the mount. The broker still checks the exact import
 record, live owner, and workload limits before dispatch.
 
-This mode checks refusal before mounting without a broker; local
-saturation before a body is posted; takeover after old providers drain;
-and restart with an unread WRITE. The surviving mount must reject a
+This mode checks mount refusal without a broker and takeover after old
+providers drain. The saturation case parks selection before the witness,
+after the broker completed the body. The second write must still get
+local `EAGAIN` without posting a body or advancing its birth sequence.
+The other Pool can publish while selection is parked. The restart case
+leaves a WRITE unread. The surviving mount must reject a
 WRITE after losing its old grant. Reopen it before testing a fresh
 registration. The trial assumes cooperating compact mounts. It does
 not bound arbitrary descriptor traffic or measure throughput.
