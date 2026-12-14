@@ -55445,12 +55445,29 @@ focused canonical frame and voter tests passed.
 - Installed CLI SHA-256: `ccb8ef53ff3dfd1297212fdd7e4e399aac6879c7ef745d8aaf0fcc4ddda2d2a3`.
 - Control and replacement regression logs, SHA-256: `0e0f60d582319cebfcbc340fdac80271ae6dcc3700ccbbd6810a6b9ea0720822`.
 
-**Taken — session nine, recover a drained clustered filesystem writer return.**
-After the Linux mount stops, finish only the exact drained writer return if
-the holder is lost during handback. Reuse authenticated return authority;
-never reopen the holder, reconstruct drain from an absent mount, or release
-an unresolved filesystem edit. Test the cut and an independent successor on
-separate Linux kernels.
+**Fixed — recover a drained clustered filesystem writer return.**
+The old CLI lost its return authority if the holder died after unmount but
+before submitting the return. The holder now saves the authenticated drain
+before submission. Use [the exact return recovery command](../validation/clustered-filesystem/README.md#recover-a-drained-filesystem-writer-return)
+with the original private state and credentials. It does not activate the
+holder, reconstruct drain from an absent mount, or release an unresolved edit.
+
+On installed Linux `7.0.0-44-generic`, the switch cut the unmounted holder
+before the return connection reached any voter. An independent writer was
+refused on the original grant. After a second leader cut, the original holder
+restarted from the same state disk, refused the wrong serial, checkpointed the
+new recall round, and confirmed the same committed index twice. A fresh writer
+then mounted, verified the committed rename and returned its grant. All three
+voters recovered exactly one edit. Ordinary FUSE, block return renewal, block
+lost receipt with full stdout, and Rocq checks passed. These were VM kernel
+cuts, not physical power-cut or signed release checks.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Prior CLI lost the drain record | `c7fb415419999bfe8ce9bd5931cf5fef9d5720592725512818e71630ef9956ad` |
+| Installed candidate CLI | `baca6562b20a2f1917b3f63329414a2f8f1237467bb4976788882061b6abac74` |
+| Linux FUSE cut and ordinary control | `d7da7dcd5da272e627b4157b928e68f00ed890a2d04934c8d298c3779c332cac` |
+| Linux ublk return controls | `315b0c427f786e4b71f108ae689a7d6a2456bf7be72c0311f78a9f0e75d5e754` |
 
 **Fixed — report completed clustered filesystem provisioning when stdout fails.**
 The old CLI panicked after seed installation and after enrollment. If stdout

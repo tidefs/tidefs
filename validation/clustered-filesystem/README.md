@@ -1049,6 +1049,25 @@ completed enrollment but cannot print its receipt, keep the same device and
 journal and verify them with the same operands without `--create`. Neither
 receipt confirms quorum or starts a voter.
 
+## Recover a drained filesystem writer return
+
+If handback stopped after local drain, use the original holder's private
+state directory, key, and certificate. Run `tidefsctl cluster
+filesystem-recover-return --grant SERIAL` with the same pool, filesystem,
+holder, and voter service flags as `filesystem-mount`, omitting the mountpoint
+and `--handoff-timeout`. Use an absolute `--state-dir`. Take the exact serial
+from the holder's diagnostic or the blocking reservation reported by quorum.
+Do not delete or recreate state, or copy it to a different holder.
+
+Exit `0` reports the quorum-committed return index. Exit `2` means unconfirmed;
+keep the checkpoint and retry with the same inputs after restoring quorum.
+Exit `1` reports a local error, including a missing or invalid checkpoint.
+If stdout could not deliver a confirmed receipt, the same retry retrieves its
+index. The command can save a newer authenticated recall for the same grant;
+it cannot mount, acquire a grant, start recall, or unblock an unresolved edit.
+A dead holder or an absent mount does not prove drain. If the holder never
+saved a checkpoint, this command cannot recover its grant.
+
 ## Separate Linux VM recovery
 
 Run `machine.py` in private mount and network namespaces on a Linux test
@@ -1067,6 +1086,11 @@ writes and check that the resulting device cannot be selected as a seed.
 Add `--provision-stdout-full` with `--raw-members` to lose both provisioning
 receipts on the first voter, verify the existing member and journal, and
 boot the clustered FUSE workload with them.
+Add `--holder-return-cut` to withhold the first return TLS connection,
+kill the unmounted holder, and show that a distinct holder still cannot
+mount. Then kill the elected voter. The original holder boots with its
+unchanged private state, saves the new recall round and confirms the same
+exact receipt twice. The successor mounts and verifies the committed edit.
 
 Use `--raw-members --member-mib 512 --measure-raw-frontier --expect-bounded`
 to require less than 1 MiB of member reads before service and in the first

@@ -23,8 +23,9 @@ reuse=0
 split=0
 warm_reply=0
 minority=0
+return_cut=0
 for arg in $(cat /proc/cmdline); do
-    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; tfs_reuse=*) reuse=${arg#*=} ;; tfs_split=*) split=${arg#*=} ;; tfs_warm_reply=*) warm_reply=${arg#*=} ;; tfs_minority=*) minority=${arg#*=} ;; esac
+    case "$arg" in tfs_mode=*) mode=${arg#*=} ;; tfs_operation=*) operation=${arg#*=} ;; tfs_raw=*) raw=${arg#*=} ;; tfs_measure=*) measure=${arg#*=} ;; tfs_root_cut=*) root_cut=${arg#*=} ;; tfs_reuse=*) reuse=${arg#*=} ;; tfs_split=*) split=${arg#*=} ;; tfs_warm_reply=*) warm_reply=${arg#*=} ;; tfs_minority=*) minority=${arg#*=} ;; tfs_return_cut=*) return_cut=${arg#*=} ;; esac
 done
 ip link set lo up || fail loopback
 ip link set eth0 up || fail ethernet
@@ -56,9 +57,14 @@ if [ "$slot" -le 3 ]; then
         --peer-certificate /cert/v1.der /cert/v2.der /cert/v3.der \
         --filesystem-member "$member_path" --filesystem-member-id "$(cat /member)" \
         --holder-service-address "192.0.2.$slot:17660" --holder-service-incarnation 1 \
-        --holder-service-certificate "/cert/s$slot.der" --holder-service-key "/cert/s$slot.key" \
-        --writer-id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
-        --writer-incarnation 1 1 --writer-certificate /cert/w1.der /cert/w2.der
+        --holder-service-certificate "/cert/s$slot.der" --holder-service-key "/cert/s$slot.key"
+    if [ "$return_cut" = 1 ]; then
+        set -- "$@" --writer-id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb cccccccccccccccccccccccccccccccc \
+            --writer-incarnation 1 1 1 --writer-certificate /cert/w1.der /cert/w2.der /cert/w3.der
+    else
+        set -- "$@" --writer-id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+            --writer-incarnation 1 1 --writer-certificate /cert/w1.der /cert/w2.der
+    fi
     if [ "$mode" = bootstrap ]; then set -- "$@" --bootstrap-filesystem; fi
     case "$root_cut" in
         backup)
@@ -80,16 +86,52 @@ if [ "$slot" -le 3 ]; then
     fail 'voter exited unexpectedly'
 fi
 case "$mode" in
-    first|lost|lost-replay) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    first|lost|lost-replay|recover-return) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
     replacement) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+    blocked) who=3; id=cccccccccccccccccccccccccccccccc ;;
     *) fail 'invalid holder mode' ;;
 esac
-set -- "$@" --holder-id "$id" --holder-incarnation 1 --state-dir /state/holder \
+holder_state=/state/holder
+if [ "$mode" = blocked ]; then holder_state=/run/blocked-holder; fi
+set -- "$@" --holder-id "$id" --holder-incarnation 1 --state-dir "$holder_state" \
     --holder-certificate "/cert/w$who.der" --holder-key "/cert/w$who.key" \
     --service-address 192.0.2.1:17660 192.0.2.2:17660 192.0.2.3:17660 \
     --service-name s1 s2 s3 --service-incarnation 1 1 1 \
     --service-certificate /cert/s1.der /cert/s2.der /cert/s3.der
-mkdir -m 0700 /state/holder
+if [ "$mode" = recover-return ]; then
+    set -- "$@" --grant
+    # The first holder is the only one to have been granted access. The
+    # independent contender checked that its exact grant 1 still blocks it.
+    save_checkpoint_path() {
+        [ "$#" = 1 ] && [ -f "$1" ] || fail 'unmounted holder did not save exactly one return checkpoint'
+        checkpoint=$1
+    }
+    save_checkpoint_path "$holder_state"/*.returned
+    previous=$(sha256sum "$checkpoint") || fail 'hash original checkpoint'
+    wrong=$(tidefsctl cluster filesystem-recover-return "$@" 2 2>&1) && fail 'wrong grant recovered'
+    case "$wrong" in *'no valid checkpoint for grant 2'*) ;; *) fail "$wrong" ;; esac
+    receipt=$(tidefsctl cluster filesystem-recover-return "$@" 1) || fail 'recover exact return'
+    case "$receipt" in *"holder $id incarnation 1 grant 1 committed at index "*) ;; *) fail "$receipt" ;; esac
+    renewed=$(sha256sum "$checkpoint") || fail 'hash renewed checkpoint'
+    [ "$previous" != "$renewed" ] || fail 'recovery did not save the new recall round'
+    repeated=$(tidefsctl cluster filesystem-recover-return "$@" 1) || fail 'replay exact receipt'
+    [ "$(sha256sum "$checkpoint")" = "$renewed" ] || fail 'replaying the receipt changed the checkpoint'
+    # The attesting slot can change; compare the exact grant and release index.
+    [ "${receipt% (voter *)}" = "${repeated% (voter *)}" ] || fail 'release receipt changed'
+    ! grep -Fq ' /mnt ' /proc/self/mountinfo || fail 'return replay exposed a filesystem'
+    echo "FS-RECOVERED-RETURN: $receipt"
+    echo 'FS-COMMITTED-RETURN'
+    poweroff -f
+fi
+mkdir -m 0700 "$holder_state"
+if [ "$mode" = blocked ]; then
+    blocked=$(tidefsctl cluster filesystem-mount /mnt "$@" 2>&1) && fail 'successor mounted before return'
+    case "$blocked" in *'holder=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa incarnation=1 grant=1 mode=write recall-requested=true;'*) ;;
+        *) fail "$blocked" ;; esac
+    ! grep -Fq ' /mnt ' /proc/self/mountinfo || fail 'blocked successor exposed a filesystem'
+    echo "FS-BLOCKED-SUCCESSOR: $blocked"
+    poweroff -f
+fi
 echo "FS-STAGE launching $mode holder"
 # The host can stop the VM before this script reaches its own timeout.
 # Keep holder diagnostics on the serial console as they happen.

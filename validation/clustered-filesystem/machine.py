@@ -22,6 +22,7 @@ from seed import DATA, FS, POOL, Lab as Seed, durable, fingerprint, require
 HERE = Path(__file__).resolve().parent
 VOTERS = (1, 2, 3)
 BLOCK = 4096
+RETURN = b'tidefs-return/1'
 LABEL_AREA = 1 << 20
 REUSE_WARM = 7
 CROSS_WARM = 5
@@ -265,7 +266,7 @@ def stage(opts):
                 HERE / 'hold-root-copy.c', '-o', base / 'bin/hold-root-copy.so', '-ldl'], check=True)
     for executable in ('init', 'bin/tidefsctl', 'bin/busybox'):
         (base / executable).chmod(0o755)
-    for name in ('sh', 'mount', 'umount', 'ip', 'cat', 'mkdir', 'chmod', 'grep', 'sleep', 'poweroff'):
+    for name in ('sh', 'mount', 'umount', 'ip', 'cat', 'mkdir', 'chmod', 'grep', 'sleep', 'poweroff', 'sha256sum'):
         (base / 'bin' / name).symlink_to('busybox')
     for path in runtime(opts.cli):
         target = base / path.relative_to('/')
@@ -281,6 +282,8 @@ def stage(opts):
         (base / 'slot').write_text(f'{i}\n')
         (base / 'member').write_text(f'{i:02x}' * 16 + '\n')
         keys = (f'v{i}.key', f's{i}.key') if i in VOTERS else (f'w{i-3}.key',)
+        if i == 5 and opts.holder_return_cut:
+            keys += ('w3.key',)
         for name in keys:
             path = base / 'cert' / name
             shutil.copyfile(cert / name, path)
@@ -302,6 +305,8 @@ class Machines:
         self.first_edit_reply = None
         self.warm_reply_at_cut = False
         self.leader_at_cut = None
+        self.cut_return = False
+        self.return_intercepted = False
         self.stack = stack
         self.selector = stack.enter_context(selectors.DefaultSelector())
         self.active = {}
@@ -325,7 +330,8 @@ class Machines:
                     f'tfs_operation={self.opts.operation} tfs_raw={int(self.opts.raw_members)} '
                     f'tfs_measure={int(self.opts.measure_raw_frontier)} tfs_root_cut={root_cut} '
                     f'tfs_reuse={int(self.opts.reuse_cut)} tfs_warm_reply={int(self.opts.warm_reply_cut)} '
-                    f'tfs_split={int(self.opts.split_replay_cut)} tfs_minority={int(self.opts.minority)}',
+                    f'tfs_split={int(self.opts.split_replay_cut)} tfs_minority={int(self.opts.minority)} '
+                    f'tfs_return_cut={int(self.opts.holder_return_cut)}',
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}']
             path = out / f'state-{slot}.raw'
@@ -471,6 +477,17 @@ class Machines:
                         continue
                     for dest, (_, peer, _, _) in list(self.active.items()):
                         if dest != slot and (frame[:6] == self.mac[dest] or frame[0] & 1):
+                            if self.cut_return and slot == 4 and dest in VOTERS:
+                                tcp = self.segment(frame)
+                                if tcp and tcp[1] == 17660 and self.offers_alpn(tcp[3], RETURN):
+                                    require(self.heard(4, 'FS-COLD-QUORUM-EXACT'),
+                                            'return cut preceded final synced FUSE read')
+                                    self.stop(4, cut=True)
+                                    self.cut_return = False
+                                    self.return_intercepted = True
+                                    print('killed the FUSE holder before delivering the return TLS ClientHello',
+                                          flush=True)
+                                    break
                             if self.intercept(slot, dest, frame):
                                 # Combined cuts withhold the reply now, but let
                                 # the commit reach the target before killing both.
@@ -489,7 +506,8 @@ class Machines:
                     continue
                 data = os.read(proc.stdout.fileno(), 65536)
                 if not data:
-                    require(slot not in VOTERS and self.heard(slot, 'FS-COMMITTED-RETURN'),
+                    require(slot not in VOTERS and (self.heard(slot, 'FS-COMMITTED-RETURN')
+                                                    or self.heard(slot, 'FS-BLOCKED-SUCCESSOR')),
                             f'unexpected console EOF: VM {slot}: {self.console_phase(slot)}')
                     self.stop(slot, cut=False)
                     continue
@@ -978,9 +996,26 @@ def workload(opts):
             for slot in cold:
                 m.start(slot, 'cold')
             m.wait('cold majority', lambda: m.quorum(cold), 45)
+        m.cut_return = opts.holder_return_cut
         m.send(4, 'CHECK')
-        m.wait('cold read and clean holder return', lambda: 4 not in m.active)
-        require(m.heard(4, 'FS-COLD-QUORUM-EXACT'), 'cold readback marker missing')
+        m.wait('cold read and holder cut or clean return', lambda: 4 not in m.active)
+        if opts.holder_return_cut:
+            require(m.return_intercepted, 'did not cut the holder before submitting return')
+            m.start(5, 'blocked', 'blocked')
+            m.wait('distinct writer refused before recovery', lambda: 5 not in m.active)
+            require(m.heard(5, 'FS-BLOCKED-SUCCESSOR'), 'distinct holder did not prove refusal')
+            elected = next(i for i in VOTERS if m.heard(i, 'confirmed a fresh majority'))
+            m.stop(elected, cut=True)
+            remaining = tuple(i for i in VOTERS if i != elected)
+            m.wait('new leader after the drained holder was lost', lambda: m.quorum(remaining), 45)
+            print(f'killed voter {elected} after the holder cut and elected a fresh majority', flush=True)
+            m.start(4, 'recover-return', 'recover-return')
+            m.wait('cold holder replayed the exact return', lambda: 4 not in m.active, 70)
+            require(m.heard(4, 'FS-RECOVERED-RETURN'), 'lost holder did not recover its exact return')
+            m.start(elected, 'after-return')
+            m.wait('all three voters after return', lambda: m.quorum(VOTERS), 45)
+        else:
+            require(m.heard(4, 'FS-COLD-QUORUM-EXACT'), 'cold readback marker missing')
         if combined:
             print(f'cold pair {others} returned the grant without leader {leader}', flush=True)
             m.start(leader, 'cold')
@@ -990,7 +1025,8 @@ def workload(opts):
         require(m.heard(5, 'FS-REPLACEMENT-EXACT'), 'replacement marker missing')
         for slot in VOTERS:
             m.stop(slot, cut=True)
-        expected = 8 + opts.replay_cut + retry_cuts(opts) + opts.split_replay_cut + combined + rotated
+        expected = (8 + opts.replay_cut + retry_cuts(opts) + opts.split_replay_cut
+                    + combined + rotated + 3 * opts.holder_return_cut)
         require(len(m.boots) == expected, f'wrong independent boot count: {len(m.boots)}')
     if opts.repair_full_window or opts.reuse_cut:
         after = member.read_bytes()
@@ -1029,6 +1065,8 @@ def main():
                    help='choose the interrupted follower; elect a different leader first if needed')
     p.add_argument('--raw-members', action='store_true',
                    help='enroll through a Linux loop block device, then use a dedicated virtio block member per voter')
+    p.add_argument('--holder-return-cut', action='store_true',
+                   help="kill the unmounted holder before delivering its return and recover its checkpoint")
     p.add_argument('--provision-stdout-full', action='store_true',
                    help='lose the seed and enrollment receipts before booting the same raw members')
     p.add_argument('--seed-install-cut', action='store_true', help='also kill the raw installer while it writes payload')
@@ -1083,6 +1121,8 @@ def main():
         p.error('--repair-full-window sets its own compact raw-member size and requires --replay-cut')
     if args.abandoned_frame and not args.replay_cut:
         p.error('--abandoned-frame requires --replay-cut')
+    if args.holder_return_cut and (args.reply_cut or args.replay_cut or args.minority):
+        p.error('--holder-return-cut requires its own cut scenario')
     if args.provision_stdout_full and not args.raw_members:
         p.error('--provision-stdout-full requires --raw-members')
     if args.seed_install_cut and not args.raw_members:
