@@ -1001,6 +1001,10 @@ evidence that it used combined file preparation.
      mounted cuts in both member orders, fund the retry from the first
      retirement, and verify that stale retirement cannot consume the new
      birth after its subsequent release.
+     The [signed mounted replay](../validation/power-cut/README.md#mounted-reclaim-prepare-blocks-clean-export-after-restart)
+     preserves acknowledged data but refuses clean export after idle reclaim
+     encounters a missing peer receipt. This is a release blocker. Session
+     four owns the replay, fix, and signed clean-export and fresh-import checks.
      This does not cover selected-debt layout, mapped singleton pages,
      or the early file-grant inventory turn.
 - **Share preparation without sharing replies.** Extend the existing

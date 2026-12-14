@@ -664,6 +664,36 @@ hashes. The candidate replay log SHA-256 is
 This does not qualify a second mounted power cut, the opposite member
 order, or funding from the first retirement.
 
+#### Mounted reclaim prepare blocks clean export after restart
+
+On December 14, 2026, the signed offline package from
+`tidefs/tidefs@75c1fd618` ran on Linux 7.3.8 with two 64 MiB QEMU virtio
+members and the real FUSE and ublk carriers. The harness paused the
+publisher after it synced and read back a complete reclaim page and
+index append on member 0, before the peer append. The host killed QEMU
+without shutting down the guest. The selected root and its reclaim
+index matched across members at Pool generation 236. The new page
+(birth 4,047), index (birth 4,049), and their receipts were present only
+on member 0. Both members were still on their initial append spans; this
+cut did not require a prior selected omission.
+
+On fresh copies, the same signed binary recovered the 194 acknowledged
+writes, then retried and acknowledged the one in-flight ublk write. The
+mounted verification checked the resulting file, source volume and
+clone data. Idle reclaim then required a reopen after a strict read
+reported a missing target receipt copy. Both writable ublk attachments
+failed their final flush, FUSE teardown reported `EIO`, and the owner
+withheld the export label. The cold harness deferred the saved-snapshot
+extract until after export, so that unrelated live-command refusal did
+not stop this replay. No saved-snapshot or clean remount pass is claimed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Frozen member 0 | `b6b5f8d86e9fa0dcf434669414d8a5b77e7e164498f491be8eaea3b2bfa87c79` |
+| Frozen member 1 | `30f276f1607f3f81cf3f97f9f297dfe357ae6f36a282e7b85b29e7b0baf1c340` |
+| Signed replay console | `f1914bc9f8834e581a057a1305eb66aa0f8321dee2fb519b2cb3421c6407cd87` |
+| Read-only record and selector inspection | `65110508b9865538d0ffc317716ded54943449552e598c3c732862b6ec5b3d07` |
+
 #### Keep an older scrub while the tight mirror reuses space
 
 Add `--mixed-sustained-pinned resume` or `--mixed-sustained-pinned cut`
