@@ -6137,12 +6137,19 @@ for a packaged-kernel repeat that distinguishes the source's pre-TLS pair
 lookup, pre-SEND pair lookup, and block witness. The source-Raft split and
 rejoin arm is separate.
 
-**Taken — session nine, source block witness after voter transport loss.**
-On the installed full-restart carrier, interrupt the source's read-only
-witness lookup after a checked pair, with another voter still reachable.
-Keep the exact block and grant identity, first-read bytes and RXE-only
-payload; never retry a provider post. This covers the injected source
-witness cut, not the unexplained signed TLS EOF or source-Raft rejoin.
+**Fixed — source block witness after voter transport loss.** The installed
+[voter kernel cut](../validation/clustered-ublk-cut/README.md#lose-the-voter-during-the-sources-block-witness-lookup)
+previously returned `EIO` on the first cold read. The source now routes
+the exact block witness to a surviving voter before any SEND. The first
+reader pass verified both blocks over RXE and both grants returned. This
+does not close the unexplained signed TLS EOF or source-Raft rejoin gate.
+
+**Open — first warm read after minority recovery.** In a separate
+`--minority-read` control on the same candidate, the first warmed block
+returned `EIO` after voters reported a fresh majority. The switch saw no
+new frame-source connection. One older-build control and a fresh candidate
+run both passed. Identify the holder's fixed-view read witness decision
+before attributing this to the source route or marking recovery qualified.
 
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the

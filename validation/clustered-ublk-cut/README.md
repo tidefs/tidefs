@@ -921,6 +921,31 @@ late refusal after acquisition, routing over RXE, or physical site loss.
 
 ## Read the recovered volume through RXE
 
+### Lose the voter during the source's block witness lookup
+
+Use the full-restart runner with `--rxe-root RXE_TREE --blocks 2
+--member-mib 192 --switch-trace NEW_FILE --source-witness-leader-cut`.
+The switch intercepts the source's first block-witness TLS connection
+after its read-pair check and cuts that voter kernel before any RXE packets.
+The runner requires exact bytes on the first reader pass, RXE traffic
+in both directions, and committed return of the reader and source grants.
+The application does not retry the read.
+
+On Linux `7.0.0-44-generic`, the previous CLI returned `EIO` at sector
+16392 even though the surviving voters elected a leader. The fix obtains
+the same block witness through a fresh pinned round on a surviving voter,
+within the original demand deadline and before posting a SEND. The
+installed candidate read both blocks exactly and returned both grants.
+This does not explain the intermittent signed TLS EOF or qualify RXE after
+source Raft rejoin or on physical RDMA hardware.
+
+A separate `--minority-read` control refused reads with one voter and sent
+no peer payload during the refusal. In one candidate run, the first warm
+read after quorum recovery still returned `EIO` without opening a new
+frame connection. The older build and a fresh candidate run recovered on
+the same descriptor and completed writer handoff. The intermittent warm
+refusal remains open; it did not reach the source witness lookup.
+
 For transport diagnosis, pass `--switch-trace NEW_FILE` to record TCP
 metadata on the voter, holder, and RDMA frame control ports. The trace lists
 host monotonic nanoseconds, source and destination slot and port, TCP sequence and
