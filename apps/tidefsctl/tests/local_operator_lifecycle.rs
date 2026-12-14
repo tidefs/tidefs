@@ -14879,6 +14879,112 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
 
 #[test]
 #[ignore = "requires Linux procfs and writable TideFS runtime directories"]
+fn offline_dataset_listing_preserves_a_dead_owners_record() {
+    use std::os::unix::fs::MetadataExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "list-custody");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap();
+    json(
+        ctl()
+            .args(["filesystem", "create", &pool.name, "--devices"])
+            .arg(&pool.member),
+    );
+    let volume = format!("{}/vol", pool.name);
+    json(
+        ctl()
+            .args(["volume", "create", &volume, "--size", "8MiB", "--devices"])
+            .arg(&pool.member),
+    );
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let list = |kind: &str| {
+        let mut command = ctl();
+        command
+            .args([kind, "list", "--pool", &pool.name, "--devices"])
+            .arg(&pool.member);
+        command
+    };
+
+    let claim = Path::new("/run/tidefs/import").join(uuid.replace('-', ""));
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    // Same observation scope, with a PID above Linux's pid_max.
+    let record = format!(
+        "{} 1 {} {} {}\n",
+        i32::MAX,
+        boot.trim(),
+        fs::metadata("/proc/self/ns/pid").unwrap().ino(),
+        fs::metadata("/proc/self/ns/time").unwrap().ino()
+    );
+    let mut file = File::create_new(&claim).unwrap();
+    std::io::Write::write_all(&mut file, record.as_bytes()).unwrap();
+    let inode = file.metadata().unwrap().ino();
+    drop(file);
+
+    let kinds = ["dataset", "filesystem", "volume"];
+    let outputs = kinds.map(|kind| list(kind).arg("--json").output().unwrap());
+    let text = list("dataset").output().unwrap();
+    let retained = fs::read_to_string(&claim).ok();
+    let retained_inode = fs::metadata(&claim).ok().map(|metadata| metadata.ino());
+    if retained_inode == Some(inode) {
+        fs::remove_file(&claim).unwrap();
+    }
+    assert_eq!(
+        retained.as_deref(),
+        Some(record.as_str()),
+        "{:?}",
+        outputs[0]
+    );
+    assert_eq!(retained_inode, Some(inode));
+    assert_eq!(digest(), before);
+    let reason = "retains a dead import owner's record";
+    for (kind, output) in kinds.into_iter().zip(outputs) {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], format!("{kind} list"), "{report}");
+        assert!(report.get("items").is_none(), "{report}");
+        assert!(
+            report["error"].as_str().unwrap().contains(reason),
+            "{report}"
+        );
+    }
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    assert!(
+        String::from_utf8_lossy(&text.stderr).contains(reason),
+        "{text:?}"
+    );
+
+    for (kind, mut expected) in [
+        ("dataset", vec![pool.name.as_str(), &volume]),
+        ("filesystem", vec![pool.name.as_str()]),
+        ("volume", vec![volume.as_str()]),
+    ] {
+        let report = json(&mut list(kind));
+        let mut names: Vec<_> = report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+        expected.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, expected, "{report}");
+        assert!(!claim.exists());
+    }
+    assert_eq!(digest(), before);
+}
+
+#[test]
+#[ignore = "requires Linux procfs and writable TideFS runtime directories"]
 fn offline_dataset_list_refuses_a_different_name_after_discovery() {
     use rustix::fs::{flock, FlockOperation};
     use std::os::unix::fs::{symlink, FileExt};
