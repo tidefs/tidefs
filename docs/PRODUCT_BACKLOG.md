@@ -5,6 +5,12 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — refuse iSCSI backing for live named packs (snajpagent 926a).**
+The Linux standalone ublk owner must refuse a pack directory on an iSCSI
+session whose server storage is invisible to the block dependency graph.
+Test the mount and bind alias before selection, then move to independent
+storage on the same descriptor and check live and snapshot bytes cold.
+
 **Mounted dataset listing does not take the Pool writer lock.** `ds ls`
 reads the catalog and space view published by the local owner. During a write,
 it reports the preceding completed turn, not partially applied accounting.
