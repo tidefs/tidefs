@@ -3388,6 +3388,76 @@ fn live_snapshot_list_includes_visible_secondary_filesystems() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn exported_snapshot_create_captures_the_selected_filesystem() {
+    let work = tempfile::tempdir().unwrap();
+    for (pool_name, filesystem) in [("exported-root-capture", None), ("exported-child-capture", Some("child"))] {
+        let mut pool = Pool::new(work.path(), pool_name);
+        assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+        let source = if let Some(path) = filesystem {
+            let source = format!("{}/{path}", pool.name);
+            json(ctl().args(["filesystem", "create", &source, "--devices"]).arg(&pool.member));
+            source
+        } else {
+            pool.name.clone()
+        };
+        pool.mount_dataset_again(filesystem, &[], &[]);
+        let payload = pool.mount.join("payload");
+        fs::write(&payload, pool_name).unwrap();
+        File::open(&payload).unwrap().sync_all().unwrap();
+        pool.export();
+
+        let target = format!("{source}@saved");
+        let member = pool.member.clone();
+        let create = || {
+            let mut command = ctl();
+            command.args(["snapshot", "create", &target, "--devices"]).arg(&member);
+            command
+        };
+        let digest = || blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
+        let refused = |out: Output| {
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert!(out.stdout.is_empty(), "{out:?}");
+        };
+        let before = digest();
+        refused(create().env(KEY, "43".repeat(32)).output().unwrap());
+        if filesystem.is_some() {
+            refused(ctl().args(["snapshot", "create", &format!("{}@saved", pool.name), "--devices"])
+                .arg(&member).output().unwrap());
+        }
+        assert_eq!(digest(), before);
+
+        let set = |property| success(ctl().args(["filesystem", "set", &source, property, "--devices"])
+            .arg(&member).output().unwrap());
+        set("access.readonly=true");
+        let before = digest();
+        let denied = create().output().unwrap();
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("read-only"), "{denied:?}");
+        refused(denied);
+        assert_eq!(digest(), before);
+        set("access.readonly=false");
+
+        let created = success(create().output().unwrap());
+        assert!(String::from_utf8_lossy(&created).contains(" created"), "{created:?}");
+        let before = digest();
+        let duplicate = create().output().unwrap();
+        assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already exists"), "{duplicate:?}");
+        refused(duplicate);
+        let inventory = json(ctl().args(["snapshot", "list", &pool.name, "--devices"]).arg(&member));
+        let rows = inventory["snapshots"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{inventory}");
+        assert_eq!(rows[0]["name"], if filesystem.is_some() { "child@saved" } else { "saved" });
+        let extracted = success(ctl().args(["snapshot", "extract", &target, "payload", "--devices"])
+            .arg(&member).output().unwrap());
+        assert_eq!(extracted, pool_name.as_bytes());
+        assert_eq!(digest(), before);
+        let labels = tidefs_pool_scan::scan_labels(&[member]).unwrap();
+        let exported = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
+        assert_eq!(exported.state, tidefs_types_pool_label_core::PoolState::Exported);
+    }
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "named-snapshot-list");
