@@ -53897,11 +53897,16 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: launch the SUME owners from a deployment configuration.**
-Wire the private frame, history, root-key and serial inputs into one
-trusted host launcher. Require explicit platform fencing and recovery
-approval; don't infer either from process exit. Exercise that launcher
-against the existing Linux card carrier before using a physical board.
+**Taken — FPGA gateware maintainer: exercise both guest devices on mirrored Pools.**
+Use the configured owner path with real replicated members. Probe how each
+attachment behaves when it loses a member, then verify guest data after
+the supported recovery. A refused degraded import must not issue a grant.
+
+The [SUME launcher](../gateware/frame/README.md#provision-sume-from-named-storage-owners)
+starts both standalone owners and reports each durable handback. In the
+Linux carrier, cold boot and explicit recovery passed. Missing platform
+fencing or a wrong Pool root produced neither a board command nor changes
+to the original media or attachment history.
 
 [SUME cold recovery](../gateware/frame/README.md#recover-a-busy-attachment)
 now runs after a lost block admission reply on the same Pool members.
