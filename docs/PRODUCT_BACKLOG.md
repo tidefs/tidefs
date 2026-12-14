@@ -28671,6 +28671,10 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
+**Taken — Pool cache delivery: share node disk pages between local packs and peer readers.**
+Use the existing host page policy alongside kernel project and group quotas.
+Check actual consumers on separate backing filesystems. Keep runtime experimental.
+
 **Experimental — charge managed reader disk to project and group quotas.**
 The [clustered ublk trial](../validation/clustered-ublk-cut/README.md#verify-project-and-group-quotas-for-the-device-tier)
 used the authenticated grant's Pool and dataset to check the existing
