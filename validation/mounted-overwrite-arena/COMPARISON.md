@@ -510,3 +510,62 @@ Score full-window throughput and the p95 of the complete operation; report
 component p95 values for attribution only. The previous qualification
 supplies the process-cut and injected-failure controls; clean reimport in
 the timing runner is not a new crash test.
+
+### The wait moved to sync or close
+
+All 60 arms completed and verified exact live and retained bytes after
+reimport. The early reply did not reduce the number of publications or
+flushes. Both arena arms performed 200 publications and 400 guest flushes
+with one client, or 400 publications and 800 flushes with two. These counts
+include the warmups. Every timed call succeeded without a retry.
+
+For dirty close, the full-loop throughput changed by less than 2% at both
+client counts. With two clients, `pwrite` p95 fell from 5.98 to 1.51 ms and
+close p95 rose from 0.13 to 4.59 ms. The two-client explicit-sync medians
+favored the early reply in both runs, but it still missed the OpenZFS
+throughput target. The first run also showed wide device-time variation.
+The one-client median through explicit sync did not improve consistently.
+Keep the early reply as experimental visibility behavior. It does not
+remove publication work or meet the product performance target.
+
+Both arena arms started with 2 live and 30 free grains. They ended with
+2 live, 28 retired and 2 free grains out of 32. The OpenZFS datasets had
+about 31.2 MiB available initially and 30.9–31.1 MiB after `zpool sync`
+outside the timing window. The member lengths and guest disk matched.
+Usable occupancy did not. The `sync=always` dirty-close arm also promises
+more at WRITE return than the early-reply arm. These results do not
+qualify matched-capacity performance or a power-loss contract.
+
+Values are medians across the three rotating runs. The last two columns
+retain each run's full-loop results. A dash means the operation was not
+part of that timing window.
+
+| Workload | Clients | Arm | MiB/s | Full p95 (ms) | WRITE p95 (ms) | Sync p95 (ms) | Close p95 (ms) | Runs MiB/s | Runs full p95 (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| sync | 1 | arena | 30.05 | 5.28 | 5.16 | 0.18 | — | 29.75, 30.05, 30.64 | 5.28, 5.34, 5.15 |
+| sync | 1 | arena-live | 30.41 | 5.17 | 1.55 | 3.82 | — | 29.60, 30.41, 32.59 | 5.49, 5.17, 4.91 |
+| sync | 1 | zfs | 40.05 | 3.56 | 0.07 | 3.49 | — | 37.57, 40.05, 42.60 | 4.85, 3.56, 3.22 |
+| sync | 1 | zfs-sync | 38.16 | 4.03 | 4.02 | 0.02 | — | 36.89, 38.16, 39.96 | 4.79, 4.03, 3.64 |
+| sync | 2 | arena | 37.78 | 7.69 | 7.22 | 2.49 | — | 34.67, 37.78, 38.17 | 8.60, 7.64, 7.69 |
+| sync | 2 | arena-live | 42.85 | 6.61 | 1.67 | 5.27 | — | 42.85, 41.98, 47.67 | 6.61, 6.94, 5.96 |
+| sync | 2 | zfs | 57.76 | 5.00 | 0.15 | 4.92 | — | 57.76, 62.67, 56.16 | 5.00, 4.57, 6.15 |
+| sync | 2 | zfs-sync | 57.22 | 7.19 | 4.67 | 3.27 | — | 50.78, 57.22, 59.47 | 7.74, 7.19, 6.81 |
+| close-sync | 1 | arena | 27.78 | 5.50 | 4.85 | 0.17 | 0.13 | 27.78, 27.37, 29.16 | 5.57, 5.50, 5.28 |
+| close-sync | 1 | arena-live | 27.74 | 5.44 | 1.47 | 3.58 | 0.13 | 27.74, 27.58, 29.57 | 5.44, 5.74, 5.02 |
+| close-sync | 1 | zfs | 38.20 | 4.28 | 0.08 | 4.21 | 0.01 | 37.31, 38.20, 38.70 | 4.92, 4.28, 3.88 |
+| close-sync | 2 | arena | 37.46 | 7.88 | 6.71 | 2.35 | 0.15 | 37.46, 37.39, 37.86 | 8.11, 7.52, 7.88 |
+| close-sync | 2 | arena-live | 46.39 | 6.28 | 1.41 | 4.76 | 0.12 | 38.39, 46.39, 47.70 | 11.25, 6.28, 6.08 |
+| close-sync | 2 | zfs | 60.82 | 5.00 | 0.13 | 4.84 | 0.12 | 60.82, 62.92, 60.34 | 5.24, 4.61, 5.00 |
+| dirty-close | 1 | arena | 29.84 | 5.08 | 4.60 | — | 0.13 | 29.84, 29.99, 27.85 | 5.08, 4.96, 5.49 |
+| dirty-close | 1 | arena-live | 30.01 | 5.23 | 1.40 | — | 3.52 | 30.66, 30.01, 28.43 | 4.86, 5.23, 5.56 |
+| dirty-close | 1 | zfs-sync | 39.89 | 3.98 | 3.94 | — | 0.01 | 39.89, 41.68, 38.05 | 4.33, 3.57, 3.98 |
+| dirty-close | 2 | arena | 46.64 | 6.50 | 5.98 | — | 0.13 | 44.95, 46.64, 46.80 | 6.68, 6.42, 6.50 |
+| dirty-close | 2 | arena-live | 47.13 | 6.20 | 1.51 | — | 4.59 | 47.33, 47.13, 47.02 | 6.20, 6.20, 6.28 |
+| dirty-close | 2 | zfs-sync | 59.79 | 5.33 | 5.22 | — | 0.12 | 63.80, 59.19, 59.79 | 4.49, 5.76, 5.33 |
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runner and corrected physical-grain census | `7f93aa75b4af60f3554ebd54eac27c9594a029fa` |
+| 60-arm rerun, Linux `7.0.0-44-generic`, OpenZFS kernel `2.4.1-1ubuntu5.1` and CLI `2.2.2-0ubuntu9.5` | `a11f4888ba37e6257f81c9d16dfae76a100eb14c9d519f8f3773ac498235dabd` |
+| First run, with only the occupancy census superseded | `80d3ee56dcaee220111d5a2e53e2c5fcb9813d594daac30747b1ac1fd06deb69` |
+| Same optimized mount binary in both arena arms | `4d30683000b009d792c605ad173ceac75547f9e06c3146306af7a774a057d48f` |
