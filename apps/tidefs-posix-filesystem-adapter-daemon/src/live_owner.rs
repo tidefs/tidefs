@@ -3945,7 +3945,13 @@ fn pool_status(
                 }
             }
         }
-        LivePoolAdminResponse::ok_text(text)
+        // Keep the daemon's formatted text, but bind it to the same status
+        // identity as the machine projection. A client must not parse titles.
+        LivePoolAdminResponse::ok_machine_json(json!({
+            "pool_name": manifest.pool_name,
+            "pool_uuid": manifest.pool_uuid,
+            "text": text,
+        }).to_string())
     }
 }
 

@@ -900,7 +900,7 @@ pub(crate) fn report_inventory(
                 _ => Err(format!("owner returned exit code {}", response.exit_code)),
             }
         } else if list_pools {
-            verify_pool_list_reply(response.body, pool, &uuid).map(|()| {
+            parse_pool_status_reply(&response.body, &route).map(|_| {
                 if json {
                     rows.push(serde_json::json!({"pool_name": pool, "pool_uuid": hex_uuid(&uuid)}));
                 } else {
@@ -909,7 +909,7 @@ pub(crate) fn report_inventory(
                     }
                     println!("{pool:<24} {}", hex_uuid(&uuid));
                 }
-            })
+            }).map_err(request_error_message)
         } else if json {
             append_inventory_json(&route, response.body, &mut rows)
         } else {
@@ -948,21 +948,22 @@ pub(crate) fn report_inventory(
     }
 }
 
-fn verify_pool_list_reply(
-    body: LivePoolAdminResponseBody,
-    pool: &str,
-    uuid: &[u8; 16],
-) -> Result<(), String> {
+fn parse_pool_status_reply(
+    body: &LivePoolAdminResponseBody,
+    route: &LivePoolRoute<'_>,
+) -> Result<serde_json::Value, LiveOwnerRequestError> {
+    let malformed = |message| live_admin_error_to_request_error(LivePoolAdminError::malformed(message));
     let LivePoolAdminResponseBody::MachineJson(body) = body else {
-        return Err("expected a machine JSON Pool status reply".into());
+        return Err(malformed("expected a machine JSON Pool status reply"));
     };
-    let value = parse_live_owner_machine_json(&body).map_err(request_error_message)?;
-    let name = value.get("pool_name").and_then(serde_json::Value::as_str);
-    let id = value.get("pool_uuid").and_then(serde_json::Value::as_str).and_then(parse_hex_uuid);
-    if name != Some(pool) || id.as_ref() != Some(uuid) {
-        return Err("live status reply did not confirm the requested Pool name and UUID".into());
+    let value = parse_live_owner_machine_json(body)?;
+    if route.pool_uuid.is_none()
+        || manifest_pool_name(&value) != Some(route.pool)
+        || manifest_pool_uuid_bytes(&value) != route.pool_uuid
+    {
+        return Err(malformed("live status reply did not confirm the requested Pool name and UUID"));
     }
-    Ok(())
+    Ok(value)
 }
 
 fn append_inventory_json(
@@ -970,14 +971,13 @@ fn append_inventory_json(
     body: LivePoolAdminResponseBody,
     rows: &mut Vec<serde_json::Value>,
 ) -> Result<(), String> {
-    let mut value = match body {
-        LivePoolAdminResponseBody::MachineJson(body) => {
-            parse_live_owner_machine_json(&body).map_err(request_error_message)?
-        }
-        LivePoolAdminResponseBody::Text(text) if route.command == "pool" => {
-            live_owner_status_text_json(route, &text)
-        }
-        _ => return Err("unexpected owner inventory response".into()),
+    let mut value = if live_owner_status_scope(route).is_some() {
+        parse_pool_status_reply(&body, route).map_err(request_error_message)?
+    } else {
+        let LivePoolAdminResponseBody::MachineJson(body) = body else {
+            return Err("unexpected owner inventory response".into());
+        };
+        parse_live_owner_machine_json(&body).map_err(request_error_message)?
     };
     if route.command == "dataset" {
         let items = value
@@ -1108,6 +1108,22 @@ fn print_live_owner_response(
     route: &LivePoolRoute<'_>,
 ) -> Result<i32, LiveOwnerRequestError> {
     let exit_code = response.exit_code;
+    let checked_status = if exit_code == 0 && live_owner_status_scope(route).is_some() {
+        let value = parse_pool_status_reply(&response.body, route)?;
+        if !route.json {
+            let text = value.get("text").and_then(serde_json::Value::as_str)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| live_admin_error_to_request_error(LivePoolAdminError::malformed(
+                    "live Pool status reply is missing its human report",
+                )))?;
+            print_live_owner_status_classification(route);
+            println!("{text}");
+            return Ok(exit_code);
+        }
+        Some(value)
+    } else {
+        None
+    };
     match response.body {
         LivePoolAdminResponseBody::BytesHex {
             bytes_hex,
@@ -1147,7 +1163,10 @@ fn print_live_owner_response(
             Ok(exit_code)
         }
         LivePoolAdminResponseBody::MachineJson(machine_json) => {
-            let mut value = parse_live_owner_machine_json(&machine_json)?;
+            let mut value = match checked_status {
+                Some(value) => value,
+                None => parse_live_owner_machine_json(&machine_json)?,
+            };
             if route.json {
                 annotate_live_owner_status_json(route, &mut value);
                 println!(

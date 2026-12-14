@@ -591,6 +591,21 @@ Qed.
 
 Print Assumptions pool_list_requires_matching_live_identity.
 
+(* Reporting live status uses the same reply identity gate, plus the
+   requested projection. A malformed human projection supplies no facts. *)
+Definition live_pool_status_facts success expected reply projection :=
+  lists_pool success expected reply && projection.
+
+Theorem live_pool_status_facts_require_matching_live_identity success expected reply projection :
+  live_pool_status_facts success expected reply projection = true ->
+  success = true /\ reply = Some expected /\ projection = true.
+Proof.
+  unfold live_pool_status_facts. rewrite andb_true_iff. intros [Matches Projection].
+  apply pool_list_requires_matching_live_identity in Matches. tauto.
+Qed.
+
+Print Assumptions live_pool_status_facts_require_matching_live_identity.
+
 (* After device discovery selects the offline path, a valid key is needed
    to open the filesystem for inspection. Refusal uses the requested format. *)
 Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.
