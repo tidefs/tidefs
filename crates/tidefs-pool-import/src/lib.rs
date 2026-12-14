@@ -5910,6 +5910,22 @@ mod tests {
     }
 
     #[test]
+    fn label_agreement_does_not_read_an_unselected_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        write_test_label(&mut File::create(&member).unwrap(), "tank");
+        let paths = std::slice::from_ref(&member);
+        let selected = BTreeMap::from([(member.clone(), 0)]);
+        let report = build_label_agreement_report_for_paths(paths, &selected).unwrap();
+        assert_eq!(report.members[0].device_path, member);
+
+        let error = build_label_agreement_report_for_paths(paths, &BTreeMap::new()).unwrap_err();
+        assert!(matches!(error, ImportError::Assembly { msg }
+            if msg.contains("every supplied device to be a selected Pool member")
+                && msg.contains(member.to_str().unwrap())));
+    }
+
+    #[test]
     fn pool_import_no_labels_fails() {
         let dir = tempfile::tempdir().unwrap();
         let dev_path = dir.path().join("emptydev");

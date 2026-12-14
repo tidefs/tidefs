@@ -748,6 +748,42 @@ fn background_import_waits_for_provider_custody_after_owner_loss() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn foreground_import_refuses_unused_paths_before_runtime_setup() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-unused");
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    assert!(!runtime.exists() && !claim.exists());
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let digest = || [&pool.member, &blank].map(|path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    });
+    let before = digest();
+    for read_only in [None, Some("--read-only")] {
+        let output = Command::new("timeout").args(["--kill-after=2s", "8s"])
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "import", &pool.name, "--foreground", "--no-mount"])
+            .args(read_only).arg("--devices").args([&pool.member, &blank])
+            .env(KEY, "42".repeat(32)).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!runtime.exists(), "invalid input created {}: {output:?}", runtime.display());
+        assert!(!claim.exists(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("every supplied device to be a selected Pool member")
+            && error.contains(blank.to_str().unwrap()), "{output:?}");
+        assert_eq!(digest(), before);
+    }
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    assert_eq!(imported["pool_uuid"], uuid, "{imported}");
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires Linux strace and writable TideFS runtime directories"]
 fn foreground_import_refuses_a_fifo_at_the_label_agreement_reopen() {
     let work = tempfile::tempdir().unwrap();
