@@ -4109,9 +4109,11 @@ unchanged. Normal background and supervised foreground imports passed.
 Default and virtiofs builds passed; the cluster build requires RDMA headers
 not present in this guest.
 
-**Taken — snajpagent bb61, retain the requested Pool name in foreground import.**
-Bind the selected UUID and requested name to the retained member labels before
-starting the userspace owner. Cover a member whose name changes after discovery.
+**Foreground Pool import checks the name on the retained members.** The
+importer now checks both the selected UUID and the requested name before
+starting the owner. Linux tests swap in a member with the same UUID and a
+different name after discovery. Writable and read-only import both refuse,
+release the claim, and leave the images unchanged. The original still imports.
 
 **Failed automatic startup preserves explicit mountpoints.** On Linux,
 the old launcher removed an empty replacement directory after the child
