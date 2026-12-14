@@ -29125,6 +29125,10 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
+**Taken — session 1550, distinguish direct-read worker credit refusals.**
+Show Pool and host credit separately when a pinned read stays inline.
+Verify independent mounted Pools under the same bounded host roster.
+
 **Writable child workers retain verified manifests.**
 The child dataset pays for its open view's manifest. The live row drops
 on detach; the Pool totals survive until export. In the mounted test,
