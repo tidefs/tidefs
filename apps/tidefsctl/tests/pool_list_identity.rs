@@ -2393,6 +2393,45 @@ fn live_device_state_json_preserves_outcome_when_stdout_fails() {
 }
 
 #[test]
+#[ignore = "requires /dev/full, mount namespaces, and an existing /run/tidefs/pools mount target"]
+fn live_device_state_text_preserves_the_owner_confirmation() {
+    const MEMBER: &str = "112233445566778899aabbccddeeff00";
+    for (operation, request, state, health) in [
+        ("offline", LivePoolAdminCommand::DeviceOffline, "Offline", "Degraded"),
+        ("online", LivePoolAdminCommand::DeviceOnline, "Online", "Online"),
+        ("online", LivePoolAdminCommand::DeviceOnline, "Degraded", "Degraded"),
+    ] {
+        let text = format!("device {operation}: member {MEMBER} at durable index 0 is {state} (pool_health={health}, topology_generation=7, verified_receipts=2)");
+        let run = |response, fail_stdout| {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, request, LivePoolAdminOutput::Human, response);
+            let mut command = inventory_command(root.path(), &["device", operation, "exact", MEMBER], false);
+            if fail_stdout {
+                command.stdout(Stdio::from(fs::File::options().write(true).open("/dev/full").unwrap()));
+            }
+            let output = command.output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            output
+        };
+        let normal = run(LivePoolAdminResponse::ok_text(&text), false);
+        assert!(normal.status.success() && normal.stderr.is_empty(), "{normal:?}");
+        assert_eq!(normal.stdout, format!("{text}\n").into_bytes());
+
+        let failed = run(LivePoolAdminResponse::ok_text(&text), true);
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert_eq!(failed.status.code(), Some(1), "{error}");
+        assert!(error.starts_with(&format!("tidefsctl device {operation}: failed to write live {operation} text to stdout:")), "{error}");
+        assert_eq!(error.split_once('\n').unwrap().1, format!("{text}\n"));
+
+        let refused = run(LivePoolAdminResponse::error(2, "member transition refused"), true);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{error}");
+        assert!(error.contains("refused request: member transition refused"), "{error}");
+        assert!(!error.contains("failed to write") && !error.contains("durable index"), "{error}");
+    }
+}
+
+#[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_state_json_requires_the_exact_pool_member_and_transition() {
     const MEMBER: &str = "112233445566778899aabbccddeeff00";

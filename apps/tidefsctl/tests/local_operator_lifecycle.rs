@@ -10603,8 +10603,18 @@ fn live_device_commands_refuse_two_owners_with_the_same_name() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
 fn administrative_mirror_member_survives_export_and_returns_online() {
+    check_administrative_mirror_member_transition(true);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, /dev/full, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_device_state_preserves_text_confirmations_across_export() {
+    check_administrative_mirror_member_transition(false);
+}
+
+fn check_administrative_mirror_member_transition(machine: bool) {
     use std::io::Write;
 
     let work = tempfile::tempdir().unwrap();
@@ -10683,17 +10693,37 @@ fn administrative_mirror_member_survives_export_and_returns_online() {
     assert_eq!(refused["device_guid"], absent, "{refused}");
     assert!(refused.get("operational_state").is_none(), "{refused}");
 
-    let full = File::options().write(true).open("/dev/full").unwrap();
-    let result = ctl().args(["device", "offline", &pool.name, guid, "--json"])
-        .stdout(Stdio::from(full))
-        .output().unwrap();
+    let full = |pool_name: &str, operation, machine| {
+        let full = File::options().write(true).open("/dev/full").unwrap();
+        let mut command = ctl();
+        command.args(["device", operation, pool_name, guid]).stdout(Stdio::from(full));
+        if machine {
+            command.arg("--json");
+        }
+        command.output().unwrap()
+    };
+    let check_text = |output: &Output, operation, state| {
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        let (diagnostic, receipt) = error.split_once('\n').unwrap();
+        assert!(diagnostic.starts_with(&format!("tidefsctl device {operation}: failed to write live {operation} text to stdout:")), "{error}");
+        assert!(receipt.starts_with(&format!("device {operation}: member {guid} at durable index ")), "{error}");
+        assert!(receipt.contains(&format!(" is {state} (pool_health=")), "{error}");
+        assert!(receipt.contains("topology_generation=") && receipt.contains("verified_receipts="), "{error}");
+        assert!(!error.contains("panicked"), "{error}");
+    };
+    let result = full(&pool.name, "offline", machine);
     // The failed write is not a failed transition: read the actual member state.
     status(&pool.name, "Degraded", "Offline");
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert_eq!(result.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("failed to write live device state JSON to stdout:"), "{stderr}");
-    assert!(stderr.contains(&format!("member {guid} is Offline; transition completed")), "{stderr}");
-    assert!(!stderr.contains("panicked"), "{stderr}");
+    if machine {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("failed to write live device state JSON to stdout:"), "{stderr}");
+        assert!(stderr.contains(&format!("member {guid} is Offline; transition completed")), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    } else {
+        check_text(&result, "offline", "Offline");
+    }
     assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
     assert!(!ctl()
         .args(["device", "offline", &pool.name, survivor])
@@ -10707,10 +10737,14 @@ fn administrative_mirror_member_survives_export_and_returns_online() {
     pool.mount_again_on(&[], &[&second]);
     status(&pool.name, "Degraded", "Offline");
     assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
-    let result = json(ctl().args(["device", "online", &pool.name, guid]));
-    assert_identity(&result, &pool.name, "online");
-    assert_eq!(result["operational_state"], "Online");
-    assert!(result["verified_receipts"].as_u64().unwrap() > 0);
+    if machine {
+        let result = json(ctl().args(["device", "online", &pool.name, guid]));
+        assert_identity(&result, &pool.name, "online");
+        assert_eq!(result["operational_state"], "Online");
+        assert!(result["verified_receipts"].as_u64().unwrap() > 0);
+    } else {
+        check_text(&full(&pool.name, "online", false), "online", "Online");
+    }
     status(&pool.name, "Online", "Online");
     durable_file(&pool.mount, "after", &new);
     pool.export();
