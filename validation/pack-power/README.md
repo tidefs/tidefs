@@ -507,6 +507,39 @@ VM cuts, not physical power-loss qualification.
 | Integrated Linux check log | `3a6b1af3250570895805c0e5bddd7d66516f502835d6ce2b617a43f3a9ad72f5` |
 | Rocq/refinement check | `5ac08c2f15683f0d5c20cbeb02401e0c2ff28f71fcb9841328d9a1b77c5bdd0b` |
 
+## Coalesce a smaller pack when backing space is tight
+
+`coalesce-pressure` holds the original named ublk descriptor on Linux
+`7.0.0-44-generic` in KVM. Two 64 KiB sources retain five and six pages.
+Their 44 KiB combined destination fits the pack limit but not the space
+left on the independent ext4 backing device. The stock CLI from
+`tidefs/tidefs@444339b86` returned `ENOSPC` without creating a new name or
+returning a retirement key.
+
+A refusal while a new destination is still unnamed permits one smaller
+attempt. The Pool uses the already authenticated bytes for one shrinking
+source without rereading a pack. Once a name may exist or Pool publication
+has started, errors follow the existing path instead. The retry returns
+only the compacted source as a retirement candidate. The other source
+remains selected.
+
+Retiring the old pack increased free space from 663 to 674 blocks of
+4 KiB. The same 64 KiB move that had failed with `ENOSPC` then succeeded
+on the original descriptor (diskseq 12), using 18 blocks without changing
+the filler. Separate boots in `coalesce-pressure-before` and
+`coalesce-pressure-after` verified 64 MiB each of live and snapshot bytes
+and checked which key could retire before the first selector write and
+after its first sync. The four-source and 256 KiB output bounds and wire
+format are unchanged. These are VM cuts, not physical power-loss tests.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `7de64f147bd7ec65a2efef64cc86b534124eccd1323b3d1e3cbb26c15e117c40` |
+| First optimized CLI | `a40b1badb1e3c42092b5aaf84c11372729cfe2f3bf3f3f9a9c64a5eba79e697f` |
+| First live reuse console | `59cb258f578a983eb9de67937f7a81dc9df12503c01405ee64f8ea70821287e4` |
+| Cut and control log | `976ec81f3d6d7b8ad38da539e07c16863017411500ef6614af7fc12e662b73c6` |
+| Rocq/refinement check | `828a9ba801b64b581f42ae7917862cb1d44838437a143a8630c19a63fe710f7b` |
+
 ## Reclaim a leaf with more than four source packs
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL subset`.
