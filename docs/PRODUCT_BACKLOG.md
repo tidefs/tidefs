@@ -55030,11 +55030,15 @@ Guest b851 `m6-card-owner-signed.rLpm2i`:
 This closes worker packaging. It does not change handback recovery or
 qualify card DMA, firmware, physical reset, or a mixed cluster.
 
-**Taken — FPGA gateware maintainer: verify and close sparse-file operations over virtio-fs.**
-Use Linux to punch a mapped range and inspect `SEEK_DATA`/`SEEK_HOLE` on
-an actual named TideFS filesystem. Check retained bytes and the hole across
-a cold handback, with the block device available throughout. Fix gaps in the
-real guest path rather than adding a test-only dispatcher.
+**Taken — FPGA gateware maintainer: qualify the trusted SUME launcher across Ethernet bridges.**
+Use both Linux guest devices through separate TAP bridges rather than direct
+socket pairs, check durable writes and verified cold reattach with the
+named owners, and refuse a missing or misbound port before serving I/O.
+
+Linux punched a range spanning a complete virtio-fs content chunk and
+partial edges. `SEEK_HOLE` and `SEEK_DATA` identified the released chunk;
+the retained edges read as zero only in the punched bytes. Both boots
+verified neighboring file data and a separate virtio-blk payload.
 
 The named virtio-blk attachment now accepts bounded write zeroes. Linux
 zeroed the only nonzero sector in a mapped tail block and an offline shrink
