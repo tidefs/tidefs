@@ -1187,6 +1187,87 @@ fn offline_snapshot_edits_keep_exact_receipts_when_claim_removal_fails() {
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_snapshot_hold_and_release_keep_count_when_claim_removal_fails() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!("cli-{}-hold-claim", work.path().file_name().unwrap().to_string_lossy());
+    let members = [work.path().join("member.img")];
+    File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").args(&members);
+        command
+    };
+    let created = json(&mut command(&["pool", "create", &pool, "--file-devices", "--no-mount"]));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let mut root = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path(), &members, &pool, PoolRedundancyPolicy::default(), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    root.close_mounted().unwrap();
+    drop(root);
+    let child = format!("{pool}/child");
+    json(&mut command(&["filesystem", "create", &child]));
+    let named = format!("{child}@saved");
+    for target in [format!("{pool}@saved"), named.clone()] {
+        success(command(&["snapshot", "create", &target]).output().unwrap());
+    }
+    let fault = work.path().join("fail-import-claim.so");
+    success(Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o"])
+        .arg(&fault)
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/fail_import_claim_unlink.c"))
+        .output().unwrap());
+    let inspect = || json(&mut command(&["snapshot", "list", &pool]));
+    let before = inspect();
+    let root = format!("{pool}/root@saved");
+    for (operands, target, entry) in [
+        (&[pool.as_str(), "saved"][..], &root, "saved"),
+        (&[named.as_str()][..], &named, "child@saved"),
+    ] {
+        let fail_release = |op| {
+            assert!(!claim.exists());
+            let mut args = vec!["snapshot", op];
+            args.extend_from_slice(operands);
+            let output = command(&args).env("LD_PRELOAD", &fault)
+                .env("TIDEFS_TEST_IMPORT_CLAIM", &claim).output().unwrap();
+            assert!(std::fs::symlink_metadata(&claim).unwrap().is_file(), "{output:?}");
+            // The child has exited; remove only its retained test claim.
+            std::fs::remove_file(&claim).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let scan = json(&mut command(&["pool", "scan"]));
+            assert_eq!(scan["devices"][0]["pool_state"], "EXPORTED", "{scan}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        // Check a repeated hold and releases to both a nonzero and a zero count.
+        for (op, action, count) in [("hold", "held", 1), ("hold", "held", 2),
+            ("release", "released", 1), ("release", "released", 0)] {
+            let error = fail_release(op);
+            let mut expected = before.clone();
+            let row = expected["snapshots"].as_array_mut().unwrap().iter_mut()
+                .find(|row| row["name"] == entry).unwrap();
+            row["hold_count"] = Value::from(count);
+            assert_eq!(inspect(), expected);
+            let receipt = format!("snapshot change committed: '{target}' {action} (holds={count}); Pool labels verified as Exported; release import claim:");
+            assert!(error.contains(&receipt), "{error}");
+            assert!(error.contains("inspect the local import claim"), "{error}");
+        }
+        assert_no_member_writes(&members, || {
+            let error = fail_release("release");
+            assert!(error.contains("no active holds to release") && error.contains("release refused import claim"), "{error}");
+            assert!(!error.contains("snapshot change committed"), "{error}");
+        });
+        assert_eq!(inspect(), before);
+        assert!(!claim.exists());
+    }
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_bookmarks_keep_exact_receipts_when_claim_removal_fails() {
     let work = tempfile::tempdir().unwrap();
     let pool = format!("cli-{}-bookmark-claim", work.path().file_name().unwrap().to_string_lossy());
