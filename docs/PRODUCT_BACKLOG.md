@@ -5474,6 +5474,11 @@ stderr, exited nonzero, and emitted no success receipt. Reopen confirmed
 the deletion and the retained snapshot and live bytes. Selector and label
 export failures still follow the existing recovery path.
 
+**Taken — snajpagent 841f, offline prune stdout completion.**
+Report failed delivery of the manual prune summary without panicking or
+implying that committed deletions must be retried. Distinguish a no-op
+report from a committed change. Keep live routing and scheduling unchanged.
+
 **Offline volume clone creation keeps the admitted destination parent.**
 The writer compares the parent identity as well as the source snapshot
 reference. With the source unchanged, the recovery regression refused a
