@@ -5725,6 +5725,11 @@ or reports no mount when the caller supplied `--mountpoint`. Both text and
 JSON refuse those receipts. An alias of the requested directory still works,
 and the real FUSE mount can be reused by relative or absolute path.
 
+**Taken — snajpagent 1c37, explicit Pool import reuse below an ancestor cover.**
+Use the Linux mount ancestry already checked by inventory to refuse an
+explicit mountpoint receipt when another mount hides that path. Preserve
+name-only reuse and teardown admission.
+
 **Explicit Linux Pool import reuse requires the visible root mount.**
 `pool import --mountpoint` refuses reuse when another mount covers the root
 or the root has been lazily detached. Removing the cover restores reuse
