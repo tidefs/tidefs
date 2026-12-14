@@ -1658,3 +1658,59 @@ fn replayable_image_ram_uses_host_cell() {
     }
     println!("IMAGE-RAM cold data and hole exact");
 }
+
+#[test]
+#[ignore = "requires the isolated pack-power guest and its private /run"]
+fn replayable_image_ram_isolates_datasets() {
+    use tidefs_cache_core::{PeerReadReservation, initialize_mounted_ram_slots, set_mounted_ram_slots};
+
+    assert_eq!(std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(), Ok("1"));
+    const B: DatasetId = DatasetId([5; 16]);
+    const C: DatasetId = DatasetId([6; 16]);
+    let member = Path::new("/member/dataset-images");
+    let mut pool = LocalPool::create_replayable(member, ID, 8 << 20).unwrap();
+    pool.create_volume(VOL, 65536).unwrap();
+    pool.create_volume(B, 65536).unwrap();
+    // More than one configured image bucket can hold. Both volumes still
+    // participate in verifying the same two retained Pool roots.
+    pool.write_volume(VOL, 0, &[0x59; 48 * 1024]).unwrap();
+    let seed = pool.write_volume(B, 0, &[0x73; 4096]).unwrap();
+    drop(pool);
+    initialize_mounted_ram_slots(1).unwrap();
+    let claim = |dataset: DatasetId| PeerReadReservation::on_host(ID.pool, dataset.0);
+    let competing_a = claim(VOL);
+    assert_eq!(competing_a.status(), "reserved");
+
+    let (server, dev, sys) = ublk::wait_for_export(Server(
+        export_command(member, B, seed.generation.get(), None).spawn().unwrap(),
+    ));
+    let disk = direct(&dev);
+    drop(dev);
+    let diskseq = fs::read_to_string(sys.join("diskseq")).unwrap();
+    for (offset, value) in [(4096, 0xb3), (8192, 0x85)] {
+        assert_eq!(disk.write_at(&Page([value; 4096]).0, offset).unwrap(), 4096);
+        disk.sync_all().unwrap();
+        let mut bytes = Page([0; 4096]);
+        disk.read_exact_at(&mut bytes.0, offset).unwrap();
+        assert_eq!(bytes.0, [value; 4096]);
+    }
+    assert_eq!(fs::read_to_string(sys.join("diskseq")).unwrap(), diskseq);
+    assert_eq!(claim(B).status(), "bypassed", "writer did not claim dataset B separately");
+    assert_eq!(claim(C).status(), "reserved", "unrelated dataset had no room in the shared slot");
+    drop(competing_a);
+    assert_eq!(claim(VOL).status(), "reserved", "writer spent the contended A allowance");
+    assert_eq!(set_mounted_ram_slots(1).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    println!("IMAGE-DATASETS A occupied, B retained, C independently admitted");
+
+    drop(disk);
+    stop_export(server);
+    assert_eq!(set_mounted_ram_slots(1).unwrap(), 1);
+    assert_eq!(claim(B).status(), "reserved");
+    let reader = MemberReader::open(member, ID).unwrap();
+    let cold = reader.recover_pool(seed.generation.get()).unwrap();
+    assert_eq!(cold.read_volume(VOL, 0, 48 * 1024).unwrap(), [0x59; 48 * 1024]);
+    for (offset, value) in [(0, 0x73), (4096, 0xb3), (8192, 0x85), (12288, 0)] {
+        assert_eq!(cold.read_volume(B, offset, 4096).unwrap(), [value; 4096]);
+    }
+    println!("IMAGE-DATASETS B returned its credit; cold A and B exact");
+}
