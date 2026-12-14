@@ -839,7 +839,8 @@ fn read_dataset_properties(
     let surface = object_type.command(operation);
     let (devs, config, selected) =
         route_dataset_devices(pool, devices, operation, surface, json, live_args.clone());
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error, json));
     let options = StoreOptions::default();
     let lock_dir = Path::new("/run/tidefs/import");
     let inspected = if object_type == DatasetTypeArg::Volume {
