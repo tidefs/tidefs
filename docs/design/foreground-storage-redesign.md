@@ -2577,6 +2577,26 @@ against the split baseline and OpenZFS; measure handoff, bytes copied,
 per-client latency and refusals. Do not equate packet admission order
 with fairness under sustained host contention.
 
+The opt-in prototype admits one job with two grain credits. In the
+mounted fixture, one eligible worker sufficed while another Pool held
+the other worker. With no worker free, both destinations stayed
+untouched. Disjoint READs still completed. When the mount owner died
+between placements, takeover refused until the job released custody.
+Reimport then recovered the old view although both unselected bodies
+had reached the member. The selector cuts and failed second placement
+also recovered exact bytes.
+
+All 36 comparison runs checked exact live and retained bytes on
+reimport. At 256 grains and two clients, the whole job reached
+43.60 MiB/s and 10.23 ms p95. Split posts reached 44.21 MiB/s and
+10.06 ms. OpenZFS standard reached 81.23 MiB/s and 5.94 ms. The two
+TideFS arms both issued two guest flushes per timed write. The
+experiment improves saturation behavior without a throughput gain.
+Keep it off `master`. Measure dispatch and body time before changing
+worker allocation; these timings do not identify a serial body cost.
+A lost whole-job terminal result with the owner still alive, host
+fairness, and power loss remain unqualified for this carrier.
+
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Mounted phase trace on `experiment/arena-live-write` | `28d6e9f91d5172426e2966266884278ed98c371d` |
@@ -2590,6 +2610,9 @@ with fairness under sustained host contention.
 | 18 mixed two-client comparison runs, 12 completed | `2df251c3d315c242a7c30db295b78e48a763c3144852cc8685dcbab45f994a54` |
 | Split-post fault harness on `experiment/arena-split-host-post` | `955263c0790509b14a5ad3543d145244ba35621d` |
 | Four-case split-post transcript, repeated byte-for-byte | `395927a33ae41c6bb79830bff48bbc9580dd08106aa0ecd04a2ba2caebb5c3df` |
+| Whole-request experiment | `d20ed6d45d96c1b2ff1c81d7ba41c752ce359c24` |
+| Nine mounted whole-request cases | `0cccf552797da1ff8c70f7598f7f8ac64897969b3171493c7b0b0fdd66b11220` |
+| 36 whole-request comparison runs | `06708c2b4faacd64cb2418ae6a4ac2700ce9a76be87fec28e39140c7e33cd32d` |
 | 36-arm Linux phase transcript | `5525757ba1b2747d9ae1f662990867ac63d4d99843914a1e7c12a3041f302e13` |
 | Earlier ready-pair experiment | `12e264b1c` |
 
