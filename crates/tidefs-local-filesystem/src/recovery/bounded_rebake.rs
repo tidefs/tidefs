@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Signed acceptance carrier. This is not a mounted dispatch path.
 use super::*;
-use crate::content::{
-    decode_content_layout, try_validate_chunk_bytes_with_get, validate_content_layout,
-};
+use super::signed_graph;
+use crate::content::try_validate_chunk_bytes_with_get;
 use crate::reclaim_persistence::tests::{prepare_bounded_pages, CheckedReclaimReadWave};
 use crate::reclaim_persistence::INLINE_BYTES;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -248,7 +247,12 @@ impl ExactChunkSource {
         if checked_predecessor {
             // Reuse the authenticated envelope and the same remaining grant.
             // Include the inherited observations in the seal's birth check.
-            let state = validate_signed_graph(&root, &superblock, &superblock_bytes, &signed, keyspace, grant, read)?;
+            let state = signed_graph::validate_graph(
+                &root, (&superblock, &superblock_bytes), &signed, keyspace, grant,
+                admit_signed_rows, |grant, key, metadata| {
+                    read(grant, key, metadata).map(|(bytes, receipt)| (bytes, receipt.generation))
+                },
+            )?;
             // Mount recovery finds these in the selected graph even when
             // the separate orphan index has no record.
             if state.inodes.values().any(|inode| inode.nlink == 0) {
@@ -824,75 +828,14 @@ fn check_exported_recovery_keys(pool: &Pool, dataset: DatasetId) -> Result<()> {
     Ok(())
 }
 
-fn validate_signed_graph(
-    root: &RootCommitRecord,
-    superblock: &SuperblockRecord,
-    superblock_bytes: &[u8],
-    manifest: &TransactionManifestRecord,
-    keyspace: FilesystemObjectKeyspace,
-    grant: &mut Grant,
-    mut read: impl FnMut(&mut Grant, ObjectKey, bool) -> Result<(Vec<u8>, PlacementReceipt)>,
-) -> Result<FileSystemState> {
+fn admit_signed_rows(grant: &Grant, metadata: u64, content: u64) -> Result<()> {
     // Each signed row needs a body and at least two receipt reads.
-    // The envelope already read the superblock. Charge exact costs at issue.
-    use TransactionManifestObjectRole::*;
-    let (mut metadata_reads, mut content_reads) = (0, 0);
-    for row in &manifest.entries {
-        match row.role {
-            TransactionSuperblock => (),
-            TransactionInode | TransactionDirectory | DirectoryPage
-            | TransactionSnapshotCatalogEntry | TransactionExtentMap => metadata_reads += 1,
-            VersionedContent | VersionedContentChunk => content_reads += 1,
-        }
-    }
-    if grant.metadata.reads < metadata_reads
-        || grant.content.reads < content_reads
-        || grant.control.reads < 2 * (metadata_reads + content_reads)
+    if grant.metadata.reads < metadata || grant.content.reads < content
+        || grant.control.reads < 2 * (metadata + content)
     {
         return Err(refuse("rebake read grant cannot cover signed rows"));
     }
-    if superblock
-        .inode_allocation_bitmap
-        .iter()
-        .map(|word| u64::from(word.count_ones()))
-        .sum::<u64>()
-        != root.inode_count
-    {
-        return Err(refuse("rebake bitmap differs from the signed inode count"));
-    }
-    let mut objects = BTreeMap::new();
-    for row in &manifest.entries {
-        if let Some(bytes) =
-            validate_pool_transaction_metadata_entry_with(row, root, keyspace, |key, _| {
-                read(grant, key, true).map(|row| row.0)
-            })?
-        {
-            objects.insert(row.object_key, bytes);
-        }
-    }
-    let metadata = MetadataSource::Candidate(&objects);
-    let materialized = load_state_from_superblock_for_content_inspection(
-        metadata,
-        superblock,
-        root.transaction_id,
-        &manifest.entries,
-        keyspace,
-    )?;
-    let signed: BTreeMap<_, _> = manifest
-        .entries
-        .iter()
-        .map(|row| (row.object_key, row))
-        .collect();
-    validate_transaction_manifest_matches_loaded_state_with_content(
-        metadata,
-        root,
-        &materialized,
-        manifest,
-        superblock_bytes,
-        |inode| content_rows(inode, keyspace, &signed, |key| read(grant, key, false)),
-        keyspace,
-    )?;
-    Ok(materialized.state)
+    Ok(())
 }
 
 impl Validated {
@@ -952,31 +895,8 @@ impl Validated {
             evidence.push((key, birth));
             Ok((bytes, receipt))
         };
-        let reference = staged.reference();
-        let (bytes, _) = read(grant, reference.object_key, true)?;
-        let root = decode_root_commit(&bytes)?;
-        if blake3::hash(&bytes).as_bytes() != &reference.digest
-            || root.generation != reference.semantic_generation
-        {
-            return Err(refuse("staged root does not match the typed reference"));
-        }
-        validate_root_authentication_record(&root, auth)?;
-        if root.inode_count > 8 || root.manifest_entry_count > 32 {
-            return Err(refuse("rebake exceeds signed graph caps"));
-        }
-        let keyspace = FilesystemObjectKeyspace::new(reference.dataset_id);
-        let (superblock_bytes, manifest, _) =
-            read_authenticated_transaction_envelope(&root, auth, keyspace, |part, key| {
-                if part == TransactionEnvelopePart::Page {
-                    return Err(refuse("rebake does not read paged manifests"));
-                }
-                read(grant, key, true).map(|row| Some(row.0))
-            })?;
-        let superblock = decode_candidate_superblock(&root, &superblock_bytes)?;
-        let mut state = validate_signed_graph(
-            &root, &superblock, &superblock_bytes, &manifest, keyspace, grant, read,
-        )?;
-        state.set_inode_authority_dataset_id(*reference.dataset_id.as_bytes());
+        let state = signed_graph::read_graph(staged.reference(), auth, grant, admit_signed_rows,
+            |grant, key, metadata| read(grant, key, metadata).map(|(bytes, receipt)| (bytes, receipt.generation)))?;
         Ok(Self {
             captured,
             staged,
@@ -1140,50 +1060,4 @@ pub(crate) fn try_select_and_install_file(
     drop(cache);
     drop(guard);
     Ok(Some((outcome, displaced)))
-}
-
-fn content_rows(
-    inode: &InodeRecord,
-    keyspace: FilesystemObjectKeyspace,
-    signed: &BTreeMap<ObjectKey, &TransactionManifestEntry>,
-    mut read: impl FnMut(ObjectKey) -> Result<(Vec<u8>, PlacementReceipt)>,
-) -> Result<Vec<TransactionManifestEntry>> {
-    use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
-    if inode.size == 0 {
-        return Ok(Vec::new());
-    }
-    let key = keyspace.content(inode.inode_id, inode.data_version);
-    let row = signed
-        .get(&key)
-        .copied()
-        .filter(|row| row.role == VersionedContent)
-        .ok_or_else(|| refuse("rebake layout missing from signed rows"))?;
-    let (bytes, _) = read(key)?;
-    if checksum64(&bytes) != row.checksum {
-        return Err(refuse("rebake layout checksum mismatch"));
-    }
-    let layout = decode_content_layout(&bytes)?;
-    validate_content_layout(inode.inode_id, inode, &layout)?;
-    let mut rows = vec![row.clone()];
-    if let ContentLayout::Chunked(layout) = layout {
-        for chunk in layout.chunks.iter().filter(|chunk| !chunk.is_hole()) {
-            let key = keyspace.content_chunk(inode.inode_id, chunk.data_version, chunk.chunk_index);
-            let row = signed
-                .get(&key)
-                .copied()
-                .filter(|row| row.role == VersionedContentChunk && row.checksum == chunk.checksum)
-                .ok_or_else(|| refuse("rebake chunk missing from signed rows"))?;
-            let (bytes, receipt) = read(key)?;
-            if receipt.generation != chunk.placement_receipt_generation
-                || try_validate_chunk_bytes_with_get(inode.inode_id, chunk, &bytes, |_| {
-                    Err(refuse("rebake does not read dedup redirect targets"))
-                })?
-                .is_none()
-            {
-                return Err(refuse("rebake chunk disagrees with signed layout"));
-            }
-            rows.push(row.clone());
-        }
-    }
-    Ok(rows)
 }
