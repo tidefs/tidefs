@@ -2956,7 +2956,7 @@ fn change_snapshot_hold(
                 .map(ControlFlow::Continue)
                 .map_err(describe_error),
             |fs, admitted| mutate(fs, Some(admitted)),
-            |_| None,
+            |info| Some(format!("'{pool}/{filesystem}@{name}' {reply} (holds={})", info.hold_count)),
         )
     } else if let Some(pool) = pool.as_deref() {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
