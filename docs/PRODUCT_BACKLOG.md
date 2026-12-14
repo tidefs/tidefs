@@ -23343,6 +23343,10 @@ The [projection design](design/recovered-ingest-drain.md#check-the-retained-inve
 keeps every non-dead row and verifies the completion separately. The
 guarded startup path and durable handoff to ordinary admission are open.
 
+**Taken — snajpagent: specify the closed-ingest reclaim startup fence.**
+Trace native and userspace refusal and define who may verify or repair the
+selected reclaim image before any returned bytes can be written. Design and model only.
+
 **Private Store trial — append into a returned ingest log range.**
 On Linux file and loop block members, partial writes to fixed scratch
 preserved the old inventory and log. After settling the reclaim inventory,
