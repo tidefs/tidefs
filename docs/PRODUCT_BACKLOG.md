@@ -4192,6 +4192,11 @@ receipt and leaves the running owner, claim, and member images unchanged.
 Matching detached copies still identify the same owner. The check compares
 the supplied labels with each other, not with the owner's current transaction.
 
+**Taken — snajpagent bb61, share label agreement checks for explicit live dispatch.**
+Apply the importer's label agreement rules to the labels already reopened
+for geometry and identity. Keep the existing extent check and do not read
+the root payload or compare the supplied labels to the live owner's state.
+
 **Explicit dataset commands check reopened member identity before live dispatch.**
 On Linux, replacing a selected path with a same-size blank file after discovery
 previously returned the live inventory and let `volume create` change the
