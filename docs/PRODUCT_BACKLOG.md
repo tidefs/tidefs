@@ -772,9 +772,11 @@ before calling this build recovered. A [comparison on a separately installed
 CLI](../validation/clustered-ublk-cut/README.md#installed-linux-comparison-election-after-renewal)
 passed the unchanged fixture. The original-led diagnostic lost quorum in
 one run; a traced repeat observed authenticated higher-term replies, then
-both leadership directions, mounted I/O and grant return. The signed result
-remains open pending a repeat on the packaged kernel with vote and append
-outcomes recorded.
+both leadership directions, mounted I/O and grant return. The
+[pre-vote package](../validation/clustered-ublk-cut/README.md#promoted-consensus-renewal-with-native-pre-vote)
+also passed both leadership directions and exact ublk I/O and return on
+stock Linux. The signed result still needs a repeat on the packaged
+kernel with vote and append outcomes recorded.
 
 **Delivered — session nine, recover an abandoned clustered block writer ticket:**
 The installed Linux ublk fixture killed a queued writer before it attached.

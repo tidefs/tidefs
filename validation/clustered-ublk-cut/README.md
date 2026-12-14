@@ -2130,6 +2130,26 @@ packaged kernel with authenticated vote and append outcomes recorded.
 | Instrumented 30-boot run | `7243630c62f5469b314b2875f3e5de51e9adbc564565e0bed4e368beaa25c65e` |
 | Authenticated outcomes and exact maintenance and writer receipts | `0c18a9e4d6ef50bb9790d849342e54d486e4bbc091474848cf7c62e70b05d62d` |
 
+#### Promoted consensus renewal with native pre-vote
+
+On December 14, 2026 UTC, the [pre-vote CLI package](#native-pre-vote-at-source-rejoin)
+passed the same 29-boot fixture on Linux `7.0.0-44-generic`. Run the
+standard ublk command with `--block-replace --saved-successor-route
+--promoted-consensus-reissue --blocks 2 --member-mib 112`.
+
+The original voter and renewed slot 4 each confirmed a fresh majority
+while leading the surviving pair. The fixture still refused the wrong
+or missing original certificate and refused authority without quorum.
+Through the unchanged saved route, the successor verified both old blocks,
+synced and read back a third, and returned its writer grant at index 21.
+The signed Linux `7.3.8` timeout remains open. This stock-kernel run does
+not explain that earlier failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Renewal run | `f6c51564ffb332075dfcee77ac5f8023d213f5eef4f03232156a36fe5912303b` |
+| Consoles and switch trace | `f0a857ec15aa82841908b814c80908044877c2d38914476cadf9043a1efe193b` |
+
 ### Signed promoted service renewal and full restart
 
 On December 13, 2026 UTC, the independently signed receiver for
