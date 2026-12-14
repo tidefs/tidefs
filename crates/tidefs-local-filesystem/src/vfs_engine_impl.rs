@@ -135,7 +135,7 @@ fn join_child_path(parent_path: &str, name: &str) -> String {
 }
 
 /// Map a PoolDatasetOwner error to the canonical VFS Errno.
-fn map_errno(err: &FileSystemError) -> Errno {
+pub(super) fn map_errno(err: &FileSystemError) -> Errno {
     match err {
         FileSystemError::NotFound { .. } => Errno::ENOENT,
         FileSystemError::AlreadyExists { .. } => Errno::EEXIST,
@@ -8141,6 +8141,26 @@ impl VfsEngine for VfsLocalFileSystem {
         without_atime: bool,
     ) -> std::result::Result<(Vec<u8>, Option<u64>), Errno> {
         self.read_impl(fh, offset, size, ctx, !without_atime)
+    }
+
+    fn prepare_fixed_direct_read(
+        &self,
+        fh: &EngineFileHandle,
+        offset: u64,
+        size: u32,
+    ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
+        if !self.read_only || self.timestamp_policy != TimestampPolicy::Noatime
+            || !crate::content::MemberReadPlan::detached_request_size(size as usize)
+        {
+            return None;
+        }
+        let live = self.validate_file_handle(fh).ok()?;
+        if !open_flags_allow_read(live.open_flags)
+            || live.open_flags & tidefs_posix_semantics::O_DIRECT == 0
+        {
+            return None;
+        }
+        self.fs.prepare_fixed_open_read(fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize)
     }
 
     fn record_read_access(

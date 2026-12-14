@@ -731,6 +731,40 @@ permits stale admission. Use local engine and adapter fixtures for the
 size witnesses, and mounted cold fills and warm hits against the prior
 build and OpenZFS for the performance comparison.
 
+### Keep buffered hits moving during a fixed member read
+
+At `tidefs/tidefs@aa6da6978`, the ordinary FUSE session reads one
+request at a time. Even a direct read that pins its member view without
+holding the Pool mutex still holds up the next request on that mount.
+A buffered owner-cache hit on an already-open file needs neither the
+member nor the engine. Let it run while a cold direct read waits.
+
+Use the existing pinned open view for an explicit, aligned `O_DIRECT`
+read on a fixed read-only local Linux import. Require the store itself
+to be read-only and refuse guest, strict, attached, clustered and
+writeback paths. Admission checks the live inode/handle incarnation and
+captures its member generation before dispatch. The member plan uses
+the existing receipt, length and integrity checks. Direct replies do
+not install kernel or daemon payload caches. A late reply for an
+admitted read retains its own view; it cannot bind a new handle.
+
+Allow one pending job for the FUSE session, using the existing Pool read
+workers and optional host worker credit. Credit must be configured at
+both levels and leave headroom. Fall back inline on refusal or no view;
+a worker that cannot use a pinned plan drops the pin and takes the
+existing guarded member path. Workers do not hold the adapter engine
+lock. Teardown drains the reply before releasing the mounted engine.
+Do not add an executor per mount or a queue on credit refusal. Saturated
+or unsupported carriers keep their serial behavior.
+
+The first release gate is an actual same-mount Linux read: hold a
+payload read on one file while a second descriptor with warm daemon
+bytes drops its kernel page and reads. Compare the same baseline mount,
+with and without host credit. Check exact bytes, the absence of an early
+direct reply, fallback, and export/reopen. Use a matched OpenZFS volume
+or filesystem only where the direct/no-cache and hold boundaries match;
+report this stall witness as progress, not parity or throughput.
+
 ### Resolve the read handle and its cache flags together
 
 At `tidefs/tidefs@e737dcb33`, read dispatch took the handle-table lock

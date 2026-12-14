@@ -3211,6 +3211,7 @@ pub struct FuseVfsAdapter {
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
+    fixed_read_completion: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3348,6 +3349,7 @@ impl FuseVfsAdapter {
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
             directory_replies: DirectoryReplyLane::default(),
+            fixed_read_completion: None,
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
             base_dentry_policy,
             lock_dispatch: Arc::new(Mutex::new(DaemonLockDispatch::new())),
@@ -3823,6 +3825,33 @@ impl FuseVfsAdapter {
             && !self.force_direct_io
             && !self.writeback_cache_enabled
             && !self.guest_transport
+    }
+
+    fn prepare_fixed_host_direct_read(
+        &mut self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
+    ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
+        if !self.fixed_host_reader() || offset < 0
+            || (offset as u64) % DIRECT_IO_ALIGNMENT != 0
+            || u64::from(size) % DIRECT_IO_ALIGNMENT != 0
+        {
+            return None;
+        }
+        if let Some(done) = self.fixed_read_completion.as_mut() {
+            if matches!(done.get_mut().ok()?.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                return None;
+            }
+            self.fixed_read_completion = None;
+        }
+        let (handle, fuse_flags) = self.file_handles.lock().ok()?
+            .resolve_with_flags(ino, fh, lock_owner.unwrap_or(0)).ok()?;
+        if fuse_flags & fuser::consts::FOPEN_DIRECT_IO == 0
+            || handle.open_flags & libc::O_DIRECT as u32 == 0
+            || !open_flags_allow_read(handle.open_flags).ok()?
+            || self.block_volume.lock().ok()?.is_some()
+        {
+            return None;
+        }
+        self.engine.lock().ok()?.prepare_fixed_direct_read(&handle, offset as u64, size)
     }
 
     fn getattr_reply_ttl(&self) -> Duration {
@@ -9812,6 +9841,12 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
+        // The FUSE loop will admit no more jobs. Let the captured member
+        // view and reply finish before dropping the mounted engine.
+        if let Some(done) = self.fixed_read_completion.take() {
+            let done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = done.recv();
+        }
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -10223,6 +10258,24 @@ impl Filesystem for FuseVfsAdapter {
                     "workload materialized"
                 );
                 self.signature_cache.refresh(stats);
+            }
+        }
+        // The request flag is only a shortcut. Admission checks the saved
+        // handle and direct-I/O flags before moving the reply off-thread.
+        if flags & libc::O_DIRECT != 0 {
+            if let Some(start) = self.prepare_fixed_host_direct_read(ino, fh, offset, size, lock_owner) {
+                let (done, completion) = std::sync::mpsc::channel::<()>();
+                self.fixed_read_completion = Some(Mutex::new(completion));
+                let timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_READ);
+                start(Box::new(move |result| {
+                    match result {
+                        Ok(bytes) => reply.data(&bytes),
+                        Err(error) => reply.reply_errno(error),
+                    }
+                    drop(timer);
+                    drop(done);
+                }));
+                return;
             }
         }
         match self.dispatch_read_with_context(

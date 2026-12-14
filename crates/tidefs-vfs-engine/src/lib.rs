@@ -588,6 +588,15 @@ pub enum FlushEffect {
     ChangedOrUnknown,
 }
 
+/// Completion of a fixed-view direct read after the carrier relinquishes its
+/// receive buffer. The job owns the view and replies once.
+#[cfg(feature = "alloc")]
+pub type FixedReadReply = alloc::boxed::Box<dyn FnOnce(Result<Vec<u8>, Errno>) + Send>;
+
+/// Start an admitted direct read without borrowing the engine or carrier.
+#[cfg(feature = "alloc")]
+pub type FixedDirectRead = alloc::boxed::Box<dyn FnOnce(FixedReadReply) + Send>;
+
 /// The canonical VFS Engine trait — one contract, many surfaces.
 ///
 /// Every frontend adapter implements this trait. The engine operates in inode space:
@@ -921,6 +930,18 @@ pub trait VfsEngine {
             self.read(fh, offset, size, ctx)?
         };
         Ok((bytes, None))
+    }
+
+    /// Admit an independently pinned direct read on a fixed read-only view.
+    /// A refusal leaves the caller on the ordinary read path. Invoke the
+    /// returned job only after releasing the engine and request locks.
+    fn prepare_fixed_direct_read(
+        &self,
+        _fh: &EngineFileHandle,
+        _offset: u64,
+        _size: u32,
+    ) -> Option<FixedDirectRead> {
+        None
     }
 
     /// Record an automatic read access timestamp update for `inode`.

@@ -3148,6 +3148,22 @@ impl SharedPoolDatasetOwner {
         }
     }
 
+    fn pin_open_range(
+        &self, inode: InodeId, handle: u64, generation: u64, len: usize,
+    ) -> Option<(Arc<OpenFileRead>, tidefs_local_object_store::pool::DetachedMemberRead)> {
+        if !self.supports_open_read() || !MemberReadPlan::detached_request_size(len) {
+            return None;
+        }
+        let views = self.open_file_reads.lock().unwrap();
+        let view = views[self.open_read_slots()].iter().flatten().find(|view| {
+            view.dataset == self.dataset && view.read.file.inode == inode
+                && view.bindings.contains(&Some((handle, generation)))
+        })?;
+        // Withdrawal serializes with admission, not with disk reads.
+        let reader = view.read.source.pin()?;
+        Some((Arc::clone(&view.read), reader))
+    }
+
     fn read_open_range(
         &self,
         inode: InodeId,
@@ -3156,20 +3172,8 @@ impl SharedPoolDatasetOwner {
         offset: u64,
         len: usize,
     ) -> Result<Option<Vec<u8>>> {
-        if !self.supports_open_read() || !MemberReadPlan::detached_request_size(len) {
+        let Some((view, reader)) = self.pin_open_range(inode, handle, generation, len) else {
             return Ok(None);
-        }
-        let (view, reader) = {
-            let views = self.open_file_reads.lock().unwrap();
-            let Some(view) = views[self.open_read_slots()].iter().flatten().find(|view| {
-                view.dataset == self.dataset && view.read.file.inode == inode
-                    && view.bindings.contains(&Some((handle, generation)))
-            }) else {
-                return Ok(None);
-            };
-            // Withdrawal serializes with admission, not with disk reads.
-            let Some(reader) = view.read.source.pin() else { return Ok(None); };
-            (Arc::clone(&view.read), reader)
         };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
         let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, view.file, offset, len)? else {
@@ -3178,6 +3182,40 @@ impl SharedPoolDatasetOwner {
         let bytes = self.read_admitted_member_plan(plan);
         drop(view);
         bytes
+    }
+
+    // The FUSE carrier also checks its fixed local host mode. State it here
+    // against the actual store, not just against a read-only VFS wrapper.
+    fn prepare_fixed_open_read(
+        &self, inode: InodeId, handle: u64, generation: u64, offset: u64, len: usize,
+    ) -> Option<tidefs_vfs_engine::FixedDirectRead> {
+        if self.attached || self.dataset != ROOT_DATASET_ID || !self.borrow().store.pool().is_read_only() {
+            return None;
+        }
+        let permit = self.worker_budget.try_reserve_optional()?;
+        let (view, reader) = self.pin_open_range(inode, handle, generation, len)?;
+        self.member_read_worker_pool()?;
+        let owner = self.clone();
+        let workers = Arc::clone(&self.member_read_workers);
+        Some(Box::new(move |reply| {
+            workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
+                let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
+                let read = MemberReadPlan::prepare_detached(reader, keyspace, view.file, offset, len)
+                    .and_then(|plan| match plan {
+                        Some(plan) => plan.read(None),
+                        None => Ok(None),
+                    });
+                drop(view);
+                let bytes = read.and_then(|bytes| match bytes {
+                    Some(bytes) => Ok(bytes),
+                    None => owner.direct_member_read(inode, offset, len),
+                });
+                let result = bytes.map_err(|error| vfs_engine_impl::map_errno(&error));
+                drop(owner);
+                drop(permit);
+                reply(result);
+            });
+        }))
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,
@@ -3727,14 +3765,8 @@ impl SharedPoolDatasetOwner {
         })
     }
 
-    fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
-        if !plan.has_parallel_payloads() {
-            return plan.read(None);
-        }
-        let Some(_permit) = self.worker_budget.try_reserve(2) else {
-            return plan.read(None);
-        };
-        let workers = self.member_read_workers.get_or_init(|| {
+    fn member_read_worker_pool(&self) -> Option<&rayon::ThreadPool> {
+        self.member_read_workers.get_or_init(|| {
             let count = std::thread::available_parallelism().ok()?.get().min(2);
             if count < 2 {
                 return None;
@@ -3743,8 +3775,17 @@ impl SharedPoolDatasetOwner {
                 .num_threads(count)
                 .thread_name(|id| format!("tidefs-read-{id}"))
                 .build().ok()
-        });
-        plan.read(workers.as_ref())
+        }).as_ref()
+    }
+
+    fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
+        if !plan.has_parallel_payloads() {
+            return plan.read(None);
+        }
+        let Some(_permit) = self.worker_budget.try_reserve(2) else {
+            return plan.read(None);
+        };
+        plan.read(self.member_read_worker_pool())
     }
 
     pub(crate) fn direct_member_read(

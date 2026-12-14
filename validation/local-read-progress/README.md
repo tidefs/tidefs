@@ -13,6 +13,46 @@ python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child 
 python3 validation/local-read-progress/run.py /path/to/tidefsctl /var/tmp child --replace-child-before-write
 ```
 
+## Keep buffered owner hits moving on a fixed mount
+
+Run `fixed-read.py TIDEFSCTL SCRATCH MODE` as root in a disposable Linux
+mount namespace with a fresh private tmpfs at `/run` and an empty
+`/run/tidefs` directory. The script creates three host worker slots and
+imports its disposable Pool with `--active-worker-limit 3`. Use a
+scratch directory outside `/run`.
+
+Use `serial` with `tidefs/tidefs@aa6da6978` and `progress` with the
+candidate. Use `without-credit` with the candidate to set the Pool's
+worker limit to zero. The test holds the payload of an aligned 256 KiB
+`O_DIRECT` read on a fixed `ro,noatime` import. A second, already-open
+file drops its kernel page and issues one buffered read on the same
+mount. The caller must receive exact bytes, and the Pool's hit counter
+must advance by one. The direct read must not reply before release. On
+`progress`, the interposer only accepts a hold on a Pool read worker.
+After closing both descriptors, the test exports and reimports the
+Pool and checks both files.
+
+On Linux 6.8.0-147, with one sparse member, the candidate completed both
+buffered hits while the direct read was held. The baseline and the
+no-credit control waited for the one-second gate.
+
+| Sequence | Build and credit | Hit before release | Buffered `pread` |
+|---:|---|---|---:|
+| 1 | Baseline, 3 slots | No | 1,005.971 ms |
+| 2 | Candidate, 3 slots | Yes | 0.233 ms |
+| 3 | Candidate, 3 slots | Yes | 0.210 ms |
+| 4 | Baseline, 3 slots | No | 1,005.399 ms |
+| 5 | Candidate, Pool limit 0 | No | 1,011.070 ms |
+
+These times include the deliberate hold for serial runs. They measure
+whether buffered I/O makes progress, not the throughput of direct I/O
+or a comparison with OpenZFS or Ceph. The interposer cannot hold the same
+boundary inside those filesystem carriers. The 155 focused adapter and
+four local filesystem tests passed. Clippy passed with existing warnings,
+and Rocq checked `CachedWholeFileRead.v`.
+
+## Overlap across mounted datasets
+
 The fixture first commits exact content and exports normally. After a cold
 reopen, it opens a reader and a writer on **different** files. A test-only
 interposer holds the first `fsync` or `fdatasync` on this fixture's exact

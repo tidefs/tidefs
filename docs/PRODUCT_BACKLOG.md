@@ -26853,11 +26853,12 @@ reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
 [reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
-**Taken — session 1550, keep fixed FUSE hits moving during a member read.**
-Try a bounded detached noatime direct read on a fixed Linux read-only
-import, using an already authorized open view and the host worker budget.
-Check same-session buffered cache hits, fallback and teardown without
-changing the mutable or clustered paths.
+**A fixed Linux FUSE mount can serve a cached read during a direct read.**
+With optional Pool and host worker credit, one pinned singleton direct read
+can run on the existing Pool read workers. On the [mounted witness](../validation/local-read-progress/README.md#keep-buffered-owner-hits-moving-on-a-fixed-mount),
+the buffered owner hit completed before release in both candidate runs.
+The baseline and the zero-credit control waited. Both files reopened with
+exact contents. This does not qualify mutable, attached or clustered mounts.
 
 **Local buffered reads carry file length into cache admission.**
 Use the same owner view for bytes and visible size instead of looking up

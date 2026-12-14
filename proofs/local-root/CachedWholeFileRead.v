@@ -1660,6 +1660,29 @@ Proof. now destruct size. Qed.
 Print Assumptions prefix_cannot_be_whole.
 Print Assumptions revoked_size_cannot_admit.
 
+(* The session owns one pending read. The job owns the exact authorized
+   view; completion neither grants a new view nor starts another read. *)
+Definition admit_fixed_read (fixed live aligned credit : bool) (pending : option nat)
+    (view : nat) : option nat :=
+  match pending with
+  | Some _ => pending
+  | None => if fixed && live && aligned && credit then Some view else None
+  end.
+Definition fixed_read_completion (pending : option nat) := (None : option nat, pending).
+Theorem pending_view_is_not_replaced fixed live aligned credit old new :
+  fixed_read_completion (admit_fixed_read fixed live aligned credit (Some old) new)
+  = (None, Some old).
+Proof. reflexivity. Qed.
+Theorem no_credit_starts_no_read fixed live aligned view :
+  admit_fixed_read fixed live aligned false None view = None.
+Proof. unfold admit_fixed_read. now rewrite andb_false_r. Qed.
+Theorem mutable_view_starts_no_read live aligned credit view :
+  admit_fixed_read false live aligned credit None view = None.
+Proof. reflexivity. Qed.
+Print Assumptions pending_view_is_not_replaced.
+Print Assumptions no_credit_starts_no_read.
+Print Assumptions mutable_view_starts_no_read.
+
 (* One mounted inode. Track (registered handles, pending last-link
    removal). The second component of each result requests a read fence.
    Only a release which removed a registered handle can take a reference.
