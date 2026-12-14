@@ -29584,6 +29584,10 @@ cache-device I/O in either arm. Run-to-run spread exceeded 5%, so the
 trial does not qualify RAM-hit latency parity or performance against
 kernel RBD. No runtime change landed.
 
+**Taken — Pool cache delivery: partition replayable verification images by dataset.**
+Use the authenticated frame dataset for host RAM admission and test a
+contended dataset beside another volume on the same replayable member.
+
 **Verified experimentally — charge replayable member frame images to host RAM.**
 The [Linux ublk trial](../validation/pack-power/README.md#share-ram-with-replayable-frame-images)
 confirmed that the writer can bypass a full host budget without refusing
