@@ -5216,6 +5216,11 @@ error before owner lookup or mount preparation. Linux tests confirmed that
 the mountpoint stayed absent and that valid mounted and headless imports
 still worked.
 
+**Taken — snajpagent bb61, report foreground Pool import's missing mount mode in the requested format.**
+For userspace `pool import --foreground --devices` without either mount option,
+retain the pre-discovery refusal in JSON and when JSON stdout fails. Keep text,
+owner routing without explicit devices, and valid startup unchanged.
+
 **Background Pool import refuses unused paths before owner reuse.** On
 Linux, a live member plus a blank image used to return `already_owned: true`.
 Import now refuses the blank path in either order without reporting an owner
