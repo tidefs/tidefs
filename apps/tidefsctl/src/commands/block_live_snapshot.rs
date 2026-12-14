@@ -116,13 +116,22 @@ pub(in super::super) fn client(a: Args) -> io::Result<()> {
         }
     };
     let snapshot = hex(&a.snapshot);
-    if a.json {
-        println!(
-            "{}",
-            serde_json::json!({"instance":hex(&a.instance),"snapshot_id":snapshot,"captured_generation":captured,"published_generation":g,"root_digest":digest})
-        )
-    } else {
-        println!("Snapshot {snapshot} captured generation {captured}. Published generation {g} ({digest}).")
-    }
-    Ok(())
+    let instance = hex(&a.instance);
+    let confirmation = format!("Snapshot {snapshot} captured generation {captured}. Published generation {g} ({digest}).");
+    let delivery = (|| {
+        let mut stdout = io::stdout().lock();
+        if a.json {
+            writeln!(
+                stdout,
+                "{}",
+                serde_json::json!({"instance":instance,"snapshot_id":snapshot,"captured_generation":captured,"published_generation":g,"root_digest":digest})
+            )?;
+        } else {
+            writeln!(stdout, "{confirmation}")?;
+        }
+        stdout.flush()
+    })();
+    delivery.map_err(|error| io::Error::new(error.kind(), format!(
+        "failed to write live snapshot receipt to stdout: {error}; attachment instance {instance} confirmed: {confirmation} Inspect the snapshot before retrying."
+    )))
 }

@@ -471,9 +471,11 @@ pub fn handle_block(cmd: BlockCommand) {
         }
         #[cfg(target_os = "linux")]
         BlockCommand::Snapshot(args) => {
+            use std::io::{self, Write};
+
             let _guard = super::authz::require_local_only("block snapshot");
             if let Err(e) = reclaim::capture::client(args) {
-                eprintln!("tidefsctl block snapshot: {e}");
+                let _ = writeln!(io::stderr().lock(), "tidefsctl block snapshot: {e}");
                 process::exit(1)
             }
         }

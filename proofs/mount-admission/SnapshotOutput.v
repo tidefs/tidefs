@@ -24,6 +24,19 @@ Proof. destruct written, flushed; reflexivity. Qed.
 
 Print Assumptions failed_canonical_snapshot_confirmation_keeps_verified_root.
 
+(* An attached capture preserves the verified root with both the attachment
+   and snapshot identities. An unconfirmed publication is not a verified
+   capture and does not enter the receipt delivery path. *)
+Theorem failed_live_block_capture_keeps_exact_confirmation
+    {Instance Snapshot Root : Type} (instance : Instance) (snapshot : Snapshot)
+    (root : Root) written flushed :
+  written = false \/ flushed = false ->
+  deliver_canonical_snapshot (Some ((instance, snapshot), root)) written flushed =
+    (false, Some ((instance, snapshot), root)).
+Proof. apply failed_canonical_snapshot_confirmation_keeps_verified_root. Qed.
+
+Print Assumptions failed_live_block_capture_keeps_exact_confirmation.
+
 (* The requested path is separate from the privately staged file. Commit
    checks the destination again after writing and syncing; a successful
    commit is not a guarantee of lasting directory state after power loss. *)
