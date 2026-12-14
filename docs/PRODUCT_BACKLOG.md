@@ -7017,9 +7017,12 @@ the Pool identity and reason on stderr. Linux verified that a headless Pool
 and a Pool with only a child filesystem mounted kept the same owner, import
 claim, and member contents. Normal output and offline destroy are unchanged.
 
-**Taken — snajpagent deeb, preserve live Pool export confirmations when text stdout fails.**
-Check the text write and flush after confirmed live owner shutdown and Pool
-export. Leave JSON, refusals, kernel export, and offline export unchanged.
+**Live Pool export preserves its confirmation when text stdout fails.**
+If writing or flushing the confirmation fails, the CLI exits 1 and reports
+the Pool UUID, former owner PID, and completed shutdown and export on stderr.
+Linux verified that the import claim was released and synced data reopened
+read-only. Normal text, JSON, refusals, kernel export, and offline export
+are unchanged.
 
 **Live Pool import reuse preserves its confirmation when text stdout fails.**
 If writing or flushing the confirmation fails, the CLI exits 1 and reports
