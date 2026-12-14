@@ -42181,6 +42181,11 @@ TideFS still missed 1,535 of 1,536 file deadlines. Exact reopen passed.
 Trace the current flush path before changing write admission; this single
 repeat does not attribute the shift to a change or qualify performance.
 
+**Taken — snajpagent: trace the paced mirror's post-file volume FLUSH.**
+Attribute observed volume `fsync` time to the mounted callback and its
+durable publication phases on a pinned block-enabled build. No changes
+to scheduler, reclaim, or acknowledgment floors.
+
 **Taken — session four: reuse the same commit's selected reclaim queue.**
 Test removing the foreground drain's separate queue preparation and
 ordering sync only when this complete raw mirror's canonical filesystem
