@@ -51709,6 +51709,11 @@ the CLI distinguishes a [failed status request](../validation/clustered-filesyst
 from a response without a verified view. The refusal, request count,
 and authorization are unchanged. Only a verified view names the grant.
 
+**Taken — session 6952, verify clustered FUSE recovery of a lost recall reply.**
+Stop the leader with a committed recall reply withheld and no release
+committed. Keep the holder alive and check the new recall, exact release,
+and successor readback on the surviving pair.
+
 **Clustered FUSE cold handback after holder death.** The
 [two cold followers](../validation/clustered-filesystem/README.md#recover-a-committed-release-after-the-holder-dies)
 preserved the exact committed release without the old leader or holder.
