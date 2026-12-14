@@ -28212,10 +28212,11 @@ secondary filesystem. Linux tests verified that the rows return after the
 cover is removed. The primary snapshot catalog, visible siblings, volume
 snapshots, and offline inventory are unchanged.
 
-**Taken — snajpagent 1c37, visible filesystem for live snapshot mutation routing.**
-Refuse requests routed through a registered Linux FUSE attachment while a
-parent mount hides it. Verify bookmark creation and deletion without
-changing prune execution, volume routing, or offline admission.
+**Live Linux snapshot edits refuse a filesystem hidden by a parent mount.**
+The shared filesystem routing check now considers the mount's ancestry.
+Linux testing verified that bookmark creation and deletion both refuse while
+covered, and that the bookmark inventory is unchanged after uncovering the
+filesystem. Prune execution, volume routing, and offline admission are unchanged.
 
 **Qualified live snapshot holds select the mounted filesystem.** Linux
 placed, inspected, and released a hold on `POOL/FILESYSTEM@SNAP` without
