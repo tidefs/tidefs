@@ -50609,16 +50609,12 @@ unlink and replacement that needs a distributed orphan pin. These are
 not filled in by enabling the guest queue. This does not qualify
 matched performance, separate voter-machine loss or physical fencing.
 
-**Taken — session 6952, four-kernel clustered FUSE startup evidence.**
-Distinguish a silent guest, init and device setup, voter startup, and
-the initial majority when the raw-member fixture times out. Rerun the
-missing recovery cases without changing election or boot deadlines.
-
 **Four-kernel clustered FUSE recovery repeat.** The
-[raw-member rename](../validation/clustered-filesystem/README.md#combined-clustered-fuse-build)
+[raw-member rename, resize, and lost warm overwrite reply](../validation/clustered-filesystem/README.md#combined-clustered-fuse-build)
 passed leader loss, cold readback, grant return, and exact journal
-verification on the combined build. The warm lost-reply and resize
-cases remain open: their VMs did not reach the mounted operation.
+verification with OpenRaft `0.9.26`. Earlier trials stopped before
+mounting. The fixture now reports each guest's last serial stage on
+timeout without changing boot or election deadlines.
 
 **Raw reclaimable filesystem voter VM cuts:** the installed
 candidate `a7bced66db6e33fac6b477f2635e1295e504d6b7` staged six reused frames

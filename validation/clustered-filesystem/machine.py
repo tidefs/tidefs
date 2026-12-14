@@ -400,11 +400,31 @@ class Machines:
             return bool(payload or flags & 5)
         return False
 
+    def console_phase(self, slot):
+        messages = self.messages[slot]
+        for line in reversed(messages):
+            if line.startswith('FS-STAGE '):
+                return line.removeprefix('FS-STAGE ')
+            if line.startswith('FS-BOOT '):
+                return 'state disk mounted'
+            if line.startswith(f'cluster voter {slot}: '):
+                if 'confirmed a fresh majority' in line:
+                    return 'fresh majority reported'
+                if 'holder service on' in line:
+                    return 'holder listener ready'
+                if 'listening on' in line:
+                    return 'voter listener ready'
+        if messages or self.active[slot][3]:
+            return 'console output without a stage marker'
+        return 'no serial output'
+
     def wait(self, reason, ready, seconds=30):
         stop_at = time.monotonic() + seconds
         while not ready():
             left = stop_at - time.monotonic()
-            require(left > 0, f'timeout: {reason}')
+            if left <= 0:
+                phases = '; '.join(f'VM {slot}: {self.console_phase(slot)}' for slot in sorted(self.active))
+                raise RuntimeError(f'timeout: {reason}; {phases or "no active guests"}')
             for key, _ in self.selector.select(min(left, .5)):
                 slot, network = key.data
                 if slot not in self.active:
@@ -438,7 +458,7 @@ class Machines:
                 data = os.read(proc.stdout.fileno(), 65536)
                 if not data:
                     require(slot not in VOTERS and self.heard(slot, 'FS-COMMITTED-RETURN'),
-                            f'unexpected console EOF: VM {slot}')
+                            f'unexpected console EOF: VM {slot}: {self.console_phase(slot)}')
                     self.stop(slot, cut=False)
                     continue
                 log.write(data)

@@ -855,15 +855,36 @@ The other cases did not reach a FUSE operation:
 
 The KVM serial logs included both silent guests and voters that reached
 their listeners without confirming a majority. The runs do not establish
-why those guests stopped progressing. No default boot or election
-settings changed. The raw-member lost-overwrite-reply and resize cases
-remain unqualified on this combined build. This repeat does not replace
-the mounted opcode-specific tests or signed qualification.
+why those guests stopped progressing. These cases remained unqualified
+on that build.
 
 | Artifact | SHA-256 |
 | --- | --- |
 | Tested CLI | `0799ac967fd05ff433551e3822afa70318e71ff6688c88d94a3aa56bb64dfa9c` |
 | Successful raw rename log | `af69553968cd89507f6a1c75a85927a6f62622ffaf621c5024c1a8138507b132` |
+
+With the clustered FUSE changes through `tidefs/tidefs@2d04e8b7f`,
+including OpenRaft `0.9.26`, all three raw-member cases passed on the
+same Linux kernel and QEMU KVM setup:
+
+| Case | Verified history on each of the three original members |
+| --- | --- |
+| Rename after acknowledgment | One rename at index 3 |
+| Resize after acknowledgment | One resize at index 3 |
+| Lost warm overwrite reply | Two overwrites, last at index 4. The second durable reply was withheld on the same TCP connection. |
+
+All three runs checked cold readback and committed grant return. The
+fixture now reports the last serial stage per guest on timeout, so a
+silent console, a guest in init, and a live voter listener are distinct.
+The markers do not change boot or election settings, and the passing
+runs do not explain the earlier stalls. These are source-build VM tests,
+not signed package or physical power-cut qualification.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI for the three passing cases | `79f6a8462d9dc4b454ba51ee56632bad9731dec3f89f9e1b63f5610b12c5f273` |
+| Lost warm overwrite reply log | `897adbbdf8c349b378169787a272d552ccff0e32e9f4e5056acbb9c607624208` |
+| Resize log | `70d2b3648014069d845a8b3828cc240c0ec6426c72577f12b4dc4252fedcfe49` |
 
 ### Lost reply during follower replay
 
