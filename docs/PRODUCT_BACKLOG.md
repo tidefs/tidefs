@@ -6428,6 +6428,10 @@ property, typed value, and set or clear before reporting success. Mounted
 filesystem and volume checks confirmed the resulting values. Text and
 offline behavior are unchanged.
 
+**Taken — snajpagent deeb, exact live filesystem destroy receipts.**
+Bind successful JSON replies to the serving Pool and exact filesystem. Check
+that the reply reports one detached filesystem deletion, not a result on failure.
+
 **Live volume destroy JSON confirms the Pool and logical removal.**
 Both owner paths report the opened Pool UUID. The CLI checks the requested
 volume and confirms one logical deletion, not secure erasure. The Linux
