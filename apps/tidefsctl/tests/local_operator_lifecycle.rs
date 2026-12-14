@@ -2398,6 +2398,54 @@ fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_roo
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_hold_inventory_includes_visible_secondary_filesystems() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "secondary-hold-list");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let root_snapshot = format!("{}@saved", pool.name);
+    success(ctl().args(["snapshot", "create", &root_snapshot]).output().unwrap());
+    success(ctl().args(["snapshot", "hold", &pool.name, "saved"]).output().unwrap());
+    for path in ["first", "second"] {
+        let dataset = format!("{}/{path}", pool.name);
+        let created = json(ctl().args(["filesystem", "create", &dataset]));
+        assert_eq!(created["mountpoint"], pool.mount.join(path).to_str().unwrap());
+        let snapshot = format!("{dataset}@saved");
+        success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
+        success(ctl().args(["snapshot", "hold", &snapshot]).output().unwrap());
+    }
+    let list = |explicit: bool| {
+        let mut command = ctl();
+        command.args(["snapshot", "holds", &pool.name]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        String::from_utf8(success(command.output().unwrap())).unwrap()
+    };
+    let check = |names: &[&str]| {
+        let expected: String = names.iter().map(|name| {
+            format!("snapshot hold '{name}' kind=snapshot holds=1\n")
+        }).collect();
+        for explicit in [false, true] {
+            assert_eq!(list(explicit), expected);
+        }
+    };
+    check(&["first@saved", "saved", "second@saved"]);
+
+    let first = format!("{}/first", pool.name);
+    let second = format!("{}/second@saved", pool.name);
+    success(ctl().args(["filesystem", "unmount", &first]).output().unwrap());
+    check(&["saved", "second@saved"]);
+    success(ctl().args(["snapshot", "release", &second]).output().unwrap());
+    check(&["saved"]);
+    json(ctl().args(["filesystem", "mount", &first]).arg(pool.mount.join("first")));
+    check(&["first@saved", "saved"]);
+    pool.export();
+    assert_eq!(list(true), "snapshot hold 'saved' kind=snapshot holds=1\n");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_list_includes_visible_secondary_filesystems() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "secondary-snapshot-list");
