@@ -184,6 +184,57 @@ live space accounting, or physical media traffic.
 | Timing summary | `0ada7e08233c2789e03610933794a4f43fd191298e65aa7f399e8b93fd4a55ec` |
 | Integrity and trace summary | `a518ff5583b0b42ca289dc44fcc8ea7899abf6efbc97430134ba3ce201fca05c` |
 
+## Gather adjacent allocations in a sealed pack
+
+Candidate `tidefs/tidefs@086964f71` (`experiment/named-pack-gather`)
+reads a bounded physical run from one sealed inode, then checks each
+whole allocation against its selected digest before copying any result.
+Gapped, overlapping, and mixed-pack selections keep the ordinary read
+path. No placement, journal, or recovery format changes.
+
+Use the candidate runner with the control build from
+`tidefs/tidefs@276fb1da2`. In an isolated Linux guest with ublk, OpenZFS,
+and ext4 fs-verity, run:
+
+```sh
+pack-ranges.py CANDIDATE CANDIDATE_SHA256 NEW_SCRATCH \
+  --control CONTROL --control-sha256 CONTROL_SHA256 --zvol-id ZVOL_ID
+```
+
+Both TideFS arms use independently authenticated 4 KiB allocations in
+one 256 KiB pack. On Linux `7.0.0-44-generic`, six rotated trials per arm
+used 4,096 warm direct reads per size per trial. All 147,456 reads
+returned exact bytes. OpenZFS used a 4 KiB zvol with checksums enabled.
+
+| Arm | 4 KiB median IOPS / p95 | 64 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| Separate page reads | 2,767 / 0.568 ms | 1,028 / 1.184 ms |
+| Gathered page reads | 2,804 / 0.527 ms | 1,937 / 0.663 ms |
+| OpenZFS zvol | 4,600 / 0.349 ms | 3,982 / 0.353 ms |
+
+Separate `range-pages` and `range-gather` live-owner cases traced the
+same 4 KiB request at one pack read of 4 KiB in both arms. The 64 KiB
+request used sixteen pack reads in the control and one in the candidate,
+with no change in bytes requested. Both cases cut the guest with the
+original ublk descriptor open, recovered the exact live and snapshot
+images, and refused the stale instance after boot.
+
+The 64 KiB improvement did not reach zvol parity. Reference variation
+exceeded 5% at both sizes; one gathered 4 KiB trial reached 5.658 ms p95
+and remains in the summary. These are warm guest results, not physical
+media or competitive performance qualification. No runtime was merged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `af0f45edf78f706a70b09c975a41dc74f8b07d4ff286515857899c2f5fd4bff3` |
+| Candidate CLI | `f1074ff8b7c313833d593ea5fda87ae46e4816b807807b9add85eb25a036cd7d` |
+| Timing console | `424e1cc99b6d55a429d843428e1ca535bd74964cff1671f407730ede6ec19b08` |
+| Separate-page trace and recovery | `da43afd69933450a8b694a4fd82906748ca62e3cfa3dcb265106dd0421d4b927` |
+| Gathered trace and recovery | `7b901e602bf213ac37849cb0958e5eb4699ed9b7020ca28869f4db1aa55141c4` |
+| Store digest test | `58d299ad3ef95a74c0552f809c7d57bc6c2d190bc6a178e188ba40f17e64eba5` |
+| Pool Runtime tests (175 passed, 2 ignored) | `5453e377ea6d5f3da5c4c7264c4c8b9014034dd42117b7db42a5a3492f996659` |
+| Rocq assumption audit | `5839f11a3e6b25e9c4da95dda3be73fc3c8d3ece2b29caedacae91f4a259fa82` |
+
 ## Compare adjacent allocation and receipt reads
 
 The standalone experiment at `tidefs/tidefs@e2136a796` reads a published

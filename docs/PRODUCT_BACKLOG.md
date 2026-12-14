@@ -2463,10 +2463,14 @@ the 5% variation allowance at both sizes. Keep the runtime and fixtures
 on `experiment/named-pack-page-ranges`. This does not qualify per-page
 layout as the default or establish a physical-media performance result.
 
-**Taken — snajpagent cache goal: gather bounded adjacent sealed-pack allocations for named ublk reads.**
-Keep each selected range digest check, with no change to publication,
-placement admission, recovery, or directory custody. Compare the
-experimental page layout with and without the request-local gather.
+**Experimental — gather adjacent sealed-pack allocations for named ublk reads.**
+One bounded pack read replaces sixteen for an exact 64 KiB request;
+4 KiB requests still read only 4 KiB. Each selected allocation keeps
+its digest check, and both layouts recovered exact live and snapshot
+images after a guest power cut. In the [Linux comparison](../validation/standalone-zvol-read/README.md#gather-adjacent-allocations-in-a-sealed-pack),
+median 64 KiB throughput rose from 1,028 to 1,937 IOPS but reached only
+49% of the zvol reference, with 1.88× its p95 latency. Both sizes missed
+the performance gate. No runtime was merged.
 
 **Live local pack moves copy only the retained raw slices.**
 A mostly discarded 64 KiB allocation now fits in an 8 KiB pack on the
