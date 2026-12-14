@@ -19,8 +19,8 @@ use tidefs_local_object_store::{
     PoolRedundancyPolicy, StoreOptions,
 };
 
-const WAIT: Duration = Duration::from_secs(8);
-fn await_marker(path: &Path) -> io::Result<()> {
+pub(super) const WAIT: Duration = Duration::from_secs(8);
+pub(super) fn await_marker(path: &Path) -> io::Result<()> {
     let deadline = Instant::now() + WAIT;
     while !path.exists() {
         if Instant::now() >= deadline {
@@ -31,7 +31,7 @@ fn await_marker(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn sandbox() -> PathBuf {
+pub(super) fn sandbox() -> PathBuf {
     let root = PathBuf::from(std::env::var_os("TIDEFS_TEST_SHARED_WRITE_DIR").unwrap());
     assert!(root
         .file_name()

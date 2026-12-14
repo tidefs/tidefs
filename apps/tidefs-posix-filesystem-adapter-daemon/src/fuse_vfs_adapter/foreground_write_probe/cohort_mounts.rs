@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use crate::fuse_vfs_adapter::foreground_write_probe::mounts::{await_marker, sandbox, WAIT};
+use std::{
+    fs::{File, OpenOptions},
+    os::unix::{fs::FileExt, thread::JoinHandleExt},
+    sync::mpsc,
+    time::Instant,
+};
+use tidefs_local_filesystem::{
+    native_checkpoint_probe::shared_write::encode_body, vfs_engine_impl::VfsLocalFileSystem,
+    LocalFileSystem, RecoveryPolicy, RootAuthenticationKey,
+};
+use tidefs_local_object_store::{
+    pool::foreground_write_service_probe::serve_write_sessions, PoolRedundancyPolicy, StoreOptions,
+};
+
+const NAMES: [&str; 2] = ["first", "second"];
+const OLD: [u8; 2] = [0x11, 0x22];
+const NEW: [u8; 2] = [0x31, 0x65];
+
+#[test]
+#[ignore = "exec entry point for the private cohort codec service"]
+fn cohort_provider() {
+    let root = sandbox();
+    serve_write_sessions(
+        &root.join("writer"),
+        2,
+        |bytes| {
+            let index = NEW.iter().position(|&b| b == bytes[0]).unwrap();
+            File::create_new(root.join(format!("hold-{index}")))?;
+            await_marker(&root.join(format!("release-{index}")))
+        },
+        |codec, bytes| {
+            let mut output = encode_body(codec, &bytes[..WRITE_BYTES / 2])?;
+            output.extend_from_slice(&encode_body(codec, &bytes[WRITE_BYTES / 2..])?[2..]);
+            assert_ne!(output, encode_body(codec, bytes)?);
+            std::fs::write(root.join(format!("body-{:02x}", bytes[0])), &output[2..])?;
+            Ok(output)
+        },
+    )
+    .unwrap();
+}
+
+fn spawn_write(
+    file: &File,
+    byte: u8,
+) -> (
+    std::thread::JoinHandle<File>,
+    mpsc::Receiver<io::Result<usize>>,
+) {
+    let (done, reply) = mpsc::sync_channel(1);
+    let fd = file.try_clone().unwrap();
+    let client = std::thread::spawn(move || {
+        done.send(fd.write_at(&vec![byte; WRITE_BYTES], 0)).unwrap();
+        fd
+    });
+    (client, reply)
+}
+
+#[test]
+#[ignore = "exec entry point for two ordinary writes on one native mount"]
+fn cohort_mount() {
+    let root = sandbox();
+    let order = match std::env::var("TIDEFS_TEST_COHORT_FIRST").as_deref() {
+        Ok("0") => [0, 1],
+        Ok("1") => [1, 0],
+        _ => panic!("unknown first slot"),
+    };
+    let [first, second] = order;
+    let cancel = std::env::var_os("TIDEFS_TEST_COHORT_CANCEL").is_some();
+    let member = root.join("member.img");
+    File::create_new(&member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let devices = std::slice::from_ref(&member);
+    let auth = RootAuthenticationKey::demo_key();
+    let options = StoreOptions::default();
+    let mut fs =
+        LocalFileSystem::open_with_block_devices(&root, devices, options.clone(), auth).unwrap();
+    fs.prepare_native_checkpoint_probe();
+    let inodes = std::array::from_fn::<_, 2, _>(|i| {
+        let name = format!("/{}", NAMES[i]);
+        let inode = fs.create_file(&name, 0o640).unwrap().inode_id;
+        fs.write_file(
+            name,
+            0,
+            &[vec![OLD[i]; WRITE_BYTES], vec![0xec; WRITE_BYTES]].concat(),
+        )
+        .unwrap();
+        inode
+    });
+    fs.create_file("/peer", 0o640).unwrap();
+    fs.write_file("/peer", 0, &[0x59; 4096]).unwrap();
+    fs.sync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
+    let mut engine = VfsLocalFileSystem::new(fs);
+    engine
+        .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
+        .unwrap();
+    let mut owner = engine.shared_pool_owner();
+    owner.enable_shared_write_zstd().unwrap();
+    let tracker = owner.borrow().clone_writeback_range_tracker().unwrap();
+    let mut adapter = FuseVfsAdapter::new(Box::new(engine))
+        .unwrap()
+        .with_writeback_cache_disabled()
+        .with_writeback_range_tracker(tracker)
+        .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Strict)
+        .with_timestamp_policy(TimestampPolicy::NoAtime);
+    let (events, rx) = mpsc::sync_channel(8);
+    adapter.foreground_write_cohort = Some(Cohort {
+        owner,
+        slots: inodes.map(|inode| Slot {
+            inode,
+            session: Some(WriteSession::connect(&root.join("writer")).unwrap()),
+            state: State::Idle,
+        }),
+        order: VecDeque::with_capacity(2),
+        quarantined: false,
+        events,
+    });
+    let mount = root.join("mount");
+    std::fs::create_dir(&mount).unwrap();
+    let mut session = fuser::Session::new(
+        adapter,
+        &mount,
+        &[fuser::MountOption::FSName("tidefs-write-cohort".into())],
+    )
+    .unwrap();
+    session.enable_test_io_interrupts();
+    let session = session.spawn().unwrap();
+    assert!(session.wait_until_initialized(WAIT).unwrap());
+    let files = NAMES.map(|name| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(mount.join(name))
+            .unwrap()
+    });
+    let peer = File::open(mount.join("peer")).unwrap();
+    let check = |expected: [u8; 2], policy| {
+        let imported = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &root,
+            devices,
+            "tidefs",
+            PoolRedundancyPolicy::default(),
+            options.clone(),
+            auth,
+            policy,
+        )
+        .unwrap();
+        for (i, name) in NAMES.into_iter().enumerate() {
+            let bytes = imported.read_file(format!("/{name}")).unwrap();
+            assert_eq!(
+                bytes,
+                [vec![expected[i]; WRITE_BYTES], vec![0xec; WRITE_BYTES]].concat()
+            );
+            if expected[i] == NEW[i] {
+                assert_eq!(
+                    imported.first_stored_body(inodes[i]).unwrap(),
+                    std::fs::read(root.join(format!("body-{:02x}", NEW[i]))).unwrap()
+                );
+            }
+        }
+        assert_eq!(imported.read_file("/peer").unwrap(), vec![0x59; 4096]);
+    };
+    let (first_writer, first_reply) = spawn_write(&files[first], NEW[first]);
+    assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Submitted(index, _) if index == first));
+    await_marker(&root.join(format!("hold-{first}"))).unwrap();
+    let (second_writer, second_reply) = spawn_write(&files[second], NEW[second]);
+    let Event::Submitted(index, abort) = rx.recv_timeout(WAIT).unwrap() else {
+        panic!("second request must be submitted")
+    };
+    assert_eq!(index, second);
+    await_marker(&root.join(format!("hold-{second}"))).unwrap();
+    assert_eq!(
+        files[first]
+            .write_at(&vec![0xa7; WRITE_BYTES], 0)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EAGAIN)
+    );
+    let mut bytes = [0; 4096];
+    peer.read_exact_at(&mut bytes, 0).unwrap();
+    assert_eq!(bytes, [0x59; 4096]);
+    check(OLD, RecoveryPolicy::ReadOnly);
+    File::create_new(root.join(format!("release-{second}"))).unwrap();
+    assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Prepared(index) if index == second));
+    assert!(matches!(
+        second_reply.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    assert_eq!(
+        files[second].sync_all().unwrap_err().raw_os_error(),
+        Some(libc::EBUSY)
+    );
+    if cancel {
+        assert_eq!(
+            std::env::var("TIDEFS_TEST_INTERRUPT_HANDLER").as_deref(),
+            Ok("armed")
+        );
+        // SAFETY: the live client is blocked in its exact tracked WRITE.
+        assert_eq!(
+            unsafe { libc::pthread_kill(second_writer.as_pthread_t(), libc::SIGUSR1) },
+            0
+        );
+        let deadline = Instant::now() + WAIT;
+        while !abort.is_aborted() && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(abort.is_aborted());
+    }
+    assert!(matches!(
+        first_reply.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    assert!(!root.join(format!("release-{first}")).exists());
+    check(OLD, RecoveryPolicy::ReadOnly);
+    File::create_new(root.join(format!("release-{first}"))).unwrap();
+    assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Prepared(index) if index == first));
+    assert_eq!(
+        first_reply.recv_timeout(WAIT).unwrap().unwrap(),
+        WRITE_BYTES
+    );
+    assert!(matches!(
+        second_reply.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    check(OLD, RecoveryPolicy::ReadOnly);
+    files[first].sync_all().unwrap();
+    let mut expected = OLD;
+    expected[first] = NEW[first];
+    check(expected, RecoveryPolicy::ReadOnly);
+    let second_result = second_reply.recv_timeout(WAIT).unwrap();
+    if cancel {
+        assert_eq!(second_result.unwrap_err().raw_os_error(), Some(libc::EINTR));
+    } else {
+        assert_eq!(second_result.unwrap(), WRITE_BYTES);
+        files[second].sync_all().unwrap();
+        expected[second] = NEW[second];
+    }
+    check(expected, RecoveryPolicy::ReadOnly);
+    drop((
+        files,
+        peer,
+        first_writer.join().unwrap(),
+        second_writer.join().unwrap(),
+    ));
+    session.join().unwrap();
+    check(expected, RecoveryPolicy::RepairWriteback);
+    eprintln!("cohort recovery exact: first slot {first}, second prepared first, second cancelled={cancel}");
+}

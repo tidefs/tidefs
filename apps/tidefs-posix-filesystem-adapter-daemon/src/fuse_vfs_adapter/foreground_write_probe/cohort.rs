@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+use super::*;
+use std::{collections::VecDeque, sync::mpsc::SyncSender};
+
+struct Slot {
+    inode: InodeId,
+    session: Option<WriteSession>,
+    state: State,
+}
+
+enum State {
+    Idle,
+    Preparing(WriteSessionJob, WriteContract, Write),
+    Ready(WriteContract, Write, Vec<u8>),
+    AwaitSync(u64),
+}
+
+enum Event {
+    Submitted(usize, fuser::AbortHandle),
+    Prepared(usize),
+}
+
+/// The fixture serializes admission and fsync, not codec work. It has no
+/// per-mount workers and retains at most two prepared bodies and originals.
+pub(in crate::fuse_vfs_adapter) struct Cohort {
+    owner: SharedPoolDatasetOwner,
+    slots: [Slot; 2],
+    order: VecDeque<usize>,
+    quarantined: bool,
+    events: SyncSender<Event>,
+}
+
+impl Cohort {
+    pub(in crate::fuse_vfs_adapter) fn admit(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
+        if matches!(
+            op,
+            FuseAdmissionOp::Release
+                | FuseAdmissionOp::Releasedir
+                | FuseAdmissionOp::Forget
+                | FuseAdmissionOp::BatchForget
+        ) {
+            return Ok(());
+        }
+        if self.quarantined {
+            return Err(Errno::EIO);
+        }
+        if (op.requires_writable_mount() && !matches!(op, FuseAdmissionOp::Write))
+            || matches!(
+                op,
+                FuseAdmissionOp::Fsyncdir | FuseAdmissionOp::Syncfs | FuseAdmissionOp::Ioctl
+            )
+            || (!self.order.is_empty()
+                && matches!(op, FuseAdmissionOp::Open | FuseAdmissionOp::Flush))
+        {
+            return Err(Errno::EBUSY);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::fuse_vfs_adapter) fn submit(
+        &mut self,
+        adapter: &FuseVfsAdapter,
+        req: &Request<'_>,
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        data: &[u8],
+        flags: WriteDispatchFlags,
+        reply: ReplyWrite,
+    ) {
+        let Some(index) = self.slots.iter().position(|slot| slot.inode.get() == ino) else {
+            return reply.reply_errno(Errno::EBUSY);
+        };
+        let slot = &mut self.slots[index];
+        if !matches!(slot.state, State::Idle) {
+            return reply.reply_errno(Errno::EAGAIN);
+        }
+        let write =
+            match Probe::receive_write(adapter, req, ctx, ino, fh, offset, data, flags, reply) {
+                Ok(write) => write,
+                Err((errno, reply)) => return reply.reply_errno(errno),
+            };
+        let contract = match Probe::recheck(adapter, &write).and_then(|()| {
+            self.owner
+                .capture_shared_write(slot.inode)
+                .map_err(|error| {
+                    eprintln!("write cohort contract: {error}");
+                    Errno::EAGAIN
+                })
+        }) {
+            Ok(contract) => contract,
+            Err(errno) => return write.reply.reply_errno(errno),
+        };
+        let Some(session) = slot.session.take() else {
+            return write.reply.reply_errno(Errno::EIO);
+        };
+        match session.submit(&write.data, contract.codec(), WriteProbe::Hold) {
+            Ok(job) => {
+                self.order.push_back(index);
+                let _ = self
+                    .events
+                    .try_send(Event::Submitted(index, write.abort.clone()));
+                slot.state = State::Preparing(job, contract, write);
+            }
+            Err(error) => {
+                eprintln!("write cohort send: {error}");
+                write.reply.reply_errno(Errno::EIO);
+            }
+        }
+    }
+
+    pub(in crate::fuse_vfs_adapter) fn fds(&self) -> [Option<BorrowedFd<'_>>; 2] {
+        self.slots.each_ref().map(|slot| match &slot.state {
+            State::Preparing(job, _, _) => Some(job.completion_fd()),
+            _ => None,
+        })
+    }
+
+    pub(in crate::fuse_vfs_adapter) fn collect(&mut self, adapter: &FuseVfsAdapter, index: usize) {
+        let slot = &mut self.slots[index];
+        let State::Preparing(job, contract, write) =
+            std::mem::replace(&mut slot.state, State::Idle)
+        else {
+            unreachable!("polled only live preparations");
+        };
+        match job.collect() {
+            Ok((session, result)) => {
+                slot.session = Some(session);
+                if let Some(body) = result {
+                    slot.state = State::Ready(contract, write, body);
+                    let _ = self.events.try_send(Event::Prepared(index));
+                } else {
+                    self.order.retain(|&id| id != index);
+                    write.reply.reply_errno(Errno::EAGAIN);
+                }
+            }
+            Err(error) => {
+                eprintln!("write cohort result: {error}");
+                self.order.retain(|&id| id != index);
+                write.reply.reply_errno(Errno::EIO);
+            }
+        }
+        self.advance(adapter);
+    }
+
+    pub(in crate::fuse_vfs_adapter) fn lose(&mut self, adapter: &FuseVfsAdapter, index: usize) {
+        let slot = &mut self.slots[index];
+        if let State::Preparing(_, _, write) = std::mem::replace(&mut slot.state, State::Idle) {
+            self.order.retain(|&id| id != index);
+            write.reply.reply_errno(Errno::EIO);
+        }
+        self.advance(adapter);
+    }
+
+    fn advance(&mut self, adapter: &FuseVfsAdapter) {
+        while let Some(&head) = self.order.front() {
+            let slot = &mut self.slots[head];
+            if !matches!(slot.state, State::Ready(..)) {
+                return;
+            }
+            let State::Ready(contract, write, body) =
+                std::mem::replace(&mut slot.state, State::Idle)
+            else {
+                unreachable!()
+            };
+            match Probe::apply(
+                &self.owner,
+                &mut self.quarantined,
+                MaterializationCut::None,
+                adapter,
+                contract,
+                &write,
+                body,
+            ) {
+                Ok(n) => {
+                    slot.state = State::AwaitSync(write.fh);
+                    write.reply.written(n);
+                    return;
+                }
+                Err(errno) => {
+                    self.order.pop_front();
+                    write.reply.reply_errno(errno);
+                    if self.quarantined {
+                        self.drain();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(in crate::fuse_vfs_adapter) fn sync(
+        &mut self,
+        adapter: &FuseVfsAdapter,
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        let Some(&head) = self.order.front() else {
+            return reply_empty_ok_or_errno(
+                reply,
+                if datasync {
+                    adapter.dispatch_fdatasync(ctx, ino, fh)
+                } else {
+                    adapter.dispatch_fsync(ctx, ino, fh)
+                },
+            );
+        };
+        let slot = &mut self.slots[head];
+        if datasync
+            || slot.inode.get() != ino
+            || !matches!(slot.state, State::AwaitSync(expected) if expected == fh)
+        {
+            return reply.reply_errno(Errno::EBUSY);
+        }
+        match adapter.dispatch_fsync(ctx, ino, fh) {
+            Ok(()) => {
+                slot.state = State::Idle;
+                self.order.pop_front();
+                reply.ok();
+                self.advance(adapter);
+            }
+            Err(errno) => {
+                // No later preparation may enter on a failed barrier. The
+                // underlying sync owns its rollback/fence decision.
+                self.owner.fence_shared_write_dispatch_error();
+                self.quarantined = true;
+                self.drain();
+                reply.reply_errno(errno);
+            }
+        }
+    }
+
+    pub(in crate::fuse_vfs_adapter) fn closing(&mut self, fh: u64) {
+        if self.order.front().is_some_and(|&index| matches!(self.slots[index].state, State::AwaitSync(expected) if expected == fh)) {
+            self.owner.fence_shared_write_dispatch_error();
+            self.quarantined = true;
+            self.drain();
+        }
+    }
+
+    pub(in crate::fuse_vfs_adapter) fn drain(&mut self) {
+        self.order.clear();
+        for slot in &mut self.slots {
+            match std::mem::replace(&mut slot.state, State::Idle) {
+                State::Preparing(_, _, write) | State::Ready(_, write, _) => {
+                    write.reply.reply_errno(Errno::EIO)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[path = "cohort_mounts.rs"]
+mod mounted;

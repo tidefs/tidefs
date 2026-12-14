@@ -91,49 +91,14 @@ impl Probe {
         flags: WriteDispatchFlags,
         reply: ReplyWrite,
     ) {
-        let check = || {
-            if self.pending.is_some() {
-                return Err(Errno::EAGAIN);
-            }
-            if offset != 0
-                || data.len() != WRITE_BYTES
-                || flags.write & (FUSE_WRITE_CACHE | FUSE_WRITE_KILL_PRIV) != 0
-                || adapter.timestamp_policy != TimestampPolicy::NoAtime
-                || adapter.writeback_cache_enabled
-                || adapter.block_volume.lock().unwrap().is_some()
-            {
-                return Err(Errno::EOPNOTSUPP);
-            }
-            let handle = adapter.resolve_file_handle(ino, fh, 0)?;
-            if !open_flags_allow_write(handle.open_flags).unwrap_or(false) {
-                return Err(Errno::EBADF);
-            }
-            if (handle.open_flags | flags.request_open) & (libc::O_APPEND | libc::O_DIRECT) as u32
-                != 0
-                || adapter.write_sync_datasync(handle.open_flags).is_some()
-                || adapter.write_sync_datasync(flags.request_open).is_some()
-            {
-                return Err(Errno::EOPNOTSUPP);
-            }
-            let abort = req.abort_handle().ok_or(Errno::EIO)?;
-            if abort.is_aborted() {
-                return Err(Errno::EINTR);
-            }
-            Ok((handle, abort))
-        };
-        let (handle, abort) = match check() {
-            Ok(value) => value,
-            Err(errno) => return reply.reply_errno(errno),
-        };
-        let write = Write {
-            fh,
-            handle,
-            flags,
-            ctx: ctx.clone(),
-            data: data.into(),
-            abort,
-            reply,
-        };
+        if self.pending.is_some() {
+            return reply.reply_errno(Errno::EAGAIN);
+        }
+        let write =
+            match Self::receive_write(adapter, req, ctx, ino, fh, offset, data, flags, reply) {
+                Ok(write) => write,
+                Err((errno, reply)) => return reply.reply_errno(errno),
+            };
         match &mut self.lane {
             Lane::OneShot(endpoint) => match PendingReservation::connect(endpoint) {
                 Ok(grant) => self.pending = Some(Pending::Grant(grant, write)),
@@ -168,6 +133,60 @@ impl Probe {
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive_write(
+        adapter: &FuseVfsAdapter,
+        req: &Request<'_>,
+        ctx: &RequestCtx,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        data: &[u8],
+        flags: WriteDispatchFlags,
+        reply: ReplyWrite,
+    ) -> Result<Write, (Errno, ReplyWrite)> {
+        let check = || {
+            if offset != 0
+                || data.len() != WRITE_BYTES
+                || flags.write & (FUSE_WRITE_CACHE | FUSE_WRITE_KILL_PRIV) != 0
+                || adapter.timestamp_policy != TimestampPolicy::NoAtime
+                || adapter.writeback_cache_enabled
+                || adapter.block_volume.lock().unwrap().is_some()
+            {
+                return Err(Errno::EOPNOTSUPP);
+            }
+            let handle = adapter.resolve_file_handle(ino, fh, 0)?;
+            if !open_flags_allow_write(handle.open_flags).unwrap_or(false) {
+                return Err(Errno::EBADF);
+            }
+            if (handle.open_flags | flags.request_open) & (libc::O_APPEND | libc::O_DIRECT) as u32
+                != 0
+                || adapter.write_sync_datasync(handle.open_flags).is_some()
+                || adapter.write_sync_datasync(flags.request_open).is_some()
+            {
+                return Err(Errno::EOPNOTSUPP);
+            }
+            let abort = req.abort_handle().ok_or(Errno::EIO)?;
+            if abort.is_aborted() {
+                return Err(Errno::EINTR);
+            }
+            Ok((handle, abort))
+        };
+        let (handle, abort) = match check() {
+            Ok(value) => value,
+            Err(errno) => return Err((errno, reply)),
+        };
+        Ok(Write {
+            fh,
+            handle,
+            flags,
+            ctx: ctx.clone(),
+            data: data.into(),
+            abort,
+            reply,
+        })
     }
 
     fn contract(&self, adapter: &FuseVfsAdapter, write: &Write) -> Result<WriteContract, Errno> {
@@ -273,48 +292,61 @@ impl Probe {
         write: Write,
         prepared: Vec<u8>,
     ) {
-        let finish = || {
-            let verified = contract.verify(&write.data, prepared).map_err(|error| {
-                eprintln!("write verification: {error}");
-                Errno::EIO
-            })?;
-            Self::recheck(adapter, &write)?;
-            self.owner
-                .recheck_shared_write(&verified)
-                .map_err(|error| {
-                    eprintln!("write contract recheck: {error}");
-                    Errno::EIO
-                })?;
-            // The native WRITE still uses ordinary VFS admission,
-            // quota, dirty tracking and the original payload.
-            let written = match adapter.dispatch_write_with_request_flags(
-                &write.ctx,
-                write.handle.inode_id.get(),
-                write.fh,
-                0,
-                &write.data,
-                write.flags,
-            ) {
-                Ok(n) if n as usize == WRITE_BYTES => n,
-                result => {
-                    self.quarantined = self.owner.fence_shared_write_dispatch_error();
-                    return Err(result.err().unwrap_or(Errno::EIO));
-                }
-            };
-            if let Err(error) = self
-                .owner
-                .materialize_shared_write(verified, &write.data, self.cut)
-            {
-                self.quarantined = true;
-                eprintln!("write materialization: {error}");
-                return Err(Errno::EIO);
-            }
-            Ok(written)
-        };
-        match finish() {
+        let result = Self::apply(
+            &self.owner,
+            &mut self.quarantined,
+            self.cut,
+            adapter,
+            contract,
+            &write,
+            prepared,
+        );
+        match result {
             Ok(n) => write.reply.written(n),
             Err(errno) => write.reply.reply_errno(errno),
         }
+    }
+
+    fn apply(
+        owner: &SharedPoolDatasetOwner,
+        quarantined: &mut bool,
+        cut: MaterializationCut,
+        adapter: &FuseVfsAdapter,
+        contract: WriteContract,
+        write: &Write,
+        prepared: Vec<u8>,
+    ) -> Result<u32, Errno> {
+        let verified = contract.verify(&write.data, prepared).map_err(|error| {
+            eprintln!("write verification: {error}");
+            Errno::EIO
+        })?;
+        Self::recheck(adapter, &write)?;
+        owner.recheck_shared_write(&verified).map_err(|error| {
+            eprintln!("write contract recheck: {error}");
+            Errno::EIO
+        })?;
+        // The native WRITE still uses ordinary VFS admission,
+        // quota, dirty tracking and the original payload.
+        let written = match adapter.dispatch_write_with_request_flags(
+            &write.ctx,
+            write.handle.inode_id.get(),
+            write.fh,
+            0,
+            &write.data,
+            write.flags,
+        ) {
+            Ok(n) if n as usize == WRITE_BYTES => n,
+            result => {
+                *quarantined = owner.fence_shared_write_dispatch_error();
+                return Err(result.err().unwrap_or(Errno::EIO));
+            }
+        };
+        if let Err(error) = owner.materialize_shared_write(verified, &write.data, cut) {
+            *quarantined = true;
+            eprintln!("write materialization: {error}");
+            return Err(Errno::EIO);
+        }
+        Ok(written)
     }
 
     pub(super) fn lose_source(&mut self) {
@@ -329,3 +361,6 @@ impl Probe {
 
 #[path = "foreground_write_probe/mounts.rs"]
 mod mounts;
+
+#[path = "foreground_write_probe/cohort.rs"]
+pub(super) mod cohort;

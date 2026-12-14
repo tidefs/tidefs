@@ -3392,6 +3392,8 @@ pub struct FuseVfsAdapter {
     foreground_read_probe: Option<foreground_read_probe::Probe>,
     #[cfg(all(test, target_os = "linux"))]
     foreground_write_probe: Option<foreground_write_probe::Probe>,
+    #[cfg(all(test, target_os = "linux"))]
+    foreground_write_cohort: Option<foreground_write_probe::cohort::Cohort>,
     write_dispatch: Mutex<DaemonWriteDispatch<256>>,
     /// Short-lived getattr result cache: (FuseAttrOut, expiry). Invalidation
     /// on setattr or write to the same inode.
@@ -3523,6 +3525,8 @@ impl FuseVfsAdapter {
             foreground_read_probe: None,
             #[cfg(all(test, target_os = "linux"))]
             foreground_write_probe: None,
+            #[cfg(all(test, target_os = "linux"))]
+            foreground_write_cohort: None,
             write_dispatch: Mutex::new(DaemonWriteDispatch::new()),
             getattr_cache: Arc::new(Mutex::new(GetattrCache::default())),
             path_lookup_cache: Arc::new(Mutex::new(PathLookupCache::new(
@@ -3733,6 +3737,10 @@ impl FuseVfsAdapter {
     fn admit_fuse_request(&self, op: FuseAdmissionOp) -> Result<(), Errno> {
         use crate::observability::FuseAdmissionReason;
 
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(cohort) = &self.foreground_write_cohort {
+            cohort.admit(op)?;
+        }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(probe) = &self.foreground_write_probe {
             probe.admit(op)?;
@@ -9938,6 +9946,9 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(all(test, target_os = "linux"))]
     fn completion_fds(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] {
         use std::os::fd::AsFd;
+        if let Some(cohort) = &self.foreground_write_cohort {
+            return cohort.fds();
+        }
         let read = self.foreground_read_probe.as_ref().and_then(|probe| probe.completion_fd());
         let sync = self.foreground_write_probe.as_ref().and_then(|probe| probe.completion_fd())
             .or_else(|| self.native_checkpoint_probe.as_ref().and_then(|probe| probe.completion_fd()))
@@ -9947,6 +9958,11 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(all(test, target_os = "linux"))]
     fn collect_completion(&mut self, slot: usize) -> std::io::Result<()> {
+        if let Some(mut cohort) = self.foreground_write_cohort.take() {
+            cohort.collect(self, slot);
+            self.foreground_write_cohort = Some(cohort);
+            return Ok(());
+        }
         if slot == 0 {
             let mut probe = self.foreground_read_probe.take().expect("read completion slot");
             let result = probe.collect(self);
@@ -9975,6 +9991,11 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(all(test, target_os = "linux"))]
     fn completion_source_lost(&mut self, slot: usize, error: std::io::Error) {
         eprintln!("native completion slot {slot} lost: {error}");
+        if let Some(mut cohort) = self.foreground_write_cohort.take() {
+            cohort.lose(self, slot);
+            self.foreground_write_cohort = Some(cohort);
+            return;
+        }
         if slot == 0 {
             self.foreground_read_probe.as_mut().expect("read completion slot").lose_source();
         } else if let Some(probe) = self.foreground_write_probe.as_mut().filter(|probe| probe.completion_fd().is_some()) {
@@ -10048,6 +10069,10 @@ impl Filesystem for FuseVfsAdapter {
     fn destroy(&mut self) -> Result<(), i32> {
         #[cfg(all(test, target_os = "linux"))]
         let checkpoint_result = self.native_checkpoint_probe.as_mut().map_or(Ok(()), |probe| probe.drain());
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(cohort) = &mut self.foreground_write_cohort {
+            cohort.drain();
+        }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(probe) = &mut self.foreground_write_probe {
             probe.lose_source();
@@ -10566,6 +10591,14 @@ impl Filesystem for FuseVfsAdapter {
             return;
         }
         #[cfg(all(test, target_os = "linux"))]
+        if let Some(mut cohort) = self.foreground_write_cohort.take() {
+            cohort.submit(self, req, &ctx, ino, fh, offset, data, WriteDispatchFlags {
+                write: write_flags, request_open: flags as u32,
+            }, reply);
+            self.foreground_write_cohort = Some(cohort);
+            return;
+        }
+        #[cfg(all(test, target_os = "linux"))]
         if self.foreground_write_probe.as_ref().is_some_and(|probe| probe.targets(ino)) {
             let mut probe = self.foreground_write_probe.take().unwrap();
             probe.submit(self, req, &ctx, ino, fh, offset, data, WriteDispatchFlags {
@@ -10647,6 +10680,11 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _p5_02 =
             Self::classify_fuse_release(_req.unique(), ino, fh, _req.uid(), _req.gid(), _req.pid());
+        #[cfg(all(test, target_os = "linux"))]
+        let flush = if let Some(cohort) = self.foreground_write_cohort.as_mut() {
+            cohort.closing(fh);
+            false
+        } else { flush };
         let result = self.dispatch_release(ino, fh, flags as u32, lock_owner, flush);
         reply_empty_ok_or_errno(reply, result);
     }
@@ -10654,6 +10692,12 @@ impl Filesystem for FuseVfsAdapter {
     fn fsync(&mut self, req: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
         if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Fsync) {
             reply.reply_errno(errno);
+            return;
+        }
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(mut cohort) = self.foreground_write_cohort.take() {
+            cohort.sync(self, &Self::ctx_from_req(req), ino, fh, datasync, reply);
+            self.foreground_write_cohort = Some(cohort);
             return;
         }
         #[cfg(all(test, target_os = "linux"))]
