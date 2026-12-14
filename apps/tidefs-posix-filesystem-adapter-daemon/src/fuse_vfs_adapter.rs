@@ -10760,7 +10760,7 @@ impl Filesystem for FuseVfsAdapter {
                         return;
                     }
                 };
-                if input.flags & 1 != 0 && input.ino != ino {
+                if input.ino != ino {
                     reply.reply_errno(Errno::EINVAL);
                     return;
                 }

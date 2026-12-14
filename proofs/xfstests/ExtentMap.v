@@ -44,6 +44,36 @@ Proof. unfold recursive_defrag_targets. split; [apply NoDup_nodup | apply nodup_
 
 Print Assumptions recursive_defrag_visits_each_selected_file_once.
 
+(* Linux checks the kind of the held object before opening it for I/O.
+   An ioctl carries the identity of that descriptor, not a second lookup. *)
+Inductive defrag_target_kind := RegularTarget | DirectoryTarget | OtherTarget.
+
+Definition defrag_kind_admitted recursive target :=
+  match recursive, target with
+  | false, RegularTarget | true, DirectoryTarget => true
+  | _, _ => false
+  end.
+
+Definition defrag_target (recursive : bool) kind (held requested : nat) :=
+  if defrag_kind_admitted recursive kind && (held =? requested) then Some held
+  else None.
+
+Theorem defrag_other_target_refused recursive held requested :
+  defrag_target recursive OtherTarget held requested = None.
+Proof. now destruct recursive. Qed.
+
+Theorem defrag_reply_uses_the_open_inode recursive kind held requested accepted :
+  defrag_target recursive kind held requested = Some accepted ->
+  accepted = held /\ held = requested.
+Proof.
+  unfold defrag_target. destruct (defrag_kind_admitted recursive kind); cbn;
+    [| discriminate].
+  destruct (Nat.eqb_spec held requested); [congruence || intuition congruence | discriminate].
+Qed.
+
+Print Assumptions defrag_other_target_refused.
+Print Assumptions defrag_reply_uses_the_open_inode.
+
 (* The pinned generic/009 FIEMAP profile, not a POSIX allocation rule. The
    source and physical address of a run do not affect its logical coverage. *)
 Inductive kind := Hole | Unwritten | Data.

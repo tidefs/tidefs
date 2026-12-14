@@ -2,6 +2,7 @@
 //! `tidefs defrag` -- trigger online extent map defragmentation via
 //! the `TIDEFS_IOC_DEFRAG` ioctl.
 
+use rustix::fs::{open, Mode, OFlags};
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -26,13 +27,50 @@ pub fn handle_defrag(path: &Path, recursive: bool) {
     }
 }
 
-/// Open `path`, stat for inode, issue `TIDEFS_IOC_DEFRAG`, decode reply.
+fn check_target_kind(meta: &fs::Metadata, recursive: bool) -> io::Result<()> {
+    match (recursive, meta.is_dir(), meta.is_file()) {
+        (true, true, _) | (false, _, true) => Ok(()),
+        (true, false, _) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "recursive defrag requires a directory",
+        )),
+        (false, _, false) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "defrag requires a regular file",
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_target(path: &Path, recursive: bool) -> io::Result<fs::File> {
+    // O_PATH holds the inode without activating special files. Reopen that
+    // reference, not the original pathname, after validating the type.
+    let target = fs::File::from(open(
+        path,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    check_target_kind(&target.metadata()?, recursive)?;
+    fs::File::open(format!("/proc/self/fd/{}", target.as_raw_fd()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_target(path: &Path, recursive: bool) -> io::Result<fs::File> {
+    check_target_kind(&fs::symlink_metadata(path)?, recursive)?;
+    Ok(fs::File::from(open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
+}
+
 fn run_defrag(path: &Path, recursive: bool) -> io::Result<(u64, u64, u32, u64)> {
-    let meta = fs::symlink_metadata(path)?;
-    let ino = meta.ino();
-
-    let file = fs::OpenOptions::new().read(true).open(path)?;
-    let fd = file.as_raw_fd();
-
-    tidefs_posix_filesystem_adapter_daemon::tidefs_defrag_ioctl(fd, ino, recursive)
+    let file = open_target(path, recursive)?;
+    let meta = file.metadata()?;
+    check_target_kind(&meta, recursive)?;
+    tidefs_posix_filesystem_adapter_daemon::tidefs_defrag_ioctl(
+        file.as_raw_fd(),
+        meta.ino(),
+        recursive,
+    )
 }
