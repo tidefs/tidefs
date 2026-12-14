@@ -645,6 +645,10 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
+**Taken — session nine, report failure to deliver the saved successor route receipt.**
+After the verified route file is saved, the CLI panics if stdout rejects the
+receipt. Report the saved path and keep live-quorum checks separate.
+
 **Fixed — retry a saved block successor route after a lost receipt.**
 The [installed promotion test](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)
 lost the save receipt after publication. The old CLI refused the retry with
