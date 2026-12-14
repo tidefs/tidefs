@@ -39152,6 +39152,11 @@ After last close and export, the mirror no longer advertised the marker and
 the unrelated file was unchanged. The singleton control passed unchanged.
 This does not clean up markers stranded by older builds or measure space reuse.
 
+**Taken — session e384, verify mirrored orphan cleanup after mounted owner loss.**
+Kill the Linux FUSE owner after a synced unlink while the file is still open.
+Check the committed orphan before writable import, then verify its removal,
+the cleared receipt, and exact surviving file data after recovery.
+
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
 last reached selector epoch 40 at write 313 before also running out of space.
