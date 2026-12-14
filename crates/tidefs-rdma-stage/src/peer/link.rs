@@ -57,12 +57,19 @@ impl Identity {
         name: ServerName<'static>,
         peer: &CertificateDer<'static>,
     ) -> io::Result<Link> {
+        self.client_until(tcp, name, peer, Instant::now() + Duration::from_secs(3))
+    }
+    pub(super) fn client_until(
+        &self, tcp: TcpStream, name: ServerName<'static>,
+        peer: &CertificateDer<'static>, end: Instant,
+    ) -> io::Result<Link> {
         Link::new(
             tcp,
             ClientConnection::new(self.client.clone(), name)
                 .map_err(io::Error::other)?
                 .into(),
             peer,
+            end,
         )
     }
     pub(super) fn server(
@@ -76,6 +83,7 @@ impl Identity {
                 .map_err(io::Error::other)?
                 .into(),
             peer,
+            Instant::now() + Duration::from_secs(3),
         )
     }
 }
@@ -121,12 +129,9 @@ pub(super) struct Link {
     s: Timed,
 }
 impl Link {
-    fn new(tcp: TcpStream, mut c: Connection, peer: &CertificateDer<'static>) -> io::Result<Self> {
+    fn new(tcp: TcpStream, mut c: Connection, peer: &CertificateDer<'static>, end: Instant) -> io::Result<Self> {
         tcp.set_nodelay(true)?;
-        let mut s = Timed {
-            tcp,
-            end: Instant::now() + Duration::from_secs(3),
-        };
+        let mut s = Timed { tcp, end };
         while c.is_handshaking() {
             c.complete_io(&mut s)?;
         }

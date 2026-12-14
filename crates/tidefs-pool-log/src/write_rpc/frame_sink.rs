@@ -195,9 +195,13 @@ impl<'a> FrameSink<'a> {
             identity: self.source.local_identity,
             gids: self.source.gids,
         };
-        let dial = || TcpStream::connect_timeout(&self.source.addr, left);
+        let dial = || {
+            let timeout = end.map_or(WAIT, |end| end.saturating_duration_since(Instant::now()));
+            if timeout.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
+            TcpStream::connect_timeout(&self.source.addr, timeout)
+        };
         let result = if let Some(end) = end {
-            endpoint.try_start_witnessed_receive(dial, self.name.clone(), reference)
+            endpoint.try_start_witnessed_receive_until(dial, self.name.clone(), reference, end)
                 .and_then(|flight| match flight {
                     Some(flight) => flight.finish_receive_until(dst, end).map(|()| true),
                     None => Ok(false),
@@ -210,8 +214,9 @@ impl<'a> FrameSink<'a> {
             Ok(false) => Err(FillError::Unavailable),
             Err(e) => {
                 let (cause, drain) = e.into_parts();
+                let timed_before_post = end.is_some() && drain.is_none() && interrupted(&cause);
                 self.pending = drain;
-                Err(FillError::Stop(cause))
+                if timed_before_post { Err(FillError::Unavailable) } else { Err(FillError::Stop(cause)) }
             }
         }
     }

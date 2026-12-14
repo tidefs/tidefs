@@ -164,6 +164,27 @@ impl<'a> DemandEndpoint<'a, '_> {
         name: ServerName<'static>,
         reference: FrameRef,
     ) -> Result<Option<PeerFlight<'a>>, ReceiveError<'a>> {
+        self.start_witnessed_receive(dial, name, reference, None)
+    }
+
+    /// Use the caller's existing deadline before and after the provider post.
+    pub fn try_start_witnessed_receive_until(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        reference: FrameRef,
+        end: Instant,
+    ) -> Result<Option<PeerFlight<'a>>, ReceiveError<'a>> {
+        self.start_witnessed_receive(dial, name, reference, Some(end))
+    }
+
+    fn start_witnessed_receive(
+        &self,
+        dial: impl FnOnce() -> io::Result<TcpStream>,
+        name: ServerName<'static>,
+        reference: FrameRef,
+        end: Option<Instant>,
+    ) -> Result<Option<PeerFlight<'a>>, ReceiveError<'a>> {
         self.check(Role::Sink)?;
         let req = selector(reference.key.ordinal)?;
         let Some(mut ep) = self.open(Role::Sink, reference)? else {
@@ -176,9 +197,15 @@ impl<'a> DemandEndpoint<'a, '_> {
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let mut s = self.identity.client(socket, name, &self.pair.source().1)?;
+        let peer = &self.pair.source().1;
+        let mut s = match end {
+            Some(end) => self.identity.client_until(socket, name, peer, end)?,
+            None => self.identity.client(socket, name, peer)?,
+        };
         s.write(&req)?;
-        s.allow_demand_control();
+        if end.is_none() {
+            s.allow_demand_control();
+        }
         Ok(Some(ep.sink_on(s)?))
     }
 }
