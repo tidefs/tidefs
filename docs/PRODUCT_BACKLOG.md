@@ -4678,10 +4678,11 @@ reports the error without listing either kind of snapshot. Linux tests
 confirmed that the members stayed unchanged, no import claim remained, and
 the expected snapshots were listed after a retry.
 
-**Taken — snajpagent bb61, report offline snapshot inspection setup failures.**
+**Offline snapshot inspection setup failures preserve JSON output.**
 When `snapshot get` or `snapshot scrub` cannot prepare its offline metadata
-directory, return the command's usual error without claiming a property value
-or a verified scrub.
+directory, it returns an error without a property value or a scrub result.
+Linux tests verified unchanged members, no leftover import claim, and a
+successful retry against each of two exported Pools with the same name.
 
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
