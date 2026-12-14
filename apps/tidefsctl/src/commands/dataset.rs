@@ -1127,7 +1127,7 @@ fn exit_dataset_error(surface: &str, message: impl Into<String>, json: bool) -> 
             "operation": operation,
             "error": message,
         });
-        if operation == "list" {
+        if operation == "list" || surface == "volume resize" {
             write_dataset_stdout(surface, &encode_json_or_exit(&out), Some(&message));
         } else {
             print_json_or_exit(out);

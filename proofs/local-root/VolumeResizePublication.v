@@ -421,3 +421,17 @@ Theorem failed_offline_resize_receipt_keeps_selected_geometry
 Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions failed_offline_resize_receipt_keeps_selected_geometry.
+
+(* A refusal has no resize receipt. If JSON delivery fails, the same
+   reason is available on stderr, without changing the refusal status. *)
+Definition deliver_resize_refusal {Reason : Type} (reason : Reason)
+    (written flushed : bool) :=
+  (false, if andb written flushed then None else Some reason).
+
+Theorem failed_resize_refusal_preserves_reason
+    {Reason : Type} (reason : Reason) written flushed :
+  written = false \/ flushed = false ->
+  deliver_resize_refusal reason written flushed = (false, Some reason).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_resize_refusal_preserves_reason.
