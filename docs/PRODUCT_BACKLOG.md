@@ -5256,6 +5256,10 @@ CLI roster suite but passed in isolation. The separate test executable keeps
 its import lock descriptors out of the CLI tests' subprocess launches. The
 same assertions and production export checks remain in place.
 
+**Taken — snajpagent deeb, nonblocking Linux Pool readiness connect.**
+Treat a full local listener queue as not ready. Return control to the startup
+loop without waiting for the listener, leaving ordinary admin I/O unchanged.
+
 **Background Pool readiness uses one deadline for the connected exchange.**
 The old launcher accepted a Linux socket reply delivered in pieces after the
 startup budget expired. The launcher now uses the remaining budget for each
