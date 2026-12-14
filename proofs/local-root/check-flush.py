@@ -177,6 +177,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-source-charge', 'tidefs-pool-runtime/src/named_pack_source_charge.inc'),
             ('named-pack-singleton-fits', 'tidefs-pool-runtime/src/named_pack_singleton_fits.inc'),
             ('named-pack-retarget-selected', 'tidefs-pool-runtime/src/named_pack_retarget_selected.inc'),
+            ('named-pack-remember-coalescing', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_remember_coalescing.inc'),
             ('named-pack-coalescing-status', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_coalescing_status.inc'),
             ('named-pack-block-dependency', 'tidefs-pool-scan/src/named_pack_block_dependency.inc'),
             ('named-pack-graph-limit', 'tidefs-pool-scan/src/named_pack_graph_limit.inc'),

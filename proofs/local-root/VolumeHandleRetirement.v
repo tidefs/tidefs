@@ -1079,24 +1079,32 @@ Print Assumptions named_pack_projection_preserves_ranges.
 Print Assumptions named_pack_projection_omits_raw_key.
 
 (* One informational result lives with the attachment, not the Pool. The
-   worker supplies its exact successful turn after the canonical call returns.
+   worker remembers only a successful turn that returned retirement keys.
    Reply delivery cannot change the remembered result or authorize retire. *)
-Definition completed_coalescing {Turn : Type} (previous result : option Turn)
-    (_reply_delivered : bool) : option Turn :=
-  match result with Some done => Some done | None => previous end.
+Definition completed_coalescing {Turn Key : Type} (previous : option Turn)
+    (result : option (Turn * list Key)) (_reply_delivered : bool) : option Turn :=
+  match result with Some (done, _ :: _) => Some done | _ => previous end.
 
-Theorem completed_coalescing_visible_without_reply {Turn : Type}
-    (previous : option Turn) (done : Turn) :
-  completed_coalescing previous (Some done) false = Some done.
+Theorem completed_coalescing_visible_without_reply {Turn Key : Type}
+    (previous : option Turn) done (key : Key) rest :
+  completed_coalescing previous (Some (done, key :: rest)) false = Some done.
 Proof. reflexivity. Qed.
 
-Theorem failed_coalescing_keeps_previous {Turn : Type} (previous : option Turn) delivered :
-  completed_coalescing previous None delivered = previous.
+Theorem noop_coalescing_keeps_previous {Turn Key : Type}
+    (previous : option Turn) done delivered :
+  completed_coalescing previous (Some (done, @nil Key)) delivered = previous.
 Proof. reflexivity. Qed.
 
+Theorem failed_coalescing_keeps_previous {Turn Key : Type} (previous : option Turn) delivered :
+  @completed_coalescing Turn Key previous None delivered = previous.
+Proof. reflexivity. Qed.
+
+Redirect "named-pack-remember-coalescing" Eval vm_compute in
+  "!done.candidates.is_empty()"%string.
 Redirect "named-pack-coalescing-status" Eval vm_compute in
   "requests.last_coalescing.as_ref()"%string.
 Print Assumptions completed_coalescing_visible_without_reply.
+Print Assumptions noop_coalescing_keeps_previous.
 Print Assumptions failed_coalescing_keeps_previous.
 
 Section ColdNamedPackCustody.

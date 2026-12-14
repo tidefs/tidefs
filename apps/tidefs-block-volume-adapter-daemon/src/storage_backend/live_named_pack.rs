@@ -184,9 +184,11 @@ impl PoolVolumeBackend {
                     let candidates = writer.coalesce_named_packs(&mut runtime, chunk).map_err(describe)?;
                     let done = CompletedCoalescing { turn, chunk, candidates };
                     done.observe(&mut observed);
-                    // Store the successful result before trying to reply. A
-                    // disconnected or timed-out receiver cannot erase it.
-                    requests.last_coalescing = Some(done);
+                    // Keep the latest useful receipt before trying to reply.
+                    // A no-op reports its own result without hiding older keys.
+                    if include!("named_pack_remember_coalescing.inc") {
+                        requests.last_coalescing = Some(done);
+                    }
                 }
                 NamedPackAction::Retire(key) => {
                     observed.retired = Some(runtime.retire_named_pack(key).map_err(describe)?);
