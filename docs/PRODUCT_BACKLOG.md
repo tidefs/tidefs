@@ -6506,6 +6506,10 @@ A successful report or refusal must finish writing and flushing its JSON.
 If stdout fails, the CLI exits 1 and reports the failure and any owner
 refusal on stderr. Text, offline status, and aggregate output are unchanged.
 
+**Taken — snajpagent deeb, report stdout failures on Pool-scoped live inventory.**
+Check the JSON write and flush for live dataset and snapshot list against a
+specific Pool. Keep aggregate, text, and offline routes unchanged.
+
 **Aggregate live inventory JSON reports stdout errors without panicking.**
 Pool list, aggregate Pool status, and dataset list check the JSON write and
 flush. If stdout fails, the CLI exits 1 and reports the output failure and
