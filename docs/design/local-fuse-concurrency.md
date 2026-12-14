@@ -579,9 +579,26 @@ its local body. A completed offer may reuse the slot after the mount
 collects the exact terminal result and knows its transport references
 have drained. Keep separate owner credit for placement and publication.
 A lost or uncertain terminal reply fences the owner; do not make a
-second offer using that slot. On broker restart or owner turnover, do
-not grant a fresh set until the old connection, providers and offer
-custody have drained. A timeout alone does not establish that fact.
+second offer using that slot.
+
+On owner loss, fence the whole Pool reservation against the exact old
+grant. Keep its capacity charged until the old producer can no longer
+stage input, queued file references are gone, providers are terminal,
+and someone has collected or discarded the results and released custody.
+An empty worker table says nothing about unread offers. Neither a timeout
+nor restarting the broker proves that the old grant is drained. After
+proving drain, advance the grant generation before activating a replacement.
+A separate per-use generation still identifies each offer within that
+grant. The peer Pool keeps its own reservation throughout the handoff.
+
+[HostExecutorOwnerRollover.v](../../proofs/local-root/HostExecutorOwnerRollover.v)
+checks the reservation transition and peer isolation. It takes exact
+producer, queue, provider and custody evidence as inputs. It does not
+establish how a replacement Linux broker recovers or observes that
+evidence. The compact import path already checks the predecessor's exact
+record under the import-directory lock before replacing it. Qualify how
+that check joins the queue and provider drain before treating a new import
+record as authority to issue grants.
 
 Compare this path with the earlier broker and the metadata-first grant
 on the same mounted workload. Block receive before admission, then kill
@@ -597,6 +614,7 @@ peer admission or change the default runtime.
 | --- | --- |
 | Private broker Busy ordering | `95967ea170cb61fe309a7f72e22bfe756da9a432` |
 | Local queue probes and pending Linux transport arm | `11b12cd9c18d2ec0d9ba65835bafe1e016ced881` |
+| Startup reservation rollover model | `HostExecutorOwnerRollover.v`; eight closed results checked by Rocq 9.3 |
 
 ### Linux backend drain probe
 
