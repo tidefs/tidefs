@@ -341,6 +341,72 @@ def run(cli, scratch, mode):
         return arm, hit, {'LD_PRELOAD': str(so), 'TIDEFS_TEST_ALLOCATE_ARM': str(arm),
                           'TIDEFS_TEST_ALLOCATE_HIT': str(hit)}
 
+    def relatime_noatime_lifecycle():
+        failures = []
+        observations = {}
+        read_controls = {}
+        stamp = 1_000_000_000
+        data = b'R' * PAGE
+        for writeback in (False, True):
+            suffix = 'writeback' if writeback else 'buffered'
+            options = ('--options', 'relatime') + (('--writeback-cache',) if writeback else ())
+            start('relatime-' + suffix, options=options)
+            for stage in ('open', 'close'):
+                path = mount / (suffix + '-' + stage)
+                with path.open('xb', buffering=0) as writer:
+                    fd = None
+                    try:
+                        if stage == 'close':
+                            # Take the unread handle before the write, so
+                            # only its release can consume the pending hint.
+                            fd = os.open(path, os.O_RDONLY | os.O_NOATIME)
+                        assert writer.write(data) == len(data)
+                        writer.flush()
+                        os.fsync(writer.fileno())
+                        os.utime(writer.fileno(), ns=(stamp, stamp))
+                        os.fsync(writer.fileno())
+                        before = os.fstat(writer.fileno())
+                        if stage == 'open':
+                            fd = os.open(path, os.O_RDONLY | os.O_NOATIME)
+                            after = os.fstat(fd)
+                            if after.st_atime_ns != stamp:
+                                failures.append((path.name, 'live', after.st_atime_ns))
+                    finally:
+                        if fd is not None:
+                            os.close(fd)
+                    observations[path] = (stamp, before.st_mtime_ns, before.st_ctime_ns)
+            path = mount / (suffix + '-observed-read')
+            with path.open('xb', buffering=0) as writer, path.open('rb', buffering=0) as reader:
+                assert writer.write(data) == len(data)
+                os.fsync(writer.fileno())
+                os.utime(writer.fileno(), ns=(stamp, stamp))
+                os.fsync(writer.fileno())
+                before = os.fstat(reader.fileno())
+                os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                assert reader.read() == data
+                after = os.fstat(reader.fileno())
+                assert after.st_atime_ns > stamp
+                assert (after.st_mtime_ns, after.st_ctime_ns) == (before.st_mtime_ns, before.st_ctime_ns)
+                os.fsync(reader.fileno())
+                read_controls[path] = (before.st_mtime_ns, before.st_ctime_ns)
+            stop()
+        start('reopen-after-relatime', options=('--options', 'noatime'))
+        for path, want in observations.items():
+            st = path.stat()
+            got = (st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns)
+            if got != want:
+                failures.append((path.name, 'reopen', got, want))
+            assert path.read_bytes() == data
+        for path, want in read_controls.items():
+            st = path.stat()
+            # Existing writeback release may refresh the ordinary reader's
+            # atime. This control only requires the read to remain recorded.
+            assert st.st_atime_ns > stamp and (st.st_mtime_ns, st.st_ctime_ns) == want
+            assert path.read_bytes() == data
+        stop()
+        assert not failures, failures
+        print('unread O_NOATIME handles preserved exact timestamps on relatime open and close', flush=True)
+
     def partial_copy_atime():
         failures = []
         observations = {}
@@ -598,6 +664,7 @@ def run(cli, scratch, mode):
              'shrink': shrink_reservations, 'same-size': same_size_truncate,
              'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
+             'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'unlinked-hole-copy': unlinked_hole_copy,
              'unlinked-dest-hole-copy': lambda: unlinked_hole_copy(unlink_destination=True)}[mode]()
             return
@@ -701,5 +768,7 @@ if __name__ == '__main__':
                       help='check a partial hole copy after unlink and destination pathname reuse')
     mode.add_argument('--partial-copy-atime', dest='mode', action='store_const', const='partial-copy-atime',
                       help='check source timestamps on partial copies and EOF')
+    mode.add_argument('--relatime-noatime-lifecycle', dest='mode', action='store_const',
+                      const='relatime-noatime-lifecycle', help='check unread O_NOATIME open and close')
     args = parser.parse_args()
     run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode)
