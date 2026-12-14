@@ -468,12 +468,13 @@ pub(crate) struct FilesystemStatePublication {
 // Bytes and write effects belong to one candidate, not to the live queue.
 // This value carries no guard; the synchronous caller still holds both.
 struct CombinedFilesystemCheckpoint {
+    keyspace: FilesystemObjectKeyspace,
     publication: FilesystemStatePublication,
     root_bytes: Vec<u8>,
     unwritten_bytes: u64,
     entries: Vec<(ObjectKey, Vec<u8>)>,
     candidate: BPlusTreeReclaimQueue,
-    mirrored_rollback: bool,
+    protected_rollback: bool,
 }
 
 impl CombinedFilesystemCheckpoint {
@@ -483,7 +484,7 @@ impl CombinedFilesystemCheckpoint {
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<FilesystemStatePublication> {
-        let dataset_id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let dataset_id = self.keyspace.dataset_id();
         let update = DatasetRootUpdate {
             dataset_id,
             kind: DatasetRootKind::Filesystem,
@@ -502,9 +503,10 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        if self.mirrored_rollback {
-            // Price and seal the root, queue and transaction on both legs.
-            // The singleton's split fallback is not mirror authority.
+        if self.protected_rollback {
+            // Price and seal this dataset's root, queue and metadata on
+            // the complete roster. The default singleton's split fallback
+            // cannot publish a named filesystem or a mirror.
             runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
         } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
             runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
@@ -619,9 +621,9 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         false,
     )? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
-        FilesystemCheckpointOutcome::Staged { checkpoint, mut queue, keyspace } => {
+        FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
             let pending = crate::reclaim_persistence::pending_checkpoint(
-                runtime, keyspace, &checkpoint.candidate,
+                runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
             checkpoint.select(runtime, &mut queue, pending)
         }
@@ -635,7 +637,6 @@ enum FilesystemCheckpointOutcome<'q> {
         // Synchronous callers retain the same queue exclusion through
         // readback and selection. It is not part of the owned candidate.
         queue: MutexGuard<'q, BPlusTreeReclaimQueue>,
-        keyspace: FilesystemObjectKeyspace,
     },
 }
 
@@ -720,17 +721,17 @@ fn stage_filesystem_checkpoint<'q>(
     }
     // A verified, unchanged snapshot is inherited by the Pool root. Only
     // a snapshot installation or rewrite needs the multi-root path.
-    let unchanged_root_roster = source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
-        && expected_snapshot_predecessors.is_empty()
+    let unchanged_snapshot_roots = expected_snapshot_predecessors.is_empty()
         && snapshot_roots.is_empty()
         && mounted_reclaim_queue.is_some();
     let try_combined = !protect_snapshot_append
-        && unchanged_root_roster
+        && unchanged_snapshot_roots
+        && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
-    let try_mirrored_rollback = purpose == CheckpointPurpose::SnapshotRollback
-        && unchanged_root_roster
-        && runtime.pool().has_complete_raw_protection_mirror()
+    let try_protected_rollback = purpose == CheckpointPurpose::SnapshotRollback
+        && unchanged_snapshot_roots
+        && !try_combined
         && crate::canonical_reclaim_evidence_enabled(runtime.pool())
         && runtime.can_protect_coupled_raw_root();
     #[cfg(all(test, target_os = "linux"))]
@@ -740,7 +741,7 @@ fn stage_filesystem_checkpoint<'q>(
             reason: "not a combined filesystem checkpoint",
         });
     }
-    if protect_snapshot_append || try_combined || try_mirrored_rollback {
+    if protect_snapshot_append || try_combined || try_protected_rollback {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
             FilesystemCommitBoundary::TransactionObjectsWritten,
@@ -790,7 +791,7 @@ fn stage_filesystem_checkpoint<'q>(
             }
         };
         let mut queue = queue.lock().unwrap();
-        if try_combined || try_mirrored_rollback {
+        if try_combined || try_protected_rollback {
             // Bound the tentative queue copy and encoding separately from
             // Pool append credit. The predecessor queue remains untouched
             // unless the new checkpoint was selected.
@@ -815,6 +816,7 @@ fn stage_filesystem_checkpoint<'q>(
                 };
                 if try_combined || with_payload.is_some() {
                     let checkpoint = CombinedFilesystemCheckpoint {
+                        keyspace,
                         publication: FilesystemStatePublication {
                             root: signed,
                             inode_writes: writes.inodes,
@@ -826,9 +828,9 @@ fn stage_filesystem_checkpoint<'q>(
                         root_bytes: bytes,
                         entries,
                         candidate: with_payload.unwrap_or(candidate),
-                        mirrored_rollback: try_mirrored_rollback,
+                        protected_rollback: try_protected_rollback,
                     };
-                    return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue, keyspace });
+                    return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue });
                 }
             }
             #[cfg(all(test, target_os = "linux"))]
@@ -2084,6 +2086,7 @@ mod prior_manifest_tests {
             let mut candidate = queue.lock().unwrap().clone();
             candidate.insert(entry(2));
             CombinedFilesystemCheckpoint {
+                keyspace,
                 root_bytes: encode_root_commit(&sealed.signed),
                 publication: FilesystemStatePublication {
                     root: sealed.signed,
@@ -2095,7 +2098,7 @@ mod prior_manifest_tests {
                 unwritten_bytes: state.space_accounting.counters().reserved_bytes,
                 entries,
                 candidate,
-                mirrored_rollback: false,
+                protected_rollback: false,
             }
         };
         let dirty = Arc::new(());

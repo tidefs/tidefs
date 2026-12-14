@@ -56,3 +56,15 @@ Theorem mirror_without_either_leg_cannot_install_payload_queue selected fits leg
   select_queue selected (mirror_payload_funded fits false leg) queue old next = queue /\
   select_queue selected (mirror_payload_funded fits leg false) queue old next = queue.
 Proof. destruct selected, fits, leg; split; reflexivity. Qed.
+
+(* The same dataset ID scopes both the typed root and its reclaim queue. *)
+Definition replace_dataset {A : Type} (id : nat) (replacement : A)
+    (selected : nat -> A) (at_id : nat) :=
+  if Nat.eqb id at_id then replacement else selected at_id.
+
+Theorem rollback_keeps_sibling_root_and_queue {A B : Type} id sibling
+    (root : A) (queue : B) old_roots old_queues :
+  id <> sibling ->
+  replace_dataset id root old_roots sibling = old_roots sibling /\
+  replace_dataset id queue old_queues sibling = old_queues sibling.
+Proof. intro Other. apply Nat.eqb_neq in Other. unfold replace_dataset. now rewrite Other. Qed.
