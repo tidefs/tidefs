@@ -59,6 +59,31 @@ With dedicated holder listeners and an enrolled
 writer, `cluster filesystem-mount` serves the canonical FUSE profile for
 lookup, directory listing, reads and rename to a vacant name. It does not open a local member.
 
+If the initial election stops after persisting membership, reopen the
+original enrolled pairs without `--bootstrap-filesystem`. In a failed
+trial on one Linux VM, all three journals had the same membership and
+term-4 entry, but no commit by term 8. Reopening copies of those journals
+and members committed term 9 within 2.015 seconds. The old entries and
+member bytes matched. This shows recovery on those inputs, not why the
+initial election stalled or how long a restart can take.
+
+### Voter restart with unavailable stderr
+
+Run `voter.py --mounted --overwrite --voter-stderr full-pipe` or use
+`dev-full`. After an acknowledged overwrite and minority refusal,
+restart all three voters without draining their shared stderr pipe or
+while sending stderr to `/dev/full`. Keep the mount; it must read the
+acknowledged bytes and return the grant. A second writer must mount and
+read the same result. For the pipe, check that its contents and blocking
+mode are unchanged. The test does not use a log line as readiness proof.
+
+At `tidefs/tidefs@27e8c6e4b`, all three restarted processes waited in
+the full pipe write, and the mounted read did not recover. `/dev/full`
+caused a voter to exit with status 101. With the
+[diagnostic change](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#keep-voters-serving-when-stderr-fails),
+both cases passed on the same Linux VM. Normal stderr still reports
+listeners and quorum. The change does not cover stalled non-pipe sinks.
+
 <a id="lost-direct-grant"></a>
 **Lose every direct writer reply.** Run `voter.py` with `--lost-grant`
 on a disposable enrollment. The relay drops the replies to the first

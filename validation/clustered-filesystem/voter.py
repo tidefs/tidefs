@@ -156,6 +156,8 @@ def main():
     p.add_argument('--mount-refused', action='store_true',
                    help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
+    p.add_argument('--voter-stderr', choices=('full-pipe', 'dev-full'),
+                   help='restart the mounted voters with blocked or failed diagnostics')
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
                    help='withhold an edit reply; refill times out the write after O_TRUNC with --resize')
     p.add_argument('--delay-read-reply', action='store_true',
@@ -220,6 +222,8 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.voter_stderr and not (args.mounted and args.overwrite):
+        p.error('--voter-stderr requires --mounted --overwrite')
     if args.waiter_pipe and (args.waiter_log_full or (args.waiter_pipe == 'timeout' and args.interrupt_waiter)):
         p.error('choose one waiter output sink and one reason to withdraw')
     waiter = args.interrupt_waiter or args.waiter_log_full or args.waiter_pipe
@@ -446,7 +450,7 @@ def main():
         sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                 Path(__file__).with_name('cut-journal.c'), '-o', shim, '-ldl'], check=True)
 
-    def start(attempt, slot, *, cli=args.cli, **kwargs):
+    def start(attempt, slot, *, cli=args.cli, stderr=None, **kwargs):
         log = args.work / f'{attempt}-{slot}.log'
         env = None
         if traces and attempt == 'mounted':
@@ -460,7 +464,8 @@ def main():
                 env.update(TIDEFS_TEST_CUT_TARGET=str(seeded[slot][1][0]),
                            TIDEFS_TEST_APPLY_HELD=str(args.work / f'held-{slot}'))
         with log.open('wb') as out:
-            proc = sp.Popen([cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out, env=env)
+            proc = sp.Popen([cli, *command(slot, holders=True, **kwargs)],
+                            stdout=out, stderr=out if stderr is None else stderr, env=env)
         running[slot] = (proc, log)
 
     def reported(slot, text):
@@ -2474,9 +2479,40 @@ def main():
         # acquire a fresh grant until an authenticated return has committed.
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
         stop()
+        stderr = None
+        if args.voter_stderr == 'full-pipe':
+            # Keep the read end connected but do not drain it while voters run.
+            reader, stderr = os.pipe()
+            stack.callback(os.close, reader)
+            stack.callback(os.close, stderr)
+            capacity = fcntl.fcntl(stderr, fcntl.F_GETPIPE_SZ)
+            require(os.write(stderr, bytes(capacity)) == capacity, 'short voter pipe fill')
+        elif args.voter_stderr == 'dev-full':
+            stderr = stack.enter_context(open('/dev/full', 'wb'))
         for i in SLOTS:
-            start('mounted-cold', i)
-        wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
+            start('mounted-cold', i, stderr=stderr)
+        if args.voter_stderr:
+            # Readiness must not depend on the very diagnostics we withhold.
+            # A cold leader can resume its durable term. Check the real read.
+            def readable_after_restart():
+                for i in SLOTS:
+                    status = running[i][0].poll()
+                    require(status is None, f'voter {i} exited with status {status}')
+                if any(boundary(i)['committed']['index'] < floor for i in SLOTS):
+                    return False
+                try:
+                    data = (mount / dest).read_bytes()
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        return False
+                    raise
+                require(data == expected, 'restart with stderr unavailable served wrong bytes')
+                return True
+
+            wait_for(readable_after_restart, 'mounted read never recovered with voter stderr unavailable')
+        else:
+            wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS),
+                     'no majority after mounted cold restart')
         require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
         if args.truncate_open or refill:
             require(all(committed_edits(journal(s), len(edits)) == edits for s in SLOTS),
@@ -2548,6 +2584,14 @@ def main():
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
         check_size_warning(log2)
+        if args.voter_stderr:
+            stop()
+            if args.voter_stderr == 'full-pipe':
+                require(os.get_blocking(stderr), 'voters changed inherited stderr flags')
+                os.set_blocking(reader, False)
+                require(os.read(reader, capacity + 1) == bytes(capacity), 'voters changed the full pipe')
+            print(f'voter stderr {args.voter_stderr}: cold quorum, mounted readback and handback passed',
+                  flush=True)
         if args.observe_window or (args.write_election and args.overwrite and first_error is not None):
             require('first write EIO during inode check; edit not submitted' in log.read_text(),
                     'holder did not confirm preflight failure')

@@ -48630,12 +48630,13 @@ for the old leader. A lone voter could not confirm a return. A pending
 edit still prevented the old holder from starting one. Prolonged outages
 or a killed holder can still leave the next writer blocked.
 
-**Taken — session 6952, clustered FUSE voter startup with stalled stderr.**
-Check recovery of an interrupted first election on the original journal
-contents. Separately keep a failed or full diagnostic pipe from stopping
-filesystem voters before a mount. Cover `cluster voter` service progress
-and mounted recovery in `validation/clustered-filesystem`. No change to
-election settings or quorum rules.
+**Clustered filesystem voters tolerate failed diagnostics.** A Linux
+voter can drop a diagnostic on a full pipe instead of waiting for a
+reader. Returned write errors no longer panic the voter. The
+[mounted restart checks](../validation/clustered-filesystem/README.md#voter-restart-with-unavailable-stderr)
+passed with a full pipe and with `/dev/full`. The separate interrupted
+first election recovered on the original journals without bootstrapping
+again. Neither result changes the quorum rules or election timings.
 
 **Clustered FUSE read after leader loss.** An open file can now
 [wait for a new leader](../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-open-file-after-leader-loss)
