@@ -542,6 +542,8 @@ pub fn new_support_bundle() -> SupportBundle {
 
 /// Stage a complete JSON bundle, then publish to an unused name in `directory`.
 /// Return the actual filename; concurrent writers never replace earlier bundles.
+/// On Linux, return success only after syncing the directory. A failed final
+/// sync leaves the named bundle in place and identifies it in the error.
 pub fn write_bundle_json(
     bundle: &SupportBundle,
     directory: &std::path::Path,
@@ -560,7 +562,22 @@ pub fn write_bundle_json(
     }
     let stem = format!("tidefs-diag-{}", bundle.collected_at.replace(':', "-"));
     let json = serde_json::to_string_pretty(bundle).map_err(io::Error::other)?;
-    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    #[cfg(target_os = "linux")]
+    let (parent, pinned_path) = {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let parent = std::fs::File::options().read(true).custom_flags(libc::O_DIRECTORY)
+            .open(directory)?;
+        // Stage, name and sync in the same directory even if its path moves.
+        let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()));
+        (parent, pinned)
+    };
+    #[cfg(target_os = "linux")]
+    let publish_dir = pinned_path.as_path();
+    #[cfg(not(target_os = "linux"))]
+    let publish_dir = directory;
+    let mut staged = tempfile::NamedTempFile::new_in(publish_dir)?;
     staged.write_all(json.as_bytes())?;
     staged.as_file().sync_all()?;
 
@@ -570,9 +587,15 @@ pub fn write_bundle_json(
         } else {
             format!("{stem}-{suffix}.json")
         };
-        let path = directory.join(filename);
-        match staged.persist_noclobber(&path) {
-            Ok(_) => return Ok(path),
+        match staged.persist_noclobber(publish_dir.join(&filename)) {
+            Ok(_) => {
+                let path = directory.join(filename);
+                #[cfg(target_os = "linux")]
+                parent.sync_all().map_err(|error| io::Error::new(error.kind(), format!(
+                    "support bundle was named but directory sync failed; inspect {path:?} before retrying: {error}",
+                )))?;
+                return Ok(path);
+            }
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
                 staged = error.file;
             }
