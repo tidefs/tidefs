@@ -20895,10 +20895,12 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
-**Taken — snajpagent deeb, check storage-intent report stdout delivery.**
-Check the write and flush for explanation and staged policy commands. Do
-not copy reports to stderr; when `set` or `clear` wrote an output file,
-report its path on delivery failure without implying policy activation.
+**Storage-intent commands report stdout failures without panicking.**
+`explain` and `policy set`, `clear`, `show`, and `dry-run` check writes and
+flushes in text and JSON modes. A delivery failure exits 1 without copying
+the report to stderr. If `set` or `clear` already wrote a staged document,
+the error names its path without claiming policy activation. Linux verified
+that those staged files matched normal output and remained readable.
 
 **Manual merge inventory commands report stdout failures without panicking.**
 With `receive-merge` enabled on its own, `merge show` and `merge resolve`
