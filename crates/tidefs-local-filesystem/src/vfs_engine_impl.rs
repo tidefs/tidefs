@@ -3627,18 +3627,29 @@ impl SharedPoolDatasetOwner {
             "snapshot send: failed to write stream to {}: {err}", output.display()
         ));
         #[cfg(target_os = "linux")]
-        if plan.format == LiveSnapshotSendFormat::Vfssend1 && !plan.mode.is_incremental() {
+        if plan.format == LiveSnapshotSendFormat::Vfssend1 {
             // Opening or identifying the output may call into this FUSE mount.
             drop(fs);
             let (mut stage, copy_from_host) = match crate::StagedSnapshotOutput::new_live_file(output) {
                 Ok(stage) => stage,
                 Err(err) => return Ok(output_error(err)),
             };
-            let summary = match self.borrow_mut().stage_vfssend1_full(output, &mut stage) {
+            let mut fs = self.borrow_mut();
+            // Destination probing released the borrow. Revalidate the exact
+            // base against the current catalog before collecting any records.
+            let base = if let LiveSnapshotSendMode::Incremental { .. } = &plan.mode {
+                match live_snapshot_send_from_root_arg(&args, &mut fs) {
+                    Ok(root) => Some(root),
+                    Err(err) => return Ok(live_admin_error(1, err)),
+                }
+            } else {
+                None
+            };
+            let summary = match fs.stage_vfssend1(output, &mut stage, base.as_ref()) {
                 Ok(summary) => summary,
                 Err(err) => return Ok(export_error(err)),
             };
-            // The temporary owner borrow above has been dropped.
+            drop(fs);
             if let Err(err) = stage.finish_live_stream(output, copy_from_host, summary.bytes) {
                 return Ok(output_error(err));
             }

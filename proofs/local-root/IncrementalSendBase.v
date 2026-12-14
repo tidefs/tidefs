@@ -83,3 +83,20 @@ Proof. reflexivity. Qed.
 Theorem syntax_admission_preserves_exact_key key :
   admit_send_mode true (Some key) = Some (Some key).
 Proof. reflexivity. Qed.
+
+(* Before deciding whether an incremental record belongs in the wire stream,
+   the visitor reads and verifies it. A damaged record that matches the base
+   index still aborts the private stage, rather than disappearing from it. *)
+Definition stage_record {record : Type} (verified content matches_base : bool)
+    (r : record) : option (list record) :=
+  if verified then Some (if content && matches_base then [] else [r]) else None.
+
+Theorem omission_requires_verified_base_content {record : Type}
+    verified content matches_base (r : record) :
+  stage_record verified content matches_base r = Some [] ->
+  verified = true /\ content = true /\ matches_base = true.
+Proof. destruct verified, content, matches_base; cbn; intuition discriminate. Qed.
+
+Theorem corrupt_unchanged_content_aborts_the_stage {record : Type} (r : record) :
+  stage_record false true true r = None.
+Proof. reflexivity. Qed.

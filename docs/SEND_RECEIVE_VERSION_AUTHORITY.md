@@ -105,7 +105,7 @@ Adding a new envelope field requires a new envelope version and focused
 decode/round-trip coverage. Changing local record payload layout requires the
 appropriate local filesystem record format version change instead.
 
-### Full live VFSSEND1 file export
+### Live VFSSEND1 file export
 
 Keep the current root selection, authentication, object order, and wire
 format. Visit one authenticated record at a time and write its header and
@@ -121,9 +121,14 @@ multiple owner requests or reading the payload twice just to count it. Root
 metadata and deduplication keys still need memory. The owner is busy while
 capturing the stream, and FUSE output consumes temporary host space.
 
-The Linux check compares the staged bytes to the existing encoder and
-checks a large full send from a fresh owner, same-mount publication, and
-no-clobber refusal. Incremental, VFSSEND2, and transport are separate paths.
+For incremental export, recheck the exact base after opening the stage and
+before reading retained records. Read and verify unchanged content before
+omitting it from the stream. The base manifest index uses memory proportional
+to the number of records, not the size of their payloads.
+
+Linux checks compare the staged bytes to the collecting encoder and exercise
+full and incremental memory use, same-mount publication, and refusal. VFSSEND2,
+offline file output, and transport do not use this stage.
 
 ### Local record payloads
 

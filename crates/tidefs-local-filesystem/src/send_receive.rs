@@ -72,7 +72,7 @@ pub(crate) fn export_changed_records_from_root(
     root_authentication_key: RootAuthenticationKey,
     placement_epoch: Option<u64>,
 ) -> Result<ChangedRecordExport> {
-    let roots = full_export_roots(current_root, current_state).iter()
+    let roots = send_export_roots(current_root, current_state, None).iter()
         .map(|root| export_changed_record_root(pool, root, root_authentication_key))
         .collect::<Result<Vec<_>>>()?;
 
@@ -106,8 +106,13 @@ pub(crate) fn export_changed_records_from_root(
     })
 }
 
-fn full_export_roots(current_root: &CommittedRootSummary, state: &FileSystemState) -> Vec<CommittedRootSummary> {
-    let mut roots = roots_with_snapshot_roots(vec![current_root.clone()], state);
+fn send_export_roots(
+    current_root: &CommittedRootSummary, state: &FileSystemState,
+    base: Option<&CommittedRootSummary>,
+) -> Vec<CommittedRootSummary> {
+    let mut roots = base.cloned().into_iter().collect::<Vec<_>>();
+    roots.push(current_root.clone());
+    let mut roots = roots_with_snapshot_roots(roots, state);
     roots.sort_by_key(|root| root.transaction_id);
     let mut seen = BTreeSet::new();
     roots.retain(|root| seen.insert(RootIdentity::from_summary(root)));
@@ -115,7 +120,7 @@ fn full_export_roots(current_root: &CommittedRootSummary, state: &FileSystemStat
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) struct FullSendFileSummary {
+pub(crate) struct SendFileSummary {
     pub(crate) bytes: u64,
     pub(crate) total_records: u64,
     pub(crate) payload_bytes: u64,
@@ -123,18 +128,20 @@ pub(crate) struct FullSendFileSummary {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn write_full_export_from_root(
+pub(crate) fn write_export_from_root(
     pool: &mut Pool, current_root: &CommittedRootSummary, state: &FileSystemState,
+    base: Option<&CommittedRootSummary>,
     key: RootAuthenticationKey, placement_epoch: Option<u64>, path: &Path,
     file: &mut fs::File,
-) -> Result<FullSendFileSummary> {
+) -> Result<SendFileSummary> {
     use std::io::{BufWriter, Seek, SeekFrom, Write};
 
-    let roots = full_export_roots(current_root, state);
+    let unchanged = base.map(|base| incremental_base_content(pool, base, current_root, key)).transpose()?;
+    let roots = send_export_roots(current_root, state, base);
     let mut out = BufWriter::with_capacity(64 * 1024, file);
     let output_error = |error| fs_io_error("stage VFSSEND1 stream", path, error);
     out.write_all(&encode_changed_record_header(
-        current_root, None, placement_epoch,
+        current_root, base, placement_epoch,
         ChangedRecordTransformContract::StoredFrameNoDeviceTransforms, roots.len(),
     )).map_err(output_error)?;
     let mut total_records = 0;
@@ -148,6 +155,9 @@ pub(crate) fn write_full_export_from_root(
         out.write_all(&[0; 8]).map_err(output_error)?;
         let mut count = 0_u64;
         visit_changed_records(pool, root, key, |record| {
+            if unchanged.as_ref().is_some_and(|base| unchanged_content(base, &record)) {
+                return Ok(());
+            }
             write_changed_record(&mut out, &mut prefix, &record).map_err(output_error)?;
             count += 1;
             payload_bytes = payload_bytes.checked_add(record.payload.len() as u64)
@@ -160,9 +170,12 @@ pub(crate) fn write_full_export_from_root(
         out.seek(SeekFrom::Start(end)).map_err(output_error)?;
         total_records += count;
     }
+    if base.is_some() {
+        require_incremental_records(total_records)?;
+    }
     out.flush().map_err(output_error)?;
     let bytes = out.stream_position().map_err(output_error)?;
-    Ok(FullSendFileSummary { bytes, total_records, payload_bytes, roots: roots.len() })
+    Ok(SendFileSummary { bytes, total_records, payload_bytes, roots: roots.len() })
 }
 
 /// Export only new or changed records between two committed roots.
@@ -181,6 +194,56 @@ pub(crate) fn export_incremental_changed_records(
     root_authentication_key: RootAuthenticationKey,
     placement_epoch: Option<u64>,
 ) -> Result<ChangedRecordExport> {
+    let unchanged = incremental_base_content(pool, from_root, to_root, root_authentication_key)?;
+    let mut incremental_roots = Vec::new();
+    for source_root in send_export_roots(to_root, current_state, Some(from_root)) {
+        let mut records = Vec::new();
+        visit_changed_records(pool, &source_root, root_authentication_key, |record| {
+            if !unchanged_content(&unchanged, &record) {
+                records.push(record);
+            }
+            Ok(())
+        })?;
+        // Always include the root for snapshot catalog validation.
+        incremental_roots.push(ChangedRecordRoot { source_root, records });
+    }
+
+    let total_records = incremental_roots
+        .iter()
+        .map(|root| root.records.len() as u64)
+        .sum::<u64>();
+    require_incremental_records(total_records)?;
+    let payload_bytes = incremental_roots
+        .iter()
+        .flat_map(|root| root.records.iter())
+        .try_fold(0_u64, |sum, record| {
+            sum.checked_add(record.payload.len() as u64)
+                .ok_or(FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                })
+        })?;
+
+    Ok(ChangedRecordExport {
+        spec: SEND_RECEIVE_CHANGED_RECORD_SPEC,
+        stream_version: 2,
+        from_root: Some(from_root.clone()),
+        current_root: to_root.clone(),
+        roots: incremental_roots,
+        total_records,
+        payload_bytes,
+        production_fsck_required: false,
+        incremental: true,
+        placement_epoch,
+        transform_contract: ChangedRecordTransformContract::StoredFrameNoDeviceTransforms,
+    })
+}
+
+type BaseContent = BTreeSet<(ObjectKey, IntegrityDigest64)>;
+
+fn incremental_base_content(
+    pool: &mut Pool, from_root: &CommittedRootSummary, to_root: &CommittedRootSummary,
+    root_authentication_key: RootAuthenticationKey,
+) -> Result<BaseContent> {
     if !from_root.has_transaction_manifest || !from_root.has_root_authentication {
         return Err(FileSystemError::Unsupported {
             operation: "incremental send/receive export",
@@ -221,88 +284,28 @@ pub(crate) fn export_incremental_changed_records(
         });
     }
     let from_manifest = decode_transaction_manifest(&from_manifest_bytes)?;
-    let from_object_set: BTreeSet<(ObjectKey, IntegrityDigest64)> = from_manifest
+    Ok(from_manifest
         .entries
         .iter()
         .map(|e| (e.object_key, e.checksum))
-        .collect();
+        .collect())
+}
 
-    // Export all roots (including snapshot roots) then filter each.
-    let mut source_roots =
-        roots_with_snapshot_roots(vec![from_root.clone(), to_root.clone()], current_state);
-    source_roots.sort_by_key(|root| root.transaction_id);
+// Called only after visit_changed_records verifies the payload. Matching a
+// base manifest entry is permission to omit bytes, not to skip verification.
+fn unchanged_content(base: &BaseContent, record: &ChangedObjectRecord) -> bool {
+    matches!(record.role, ChangedRecordObjectRole::VersionedContent | ChangedRecordObjectRole::VersionedContentChunk)
+        && base.contains(&(record.object_key, record.checksum))
+}
 
-    let mut seen_root_ids = BTreeSet::new();
-    let mut incremental_roots: Vec<ChangedRecordRoot> = Vec::new();
-
-    for source_root in &source_roots {
-        if !seen_root_ids.insert(RootIdentity::from_summary(source_root)) {
-            continue;
-        }
-        let root_export = export_changed_record_root(pool, source_root, root_authentication_key)?;
-        let mut filtered_records: Vec<ChangedObjectRecord> = Vec::new();
-
-        for record in &root_export.records {
-            // Always include the transaction manifest and structural records
-            // (inodes, directories, superblock, etc.) that the receiver needs
-            // for state reconstruction.  Only content records (VersionedContent,
-            // VersionedContentChunk) can be omitted when unchanged.
-            let is_content = matches!(
-                record.role,
-                ChangedRecordObjectRole::VersionedContent
-                    | ChangedRecordObjectRole::VersionedContentChunk
-            );
-            if !is_content {
-                filtered_records.push(record.clone());
-                continue;
-            }
-            let pair = (record.object_key, record.checksum);
-            if !from_object_set.contains(&pair) {
-                filtered_records.push(record.clone());
-            }
-        }
-
-        // Always include each root so the receiver can validate the snapshot
-        // catalog, even if no records changed for that root.
-        incremental_roots.push(ChangedRecordRoot {
-            source_root: source_root.clone(),
-            records: filtered_records,
-        });
-    }
-
-    let total_records = incremental_roots
-        .iter()
-        .map(|root| root.records.len() as u64)
-        .sum::<u64>();
+fn require_incremental_records(total_records: u64) -> Result<()> {
     if total_records <= 1 {
         return Err(FileSystemError::Unsupported {
             operation: "incremental send",
             reason: "no changed records between base and target snapshots",
         });
     }
-    let payload_bytes = incremental_roots
-        .iter()
-        .flat_map(|root| root.records.iter())
-        .try_fold(0_u64, |sum, record| {
-            sum.checked_add(record.payload.len() as u64)
-                .ok_or(FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })
-        })?;
-
-    Ok(ChangedRecordExport {
-        spec: SEND_RECEIVE_CHANGED_RECORD_SPEC,
-        stream_version: 2,
-        from_root: Some(from_root.clone()),
-        current_root: to_root.clone(),
-        roots: incremental_roots,
-        total_records,
-        payload_bytes,
-        production_fsck_required: false,
-        incremental: true,
-        placement_epoch,
-        transform_contract: ChangedRecordTransformContract::StoredFrameNoDeviceTransforms,
-    })
+    Ok(())
 }
 
 pub(crate) fn export_changed_record_root(
