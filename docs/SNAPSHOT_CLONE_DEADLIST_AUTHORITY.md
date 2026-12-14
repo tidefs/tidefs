@@ -56,8 +56,11 @@ Source: `crates/tidefs-local-filesystem/src/snapshot.rs` create_snapshot.
   canonical Pool publication removes typed-root reachability at the same
   boundary. A definite pre-publication failure restores all three live
   authorities, while uncertain publication requires reopen.
+- If reclaim handoff fails after confirmed publication, the command reports
+  that the snapshot was deleted and requires reopen before further edits.
+  This does not report that its space is reusable.
 
-Source: `crates/tidefs-local-filesystem/src/snapshot.rs` delete_snapshot.
+Source: `crates/tidefs-local-filesystem/src/lib.rs` delete_snapshot.
 
 ### 1.4 Hold and release
 

@@ -5389,10 +5389,11 @@ before removing the snapshot. Export and reopen kept the exact snapshot root;
 repairing the manifest allowed deletion without changing the live file.
 The coupled singleton path and prune are unchanged.
 
-**Taken — session e384, report selected filesystem snapshot deletion when reclaim handoff fails.**
-Exercise explicit `snapshot destroy` at the mounted owner. A failed barrier
-after deletion must report the committed outcome and fence further edits.
-This does not change grouped or ungrouped prune.
+**Explicit filesystem snapshot destroy reports a committed deletion even if reclaim handoff fails.**
+A Linux owner test injected a failed pin barrier after selection. The owner
+reported that the snapshot was deleted, refused further edits until reopen,
+and reopened with the other snapshot and live file intact. This is not a
+report of reclaimed space. Prune behavior is unchanged.
 
 **Offline snapshot mutations prepare metadata before taking the Pool claim.**
 On Linux, an unusable metadata directory previously left a stale import
