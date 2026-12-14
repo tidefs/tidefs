@@ -103,7 +103,12 @@ impl Probe {
 
     pub(super) fn collect(&mut self, adapter: &FuseVfsAdapter) -> io::Result<()> {
         self.wake.read_exact(&mut [0])?;
-        let completion = self.results.get_mut().unwrap().try_recv().map_err(io::Error::other)?;
+        let completion = self
+            .results
+            .get_mut()
+            .unwrap()
+            .try_recv()
+            .map_err(io::Error::other)?;
         let Turn {
             pending,
             dirty,
@@ -155,7 +160,8 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     let scratch = std::path::PathBuf::from(std::env::var_os("TIDEFS_PARK_DIR").unwrap());
     let mode = std::env::var("TIDEFS_PARK_RESULT").unwrap();
     let fail = mode == "eio";
-    assert!(mode == "ok" || fail);
+    let lose = std::env::var_os("TIDEFS_TEST_LOSE_CHECKPOINT_SOURCE").is_some();
+    assert!(mode == "ok" || (fail && !lose));
     let member = scratch.join("device.img");
     std::fs::File::create_new(&member)
         .unwrap()
@@ -180,13 +186,15 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     wake.set_nonblocking(true).unwrap();
     // Keep the notification stream open after the one result is sent. The
     // receive loop treats HUP as loss of the completion transport.
-    let _notification_custody = notify.try_clone().unwrap();
+    let notification_custody = notify.try_clone().unwrap();
     let (submit, jobs) = mpsc::sync_channel::<SharedCheckpointSync>(1);
     let (terminal, results) = mpsc::sync_channel(1);
     let service = std::thread::spawn(move || {
         let job = jobs.recv_timeout(WAIT).unwrap();
         terminal.send(job.run()).unwrap();
-        notify.write_all(&[1]).unwrap();
+        if !lose {
+            notify.write_all(&[1]).unwrap();
+        }
     });
     let mut adapter = FuseVfsAdapter::new(Box::new(engine))
         .unwrap()
@@ -222,7 +230,10 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     std::fs::File::create_new(scratch.join("arm")).unwrap();
     let (sync_result, sync_reply) = mpsc::sync_channel(1);
     let sync_file = first.try_clone().unwrap();
-    let sync = std::thread::spawn(move || sync_result.send(sync_file.sync_all()).unwrap());
+    let sync = std::thread::spawn(move || {
+        sync_result.send(sync_file.sync_all()).unwrap();
+        sync_file
+    });
     let deadline = Instant::now() + WAIT;
     while !scratch.join("entered").exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -251,13 +262,32 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
         peer_result
             .send(peer_file.read_exact_at(&mut bytes, 0).map(|()| bytes))
             .unwrap();
+        peer_file
     });
     let before_release = peer_reply.recv_timeout(WAIT);
     let prior_reply = sync_reply.try_recv();
+    let mut lost_reply = None;
+    if lose {
+        notification_custody
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap();
+        lost_reply = Some(sync_reply.recv_timeout(WAIT));
+        assert!(
+            !service.is_finished(),
+            "worker still has custody after transport EOF"
+        );
+        assert_eq!(
+            first.write_at(&[0x76; 4096], 0).unwrap_err().raw_os_error(),
+            Some(libc::EBUSY)
+        );
+        let mut bytes = [0; 4096];
+        peer.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(bytes, [0x52; 4096]);
+    }
     std::fs::write(scratch.join("release"), b"release").unwrap();
-    let reply = sync_reply
-        .recv_timeout(WAIT)
-        .expect("completion must wake the native receiver");
+    let reply = lost_reply
+        .unwrap_or_else(|| sync_reply.recv_timeout(WAIT))
+        .expect("completion or transport loss must wake the native receiver");
     assert_eq!(
         before_release
             .expect("native READ must finish before the worker is released")
@@ -267,15 +297,16 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     assert!(matches!(prior_reply, Err(mpsc::TryRecvError::Empty)));
     assert_eq!(
         reply.err().and_then(|e| e.raw_os_error()),
-        fail.then_some(libc::EIO)
+        (fail || lose).then_some(libc::EIO)
     );
-    eprintln!("native direct READ before member sync; FSYNC collected from readiness; injected_eio={fail}");
+    eprintln!("native direct READ before member sync; FSYNC collected from readiness; injected_eio={fail} completion_lost={lose}");
     service.join().unwrap();
-    sync.join().unwrap();
-    read.join().unwrap();
-    drop((first, peer));
+    drop((first, peer, sync.join().unwrap(), read.join().unwrap()));
     let closed = session.join();
-    assert_eq!(closed.is_err(), fail);
+    assert_eq!(closed.is_err(), fail || lose);
+    if lose {
+        assert!(owner.borrow().mutation_requires_reopen());
+    }
     drop(owner);
     let reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
         &scratch,
@@ -289,7 +320,7 @@ fn native_fsync_collects_without_another_request_after_serving_a_peer_read() {
     .unwrap();
     assert_eq!(
         reopened.read_file("/first").unwrap(),
-        &[if fail { 0x21 } else { 0x41 }; 4096]
+        &[if fail || lose { 0x21 } else { 0x41 }; 4096]
     );
     assert_eq!(reopened.read_file("/peer").unwrap(), &[0x52; 4096]);
 }
