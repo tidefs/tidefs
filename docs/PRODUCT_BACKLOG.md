@@ -36635,6 +36635,16 @@ kernel I/O, native VFS or block attach, or native publication. Keep the
 port private until the writer and reader build together and pass those
 carrier gates. Logs: `313d8ccb7fbde5f19c60e3258760442faa3551617fb2c57c051448704a64bf60`.
 
+The experimental userspace writer and native-source adapter now build
+from one private tree with the same placement codec. The reader needs a
+settled inventory; the bounded serial scan does not establish exact
+custody. In both profiles, after full mounted refill and owner loss,
+one exact normal selector admitted the same roots, while a witness
+alone refused. Neither case changed the member. Restoring the normal
+copies restored the exact view. This is not a loaded-module test or a
+cutover on current master. Logs:
+`35035fffec672f5eb524f055ffe8ee0c5ec74be1f0782676531cff8eaf3034ce`.
+
 **Taken — session three, preserve first fill with detached body placement.**
 On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
