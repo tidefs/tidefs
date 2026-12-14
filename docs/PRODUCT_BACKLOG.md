@@ -20292,6 +20292,12 @@ prepare, selection, and final sync took a combined median 4.32 ms of a
 6.90 ms callback. Reclaim and closure assembly took 1.03 ms. Faster
 encoding alone cannot close the OpenZFS gap. No runtime or replay change.
 
+**Taken — session b851, M3 read-only FUSE after overwrite fold and before retirement.**
+Use the installed native/FUSE carriers and the existing exact head-retirement
+cut to compare cold read-only observation of the same selected successor.
+Check what proves coverage before changing admission. Do not change the
+writer or on-media format, power-cut apparatus, or fresh-extent design here.
+
 **M3 fixed for selected native overwrites of existing extents.** An ordinary
 local read-only FUSE mount now verifies the selected overwrite prefix and
 serves it without changing the saved root or adding dirty writeback state.
