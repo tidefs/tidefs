@@ -976,6 +976,7 @@ fn resize_exported_volume(
     let (devices, config, selected) = route_dataset_devices(
         pool, Some(devices), "resize", "volume resize", json, live_args.clone(),
     );
+    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devices, Path::new("/run/tidefs/import"), config.pool_uuid,
     ) {
@@ -988,7 +989,6 @@ fn resize_exported_volume(
         }
         Err(error) => return Err(format!("offline Pool import refused: {error}")),
     };
-    let metadata_dir = super::offline_pool::metadata_dir("dataset", "resize", &config.pool_uuid);
     let options = StoreOptions::default();
     let mut needs_reopen = false;
     let resized = (|| {

@@ -30,6 +30,18 @@ Definition appended p := match p with Refused => false | _ => true end.
 Definition visible p (old next : nat) :=
   match p with Selected => next | _ => old end.
 
+(* The offline path prepares metadata after live routing but before it may
+   claim the exported Pool. Setup failure returns only a refusal. *)
+Inductive offline_resize_setup_result := ClaimForResize | RefuseResizeJson | RefuseResizeText.
+Definition offline_resize_setup (prepared json : bool) :=
+  if prepared then ClaimForResize else if json then RefuseResizeJson else RefuseResizeText.
+
+Theorem failed_metadata_setup_refuses_resize_before_claim json :
+  offline_resize_setup false json = (if json then RefuseResizeJson else RefuseResizeText).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_metadata_setup_refuses_resize_before_claim.
+
 (* On exported members this gate runs after typed source lookup under the
    import claim. The writer applies the same check to recovered geometry. *)
 Definition resize_geometry_valid (current requested : nat) (aligned : bool) :=
