@@ -3851,6 +3851,10 @@ distinct filenames rendering identically. Text inventory now quotes and
 escapes ambiguous paths and names, including invalid UTF-8 bytes in paths.
 Ordinary printable fields, JSON, and label selection are unchanged.
 
+**Taken — snajpagent ba0690, keep offline `pool status` names on one text line.**
+Apply the inventory field convention to the Pool name. Leave JSON and live
+status routing unchanged.
+
 **Ordinary Pool scan refusals identify exact member paths.** Linux reproduced
 an open error that lost the original path byte and split across two lines.
 Open and duplicate-backing refusals now preserve distinct escaped paths in
