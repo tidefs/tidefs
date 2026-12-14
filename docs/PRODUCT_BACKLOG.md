@@ -22632,6 +22632,10 @@ order, refuses undeclared keys or changed births, and does not expose a
 reader for an unused landing. Filesystem signature and stream-coverage
 validation remain separate.
 
+**Taken — snajpagent: verify both signed filesystem graphs in closed ingest inspection.**
+Use the retained exact-birth reader and its remaining credit. Do not select
+the successor or report stream coverage.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
