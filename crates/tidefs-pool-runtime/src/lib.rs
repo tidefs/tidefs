@@ -3040,6 +3040,21 @@ impl PoolRuntime {
         self.plan_volume_clone_change(path, change).map(|(summary, _)| summary)
     }
 
+    /// Validate the clone mutation before opening a writer. Deletion also
+    /// requires the reclaim graph to be readable in this view.
+    pub fn admit_offline_volume_clone_change(
+        &self,
+        path: &str,
+        change: VolumeCloneChange,
+    ) -> Result<VolumeCloneSummary> {
+        let (summary, next) = self.plan_volume_clone_change(path, change)?;
+        if matches!(change, VolumeCloneChange::Delete) {
+            let reference = self.volume_clone_release_reference(summary.clone_id)?;
+            self.prepare_volume_release(reference, &next)?;
+        }
+        Ok(summary)
+    }
+
     fn plan_volume_clone_change(
         &self,
         path: &str,
@@ -3085,17 +3100,19 @@ impl PoolRuntime {
             ));
         }
         let (summary, next) = self.plan_volume_clone_change(path, VolumeCloneChange::Delete)?;
-        let released_reference = *self
-            .root
-            .dataset_roots
-            .get(&summary.clone_id)
-            .ok_or(PoolRuntimeError::MissingRoot(summary.clone_id))?;
+        let released_reference = self.volume_clone_release_reference(summary.clone_id)?;
         let candidate_objects = self.publish_volume_release(released_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeCloneDestroyResult {
             clone: summary,
             reclaim,
         })
+    }
+
+    fn volume_clone_release_reference(&self, id: DatasetId) -> Result<DatasetRootRef> {
+        self.dataset_root(id)
+            .copied()
+            .ok_or(PoolRuntimeError::MissingRoot(id))
     }
 
     /// Validate the volume, catalog removal and reclaim candidates without

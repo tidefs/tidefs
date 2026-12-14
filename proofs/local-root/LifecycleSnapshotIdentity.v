@@ -77,6 +77,19 @@ Proof.
   rewrite !andb_true_iff, Nat.leb_le. tauto.
 Qed.
 
+(* Promotion only changes lineage. Deletion also needs the reclaim plan. *)
+Definition admits_offline_volume_clone_change (deleting lineage graph : bool) (count limit : nat) :=
+  lineage && (if deleting then admits_volume_snapshot_delete graph count limit else true).
+
+Theorem clone_delete_needs_reclaim_before_activation lineage graph count limit :
+  admits_offline_volume_clone_change true lineage graph count limit = true ->
+  lineage = true /\ graph = true /\ count <= limit.
+Proof. apply offline_volume_destroy_requires_valid_catalog_and_reclaim. Qed.
+
+Theorem clone_promotion_does_not_require_reclaim lineage graph count limit :
+  admits_offline_volume_clone_change false lineage graph count limit = lineage.
+Proof. destruct lineage; reflexivity. Qed.
+
 (* One source filesystem keyspace, held by its exclusive Pool writer. The
    occupancy predicate is true if any transaction key it would write is
    already present (including a receipt or a partial preparation). This

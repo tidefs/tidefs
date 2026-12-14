@@ -2408,12 +2408,14 @@ fn change_offline_volume_clone<R>(
         VolumeCloneChange::Delete => "clone-delete",
     };
     let inspect = |runtime: &PoolRuntime| {
-        runtime.check_volume_clone_change(clone_name, action)
+        runtime.admit_offline_volume_clone_change(clone_name, action)
             .map(|summary| (summary.clone_id, summary.source_snapshot_id))
             .map_err(|error| error.to_string())
     };
     change_exported_volume_clone(pool, devices, operation, live_args, inspect, |runtime, admitted| {
-        if inspect(runtime)? != admitted {
+        let recovered = runtime.check_volume_clone_change(clone_name, action)
+            .map_err(|error| error.to_string())?;
+        if (recovered.clone_id, recovered.source_snapshot_id) != admitted {
             return Err("clone identity or lineage changed during writable recovery".into());
         }
         apply(runtime, clone_name).map_err(|error| error.to_string())
