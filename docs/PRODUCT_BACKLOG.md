@@ -18465,10 +18465,12 @@ payload under a 120 MiB address-space limit with one allocator arena; the
 old full sender failed under that limit. The file bytes matched the vector
 encoder. Planned records still hold payloads in memory; transport is unchanged.
 
-**Taken — snajpagent a013, visible source for live Linux snapshot send.**
-Check the exact source attachment in the FUSE owner before live file send.
-Verify refusal under an ancestor cover and exact send after uncovering; do not
-change snapshot mutation routing, offline send, or transport.
+**Live Linux snapshot file send checks the source mount before capture.**
+The old owner published a stream under an ancestor cover. Both formats now
+refuse through name-only and explicit-member routing without creating a file.
+After uncovering the mount, both produce the same bytes as before the cover.
+Same-mount output and offline send still work. This is an admission check,
+not a pin against later external changes to the Linux mount namespace.
 
 **Live snapshot output resolves relative paths from the calling CLI.** The
 old Linux CLI reported success but left the extract and stream in the
