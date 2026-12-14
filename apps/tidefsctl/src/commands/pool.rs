@@ -1488,7 +1488,7 @@ fn scan_canonical_labels(devices: &[PathBuf], json: bool) -> Result<(), String> 
 fn handle_pool_scan(devices: Vec<PathBuf>, json: bool) {
     use tidefs_pool_scan::scan_text_field;
 
-    let entries = tidefs_pool_scan::scan_labels(&devices).unwrap_or_else(|err| {
+    let entries = tidefs_pool_scan::scan_inventory_labels(&devices).unwrap_or_else(|err| {
         exit_pool_scan_error("tidefsctl: label scan failed", json, &err.to_string())
     });
 

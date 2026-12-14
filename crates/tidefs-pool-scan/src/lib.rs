@@ -1408,6 +1408,27 @@ pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabe
     select_scanned_labels(read_member_labels(device_paths, |_, _| {})?)
 }
 
+/// Inventory explicit paths in argument order, selecting each Pool separately.
+/// This reads labels only and does not establish a roster for import.
+pub fn scan_inventory_labels(device_paths: &[PathBuf]) -> Result<Vec<DeviceScanEntry>, ScanError> {
+    let grouped = group_member_labels(read_member_labels(device_paths, |_, _| {})?)?;
+    let mut entries = BTreeMap::new();
+    for members in grouped.pools.into_values().chain(std::iter::once(grouped.unassigned)) {
+        for entry in select_scanned_labels(members)?.entries {
+            entries.insert(entry.device_path.clone(), entry);
+        }
+    }
+    device_paths
+        .iter()
+        .map(|path| {
+            entries.remove(path).ok_or_else(|| ScanError::LabelEvidence {
+                path: path.clone(),
+                msg: "no unique inventory entry for the supplied path".into(),
+            })
+        })
+        .collect()
+}
+
 /// Per-Pool label selection outcomes after validating the whole input set.
 pub type DiagnosticPoolSelections = BTreeMap<[u8; 16], Result<DiagnosticPoolSelection, ScanError>>;
 
@@ -1462,31 +1483,13 @@ pub struct DiagnosticLabelScan {
 pub fn scan_diagnostic_pools(
     device_paths: &[PathBuf],
 ) -> Result<DiagnosticLabelScan, ScanError> {
-    let mut groups = BTreeMap::<_, Vec<_>>::new();
     let mut files = BTreeMap::new();
-    let mut devices_without_valid_labels = 0;
-    for (info, copies) in read_member_labels(device_paths, |path, file| {
+    let scanned = read_member_labels(device_paths, |path, file| {
         files.insert(path.to_path_buf(), file);
-    })? {
-        let Some(first) = copies.verified.first() else {
-            devices_without_valid_labels += 1;
-            continue;
-        };
-        let pool_guid = first.label.pool_guid;
-        if copies
-            .verified
-            .iter()
-            .any(|copy| copy.label.pool_guid != pool_guid)
-        {
-            return Err(ScanError::LabelEvidence {
-                path: info.device_path,
-                msg: "redundant labels disagree on Pool identity".into(),
-            });
-        }
-        groups.entry(pool_guid).or_default().push((info, copies));
-    }
+    })?;
+    let grouped = group_member_labels(scanned)?;
     Ok(DiagnosticLabelScan {
-        pools: groups
+        pools: grouped.pools
             .into_iter()
             .map(|(pool_guid, scanned)| {
                 let mut members = Vec::new();
@@ -1500,8 +1503,35 @@ pub fn scan_diagnostic_pools(
                 }))
             })
             .collect(),
-        devices_without_valid_labels,
+        devices_without_valid_labels: grouped.unassigned.len(),
     })
+}
+
+type MemberLabelReads = Vec<(DeviceInfo, ScannedMemberLabels)>;
+
+#[derive(Default)]
+struct GroupedMemberLabels {
+    pools: BTreeMap<[u8; 16], MemberLabelReads>,
+    unassigned: MemberLabelReads,
+}
+
+fn group_member_labels(scanned: MemberLabelReads) -> Result<GroupedMemberLabels, ScanError> {
+    let mut grouped = GroupedMemberLabels::default();
+    for (info, copies) in scanned {
+        let Some(first) = copies.verified.first() else {
+            grouped.unassigned.push((info, copies));
+            continue;
+        };
+        let pool_guid = first.label.pool_guid;
+        if copies.verified.iter().any(|copy| copy.label.pool_guid != pool_guid) {
+            return Err(ScanError::LabelEvidence {
+                path: info.device_path,
+                msg: "redundant labels disagree on Pool identity".into(),
+            });
+        }
+        grouped.pools.entry(pool_guid).or_default().push((info, copies));
+    }
+    Ok(grouped)
 }
 
 fn read_member_labels(

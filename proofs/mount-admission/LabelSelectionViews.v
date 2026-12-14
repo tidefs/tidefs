@@ -96,9 +96,17 @@ Section DiagnosticPoolScope.
       now rewrite Outside, IH. }
     unfold inspect_pool. now rewrite filter_app, Empty, app_nil_r.
   Qed.
+
+  Theorem unrelated_member_insert_does_not_change_selection before after other :
+    belongs other = false ->
+    inspect_pool (before ++ other :: after) = inspect_pool (before ++ after).
+  Proof.
+    intros Outside. unfold inspect_pool. rewrite !filter_app. simpl. now rewrite Outside.
+  Qed.
 End DiagnosticPoolScope.
 
 Print Assumptions unrelated_members_do_not_change_diagnostic_selection.
+Print Assumptions unrelated_member_insert_does_not_change_selection.
 
 (* A selected label and its open member are one observation. The path is
    only a display name once the member has been opened. *)
