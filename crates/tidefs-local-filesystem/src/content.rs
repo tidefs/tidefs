@@ -768,18 +768,19 @@ struct VerifiedColdAllocation {
 }
 
 pub(crate) struct MirrorRangeBoundariesRead {
-    first: CapturedChunkPredecessor,
-    second: Option<CapturedChunkPredecessor>,
+    data: [Option<CapturedChunkPredecessor>; 2],
+    hole: Option<u64>,
 }
 
 impl MirrorRangeBoundariesRead {
     pub(crate) fn read(self, inode: InodeId) -> Option<BoundaryRows> {
-        let first = self.first.read_mirror_range_boundary(inode)?;
-        let second = match self.second {
-            Some(second) => Some(second.read_mirror_range_boundary(inode)?),
-            None => None,
-        };
-        Some([Some(first), second])
+        let mut data = [None, None];
+        for (verified, plan) in data.iter_mut().zip(self.data) {
+            if let Some(plan) = plan {
+                *verified = Some(plan.read_mirror_range_boundary(inode)?);
+            }
+        }
+        Some(BoundaryRows { data, hole: self.hole })
     }
 }
 
@@ -788,7 +789,10 @@ pub(crate) struct ConfirmedManifestRowsRead {
     read: PreparedMemberReads,
 }
 
-pub(crate) type BoundaryRows = [Option<VerifiedBoundaryRow>; 2];
+pub(crate) struct BoundaryRows {
+    data: [Option<VerifiedBoundaryRow>; 2],
+    hole: Option<u64>,
+}
 pub(crate) type BorrowedBoundaryRows<'a> = [Option<(&'a ContentChunkRef, &'a [u8])>; 2];
 
 pub(crate) struct VerifiedBoundaryRow {
@@ -841,7 +845,7 @@ impl RetainedPatchManifest {
     }
 
     pub(crate) fn read_warm_resize_tail(&mut self, plan: ConfirmedManifestRowsRead, size: u64) -> Option<()> {
-        let [Some(mut tail), None] = plan.read(self.predecessor.inode_id)? else { return None; };
+        let [Some(mut tail), None] = plan.read(self.predecessor.inode_id)?.data else { return None; };
         let len = content_chunk_len(self.predecessor.layout.write_chunk_size(), size, tail.row.chunk_index).ok()?;
         tail.bytes.resize(len as usize, 0);
         self.resize_tail = Some(tail);
@@ -868,7 +872,7 @@ impl ConfirmedManifestRowsRead {
             let bytes = checked.next()?.ok()??;
             *edge = Some(VerifiedBoundaryRow { row, birth: RawProtectionIdentity::Singleton(birth), bytes });
         }
-        checked.next().is_none().then_some(edges)
+        checked.next().is_none().then_some(BoundaryRows { data: edges, hole: None })
     }
 }
 
@@ -1368,19 +1372,24 @@ impl<'a> MountedContentReadAuthority<'a> {
         let [Some(first), second] = punch_boundary_indices(offset, effective, record.size, u64::from(layout.chunk_size))? else {
             return None;
         };
-        let capture = |index| {
-            let row = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole())?;
+        let mut data = [None, None];
+        let mut hole = None;
+        for (slot, index) in data.iter_mut().zip([Some(first), second]) {
+            let Some(index) = index else { continue; };
+            let Some(row) = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole()) else {
+                // Only the exact manifest can supply absence. Keep the
+                // single-hole and all-hole cases on ordinary admission.
+                if second.is_none() || hole.replace(index).is_some() {
+                    return None;
+                }
+                continue;
+            };
             if row.len != content_chunk_len(layout.chunk_size, record.size, index).ok()? {
                 return None;
             }
-            self.capture_mirror_file_chunk(inode, row).ok().flatten()
-        };
-        let first = capture(first)?;
-        let second = match second {
-            Some(index) => Some(capture(index)?),
-            None => None,
-        };
-        Some(MirrorRangeBoundariesRead { first, second })
+            *slot = Some(self.capture_mirror_file_chunk(inode, row).ok().flatten()?);
+        }
+        Some(MirrorRangeBoundariesRead { data, hole })
     }
 
     pub(crate) fn capture_cold_allocation(
@@ -1511,11 +1520,13 @@ impl<'a> MountedContentReadAuthority<'a> {
         let ContentLayout::Chunked(manifest) = layout else { return None; };
         let indices = punch_boundary_indices(offset, length, record.size, u64::from(manifest.chunk_size))?;
         let mut verified = [None, None];
-        for ((slot, expected), edge) in verified.iter_mut().zip(indices).zip(edges) {
+        for ((slot, expected), edge) in verified.iter_mut().zip(indices).zip(&edges.data) {
             match (expected, edge) {
                 (Some(index), Some(edge)) if find_chunk_in_manifest(manifest, index)? == &edge.row => {
                     *slot = Some(self.current_boundary_row(record.inode_id, edge)?);
                 }
+                (Some(index), None) if edges.hole == Some(index)
+                    && find_chunk_in_manifest(manifest, index).is_none_or(ContentChunkRef::is_hole) => {}
                 (None, None) => {}
                 _ => return None,
             }

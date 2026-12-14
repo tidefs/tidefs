@@ -1386,6 +1386,32 @@ Proof.
     (fun _ => 0) start len lr rr lb rb Ready Left Right).
 Qed.
 
+(* Accept absence only from the same current manifest. Read failure on a
+   materialized row cannot supply hole evidence or waive a birth check. *)
+Definition mirrored_range_hole_ok clean current hole data_read data_birth :=
+  clean && current && hole && data_read && data_birth.
+
+Theorem mirrored_range_hole_refuses_unverified clean current hole data_read data_birth :
+  current = false \/ hole = false \/ data_read = false \/ data_birth = false ->
+  mirrored_range_hole_ok clean current hole data_read data_birth = false.
+Proof. destruct clean, current, hole, data_read, data_birth; cbn; intuition discriminate. Qed.
+
+Theorem mirrored_range_hole_matches_guarded
+    hole_first split i sparse data captured start len clean current hole data_read data_birth :
+  mirrored_range_hole_ok clean current hole data_read data_birth = true ->
+  (hole = true -> sparse i = 0) ->
+  (data_read = true -> data_birth = true -> captured i = data i) ->
+  partial_chunk_byte (fun j => if Bool.eqb hole_first (j <? split) then 0 else captured j)
+    (fun _ => 0) start len i =
+  partial_chunk_byte (fun j => if Bool.eqb hole_first (j <? split) then sparse j else data j)
+    (fun _ => 0) start len i.
+Proof.
+  unfold mirrored_range_hole_ok. repeat rewrite andb_true_iff.
+  intros [[[[_ _] Hole] Read] Birth] Sparse Data. unfold partial_chunk_byte.
+  destruct ((start <=? i) && (i <? start + len)); [reflexivity|].
+  destruct (Bool.eqb hole_first (i <? split)); [symmetry; now apply Sparse|now apply Data].
+Qed.
+
 (* Same-size writeback may still allocate a hole. The ready bytes carry no
    ledger quote; the owner authenticates old usage and checks live claims
    and reserves before passing the seal its current authority. *)
