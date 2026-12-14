@@ -19184,9 +19184,11 @@ The [two-write fixture](../validation/mounted-successor-ingress/README.md#prepar
 kept a later preparation outside the Pool until an earlier `fsync` and
 recovered exact bytes after cancellation. A [service-death trial](../validation/mounted-successor-ingress/README.md#preserve-an-acknowledged-write-after-service-death)
 also preserved the acknowledged write and failed the unadmitted request
-without fallback. The fixture still requires a clean owner at each
-admission and one `fsync` per write. Qualify queued successors before
-comparing concurrent throughput.
+without fallback. A separate [grouped overwrite fixture](../validation/mounted-successor-ingress/README.md#group-two-writes-behind-one-sync)
+staged two writes and selected them with one explicit barrier. The
+experiment uses two fixed inodes, blocks other mutators, and stages
+writes serially on the owner. Measure concurrent throughput against the
+existing path with the same commit cadence before widening the route.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An

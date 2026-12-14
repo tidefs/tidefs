@@ -1064,3 +1064,41 @@ the Pool owner or power loss during publication.
 | Linux adapter executable with `data-policy` | `778ae995dbce29b3a7759e93eb30990c673c63f9697ba804afdaadbd5816a75b` |
 | Nine mounted cases, including three service deaths | `af9e817f16201ad3d5bac4c4ae34826a03524b465a829089a8257318a67d99c5` |
 | Isolated Linux runner | `95f8c3e85139ea08d73ab69dd785e007dd371618810b6b941f0a1d5d698224e2` |
+
+## Group two writes behind one sync
+
+Two ordinary buffered 128 KiB overwrites to different files returned
+success before either caller called `fsync`. The later request prepared
+first in the shared codec service. One Pool owner staged the writes in
+submission order. It checked the selected root, open commit group,
+and predecessor inode before admitting the second write. The successor
+also had to match its own inode and codec contract. The fixture allowed
+no third write or competing mutator.
+
+| Second write | Before `fsync` | Outcome and recovery |
+| --- | --- | --- |
+| Valid result | Both writes visible through the mount. A read-only import saw the original root and bytes. | One `fsync` used the existing mount-wide barrier. Subsequent import and repair-enabled reopen saw both overwrites. |
+| Corrupt result | The second `pwrite` returned `EIO` before admission. Import still saw the original root. | The first handle's `fsync` succeeded. Import and reopen found the first overwrite and the old second file. |
+| Fault after materialization | The second `pwrite` returned `EIO`. The first had returned success from `pwrite`, but had not reached a durability barrier. | The owner fenced writes. `fsync` and teardown failed, and import and reopen found the exact original root and bytes. |
+
+Three runs per case checked exact file data, unchanged tails and peer
+bytes, and the worker's distinct encoding for each selected overwrite.
+The earlier separate-sync cases also passed. A control made the second
+write select the group before a caller barrier. Read-only import found
+new bytes where the test expected the predecessor and failed the test.
+The [abstract model](../../proofs/local-root/GroupedPreparedWritePair.v)
+checks the selection boundary and distinguishes refusal from a fence.
+
+The fixture promotes a qualified `fsync` to the existing mount-wide
+barrier. It does not change ordinary production `fsync`. Two fixed
+inodes, deferred commit, and exclusion of background and unrelated
+mutators are prerequisites. It does not test crashes during root
+selection, deadlines, group-seal scheduling, or concurrent throughput.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `98e94c6f1eae1920f0ffa52192c47fe3072f54c7` |
+| Linux adapter executable with `data-policy` | `f16c13bebf4ab84cf555c1af4ecf294b346e52c960156a6683afd7634aabd2d9` |
+| Eighteen mounted cases, including nine grouped cases | `e3876566f33fb5e34730cefc80b59320d02759ae9367aaac73d1c6d9b369ef47` |
+| Early-selection control | `239fe184dfe5c3bd0b40a706b5cfa1a2d82217ec7c60a0788a236093f8c9883d` |
+| Thirty paired write and nine paired read/sync regressions | `bc86ff2f6b7bc2e5c0e1b93adeed40609c147c324fa2200c4b253c50703d15e8` |

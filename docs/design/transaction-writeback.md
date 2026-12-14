@@ -335,9 +335,16 @@ that ready result without changing the selected prefix. This is a
 clean-owner fixture with one `fsync` per write. In the [service-death trial](../../validation/mounted-successor-ingress/README.md#preserve-an-acknowledged-write-after-service-death),
 losing the codec process after that `fsync` preserved the selected
 prefix. The pending write and retries on dead channels returned `EIO`.
-Next, exercise bounded successors without requiring each caller to sync
-before the next write can be admitted. Reconnect and request replay
-need a separate contract and test.
+Reconnect and request replay need a separate contract and test.
+
+The [grouped overwrite trial](../../validation/mounted-successor-ingress/README.md#group-two-writes-behind-one-sync)
+removed the barrier between two admissions. Both writes staged against
+one selected predecessor, and one explicit `fsync` used the existing
+mount-wide barrier to select both. A corrupt successor could be refused
+before admission without invalidating the first write. A fault after
+staging the successor fenced the owner and left the old root selected.
+The fixture still serializes staging and publication; it has no timer-based
+seal, general writeback admission, or matched concurrent measurement.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
