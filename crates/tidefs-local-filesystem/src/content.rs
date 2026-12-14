@@ -6178,6 +6178,82 @@ mod tests {
         }
     }
 
+    fn decode_fixture(fill: u8) -> Vec<u8> {
+        encode_content_chunk(
+            &test_record(4, 7, 2048),
+            3,
+            &[fill; 512],
+            &ContentCompressionPolicy::off(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn direct_chunk_checks_all_identity_fields_and_exact_output_length() {
+        let inode = InodeId::new(4);
+        let encoded = decode_fixture(b'X');
+        let reference = ContentChunkRef {
+            chunk_index: 3,
+            data_version: 7,
+            len: 512,
+            checksum: checksum64(&encoded),
+            placement_receipt_generation: 1,
+        };
+        let read = |inode, reference: &ContentChunkRef| {
+            try_validate_chunk_bytes_with_get(inode, reference, &encoded, |_| {
+                panic!("a direct chunk must not ask for a canonical object")
+            })
+            .unwrap()
+        };
+        let (chunk, dedup) = read(inode, &reference).unwrap();
+        assert_eq!(chunk.bytes, vec![b'X'; 512]);
+        assert!(!dedup);
+        assert!(read(InodeId::new(5), &reference).is_none());
+        for changed in [
+            ContentChunkRef {
+                data_version: 8,
+                ..reference.clone()
+            },
+            ContentChunkRef {
+                chunk_index: 4,
+                ..reference.clone()
+            },
+            ContentChunkRef {
+                len: 511,
+                ..reference.clone()
+            },
+        ] {
+            assert!(read(inode, &changed).is_none());
+        }
+    }
+
+    #[test]
+    fn redirect_checks_canonical_bytes_instead_of_direct_frame_identity() {
+        let encoded = decode_fixture(b'X');
+        let fingerprint = crate::encoding::compute_content_fingerprint(&[b'X'; 512]);
+        let key = content_dedup_object_key(&fingerprint);
+        let redirect = crate::encoding::encode_dedup_redirect(key);
+        let reference = ContentChunkRef {
+            chunk_index: 6,
+            data_version: 9,
+            len: 512,
+            checksum: checksum64(&redirect),
+            placement_receipt_generation: 1,
+        };
+        let read = |stored| {
+            try_validate_chunk_bytes_with_get(InodeId::new(8), &reference, &redirect, |requested| {
+                assert_eq!(requested, key);
+                Ok(Some(stored))
+            })
+            .unwrap()
+        };
+        let (chunk, dedup) = read(encoded).unwrap();
+        assert_eq!(chunk.bytes, vec![b'X'; 512]);
+        assert!(dedup);
+        let wrong = decode_fixture(b'Y');
+        assert!(read(wrong).is_none());
+    }
+
     #[test]
     fn detached_manifest_window_checks_all_rows_and_limits_retained_entries() {
         let chunk_size = 128 * 1024;
