@@ -251,6 +251,8 @@ def main():
                    help='check the stopped holder reports the first failed range read')
     p.add_argument('--abort-full-stderr', action='store_true',
                    help='abort the test mount and verify handback with a full stderr pipe')
+    p.add_argument('--fuse-device-preflight', action='store_true',
+                   help='refuse a missing or non-character FUSE device before acquiring a writer')
     p.add_argument('--observe-window', action='store_true',
                    help='interrupt inode and sync observations inside and beyond the recheck window')
     edit = p.add_mutually_exclusive_group()
@@ -404,6 +406,9 @@ def main():
     if args.abort_full_stderr and (not args.mounted or not args.overwrite or cut_leader or waiter
                                   or args.reply_cut or args.observe_stream):
         p.error('--abort-full-stderr requires a separate --mounted --overwrite run')
+    if args.fuse_device_preflight and (not args.mounted or args.overwrite or args.resize or cut_leader
+                                      or waiter or args.reply_cut or args.abort_full_stderr):
+        p.error('--fuse-device-preflight requires a separate --mounted run')
     interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
                          args.cut_edit_connect, args.delay_read_reply))
     unsent_resize = args.cut_edit_connect and args.resize and not args.reply_cut
@@ -1309,6 +1314,47 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
+        if args.fuse_device_preflight:
+            bogus_device = args.work / 'not-a-fuse-device'
+            bogus_device.touch(exist_ok=False)
+            saved = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
+
+            def refuse(number, hide_device, *extra):
+                target, argv = mount_cmd(number)
+                before = tuple(journal_commands(journal(current_leader()[0]), committed_only=True))
+                wait_for(lambda: all(tuple(journal_commands(journal(i), committed_only=b)) == before
+                                     for i in SLOTS for b in (True, False)), 'journals did not settle')
+                # The child has a private copy of the mount table. The holder
+                # and the parent namespace retain their original /dev/fuse.
+                setup = ('mount -t tmpfs -o mode=0755 tmpfs /dev; test ! -e /dev/fuse'
+                         if hide_device else 'mount --bind "$1" /dev/fuse; test -f /dev/fuse')
+                r = sp.run(['unshare', '-m', '--propagation', 'private', 'sh', '-ec',
+                            setup + '; shift; exec "$@"', 'fuse-preflight', bogus_device,
+                            args.cli, *argv, *extra], capture_output=True, timeout=16)
+                message = r.stderr.decode(errors='replace').strip()
+                print(f'preflight: {message}', flush=True)
+                require(r.returncode == 1 and not target.is_mount(), 'invalid FUSE device mounted')
+                for i in SLOTS:
+                    check_retry_commands(journal(i), before)
+                    require(fingerprint(seeded[i][1][0]) == saved[i], 'preflight changed a member')
+                require(('cannot inspect /dev/fuse:' if hide_device else
+                         '/dev/fuse is not a character device') in message, 'missing local device error')
+                require(not any((args.work / f'holder-{number}').iterdir()), 'preflight opened holder state')
+
+            refuse(1, True)
+            first = start_mount(1)
+            mounted.append(first)
+            refuse(2, False, '--handoff-timeout', '2')
+            require((first[0] / 'source').read_bytes() == DATA, 'preflight disturbed the existing writer')
+            sp.run(['umount', first[0]], timeout=10, check=True)
+            require(first[1].wait(timeout=15) == 0, 'original holder did not return')
+            second = start_mount(2, '--handoff-timeout', '4')
+            mounted.append(second)
+            require((second[0] / 'source').read_bytes() == DATA, 'compatible successor read wrong bytes')
+            sp.run(['umount', second[0]], timeout=10, check=True)
+            require(second[1].wait(timeout=15) == 0, 'compatible successor did not return')
+            print('cluster FUSE preflight refused both invalid devices without a writer request', flush=True)
+            return
         if args.lost_grant:
             target, argv = mount_cmd(1)
             cutting.set()

@@ -170,6 +170,22 @@ caused a voter to exit with status 101. With the
 both cases passed on the same Linux VM. Normal stderr still reports
 listeners and quorum. The change does not cover stalled non-pipe sinks.
 
+### Refuse a missing or non-character FUSE device
+
+Run `--mounted --fuse-device-preflight` in a private Linux namespace.
+The fixture hides `/dev/fuse` from a direct writer, then covers it with
+a regular file for a queued writer while a compatible holder is mounted.
+Each attempt must fail before changing holder state, the journals, or
+member bytes. The original holder must remain readable and return its
+grant. A compatible successor must then read the same bytes and return.
+
+Before the fix, the direct writer acquired and returned a grant before
+reporting the missing device. The incompatible queued writer recorded
+a ticket and withdrawal, and the original mount then returned `EIO` on
+a read. The CLI now checks the device before either request and rechecks
+it before attachment. A character-device check does not test permission
+to mount or guarantee that the host will remain compatible.
+
 <a id="lost-direct-grant"></a>
 **Recover after losing every acquisition reply.** Run `voter.py` with
 `--recover-lost-grant` to drop the direct acquisition replies while still
