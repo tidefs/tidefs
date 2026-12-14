@@ -15029,6 +15029,13 @@ appears during the read, the writer discards the detached result and keeps
 the acknowledged-prefix drain on the guarded path. Open-with-truncate and
 buffered zero truncate are unchanged.
 
+**Taken — verify warm aligned mirrored FUSE shrink manifests off-lock (snajpagent).**
+For a clean truncate to a nonzero stored chunk boundary, reuse the peer
+manifest verifier only when the live allocation rows are already verified.
+An unrelated writer should sync while the peer manifest is held. Check
+exact EOF and discarded-byte isolation after reopen and regrowth; leave
+cold, partial, growth and zero-truncate admission unchanged.
+
 **Warm FUSE shrink to a nonzero chunk boundary confirms the manifest
 outside the Pool lock.** On primary and attached mounts, an unrelated
 writer synced during the held second read. Both baselines and the larger
