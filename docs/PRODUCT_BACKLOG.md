@@ -29907,10 +29907,11 @@ the sole live disk reader blocked maintenance. After exact return and
 voter replacement, a fresh reader received a disk allowance through the
 successor quorum. No runtime change landed.
 
-**Taken — Pool cache delivery: release failed local disk custody without returning the grant.**
-After a terminal disk I/O error, check that the reader still serves verified
-peer reads while an independent local consumer can use the freed node pages.
-The committed cluster allowance must remain held until the grant returns.
+**Verified experimentally — release failed cache disk pages without returning the grant.**
+After [live PCIe NVMe removal](../validation/clustered-ublk-cut/README.md#release-local-pages-after-live-cache-removal),
+the Linux ublk reader served exact peer reads and released its node pages.
+The cluster allowance remained held until the grant returned. The runtime
+remains experimental; physical media and performance were not qualified.
 
 **Verified experimentally — reserve node disk before ordering cluster credit.**
 In the [off-node Linux ublk trial](../validation/clustered-ublk-cut/README.md#reserve-node-disk-before-ordering-cluster-credit),

@@ -3188,3 +3188,44 @@ result, not a latency or throughput qualification.
 | Previous zero-page run | `6709cf62c9cefa15f6042edbf3b9c5b29f14569c5f46ff6a7d37a62304085271` |
 | Candidate zero-page run | `ead74754a123fb74ea293cb777e6f3102f41b8d6ba2b6edcc471ffbe29e9b6bf` |
 | Candidate contention and voter-loss run | `dcac26131d974c8f4f0c3846b1520ca85953521d8f7aa50912226b5c7351eb05` |
+
+### Release local pages after live cache removal
+
+Compare full CLIs from `tidefs/tidefs@ab4894b39` and
+`experiment/cluster-disk-local-drain` at `tidefs/tidefs@10d5d6a25`. Use
+the experiment's runner with `--off-node-disk-credit 1 --blocks 3
+--member-mib 192 --nvme-loss-modules "$nvme_modules" --nvme-local-drain reuse`,
+the matching Linux `7.0.0-44-generic` kernel and quota modules, and `--rxe-root`.
+The owner uses a guest PCIe NVMe controller; the off-node contender uses
+virtio-blk. Both use ext4 with quotas and no RAM retention.
+
+The first exact read fills the disk cache over RXE. The repeat reads 16
+disk sectors with no RXE payload. The fixture removes the guest cache
+controller, then reads again on the same ublk device. Both builds serve
+exact bytes using RXE (32 forward and 2 reverse datagrams). In the old
+build, the node reservation still covers pages 0 through 15. In the
+candidate, the first disk `EIO` closes the disposable extent. An
+independent process takes and releases the same OFD lock range while the
+original reader is still live. The fixture checks the original device's
+`diskseq` and fresh voter traffic on subsequent reads.
+
+The off-node reader cannot use the sole cluster allowance while the
+original grant is live, including after a voter stops. After the reader
+returns the grant, a fresh attachment can fill and hit its own disk
+cache. A healthy-disk control run also passed. The Rocq checks cover
+local release, unchanged ordered credit, and the publication gate.
+
+This test exercises terminal read `EIO` on an emulated controller. It does
+not qualify physical NVMe, write-side device errors, early return of
+cluster credit, or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Previous CLI | `127f34bd305c9f5e403a70928dd3eea14d40edbe0eb20f4d15c80e2c9ff7158c` |
+| Candidate CLI | `b9d3f8e9a85806c607272a1b989978cb478124b829596fa977c8bced58d02949` |
+| Shared runner | `83279634b3cc19b9f7e4e7f90d65674e8941f7aec6a9412a23ab6f7e04d2c606` |
+| Guest script | `ce72763222018911a7fd96635b941eb346bcdcc05be586782165b9a62dc46fb2` |
+| Guest consumer source | `27fd6afb1ce18d7499b4d236a537e95ad112f82ccb7308293c63f64b36e44d24` |
+| Previous removal run | `61b9673b10868565642209e5a35845e5db5175799d2f14398590e887431b94cf` |
+| Candidate removal run | `1a2a782adf9b872d40f20e70622bc78830c92bada44b7ad829331f957ac9e1a7` |
+| Candidate healthy control | `6de27cd1d5cfb5ecdcd287861644433ebc108f2dc397d0c4ee34aca0868c7f50` |
