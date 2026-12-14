@@ -46,6 +46,7 @@ fn run_list(root: &Path, json: bool) -> Output {
             root,
             name,
             uuid,
+            LivePoolAdminCommand::PoolStatus,
             LivePoolAdminOutput::MachineJson,
             response,
         ));
@@ -63,6 +64,7 @@ fn serve_status(
     root: &Path,
     name: &'static str,
     uuid: &'static str,
+    expected_command: LivePoolAdminCommand,
     mode: LivePoolAdminOutput,
     response: LivePoolAdminResponse,
 ) -> thread::JoinHandle<()> {
@@ -104,7 +106,7 @@ fn serve_status(
                 continue; // Manifest discovery can probe reachability without a request.
             }
             let request: LivePoolAdminRequest = serde_json::from_str(&line).unwrap();
-            assert_eq!(request.command, LivePoolAdminCommand::PoolStatus);
+            assert_eq!(request.command, expected_command);
             assert_eq!(request.output, mode);
             assert_eq!(request.pool, name);
             assert_eq!(request.pool_uuid.as_deref(), Some(uuid));
@@ -193,6 +195,16 @@ fn pool_list_requires_a_matching_status_reply() {
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_status_refuses_a_mismatched_live_reply() {
+    check_status_identity("pool", LivePoolAdminCommand::PoolStatus);
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn device_status_refuses_a_mismatched_live_reply() {
+    check_status_identity("device", LivePoolAdminCommand::DeviceStatus);
+}
+
+fn check_status_identity(surface: &str, command: LivePoolAdminCommand) {
     for json in [true, false] {
         let mode = if json {
             LivePoolAdminOutput::MachineJson
@@ -210,8 +222,8 @@ fn pool_status_refuses_a_mismatched_live_reply() {
                 json!({"pool_name": name, "pool_uuid": uuid, "state": "Active", "text": text})
                     .to_string(),
             );
-            let server = serve_status(root.path(), "exact", EXACT, mode, response);
-            let output = run_command(root.path(), &["pool", "status", "exact"], json);
+            let server = serve_status(root.path(), "exact", EXACT, command.clone(), mode, response);
+            let output = run_command(root.path(), &[surface, "status", "exact"], json);
             server
                 .join()
                 .unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));

@@ -10010,7 +10010,7 @@ mod tests {
             .handle_live_pool_owner_admin_request(&request);
         let owner_value = live_admin_response_to_assertion_json(owner_response);
         assert_eq!(owner_value["ok"], true);
-        assert!(owner_value["text"]
+        assert!(owner_value["json"]["text"]
             .as_str()
             .is_some_and(|output| output.starts_with("device status:")));
     }
@@ -10024,6 +10024,11 @@ mod tests {
 
         let machine = live_device_admin(&engine, "status", json!({}), true);
         assert_eq!(machine["ok"], true, "machine response: {machine}");
+        let fs = engine.fs.borrow();
+        let pool = fs.store.pool();
+        assert_eq!(machine["json"]["pool_name"], pool.config().name);
+        assert_eq!(machine["json"]["pool_uuid"], live_admin_hex_encode(&pool.pool_guid()));
+        drop(fs);
         assert_eq!(
             machine["json"]["members"][0]["runtime_locator"],
             runtime_locator
@@ -10031,7 +10036,9 @@ mod tests {
 
         let human = live_device_admin(&engine, "status", json!({}), false);
         assert_eq!(human["ok"], true, "human response: {human}");
-        assert!(human["text"]
+        assert_eq!(human["json"]["pool_name"], machine["json"]["pool_name"]);
+        assert_eq!(human["json"]["pool_uuid"], machine["json"]["pool_uuid"]);
+        assert!(human["json"]["text"]
             .as_str()
             .is_some_and(|output| output.contains(&format!("locator={runtime_locator}"))));
     }

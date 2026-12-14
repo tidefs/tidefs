@@ -1350,6 +1350,8 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
     let status: serde_json::Value = serde_json::from_slice(&status_output.stdout)
         .expect("parse replacement device status JSON");
     assert_eq!(status["source_classification"], "source:live-owner");
+    assert_eq!(status["pool_name"], pool_name);
+    assert_eq!(status["pool_uuid"], hex_guid(&pool_uuid));
     assert_eq!(status["replacement"]["state"], "completed");
     assert_eq!(status["replacement"]["complete"], true);
     assert_eq!(status["replacement"]["old_device_detach_allowed"], true);
