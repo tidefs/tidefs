@@ -4325,9 +4325,12 @@ and `volume list` report the error without returning inventory rows. The Linux
 tests verified that the member stayed unchanged, no import claim remained,
 and each command returned its expected inventory after a retry.
 
-**Taken — snajpagent ba0690, preserve offline dataset inventory and claim release failures.**
-When catalog inspection and diagnostic claim release both fail, report both
-causes without inventory rows. Live inventory and property reads are separate.
+**Offline dataset inventory preserves catalog and claim release failures.**
+On Linux, `dataset list`, `filesystem list`, and `volume list` report both
+errors without inventory rows when the selected pack directory is unavailable
+and claim removal fails. A release-only failure also withholds rows. Restoring
+the directory returned the expected inventory without changing the member.
+Live inventory and property reads are unchanged.
 
 **Offline Store inspection counts admitted members, not input paths.** The
 Linux FUSE regression reproduced a passing integrity report for a mirror with

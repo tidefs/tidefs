@@ -733,6 +733,91 @@ fn offline_integrity_reports_both_filesystem_and_claim_release_failures() {
 }
 
 #[test]
+#[ignore = "requires cc, an isolated writable /run/tidefs, and TIDEFS_TEST_NAMED_PACK_MOUNT on fs-verity ext4"]
+fn offline_dataset_inventory_preserves_catalog_and_claim_release_failures() {
+    use std::os::unix::fs::DirBuilderExt;
+    use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let backing = tempfile::tempdir_in(std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT").expect("fs-verity mount")).unwrap();
+    let packs = backing.path().join("packs");
+    let detached = backing.path().join("detached");
+    fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+    let member = work.path().join("member.img");
+    File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
+    let name = "inventory-claim-release";
+    let members = std::slice::from_ref(&member);
+    let pool = PoolCreator::create_pool(members, &PoolCreateConfig {
+        pool_name: name.into(), pool_guid: None, redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None, clustered: false,
+    }).unwrap();
+    let claim = Path::new("/run/tidefs/import").join(uuid_hex(&pool.pool_guid));
+    {
+        let metadata = work.path().join("fixture-runtime");
+        fs::create_dir(&metadata).unwrap();
+        let mut runtime = PoolRuntime::open_block_devices(
+            &metadata, members, name, PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        runtime.configure_named_pack_directory(&packs).unwrap();
+        let id = runtime.next_named_dataset_id().unwrap();
+        runtime.create_volume("data", id, 4 << 20, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        runtime.pool_mut().sync_all().unwrap();
+    }
+
+    let before = digest(&member);
+    let library = import_claim_unlink_fault(work.path());
+    let list = |kind, json, fault| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.env("TMPDIR", work.path()).args([kind, "list", "--pool", name, "--devices"]).arg(&member);
+        if json {
+            command.arg("--json");
+        }
+        if fault {
+            command.env("LD_PRELOAD", &library).env("TIDEFS_TEST_IMPORT_CLAIM", &claim);
+        }
+        let output = command.output().unwrap();
+        if fault {
+            assert!(fs::symlink_metadata(&claim).unwrap().is_file());
+            fs::remove_file(&claim).unwrap();
+        } else {
+            assert!(!claim.exists());
+        }
+        output
+    };
+    let refused = |kind, json, output: std::process::Output| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let error = report["error"].as_str().unwrap();
+            assert_eq!(report, serde_json::json!({"ok": false, "command": format!("{kind} list"), "operation": "list", "error": error}));
+            error.to_owned()
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        }
+    };
+    fs::rename(&packs, &detached).unwrap();
+    let catalog_error = refused("dataset", true, list("dataset", true, false));
+    assert!(catalog_error.starts_with("read-only Pool open failed:") && catalog_error.contains("named pack I/O"), "{catalog_error}");
+    for (kind, json) in [("dataset", true), ("filesystem", true), ("volume", false)] {
+        let both = refused(kind, json, list(kind, json, true));
+        assert!(both.contains(&catalog_error) && both.contains("release import lock"), "expected both errors: {both}");
+    }
+    fs::rename(&detached, &packs).unwrap();
+    let release_only = refused("dataset", true, list("dataset", true, true));
+    assert!(release_only.contains("release import lock") && !release_only.contains("read-only Pool open failed"), "{release_only}");
+    let retry = list("dataset", true, false);
+    assert!(retry.status.success(), "{retry:?}");
+    let rows: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+    assert_eq!(rows["items"].as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows["items"][0]["name"], format!("{name}/data"));
+    assert_eq!(digest(&member), before);
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with cc and a writable /run/tidefs"]
 fn offline_dataset_get_reports_read_and_claim_release_failures() {
     let work = tempfile::tempdir().unwrap();
