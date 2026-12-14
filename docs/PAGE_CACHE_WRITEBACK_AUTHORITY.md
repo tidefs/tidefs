@@ -387,6 +387,37 @@ that explicitly proves equivalent recovery behavior.
 If writeback fails, `fsync` must return an error or retain the error so a later
 barrier reports it according to the VFS contract.
 
+### Retiring worker ranges by inode
+
+The adapter worker stores dirty ranges ordered by inode and byte offset. A
+successful barrier retires only its selected inode's ranges through the captured
+boundary token. Today this retires them by moving the remaining vector tail.
+After extracting a 32,768-file source-tree slice on the default writable Linux
+FUSE mount, entry-to-return probes measured 1.49 s across file and directory
+retirement. Median file retirement fell from 79 µs to 10 µs over the eight
+successive groups of 4,096 files as the remaining tail shrank. The trace used
+one file-backed member and includes instrumentation overhead. It is not a
+measure of member latency or an OpenZFS comparison.
+
+Keep the sorted storage and retire entries in place. Retired slots describe no
+dirty bytes; do not report them to any reader, capacity check, retry, or age
+selection. Compact in place when retired slots make up at least half the table.
+Then no tracked table needs more than twice as many addressable slots as live
+ranges, and successive retirements over a fixed set move a linear total number
+of slots. A later write or split in a group must still see and merge only that
+inode's live entries. Preserve sorted live output, the conservative boundary
+of merged ranges, and the existing unknown-age and ordering rules. This does
+not change when a close reports errors or cause any sync to retire a range
+before its successful barrier. No on-disk state changes or needs migration.
+
+Before shipping, compare exact optimized mounts with the same archive slice,
+sync ordering, crash after the last file and directory acknowledgements, and
+two exact readbacks. Check overlapping writes, splits and reinsertion, newer
+boundaries, failed sync, and reverse retirement order. Reject it if the full
+file-sync pass does not improve across paired runs, or if it adds material work
+on extraction or repeated writes. This change addresses sync bookkeeping; it
+cannot by itself close the archive extraction gap.
+
 ### Relative to the intent log
 
 Intent-log records establish replay ordering. Page-cache writeback must obey
