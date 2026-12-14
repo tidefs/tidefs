@@ -124,6 +124,9 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
         staging.symlink_to(unrelated.name, target_is_directory=True)
     elif staging_entry == "file":
         staging.write_bytes(b"not a receive directory")
+    elif staging_entry == "directory":
+        staging.mkdir()
+        (staging / "witness").write_bytes(b"not a receive directory")
     if dangling:
         received.symlink_to("missing-target", target_is_directory=True)
     if overwrite:
@@ -203,13 +206,18 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
 
     if staging_entry is not None:
         assert result.returncode == 1 and not result.stdout, result
-        assert b"receive staging entry is not a directory" in result.stderr, result.stderr
         assert not received.exists() and not local.exists()
-        if staging_entry == "symlink":
+        if staging_entry == "directory":
+            assert b"receive staging directory has no valid ownership marker" in result.stderr, result.stderr
+            assert [entry.name for entry in staging.iterdir()] == ["witness"]
+            assert (staging / "witness").read_bytes() == b"not a receive directory"
+        elif staging_entry == "symlink":
+            assert b"receive staging entry is not a directory" in result.stderr, result.stderr
             assert os.readlink(staging) == unrelated.name
             assert [entry.name for entry in unrelated.iterdir()] == ["witness"]
             assert (unrelated / "witness").read_bytes() == b"not a receive directory"
         else:
+            assert b"receive staging entry is not a directory" in result.stderr, result.stderr
             assert staging.is_file() and staging.read_bytes() == b"not a receive directory"
         print(f"{case}: refused without touching the staging entry", flush=True)
         return None
@@ -234,6 +242,7 @@ def push(case, full=False, overwrite=False, *, trust=True, pin=None, client=None
 
     received_member = received / ".tidefs-devices" / "data0.img"
     assert received_member.is_file(), (result.returncode, result.stderr, log.read_text())
+    assert not (received / ".tidefs-receive-staging-v1").exists()
     mount = directory / "check"
     mount.mkdir()
     success(ctl("pool", "import", "tidefs", "--read-only", "--mountpoint", mount,
@@ -322,6 +331,7 @@ receive_report = push("file-receive", stream_file=stream_file)
 assert push("receive-custody", stream_file=stream_file, check_custody=True) == receive_report
 push("receive-staging-link", stream_file=stream_file, staging_entry="symlink")
 push("receive-staging-file", staging_entry="file")
+push("receive-staging-unowned-directory", stream_file=stream_file, staging_entry="directory")
 push("file-receive-dangling", stream_file=stream_file, dangling=True)
 push("snapshot-send-dangling", dangling=True)
 push("file-receive-parent-sync-failed", stream_file=stream_file, fail_parent_sync=True)
