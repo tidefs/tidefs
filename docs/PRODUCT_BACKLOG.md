@@ -20817,6 +20817,11 @@ without changing any of them. Use a new output path for each offline send.
 Full and incremental streams still write successfully to new files. Live
 routing and stream encoding are unchanged.
 
+**Taken — snajpagent deeb, preserve live snapshot send file confirmations when stdout fails.**
+After the owner publishes a local stream file, check the text confirmation
+write and flush and retain the original confirmation on stderr. Leave
+remote push, refusals, and offline send unchanged.
+
 **Local snapshot send retains the file confirmation when stdout fails.**
 On Linux, offline VFSSEND1 and VFSSEND2 sends to new files returned status 1
 when stdout was unwritable. Stderr named the published stream, its size and
