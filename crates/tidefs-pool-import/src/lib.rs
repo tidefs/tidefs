@@ -767,6 +767,8 @@ struct LabelAgreementMember {
     features_compat: u64,
     /// Encoded DeviceLayoutV1 record read from the label header.
     device_layout_v1: Option<tidefs_types_pool_label_core::DeviceLayoutV1Bytes>,
+    /// Byte offset and size of the committed-root extent in the same label.
+    committed_root_extent: (u64, u64),
     /// Canonical durable member GUID roster selected with this label copy.
     topology_roster_v1: Option<Vec<[u8; 16]>>,
     /// Exact lifecycle sequence, kind, and opaque payload selected with it.
@@ -2089,7 +2091,18 @@ pub fn verify_live_selected_members(
     verify_opened_member_capacities(&config.device_tree, &mut members)?;
     let report = build_label_agreement_report_for_devices(&mut members, false)?;
     verify_opened_roster(config, &report)?;
-    verify_opened_pool_name(config, &report)
+    verify_opened_pool_name(config, &report)?;
+    for member in &report.members {
+        if let Some(bytes) = &member.device_layout_v1 {
+            let (offset, size) = member.committed_root_extent;
+            verify_label_layout_extent(bytes, member.device_capacity_bytes, offset, size)
+                .map_err(|msg| ImportError::Io {
+                    device_path: Some(member.device_path.clone()),
+                    msg,
+                })?;
+        }
+    }
+    Ok(())
 }
 
 /// Check a fresh launcher's selected ranges before starting an owner. The
@@ -2693,6 +2706,7 @@ fn label_agreement_member(
         features_ro_compat: label.features_ro_compat,
         features_compat: label.features_compat,
         device_layout_v1,
+        committed_root_extent: (label.system_area_pointer, label.system_area_size),
         topology_roster_v1,
         pool_lifecycle_v1,
         pool_state: label.pool_state,
@@ -3133,19 +3147,20 @@ fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<DeviceLayoutV1, 
     Ok(layout)
 }
 
+fn verify_label_layout_extent(bytes: &[u8], capacity: u64, offset: u64, size: u64) -> Result<(), String> {
+    validate_label_layout(bytes, capacity)?
+        .validate_committed_root_extent(offset, size)
+        .map_err(|error| error.to_string())
+}
+
 /// Verify layouts on exactly the copies selected by discovery, without
 /// opening the member paths again or acquiring the Pool claim.
 pub fn verify_selected_device_layouts(
     selected: &tidefs_pool_scan::SelectedLabels,
 ) -> Result<(), ImportError> {
     for member in selected.device_layouts() {
-        let layout_error = |msg| ImportError::Io {
-            device_path: Some(member.path.clone()),
-            msg,
-        };
-        let layout = validate_label_layout(&member.bytes, member.capacity).map_err(layout_error)?;
-        layout.validate_committed_root_extent(member.root_offset, member.root_size)
-            .map_err(|error| layout_error(error.to_string()))?;
+        verify_label_layout_extent(&member.bytes, member.capacity, member.root_offset, member.root_size)
+            .map_err(|msg| ImportError::Io { device_path: Some(member.path.clone()), msg })?;
     }
     Ok(())
 }
