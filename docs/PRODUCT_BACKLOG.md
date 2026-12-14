@@ -28404,6 +28404,11 @@ withdrew without attaching. Other attempts failed at initial writer setup
 or successor readback after the reader's committed return. These checks do
 not establish an availability rate or performance result.
 
+**Taken — Pool cache delivery: test a device-backed tier between managed RAM and peer fetch.**
+Use only the current authenticated block witness. Check that the cache is
+skipped on a RAM hit, misses fall back to the existing peer path, and
+loss of quorum refuses even if all the data is cached. Keep off master.
+
 A disposable direct-I/O frame cache for read-only canonical ublk passed
 the Linux carrier fault checks but did not land. A warm, independently
 verified data frame survived damage to the member copy. Damage to both
