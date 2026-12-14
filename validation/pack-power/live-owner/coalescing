@@ -42,10 +42,29 @@ write_coalescing() {
         cat /tmp/timed-out
         grep -q 'local-pack result unknown' /tmp/timed-out
         touch /release-pack-coalesce
-        i=0
-        until packs status >/tmp/coalesced; do
-            i=$((i+1)); [ "$i" -lt 20 ]; sleep .05
-        done
+    else
+        packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
+        packs coalesce 2 --instance "$inst" | grep -q '"retirement_candidates":[[:space:]]*\[\]'
+    fi
+    for first in 2097152 2228224; do
+        fd-check read "$first" "/tmp/head.$first"
+        fd-check read "$((first+49152))" "/tmp/tail.$first"
+    done
+    dd if=/dev/zero of=/tmp/hole bs=4096 count=1
+    fd-check read 2162688 /tmp/hole
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 3145728 /tmp/new
+    touch /backing/live.sha /backing/old.instance
+    fill_backing
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 42; fi
+    cat /tmp/refused; grep -q 'No space left on device' /tmp/refused
+    [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
+    if [ "$pack_case" = coalesce-late ]; then
+        # Retry after the no-reply turn has committed. Its own result is
+        # empty, but it must not replace the status receipt needed for reuse.
+        packs coalesce 2 --instance "$inst" >/tmp/noop
+        grep -q '"retirement_candidates":[[:space:]]*\[\]' /tmp/noop
+        packs status >/tmp/coalesced
         [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
         for victim in $(cat /tmp/victims); do
             if ! grep -Fq "$victim" /tmp/coalesced; then
@@ -60,32 +79,14 @@ write_coalescing() {
         [ "$(instance </tmp/coalesced)" = "$inst" ]
         grep -q "\"coalescing_turn\":[[:space:]]*$turn[,]\{0,1\}$" /tmp/coalesced
         grep -q '"coalescing_chunk":[[:space:]]*2,' /tmp/coalesced
-        grep -oE '[a-f0-9]{64}' /tmp/coalesced | sort >/tmp/recovered-keys
-        sort /tmp/victims | cmp -s - /tmp/recovered-keys
         ctl block local-packs "$target" status >/tmp/status-text
         grep -Fq "coalescing turn $turn (chunk 2)" /tmp/status-text
         grep -Fq "Attachment instance: $inst" /tmp/status-text
         echo "PACK-COALESCE-LATE-RECOVERED turn=$turn"
-    else
-        packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
     fi
-    for victim in $(cat /tmp/victims); do grep -q "$victim" /tmp/coalesced; done
-    [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
-    packs coalesce 2 --instance "$inst" | grep -q '"retirement_candidates":[[:space:]]*\[\]'
-    for first in 2097152 2228224; do
-        fd-check read "$first" "/tmp/head.$first"
-        fd-check read "$((first+49152))" "/tmp/tail.$first"
-    done
-    dd if=/dev/zero of=/tmp/hole bs=4096 count=1
-    fd-check read 2162688 /tmp/hole
-    head -c 65536 /dev/urandom >/tmp/new
-    fd-check write 3145728 /tmp/new
-    touch /backing/live.sha /backing/old.instance
-    fill_backing
-    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 42; fi
-    cat /tmp/refused; grep -q 'No space left on device' /tmp/refused
-    [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
-    for victim in $(cat /tmp/victims); do
+    grep -oE '[a-f0-9]{64}' /tmp/coalesced | sort >/tmp/recovered-keys
+    sort /tmp/victims | cmp -s - /tmp/recovered-keys
+    for victim in $(cat /tmp/recovered-keys); do
         packs retire "$victim" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
     done
     freed=$(stat -f -c %f /backing)
