@@ -5085,10 +5085,11 @@ another claim and refused a wrong key without changing either image. After
 release, separate reopens verified the hold counts two, one, and zero. The
 mounted recovery test also passed. No power-loss cut was tested offline.
 
-**Taken — snajpagent 326b, preserve offline snapshot hold and release receipts on stdout failure.**
-When a hold count commits and the receipt cannot be written, report the
-confirmed count and delivery failure on stderr. Keep live routing, mutation
-admission, and successful output unchanged.
+**Offline snapshot hold and release report committed counts when stdout fails.**
+On Linux, both commands committed on a mirror before the old CLI panicked.
+They now exit 1 and report the exact target and committed count on stderr.
+Read-only reopens verified the counts, including zero after the last release.
+Successful output, mutation admission, and live routing are unchanged.
 
 **Offline hold changes check the target before opening a writer.** With
 explicit members, `snapshot hold` and `snapshot release` check the target
