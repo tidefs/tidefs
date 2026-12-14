@@ -8339,7 +8339,7 @@ impl VfsEngine for VfsLocalFileSystem {
             Op::Reserve => {
                 fs.reserve_unwritten_by_inode(inode, offset, length, retained.as_mut())
                     .map_err(|e| map_errno(&e))?;
-                TimestampUpdate::MetadataChange
+                TimestampUpdate::Write
             }
             Op::Punch => unreachable!("punch uses the scoped file mutation"),
             Op::Zero { keep_size: true } => unreachable!("keep-size zero uses the mounted range path"),

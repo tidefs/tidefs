@@ -47,3 +47,24 @@ Lemma capacity_refusal_preserves_group g :
     (marked g) (begin_range g) = g.
 Proof. destruct g as [v [old|] m]; reflexivity. Qed.
 End Reservation.
+
+Section AllocationTimes.
+Record file_times := Times { atime : N; mtime : N; ctime : N }.
+
+(* Both ordinary allocation modes update the write timestamps after the
+   allocation returns success, regardless of whether it changes EOF. *)
+Definition allocation_times op succeeded now prior :=
+  match op, succeeded with
+  | Allocate, true | Reserve, true => Times (atime prior) now now
+  | _, _ => prior
+  end.
+
+Lemma successful_reservation_uses_allocation_times now prior :
+  allocation_times Reserve true now prior = allocation_times Allocate true now prior /\
+  allocation_times Reserve true now prior = Times (atime prior) now now.
+Proof. split; reflexivity. Qed.
+
+Lemma refused_allocation_preserves_times op now prior :
+  allocation_times op false now prior = prior.
+Proof. now destruct op. Qed.
+End AllocationTimes.
