@@ -31230,6 +31230,11 @@ recorded a miss, a fill, and a hit with 5,300 bytes retained. Close released
 the bytes without clearing activity, a second Pool kept its own counters,
 and reimport reset the first Pool's counters.
 
+**Taken — session 1550, read-cache sample coverage in Pool status.**
+Show how many mount read caches reported, how many were unavailable,
+and whether retired activity is complete. Keep incomplete totals null
+and keep host admission and governor charges separate.
+
 **A long one-pass buffered scan leaves the mounted Pool's hot set in place.**
 In the [matched mounted check](../validation/owner-cache-scan/README.md#check-long-scan-protection-and-reuse),
 all 127 warm reads hit after each 381-file scan, up from zero. The same
