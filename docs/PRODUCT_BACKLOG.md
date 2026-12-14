@@ -41170,6 +41170,33 @@ in this same private singleton scope, not changing stock serial or mirror.
 | Selected truncate, 512 KiB grain | `c89cc92414c0971a89e2c71531bb6a5b1f6fb138fa07e63352fae90c63ca1829` |
 | Wide bodies first, smallest fitting gaps | `3c08ce0b5918eaac790e568d0f9ba6bf2d316cfd33f6582f85fce5b8afd3ce55` |
 
+Bounded runs alone failed after 172 overlapping named flushes. Pruning only
+strictly absent pairs from the candidate reclaim queue improved the
+contiguous-only refill to 263,847,936 bytes before the metadata check
+failed. Combining both changes let the default-grain Strict run complete
+2,766 overlapping named flushes and recover exactly, but every refill still
+left short files. With 512 KiB grain, first fill reached 266,469,376 bytes;
+all five refills were still short despite 2,493 overlapping named flushes
+and exact cold recovery. The unchanged admission floor remains in force.
+
+The pinned Linux 7.3.8 native block reader recovered the exact 8 MiB from
+that default-grain member with 27 fragmented bodies. It refused separate
+single-byte damage to a selected descriptor and a selected run; all three
+read-only boots left their member bytes unchanged. The native filesystem
+mount refused this ACL/xattr workload (`EOPNOTSUPP`); it is not native VFS
+success. Neither candidate is ready to ship. The next comparison must
+price one actual selecting checkpoint with its exact data dependencies,
+not accept a write under a quote for a different publication route.
+
+| Additional private results | SHA-256 |
+| --- | --- |
+| Bounded runs alone, Strict mixed | `2893ae5d2d6310d3cdf17ac67e7cbc2d55b70c4a09704cc71d58d3f3e99f0b3d` |
+| Completed-debt pruning alone, Strict mixed | `51099fd1974cf2beee3d4e700021cf457a15a3a268cc03c92f933e6acda481ae` |
+| Combined, Strict mixed default grain | `21212349c6421d5b78f13be9487c54315d43cb04e3e61b12f08e2fc2ffd3eabd` |
+| Combined, Strict mixed 512 KiB grain | `e95e690e2746d8e5c205e1fbd05c996b6867735d5e1a18e42dce84b3320c56d7` |
+| Combined, pinned native block exact recovery and damage refusal | `c6cc3f4880961edfffd18cc1e59ecd3d47da642d1d76695cc5d0f730f6aa7683` |
+| Combined, pinned native VFS refused fixture | `19aff48c97c2fdf4537bd55d88a7814ae4dd05989637ce44e5030d4a5be85b27` |
+
 **Taken — session three, mapped singleton open-unlink recovery.**
 On a fresh 256 MiB loop member, Strict directory `fsync` after an open
 unlink failed with `EIO` after the filesystem selected the new root and
