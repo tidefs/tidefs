@@ -85,3 +85,15 @@ Proof.
   intros (H & J). repeat rewrite andb_true_iff in H.
   apply no_missing_or_wrong_journal in J. tauto.
 Qed.
+
+(* Reporting follows creation and does not change the durable binding. *)
+Definition binding_receipt current (delivered : bool) :=
+  (current, delivered && match current with Bound _ => true | Ordinary => false end).
+
+Theorem filesystem_binding_lost_receipt_preserves_exact_enrollment e :
+  binding_receipt (Bound e) false = (Bound e, false) /\
+  open_voter true (Bound e) (Some e) = true /\
+  forall proposed, bind (Bound e) true true proposed = None.
+Proof. simpl. rewrite same_exact. auto. Qed.
+
+Print Assumptions filesystem_binding_lost_receipt_preserves_exact_enrollment.

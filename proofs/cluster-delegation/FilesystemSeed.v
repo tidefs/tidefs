@@ -68,3 +68,21 @@ Theorem acknowledged_seed_has_durable_exact_readback cut durable readback :
   install_success cut durable readback = true ->
   cut = Complete /\ durable = true /\ readback = true.
 Proof. destruct cut; simpl; try discriminate. rewrite andb_true_iff. tauto. Qed.
+
+(* Receipt delivery cannot change a verified installation or authorize a new
+   install on its now nonblank media. *)
+Definition install_receipt cut durable readback delivered :=
+  (cut, install_success cut durable readback && delivered).
+
+Theorem filesystem_install_lost_receipt_keeps_complete_seed cut durable readback :
+  install_success cut durable readback = true ->
+  install_receipt cut durable readback false = (Complete, false) /\
+  forall source expected claimed geometry,
+    install_admitted source expected claimed geometry false = false.
+Proof.
+  intro H. unfold install_receipt. rewrite H. simpl.
+  apply acknowledged_seed_has_durable_exact_readback in H as (-> & _).
+  split; [reflexivity|]. intros. unfold install_admitted. now rewrite andb_false_r.
+Qed.
+
+Print Assumptions filesystem_install_lost_receipt_keeps_complete_seed.

@@ -156,6 +156,17 @@ pub(super) fn report_filesystem_seed(args: FilesystemSeedArgs) -> io::Result<()>
     Ok(())
 }
 
+fn write_filesystem_provision_report(
+    report: serde_json::Value,
+    on_error: impl FnOnce(io::Error) -> String,
+) -> io::Result<()> {
+    use std::io::Write;
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{report}")
+        .and_then(|()| stdout.flush())
+        .map_err(|error| io::Error::other(on_error(error)))
+}
+
 #[cfg(target_os = "linux")]
 #[derive(clap::Args, Debug)]
 pub struct FilesystemInstallSeedArgs {
@@ -175,8 +186,12 @@ pub(super) fn install_filesystem_seed(args: FilesystemInstallSeedArgs) -> io::Re
     tidefs_local_member::MemberReader::install_filesystem_seed(
         &args.seed.devices, &args.target_device, member, dataset, *args.root.as_bytes(),
     ).map_err(io::Error::other)?;
-    println!("{}", serde_json::json!({"root": args.root.to_hex().as_str()}));
-    Ok(())
+    write_filesystem_provision_report(serde_json::json!({"root": args.root.to_hex().as_str()}), |error| {
+        format!(
+            "filesystem seed installed on {} with root {}; could not deliver the install receipt to stdout: {error}; verify the installed member with cluster filesystem-seed instead of reinstalling",
+            args.target_device.display(), args.root,
+        )
+    })
 }
 
 #[derive(clap::Args, Debug)]
@@ -207,11 +222,17 @@ pub(super) fn filesystem_enrollment(args: FilesystemEnrollmentArgs) -> io::Resul
     let selected = inspect(
         &args.seed.devices, member, &args.state_dir, dataset, *args.root.as_bytes(), args.slot,
     )?;
-    println!("{}", serde_json::json!({
+    let report = serde_json::json!({
         "pool_id": canonical_hex(member.pool), "dataset_id": canonical_hex(dataset.0), "slot": args.slot,
         "generation": selected.generation.get(), "member_root": blake3::Hash::from_bytes(selected.digest).to_hex().as_str(),
-    }));
-    Ok(())
+    });
+    write_filesystem_provision_report(report, |error| {
+        let outcome = if args.create { "created" } else { "verified" };
+        format!(
+            "filesystem enrollment {outcome} for slot {} at {}; could not deliver the enrollment receipt to stdout: {error}; verify with the same operands without --create",
+            args.slot, args.state_dir.display(),
+        )
+    })
 }
 
 #[derive(clap::Args, Debug)]
