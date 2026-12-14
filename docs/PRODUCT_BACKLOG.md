@@ -21489,6 +21489,11 @@ read-only refusal, not rollback. A torn stop in the ordinary append window
 also caused refusal before selection. No native replay change, new selector,
 or serving freeze publisher.
 
+**Taken — snajpagent: require settled reachability before selecting an inventory-only receipt.**
+Check both live span copies before `select_raw_canonical_prepare` writes
+its witness for an inventory-only frame. Exercise mixed and stale span
+copies on the closed raw singleton carrier. No new publisher or hold installer.
+
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
 selects exact coverage and closure together. Recovery need not append
