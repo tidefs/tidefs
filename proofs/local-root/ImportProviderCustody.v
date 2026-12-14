@@ -106,6 +106,23 @@ Proof. reflexivity. Qed.
 Print Assumptions offline_move_requires_exported_settled_authority.
 Print Assumptions failed_release_preserves_reported_selection.
 
+(* A completed inspection can return a passing or failing verdict. Claim
+   release determines command success independently of the verdict. *)
+Definition offline_integrity_result (verdict : option bool) (released : bool) :=
+  (verdict, match verdict with Some passed => passed && released | None => false end).
+
+Theorem failed_release_preserves_completed_integrity_verdict passed :
+  offline_integrity_result (Some passed) false = (Some passed, false).
+Proof. now destruct passed. Qed.
+
+Theorem offline_integrity_success_requires_pass_and_release verdict released :
+  snd (offline_integrity_result verdict released) = true <->
+  verdict = Some true /\ released = true.
+Proof. destruct verdict as [[]|], released; cbn; intuition discriminate. Qed.
+
+Print Assumptions failed_release_preserves_completed_integrity_verdict.
+Print Assumptions offline_integrity_success_requires_pass_and_release.
+
 (* A cancelled request can still own a worker and a terminal result that
    has not been collected. Collection, not cancellation, drops custody. *)
 Inductive provider_phase := Running | Ready | Collected.

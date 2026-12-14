@@ -1932,7 +1932,7 @@ fn handle_pool_integrity_check(
     let lock_dir = std::path::Path::new("/run/tidefs/import");
     let options = StoreOptions::default();
     use tidefs_pool_import::ImportError;
-    let report = tidefs_pool_import::try_with_exported_pool(
+    let completed = tidefs_pool_import::inspect_exported_pool_with_release(
         &device_paths, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
             let admitted_name = &admitted.config().name;
@@ -1954,8 +1954,8 @@ fn handle_pool_integrity_check(
             OfflinePoolIntegrityReport::collect(&mut filesystem).map_err(|msg| ImportError::Inspection { msg })
         },
     );
-    let report = match report {
-        Ok(report) => report,
+    let completed = match completed {
+        Ok(completed) => completed,
         Err(ImportError::Inspection { msg }) => {
             exit_offline_integrity_error(&pool, device_paths.len(), json, &msg)
         }
@@ -1966,11 +1966,13 @@ fn handle_pool_integrity_check(
             &format!("offline Pool inspection refused: {error}"),
         ),
     };
-    let passed = report.passed();
+    let report = completed.value;
+    let claim_release_error = completed.claim_release.err();
+    let passed = report.passed() && claim_release_error.is_none();
     if json {
-        print_offline_integrity_json(device_paths.len(), &report);
+        print_offline_integrity_json(device_paths.len(), &report, claim_release_error.as_ref());
     } else {
-        print_offline_integrity_text(device_paths.len(), &report);
+        print_offline_integrity_text(device_paths.len(), &report, claim_release_error.as_ref());
     }
     if !passed {
         process::exit(1);
@@ -1994,7 +1996,11 @@ fn exit_offline_integrity_error(pool: &str, device_count: usize, json: bool, err
     process::exit(1)
 }
 
-fn print_offline_integrity_text(device_count: usize, report: &OfflinePoolIntegrityReport) {
+fn print_offline_integrity_text(
+    device_count: usize,
+    report: &OfflinePoolIntegrityReport,
+    claim_release_error: Option<&tidefs_pool_import::ImportError>,
+) {
     let verifier = &report.verifier;
     println!("pool integrity-check: {}", report.pool_name);
     println!("  pool uuid:     {}", hex_guid(&report.pool_uuid));
@@ -2005,8 +2011,12 @@ fn print_offline_integrity_text(device_count: usize, report: &OfflinePoolIntegri
     );
     println!(
         "  pass:          {}",
-        if report.passed() { "yes" } else { "no" }
+        if report.passed() && claim_release_error.is_none() { "yes" } else { "no" }
     );
+    if let Some(error) = claim_release_error {
+        println!("  integrity:     {} (completed)", if report.passed() { "pass" } else { "fail" });
+        eprintln!("tidefsctl pool integrity-check: {error}");
+    }
     println!("  devices:       {device_count}");
     println!("  verifier:      {}", verifier.outcome.human_name());
     println!(
@@ -2067,7 +2077,11 @@ fn print_offline_integrity_text(device_count: usize, report: &OfflinePoolIntegri
     }
 }
 
-fn print_offline_integrity_json(device_count: usize, report: &OfflinePoolIntegrityReport) {
+fn print_offline_integrity_json(
+    device_count: usize,
+    report: &OfflinePoolIntegrityReport,
+    claim_release_error: Option<&tidefs_pool_import::ImportError>,
+) {
     let verifier = &report.verifier;
     let selected_root = verifier.selected_root.as_ref().map(|root| {
         serde_json::json!({
@@ -2114,11 +2128,11 @@ fn print_offline_integrity_json(device_count: usize, report: &OfflinePoolIntegri
             "error": error,
         }),
     };
-    let out = serde_json::json!({
+    let mut out = serde_json::json!({
         "pool": report.pool_name,
         "pool_name": report.pool_name,
         "pool_uuid": hex_guid(&report.pool_uuid),
-        "pass": report.passed(),
+        "pass": report.passed() && claim_release_error.is_none(),
         "state_source": "offline-explicit-devices",
         "scope": "filesystem-dataset",
         "dataset_path": report.dataset_path,
@@ -2182,6 +2196,10 @@ fn print_offline_integrity_json(device_count: usize, report: &OfflinePoolIntegri
             "oldest_unresolved_age": report.suspect_log.oldest_unresolved_age,
         },
     });
+    if let Some(error) = claim_release_error {
+        out["integrity_pass"] = report.passed().into();
+        out["claim_release_error"] = error.to_string().into();
+    }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
 

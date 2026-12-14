@@ -1457,7 +1457,37 @@ pub fn try_with_exported_pool<T>(
     options: &StoreOptions,
     inspect: impl FnOnce(Pool) -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
-    with_diagnostic_import_claim(lock_dir, expected_pool, || {
+    inspect_exported_pool_with_release(
+        paths, lock_dir, expected_pool, metadata_dir, options, inspect,
+    )?
+    .require_release()
+}
+
+/// Evidence collected by a completed inspection and its separate release verdict.
+pub struct CompletedInspection<T> {
+    /// Value collected before the attempt to release the diagnostic claim.
+    pub value: T,
+    /// An error here does not invalidate the evidence or grant custody.
+    pub claim_release: Result<(), ImportError>,
+}
+
+impl<T> CompletedInspection<T> {
+    fn require_release(self) -> Result<T, ImportError> {
+        self.claim_release.map(|()| self.value)
+    }
+}
+
+/// Like [`try_with_exported_pool`], but retains completed evidence if claim
+/// release fails. If the callback is refused, there is no completed evidence.
+pub fn inspect_exported_pool_with_release<T>(
+    paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(Pool) -> Result<T, ImportError>,
+) -> Result<CompletedInspection<T>, ImportError> {
+    complete_diagnostic_import(lock_dir, expected_pool, || {
         let (config, members) = open_exported_members(paths, expected_pool)?;
         if members.len() == 1 {
             require_complete_singleton(&config)?;
@@ -1633,9 +1663,17 @@ fn with_diagnostic_import_claim<T>(
     pool_uuid: [u8; 16],
     operation: impl FnOnce() -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
+    complete_diagnostic_import(lock_dir, pool_uuid, operation)?.require_release()
+}
+
+fn complete_diagnostic_import<T>(
+    lock_dir: &Path,
+    pool_uuid: [u8; 16],
+    operation: impl FnOnce() -> Result<T, ImportError>,
+) -> Result<CompletedInspection<T>, ImportError> {
     match run_scoped_import_claim(lock_dir, pool_uuid, ImportClaim::Diagnostic, operation)? {
-        (Ok(value), Ok(())) => Ok(value),
-        (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Ok(value), claim_release) => Ok(CompletedInspection { value, claim_release }),
+        (Err(error), Ok(())) => Err(error),
         (Err(inspection), Err(release)) => Err(ImportError::InspectionClaimRelease {
             inspection: Box::new(inspection),
             release: Box::new(release),
