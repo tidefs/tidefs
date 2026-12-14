@@ -15686,12 +15686,17 @@ Guest b851 artifacts: `m3-native-eof-torn-control.rvwNAG`, checkset SHA-256
 validation `d35c15466` in the guest branch; package SHA-256
 `ed005e59bf4c15906ecb5d907dcd0e2a56409b7e775a0cdc646ea5599ff4596a`.
 
-**Taken — session b851, restore the pinned native VFS package build.**
-After the verified-read AVX2 change, the locked Clang 19 native package
-cannot find `immintrin.h`. Its unwrapped compiler and builtin headers
-live in different Nix outputs. Supply the matching compiler headers to
-this one Kbuild object, then build and boot the locked native module. No
-change to the accelerated algorithm, fallback, or cached-read authority.
+**Built and booted the locked x86 native VFS package (session b851).**
+The Kbuild AVX2 object now uses builtin headers from the pinned Clang 19
+compiler's Nix `lib` output. Built both native modules and the workspace at
+`9144da6a84f5249d7e01612dfcc9509c8eb9a22e` and installed the signed package in a fresh disconnected store. The
+separate fixture revision `1b8f2d2b2dce8053987fdf92655a97bea3c398cf` changed only the damaged-record locator;
+all nine Linux 7.3.8 KVM boots passed with the installed package, including four
+inline integrity-field faults, a later-batch sparse fault and healthy reopen.
+Package manifest SHA-256 `fd21aaa19eab3d5ea036b3437982aae7606663efe72629c847c0eb0250e5340a`;
+boot evidence manifest SHA-256 `6e2d6bd286c92ac474786bb9ff66393fb3f414ecece6abcb7a5c4b912553e152`.
+This verifies the package build and mounted read boundary, not a performance
+or integrated release result.
 
 **Taken — session b851, bound native record digest stack use.**
 The signed intent-selection candidate reached a kernel NULL instruction fetch
