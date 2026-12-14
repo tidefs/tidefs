@@ -12,12 +12,18 @@ fn main() -> Result<(), String> {
     };
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [cmd, path, pool, dev, ds, mode] if cmd == "seed" && matches!(mode.as_str(), "base" | "delta") => {
+        [cmd, path, pool, dev, ds, mode, size @ ..] if cmd == "seed" => {
+            let (grains, delta, tree_seed_bytes) = match (mode.as_str(), size) {
+                ("base", []) => (64, false, false),
+                ("delta", []) => (64, true, false),
+                ("compare", [grains]) => (grains.parse::<u64>().map_err(|e| e.to_string())?, false, true),
+                _ => return Err("compact seed requires base, delta, or compare <grains>".into()),
+            };
             let mut key = Vec::with_capacity(33);
             io::stdin().lock().take(33).read_to_end(&mut key).map_err(|e| e.to_string())?;
             let key = key.try_into().map_err(|_| "compact key must contain exactly 32 bytes")?;
             create_fixture(Path::new(path), Identity { pool: parse_id(pool)?, member: parse_id(dev)? },
-                DatasetId(parse_id(ds)?), &key, 64, mode == "delta").map_err(|e| e.to_string())?;
+                DatasetId(parse_id(ds)?), &key, grains, delta, tree_seed_bytes).map_err(|e| e.to_string())?;
         }
         [cmd, sockets, locks, cap, gate @ ..] if matches!(cmd.as_str(), "read" | "write") => {
             let gate = match gate {
@@ -32,7 +38,7 @@ fn main() -> Result<(), String> {
             serve_lane(Path::new(sockets), Path::new(locks), lane, workers, cap, gate)
                 .map_err(|e| e.to_string())?;
         }
-        _ => return Err("compact media requires seed <path> <ids> <base|delta> or <read|write> <sockets> <locks> <cap> [<gate>]".into()),
+        _ => return Err("compact media requires seed <path> <ids> <base|delta|compare grains> or <read|write> <sockets> <locks> <cap> [<gate>]".into()),
     }
     Ok(())
 }

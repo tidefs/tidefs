@@ -12,6 +12,7 @@ pub fn create(
     key: &[u8; 32],
     grains: u64,
     delta: bool,
+    tree_seed_bytes: bool,
 ) -> Result<Choice> {
     if !(8..=MAX_GRAINS as u64).contains(&grains) {
         return Err(refusal("compact fixture grain count"));
@@ -24,7 +25,7 @@ pub fn create(
     )
     .map_err(compact_io)?;
     let file = temp.as_file();
-    let len = DATA_START + grains * GRAIN_BYTES + STAMP_BYTES;
+    let len = DATA_START + grains * GRAIN_BYTES + STAMP_RESERVE;
     file.set_len(len).map_err(compact_io)?;
     let stamp = stamp(id, dataset, len);
     file.write_all_at(&stamp, 0).map_err(compact_io)?;
@@ -47,7 +48,12 @@ pub fn create(
             digest: *blake3::hash(&bytes).as_bytes(),
         })
     };
-    let mappings = [body(0, 1, b'A')?, body(1, 2, b'B')?, body(2, 3, b'C')?];
+    let [a, b, c] = *b"ABC";
+    let mappings = if tree_seed_bytes {
+        [body(0, 1, a)?, body(2, 3, c)?, body(1, 2, b)?]
+    } else {
+        [body(0, 1, a)?, body(1, 2, b)?, body(2, 3, c)?]
+    };
     let retained = Retained {
         generation: 1,
         mappings,
@@ -65,8 +71,8 @@ pub fn create(
         .map_err(codec)?;
     page(VIEW_SLOT, &frame)?;
     let mut allocations = [Allocation::default(); MAX_GRAINS];
-    for (row, loc) in allocations.iter_mut().zip(mappings) {
-        *row = Allocation {
+    for loc in mappings {
+        allocations[loc.grain as usize] = Allocation {
             epoch: loc.epoch,
             sequence: loc.sequence,
             introduced: 1,

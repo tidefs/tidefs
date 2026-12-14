@@ -27,6 +27,7 @@ use tidefs_local_member::overwrite_selector::Publisher;
 
 const MAGIC: &[u8; 8] = b"TIDQACP1";
 const STAMP_BYTES: u64 = FRAME_BYTES as u64;
+const STAMP_RESERVE: u64 = 256 * 1024;
 
 fn stamp(identity: Identity, dataset: DatasetId, len: u64) -> [u8; FRAME_BYTES] {
     let mut frame = [0; FRAME_BYTES];
@@ -50,8 +51,8 @@ pub(super) fn inspect_stamp(
         return Err(invalid());
     }
     let len = meta.len();
-    let geometry = Geometry::from_member_bytes(len, STAMP_BYTES).ok_or_else(invalid)?;
-    if DATA_START + geometry.grains() * GRAIN_BYTES + STAMP_BYTES != len {
+    let geometry = Geometry::from_member_bytes(len, STAMP_RESERVE).ok_or_else(invalid)?;
+    if DATA_START + geometry.grains() * GRAIN_BYTES + STAMP_RESERVE != len {
         return Err(invalid());
     }
     let mut first = [0; FRAME_BYTES];

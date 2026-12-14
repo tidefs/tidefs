@@ -29,7 +29,7 @@ fn fixture(dir: &Path) -> Choice {
             .create(dir.join(each))
             .unwrap();
     }
-    super::fixture::create(&dir.join("member"), ID, DATASET, &KEY, GRAINS, false).unwrap()
+    super::fixture::create(&dir.join("member"), ID, DATASET, &KEY, GRAINS, false, false).unwrap()
 }
 
 fn owner(dir: &Path) -> Result<Member> {
