@@ -4196,10 +4196,12 @@ receipt and leaves the running owner, claim, and member images unchanged.
 Matching detached copies still identify the same owner. The check compares
 the supplied labels with each other, not with the owner's current transaction.
 
-**Taken — snajpagent bb61, share label agreement checks for explicit live dispatch.**
-Apply the importer's label agreement rules to the labels already reopened
-for geometry and identity. Keep the existing extent check and do not read
-the root payload or compare the supplied labels to the live owner's state.
+**Explicit-device requests share the importer's member-label agreement check.**
+On Linux, `pool import --json` refuses when the reopened mirror labels
+disagree on a supported feature flag, without returning an owner receipt
+or changing the claim or member images. Matching copies still identify
+the same owner. The shared check reads no root payload and compares the
+reopened labels with each other, not with the running owner's state.
 
 **Explicit dataset commands check reopened member identity before live dispatch.**
 On Linux, replacing a selected path with a same-size blank file after discovery
