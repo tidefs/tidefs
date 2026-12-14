@@ -390,9 +390,8 @@ seven-chunk file. Use `--expect-wait` on the baseline and
 
 `--overwrite-admission punch-aligned` holds the old manifest read during
 a whole-chunk hole punch. Use `--expect-wait` on the baseline and
-`--require-overlap` on the candidate. `punch-partial --expect-wait` shifts
-the range by 4 KiB and keeps the guarded path. Reopen checks the bytes and
-size, and the aligned case checks both hole boundaries with `lseek`.
+`--require-overlap` on the candidate. Reopen checks the bytes and size, and the aligned case checks both hole
+boundaries with `lseek`.
 
 `--overwrite-admission punch-single-edge` punches 4 KiB within one chunk
 and holds the read of that chunk, not the manifest. Use `--expect-wait`
@@ -430,11 +429,16 @@ past EOF. The in-file cases still check unchanged `st_blocks`.
 With `--mirror`, the peer manifest is held for `punch-aligned`,
 `punch-clipped-whole-short-tail`, and `zero-range-aligned`; use
 `--expect-wait` on the baseline and `--require-overlap` on the candidate.
-`punch-partial` and `zero-range-clipped` still use `--expect-wait`.
+`zero-range-clipped` still uses `--expect-wait`.
 For one partial boundary, pair `--mirror` with `punch-single-edge`,
 `punch-one-aligned-edge` or `zero-range-one-edge` to hold the actual
 peer chunk instead of the manifest. Use `--expect-wait` on the baseline
 and `--require-overlap` on the candidate.
+For two materialized boundaries, `punch-pair-left`, `punch-pair-right`,
+`zero-range-partial` and `zero-range-partial-right` hold either peer chunk.
+Use `--expect-wait` before paired admission and `--require-overlap` with it.
+`punch-pair-right-hole` seeds a hole at the right boundary and holds the
+left data chunk; it must still wait.
 
 `allocate-aligned` holds the manifest read for default `fallocate` one
 chunk past an aligned EOF. Use `--expect-wait` on the baseline and

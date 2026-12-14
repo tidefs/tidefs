@@ -127,6 +127,7 @@ SPARSE_SEEK = ("seek-data", "seek-hole", "seek-data-buffered")
 PUNCH_SINGLE_EDGE = "punch-single-edge"
 PUNCH_CONFLICT = "punch-conflicting-rewrite"
 PUNCH_PAIR_EDGES = ("punch-pair-left", "punch-pair-right")
+PUNCH_PAIR_HOLE = "punch-pair-right-hole"
 PUNCH_MIXED_EDGES = ("punch-one-aligned-edge", "punch-end-aligned")
 PUNCH_CLIPPED_EDGE = "punch-clipped-edge"
 PUNCH_SHORT_TAIL = "punch-clipped-short-tail"
@@ -134,7 +135,7 @@ PUNCH_SHORT_TAIL_WHOLE = "punch-clipped-whole-short-tail"
 PUNCH_SHORT_TAIL_BUFFERED = "punch-clipped-buffered-short-tail"
 PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
                    PUNCH_SINGLE_EDGE: (4096, 4096), PUNCH_CONFLICT: (4096, 4096),
-                   **dict.fromkeys(PUNCH_PAIR_EDGES, (4096, 2 * CHUNK)),
+                   **dict.fromkeys((*PUNCH_PAIR_EDGES, PUNCH_PAIR_HOLE), (4096, 2 * CHUNK)),
                    "punch-one-aligned-edge": (0, CHUNK + 4096),
                    "punch-end-aligned": (4096, 2 * CHUNK - 4096),
                    "punch-past-eof": (7 * CHUNK, 2 * CHUNK),
@@ -153,8 +154,8 @@ ZERO_RANGE_ADMISSION = {"zero-range-aligned": (0, CHUNK),
                         "zero-range-grow": (CHUNK, CHUNK),
                         "zero-range-grow-cross-eof": (-2 * CHUNK, 3 * CHUNK)}
 MIRROR_RANGE_EDITS = ("punch-aligned", "punch-partial", PUNCH_SHORT_TAIL_WHOLE,
-                      PUNCH_SINGLE_EDGE, "punch-one-aligned-edge",
-                      "zero-range-one-edge", "zero-range-aligned", "zero-range-clipped")
+                      PUNCH_SINGLE_EDGE, *PUNCH_PAIR_EDGES, PUNCH_PAIR_HOLE, "punch-one-aligned-edge",
+                      *ZERO_RANGE_EDGES, "zero-range-aligned")
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -528,7 +529,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             readable = readable[:offset - CHUNK]
         if overwrite_admission in (PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE, PUNCH_SHORT_TAIL_BUFFERED):
             readable = readable[:-(CHUNK // 2)]
-        if overwrite_admission in (PUNCH_SINGLE_EDGE, PUNCH_CONFLICT, *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES,
+        if overwrite_admission in (PUNCH_SINGLE_EDGE, PUNCH_CONFLICT, *PUNCH_PAIR_EDGES, PUNCH_PAIR_HOLE, *PUNCH_MIXED_EDGES,
                                    PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL):
             witness_offset = offset + {"punch-pair-right": 2 * CHUNK,
                                        "punch-one-aligned-edge": CHUNK,
@@ -536,6 +537,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                                        PUNCH_SHORT_TAIL: 6 * CHUNK}.get(overwrite_admission, 0)
             witness_end = witness_offset + len(SHRINK_TAIL_WITNESS)
             readable = readable[:witness_offset] + SHRINK_TAIL_WITNESS + readable[witness_end:]
+        if overwrite_admission == PUNCH_PAIR_HOLE:
+            hole_start = offset + 2 * CHUNK
+            readable = readable[:hole_start] + bytes(CHUNK) + readable[hole_start + CHUNK:]
         if overwrite_admission in ZERO_RANGE_EDGES:
             witness_offset = offset + ZERO_RANGE_EDGES[overwrite_admission]
             witness_end = witness_offset + len(SHRINK_TAIL_WITNESS)
@@ -608,8 +612,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                         f.write(data[:offset + CHUNK])
                         f.seek(CHUNK, os.SEEK_CUR)
                         f.write(data[offset + 2 * CHUNK:])
-                elif crossing_hole and path == read_dir / "readable":
-                    hole_start = len(PREFIX) + CHUNK
+                elif (crossing_hole or overwrite_admission == PUNCH_PAIR_HOLE) and path == read_dir / "readable":
+                    hole_start = offset + 2 * CHUNK if overwrite_admission == PUNCH_PAIR_HOLE else len(PREFIX) + CHUNK
                     f.write(data[:hole_start])
                     f.seek(CHUNK, os.SEEK_CUR)
                     f.write(data[hole_start + CHUNK:])
@@ -630,7 +634,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if zero_reader or overwrite_admission in (*ZERO_RANGE_ADMISSION, *ALLOCATE):
             original_blocks = second_path.stat().st_blocks
             assert original_blocks > 0
-        if crossing_hole:
+        if crossing_hole or overwrite_admission == PUNCH_PAIR_HOLE:
             with (read_dir / "readable").open("rb") as f:
                 assert os.lseek(f.fileno(), hole_start - 1, os.SEEK_HOLE) == hole_start
                 assert os.lseek(f.fileno(), hole_start, os.SEEK_DATA) == hole_start + CHUNK
@@ -642,7 +646,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE, PUNCH_CONFLICT,
-                                   *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL,
+                                   *PUNCH_PAIR_EDGES, PUNCH_PAIR_HOLE, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL,
                                    *ZERO_RANGE_EDGES):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif overwrite_admission in (*KEEP_SIZE_ALLOCATE, "zero-range-grow",
