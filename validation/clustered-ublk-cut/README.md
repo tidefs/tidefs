@@ -1285,6 +1285,55 @@ enough to select a transport experiment. Reusing an authenticated stream
 would not by itself remove the fresh check: each Linux request still needs
 an independent quorum result, an exact witness, and the local publish gate.
 
+### Reuse a range witness connection
+
+The experimental reader opened eight TLS connections per batch of 256
+warm device requests instead of 256. It still refused a new request on an
+open connection after the test cut voter traffic. Use the runtime and
+runner at `tidefs/tidefs@1ed31d31a` (`experiment/clustered-range-stream`).
+The CLI SHA-256 was
+`5fcfaca2b1d783c47aad3a055e1b870616b0104fd8f5b3a9a749b55880c56b43`.
+Repeat the 128 KiB TideFS benchmark above. For the stream arm, replace
+`--read-window-queue range` with `--read-window-queue stream --range-stream-cut`.
+
+The stream uses a separate ALPN for original reader and voter certificates.
+It carries up to 32 ordered calls with a 175 ms server header idle deadline
+and the existing three-second ingress lifetime. At most four streams
+per voter hold an ingress slot after negotiation. An idle stream holds no
+witness worker or quorum-check credit. Each new call still checks fresh
+quorum, the serving slot, the exact grant and Pool root, and the local
+publish gate. The source and single-block RPC are unchanged. Reissued or
+promoted service identities and concurrent ingress load are not qualified.
+
+All timed runs checked exact warm bytes and saw voter traffic without peer
+payload. The table gives the median of the three 64-read batches per run.
+
+| Arm (execution order) | Application p95 (ms) | MiB/s | Log SHA-256 |
+| --- | ---: | ---: | --- |
+| 1 — control | 60.644 | 2.654 | `73a7bb261dac249880ed5258e3f9090af4539c8b935320073f588bb4f94604aa` |
+| 1 — stream | 29.325 | 5.472 | `4fa276b951134423455d438580410182abc9478471334c3a41f82286eb7c022e` |
+| 2 — stream | 24.150 | 6.868 | `386796ce99eedc0e5261f2f5d9c6125eeaf111b678c534e282ce7ec853285876` |
+| 2 — control, rerun | 37.509 | 3.858 | `842c2fec7616765a62398f534e97d00c25654c46fc40b48f3b6df8dad0b07769` |
+| 3 — control | 34.169 | 4.238 | `cbb4acb483a5fb484fa8ba890ca50e50b6488a1ee3d5c8c9d083742fc0274dce` |
+| 3 — stream | 22.682 | 7.051 | `d1fa379641817282ddcb578283eaf507eb70b1be7df4ba0da34fd57e9b3fd719` |
+
+The first run-2 control failed to prime its data blocks and produced no
+timing (`c4d582c334a57d91536e88fe44678f7be312a3ec77cfe3f80b56c85ecb8975b8`).
+After timing, each stream run sent a new request over the existing TLS
+flow while the switch withheld consensus traffic. All three returned
+`EIO` with the application buffer untouched and no RXE payload. Restoring
+traffic produced an exact read on the original device after five, five,
+and one separate reads refused with `EIO`. The first exploratory run
+also refused its immediate post-restore read. After cutting to a sole
+voter, all three returned `EIO` with the buffer untouched and no payload;
+only one recorded bidirectional traffic to the surviving voter in that
+window. This does not establish immediate post-restore success.
+
+The stream median run reduced p95 from 37.51 to 24.15 ms and raised
+throughput from 3.86 to 6.87 MiB/s. Run spread exceeded 5% on both arms.
+This comparison does not establish RBD parity or sibling latency. Keep
+the runtime experimental.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from

@@ -28299,10 +28299,15 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
-**Taken — Pool cache delivery: test bounded connection reuse for range witnesses.**
-Limit this to the experimental sink's 32 KiB route. Keep the 4 KiB source
-RPC, voter replication and read-check scheduling, and writer path unchanged.
-Prove that an open connection cannot serve without a new quorum check.
+**Measured — experimental range reads reuse a connection, not quorum authority.**
+The [installed stream runs](../validation/clustered-ublk-cut/README.md#reuse-a-range-witness-connection)
+opened eight TLS connections per 256 warm requests, down from 256.
+Cutting voter traffic before the next request on an already authenticated
+stream returned `EIO` without publishing any bytes. Exact reads resumed
+on the same ublk device after one to five refused reads during recovery.
+The speedup is diagnostic: variation exceeded the allowance, and this
+was not a new RBD comparison. The runtime and cache limits remain
+unchanged on `master`.
 
 **Measured — connection setup and fresh quorum checks dominate the sampled warm range cost.**
 Three installed profiles put TCP/TLS setup at 42–43% of total reader
