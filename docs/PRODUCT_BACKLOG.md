@@ -13612,7 +13612,11 @@ a modified selected 68,816-byte inventory at the digest check, left the
 member unchanged and opened the intact copy. The pinned VFS build also
 passed the mounted sync-growth handoff and recovery cuts, sparse reads and
 live selected-envelope damage tests. Ubuntu needed test-build-only API
-adaptations for `ENOTEMPTY` and the create callback signature.
+adaptations for `ENOTEMPTY` and the create callback signature. The rebuilt
+7.3.8 block module passed the `--ordinary-native-checkpoint` matrix:
+4,096 overwrites before clean export on a 16 MiB singleton, exact reads
+of all 2,048 blocks through cold ublk and native handback, and `EUCLEAN`
+when the selected checkpoint inventory was damaged.
 
 On the same Ubuntu kernel, a disposable same-sized raw OpenZFS 2.4.1
 vdev used BLAKE3, 128 KiB records and no compression. In three alternating
@@ -13621,7 +13625,7 @@ fresh KVM boots per arm, 4 KiB QD1 sequential reads reached median
 The timed phase excludes mount and hash readback; both arms verified the
 same file bytes and preserved the whole member. Cold parity is not met;
 the warm page-cache result does not qualify sustained or mixed I/O.
-Evidence SHA-256: `5915b8fa563ee3d16ccab202c4a332d185980be388977699e7c2a31255975575`.
+Evidence SHA-256: `8cada745204c0b883a46f9ca370866742fb1083c2088fdf5eb4233c2c6dad817`.
 
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
