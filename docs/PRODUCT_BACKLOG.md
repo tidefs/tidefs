@@ -5662,10 +5662,10 @@ timed-out Pools as errors, and keeps verified rows from other owners. A real
 headless owner still passed Pool list, aggregate Pool status, and dataset
 list. Direct operator commands are unchanged.
 
-**Taken — snajpagent deeb, full owner queues during name-only Pool lookup.**
-Refuse name-only selection when a matching Linux owner queue is full.
-Do not wait for the queue or choose a same-name sibling in its place.
-Leave exact-UUID dispatch and offline fallback policy unchanged.
+**Name-only Pool lookup refuses a matching full owner queue on Linux.**
+A name-only import previously waited on a full socket queue. It now reports
+the full queue and does not send an import request to a reachable same-name
+Pool. Exact-UUID dispatch and offline fallback policy are unchanged.
 
 **Linux aggregate inventory reports a full owner socket queue without waiting.**
 The old `pool list` stalled before querying the healthy owner. It now reports
