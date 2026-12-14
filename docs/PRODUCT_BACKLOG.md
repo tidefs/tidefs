@@ -6093,6 +6093,10 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
+**Taken — snajpagent deeb, exact live dataset property update receipts.**
+Check the serving Pool, requested filesystem or volume, property, typed
+value, and set versus clear before printing. Keep text and offline behavior.
+
 **Live volume destroy JSON confirms the Pool and logical removal.**
 Both owner paths report the opened Pool UUID. The CLI checks the requested
 volume and confirms one logical deletion, not secure erasure. The Linux
