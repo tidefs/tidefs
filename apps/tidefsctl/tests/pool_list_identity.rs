@@ -42,7 +42,7 @@ fn run_list(root: &Path, json: bool) -> Output {
             LivePoolAdminResponse::ok_machine_json("{"),
         ),
     ] {
-        servers.push(serve_status(
+        servers.push(serve_reply(
             root,
             name,
             uuid,
@@ -60,7 +60,7 @@ fn run_list(root: &Path, json: bool) -> Output {
     output
 }
 
-fn serve_status(
+fn serve_reply(
     root: &Path,
     name: &'static str,
     uuid: &'static str,
@@ -222,7 +222,7 @@ fn check_status_identity(surface: &str, command: LivePoolAdminCommand) {
                 json!({"pool_name": name, "pool_uuid": uuid, "state": "Active", "text": text})
                     .to_string(),
             );
-            let server = serve_status(root.path(), "exact", EXACT, command.clone(), mode, response);
+            let server = serve_reply(root.path(), "exact", EXACT, command, mode, response);
             let output = run_command(root.path(), &[surface, "status", "exact"], json);
             server
                 .join()
@@ -256,6 +256,51 @@ fn check_status_identity(surface: &str, command: LivePoolAdminCommand) {
                         .contains("did not confirm the requested Pool name and UUID"),
                     "{output:?}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn pool_import_reuse_requires_an_exact_receipt() {
+    for json in [true, false] {
+        for (name, uuid, operation, reason) in [
+            ("other", EXACT, "import", Some("requested Pool name and UUID")),
+            ("exact", WRONG_UUID, "import", Some("requested Pool name and UUID")),
+            ("exact", EXACT, "status", Some("reuse of an active Pool owner")),
+            ("exact", EXACT, "import", None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let response = LivePoolAdminResponse::ok_machine_json(json!({
+                "pool_name": name, "pool_uuid": uuid, "state": "Active", "operation": operation,
+                "already_owned": true, "owner_kind": "fuse", "pid": 4800, "read_only": false,
+                "mountpoint": null, "backing_dir": "/owner/metadata",
+            }).to_string());
+            let server = serve_reply(root.path(), "exact", EXACT, LivePoolAdminCommand::PoolImport,
+                LivePoolAdminOutput::MachineJson, response);
+            let output = run_command(root.path(), &["pool", "import", "exact", "--no-mount"], json);
+            server.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            assert_eq!(output.status.code(), Some(if reason.is_none() { 0 } else { 2 }), "{output:?}");
+            if json {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(receipt["pool_uuid"], EXACT);
+                if let Some(reason) = reason {
+                    assert_eq!(receipt["ok"], false, "{receipt}");
+                    assert!(receipt.get("already_owned").is_none(), "{receipt}");
+                    assert!(receipt["error"].as_str().unwrap().contains(reason), "{receipt}");
+                } else {
+                    assert_eq!(receipt["already_owned"], true);
+                    assert_eq!(receipt["backing_dir"], "/owner/metadata");
+                }
+            } else if let Some(reason) = reason {
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+            } else {
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert_eq!(String::from_utf8(output.stdout).unwrap(),
+                    "pool already imported: exact\n  owner:      fuse (pid 4800)\n  mountpoint: not mounted\n  import mode: read-write\n");
             }
         }
     }

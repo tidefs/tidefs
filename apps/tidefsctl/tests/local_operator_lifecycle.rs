@@ -1774,6 +1774,20 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     assert_eq!(again["pid"], imported["pid"]);
     assert_eq!(again["already_owned"], true);
     assert!(again["mountpoint"].is_null());
+    assert_eq!(again["pool_name"], pool.name);
+    assert_eq!(again["pool_uuid"], uuid);
+    for explicit in [false, true] {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--no-mount"]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        let text = String::from_utf8(success(command.output().unwrap())).unwrap();
+        assert_eq!(text, format!(
+            "pool already imported: {}\n  owner:      fuse (pid {pid})\n  mountpoint: not mounted\n  import mode: read-write\n",
+            pool.name,
+        ));
+    }
     let child = format!("{}/child", pool.name);
     json(ctl().args(["fs", "create", &child, "--no-mount"]));
     pool.export();
