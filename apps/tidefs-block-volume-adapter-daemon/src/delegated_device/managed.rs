@@ -32,9 +32,9 @@ pub struct ManagedEndpoint {
     path: PathBuf,
     identity: (u64, u64),
 }
-/// Result of a managed reader stop before quorum return.
-#[cfg(feature = "delegated-peer-reader")]
-pub enum PeerReaderStop {
+/// Failure of a managed attachment before quorum return.
+#[derive(Debug)]
+pub enum ManagedStop {
     /// No device allocation was attempted, and no attachment pin remains.
     Unused(io::Error),
     /// Startup or teardown did not supply the required evidence.
@@ -71,12 +71,31 @@ impl ManagedEndpoint {
         offer: GrantOffer,
         first: u64,
         stop: Arc<AtomicBool>,
-    ) -> io::Result<()> {
-        let queue = self.serve(holder, offer, true, client.volume_bytes(), &stop, |ready| {
-            serve_writer(client, holder, offer, first, stop.clone(), Some(ready))
-        })?;
-        // serve joined the only consumer and checked clean Linux teardown.
-        queue.finish_quiesced(|| Ok(()))
+    ) -> Result<(), ManagedStop> {
+        let mut device = Device::new(client, holder, offer, first, stop.clone())
+            .map_err(ManagedStop::Unconfirmed)?;
+        let mut allocation_attempted = false;
+        let stopped = self.serve(holder, offer, true, client.volume_bytes(), &stop, |ready| {
+            device.serve(
+                client,
+                holder,
+                offer,
+                Some(ready),
+                Some(&mut allocation_attempted),
+            )
+        });
+        match stopped {
+            // serve joined the only consumer and checked clean Linux teardown.
+            Ok(()) => device
+                .queue
+                .finish_quiesced(|| Ok(()))
+                .map_err(ManagedStop::Unconfirmed),
+            Err(error) if !allocation_attempted => {
+                device.queue.finish_unused().map_err(ManagedStop::Unconfirmed)?;
+                Err(ManagedStop::Unused(error))
+            }
+            Err(error) => Err(ManagedStop::Unconfirmed(error)),
+        }
     }
 
     /// Run a peer-backed reader. In addition to kernel/consumer teardown, wait
@@ -89,7 +108,7 @@ impl ManagedEndpoint {
         sink: tidefs_pool_log::write_rpc::FrameSink<'a>,
         stop: Arc<AtomicBool>,
         on_recall: impl FnOnce() + Send,
-    ) -> Result<(), PeerReaderStop> {
+    ) -> Result<(), ManagedStop> {
         let mut allocation_attempted = false;
         let stopped = self.serve(
             spec.holder,
@@ -111,9 +130,9 @@ impl ManagedEndpoint {
         match stopped {
             Ok(mut stopped) => stopped
                 .finish_until(Instant::now() + IO_WAIT, || Ok(()))
-                .map_err(PeerReaderStop::Unconfirmed),
-            Err(error) if !allocation_attempted => Err(PeerReaderStop::Unused(error)),
-            Err(error) => Err(PeerReaderStop::Unconfirmed(error)),
+                .map_err(ManagedStop::Unconfirmed),
+            Err(error) if !allocation_attempted => Err(ManagedStop::Unused(error)),
+            Err(error) => Err(ManagedStop::Unconfirmed(error)),
         }
     }
 

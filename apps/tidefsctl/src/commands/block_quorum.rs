@@ -13,7 +13,8 @@ use std::{
     time::Duration,
 };
 use tidefs_block_volume_adapter_daemon::{
-    delegated_device::ManagedEndpoint, signal_shutdown::install_signal_shutdown_thread,
+    delegated_device::{ManagedEndpoint, ManagedStop},
+    signal_shutdown::install_signal_shutdown_thread,
 };
 use tidefs_delegation_rpc::{Access, GrantOffer, Holder};
 use tidefs_pool_log::write_rpc::Client;
@@ -55,7 +56,10 @@ pub(super) fn attach_guest(writer: HolderArgs) -> Result<(), String> {
         None,
         "cluster guest block",
         tidefs_guest_block::check_writer_socket,
-        super::clustered_guest::run,
+        |endpoint, client, holder, offer, id, shutdown| {
+            super::clustered_guest::run(endpoint, client, holder, offer, id, shutdown)
+                .map_err(ManagedStop::Unconfirmed)
+        },
     )
 }
 
@@ -64,7 +68,7 @@ fn launch_writer<S>(
     handoff: Option<u64>,
     log_prefix: &'static str,
     prepare: impl FnOnce(PathBuf) -> io::Result<S>,
-    serve: impl FnOnce(S, &Client, &Holder, GrantOffer, u64, Arc<AtomicBool>) -> io::Result<()>,
+    serve: impl FnOnce(S, &Client, &Holder, GrantOffer, u64, Arc<AtomicBool>) -> Result<(), ManagedStop>,
 ) -> Result<(), String> {
     let result = (|| {
         let (owner, socket) = writer.prepare_writer()?;
@@ -91,10 +95,17 @@ fn launch_writer<S>(
                     "no device attached",
                 ))?,
             };
-            serve(endpoint, &client, &holder, offer, id, shutdown)?;
+            let admission = match serve(endpoint, &client, &holder, offer, id, shutdown) {
+                Ok(()) => Ok(()),
+                Err(ManagedStop::Unused(error)) => {
+                    eprintln!("{log_prefix}: refused before ublk allocation: {error}");
+                    Err(error)
+                }
+                Err(ManagedStop::Unconfirmed(error)) => return Err(error),
+            };
             let committed = rt.block_on(return_grant(&client, &holder, offer, id))?;
             eprintln!("{log_prefix}: writer grant returned at committed index {committed}");
-            Ok(())
+            admission
         })();
         signal.finish();
         result
@@ -124,7 +135,7 @@ struct ReaderRoute {
 
 pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     use super::super::quorum_holder::check_address;
-    use tidefs_block_volume_adapter_daemon::delegated_device::{PeerReaderStop, PeerSource, ReaderDevice};
+    use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderRoute = serde_json::from_slice(&read_der(&args.rdma_route, true)?)?;
@@ -224,11 +235,11 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 },
             ) {
                 Ok(()) => (),
-                Err(PeerReaderStop::Unused(error)) => {
+                Err(ManagedStop::Unused(error)) => {
                     eprintln!("cluster block attach-reader: refused before ublk allocation");
                     admission = Err(error);
                 }
-                Err(PeerReaderStop::Unconfirmed(error)) => return Err(error),
+                Err(ManagedStop::Unconfirmed(error)) => return Err(error),
             }
         } else {
             // No device or receive has been admitted. Return the idle

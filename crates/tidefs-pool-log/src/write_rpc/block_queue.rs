@@ -183,6 +183,15 @@ impl BlockQueue<'_> {
             RecallPoll::Ready(_) => Err(io::Error::other("attachment pin missing")),
         }
     }
+    /// End the attachment pin only when the caller can exclude both carrier
+    /// allocation and backend I/O. This does not reopen the writer offer.
+    pub fn finish_unused(self) -> io::Result<()> {
+        if self.next != Some(Nz::MIN) {
+            return Err(denied());
+        }
+        self.pin.complete().map_err(|_| denied())
+    }
+
     /// Call only after a clean kernel teardown. The callback must also confirm
     /// that external consumers can no longer expose old data. Either failure
     /// strands the lifetime pin; an RPC reply cannot discharge it.

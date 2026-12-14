@@ -134,38 +134,58 @@ pub fn run_delegated_device(
     shutdown: Arc<AtomicBool>,
     confirm_consumers_gone: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    serve_writer(client, h, o, first, shutdown, None)?.finish_quiesced(confirm_consumers_gone)
+    let mut device = Device::new(client, h, o, first, shutdown)?;
+    device.serve(client, h, o, None, None)?;
+    device.queue.finish_quiesced(confirm_consumers_gone)
 }
 type Ready<'a> = &'a mut dyn FnMut(
     tidefs_block_volume_adapter_ublk_control_runtime::fixed_receipt::FixedDeviceReceipt,
 ) -> io::Result<()>;
-fn serve_writer<'a>(
-    client: &'a Client,
-    h: &'a Holder,
-    o: GrantOffer,
-    first: u64,
-    shutdown: Arc<AtomicBool>,
-    ready: Option<Ready<'_>>,
-) -> io::Result<BlockQueue<'a>> {
-    let _ = client.route_slots(first)?;
-    if tokio::runtime::Handle::try_current().is_ok() {
-        return Err(io::ErrorKind::InvalidInput.into());
+impl<'a> Device<'a> {
+    fn new(
+        client: &'a Client,
+        holder: &'a Holder,
+        offer: GrantOffer,
+        first: u64,
+        shutdown: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let _ = client.route_slots(first)?;
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let rt = runtime()?;
+        let queue = client.attach_block_queue(holder, offer)?;
+        let block_count =
+            usize::try_from(queue.block_count()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        Ok(Self {
+            queue,
+            block_count,
+            rt,
+            slot: Cell::new(first),
+            shutdown,
+        })
     }
-    let rt = runtime()?;
-    let queue = client.attach_block_queue(h, o)?;
-    let block_count =
-        usize::try_from(queue.block_count()).map_err(|_| io::ErrorKind::InvalidInput)?;
-    let mut dev = Device {
-        queue,
-        block_count,
-        rt,
-        slot: Cell::new(first),
-        shutdown: shutdown.clone(),
-    };
-    observe_writer_recall(client, h, o, first, shutdown, |stop| {
-        run_delegated_ublk_device(&mut dev, stop, ready, None).map_err(io::Error::other)
-    })?;
-    Ok(dev.queue)
+
+    fn serve(
+        &mut self,
+        client: &Client,
+        holder: &Holder,
+        offer: GrantOffer,
+        ready: Option<Ready<'_>>,
+        allocation_attempted: Option<&mut bool>,
+    ) -> io::Result<()> {
+        observe_writer_recall(
+            client,
+            holder,
+            offer,
+            self.slot.get(),
+            self.shutdown.clone(),
+            |stop| {
+                run_delegated_ublk_device(self, stop, ready, allocation_attempted)
+                    .map_err(io::Error::other)
+            },
+        )
+    }
 }
 
 /// Observe recall independently. Stopping is not a consumer-fencing receipt.
@@ -251,6 +271,4 @@ mod peer_reader;
 pub use peer_reader::{serve_canonical_peer_reader, PeerSource, StoppedPeerReader};
 
 mod managed;
-pub use managed::ManagedEndpoint;
-#[cfg(feature = "delegated-peer-reader")]
-pub use managed::PeerReaderStop;
+pub use managed::{ManagedEndpoint, ManagedStop};

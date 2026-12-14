@@ -284,6 +284,28 @@ Proof. reflexivity. Qed.
 Print Assumptions writer_host_refusal_spends_no_activation_or_authority.
 Print Assumptions admitted_writer_keeps_its_requested_mode.
 
+(* The managed writer joins its local consumer on a normal stop. A refusal
+   may instead return only an unallocated attachment whose pin was discharged.
+   This is local eligibility; the exact quorum return must still commit. *)
+Definition managed_writer_can_return (attempted quiesced pin_discharged : bool) :=
+  pin_discharged && (negb attempted || quiesced).
+
+Theorem unused_writer_can_return_after_pin_discharge :
+  managed_writer_can_return false false true = true.
+Proof. reflexivity. Qed.
+
+Theorem attempted_writer_without_quiescence_cannot_return pin_discharged :
+  managed_writer_can_return true false pin_discharged = false.
+Proof. destruct pin_discharged; reflexivity. Qed.
+
+Theorem managed_writer_cannot_return_with_a_pin attempted quiesced :
+  managed_writer_can_return attempted quiesced false = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions unused_writer_can_return_after_pin_discharge.
+Print Assumptions attempted_writer_without_quiescence_cannot_return.
+Print Assumptions managed_writer_cannot_return_with_a_pin.
+
 (* A managed reader takes its attachment pin before the first possible
    device allocation. When it cannot reach that boundary, it can return
    after local cache disposal without manufacturing a kernel clean-close
