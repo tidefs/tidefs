@@ -5919,6 +5919,10 @@ member contents ended up unchanged. With preflight, the same refusals issued
 no member writes. A successful volume rename wrote the member and preserved
 its GUID. Live routing and writable revalidation remain unchanged.
 
+**Taken — snajpagent deeb, preserve live dataset rename outcomes when stdout fails.**
+Check the text write and flush after a live rename. Preserve the owner
+confirmation on stderr if stdout fails, without changing offline rename.
+
 **Offline dataset rename preserves the outcome when stdout fails.** Linux
 verified that filesystem and volume rename exit 1 and report the committed
 names on stderr when the receipt cannot be written. Both new names reopened
