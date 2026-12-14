@@ -11302,6 +11302,11 @@ reporting overall failure and the outstanding claim error. Refusals before
 verification completes still produce no findings. The check changed no
 member bytes, and retry after clearing the exact test claim passed.
 
+**Taken — snajpagent 065d, preserve offline Pool integrity output completion.**
+Check stdout delivery for completed text and JSON verdicts and JSON
+refusals. On output failure, report the exact checked outcome or refusal
+on stderr without changing verification, identity, or claim custody.
+
 **Offline integrity rechecks the Pool name after discovery.** On Linux,
 the previous CLI passed under the requested name even when the member
 reopened under the same UUID carried a different name. The CLI now reports
