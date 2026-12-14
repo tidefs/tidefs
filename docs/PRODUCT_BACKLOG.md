@@ -4860,11 +4860,16 @@ The live owner refuses if the root or a child filesystem is mounted, without
 unmounting either. After the last unmount, both forms return the same owner
 with no filesystem mountpoint. Remounting still recovers the written data.
 
-**Taken — snajpagent 065d, report a recorded filesystem close error in live Pool status.**
-Expose the mounted owner's first recorded close error in text and JSON so
-operators can distinguish a reachable Pool from a cleanly drainable one.
-Do not change device health, access, import, or export decisions. Verify the
-report after a real Linux child carrier abort and failed close.
+**Live Pool status reports a recorded filesystem close failure.**
+After a real Linux child FUSE abort, repair and export refused but status
+omitted the recorded close failure. Status now reports that error in text
+and in the optional `filesystem_close_error` JSON field. A healthy owner
+has no such field. Device health, access, and custody are unchanged. The
+surviving primary remained readable, and clean export was still refused.
+
+Four focused Linux tests passed again on `13765c593` with the fix. Focused
+Clippy passed on `7cd80dcf4` with the same changes. Rocq checked
+`OperatorLifecycle.v`. Runtime and proof `37956c660`; regression `4626e52fc`.
 
 **Local `pool import --no-mount` reuse requires a clean carrier close.**
 After a child FUSE thread stops, its owner still holds the carrier until it
