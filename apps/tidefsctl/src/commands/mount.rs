@@ -1043,6 +1043,12 @@ fn start_userspace(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    if let Err(error) = tidefs_pool_import::verify_import_member_ranges(&existing_config.device_tree) {
+        eprintln!("tidefsctl {operation}: pool import failed: {error}");
+        process::exit(1);
+    }
+
     let backing_dir =
         std::path::PathBuf::from("/run/tidefs/pools").join(hex_uuid(&existing_config.pool_uuid));
     std::fs::create_dir_all(&backing_dir).unwrap_or_else(|e| {

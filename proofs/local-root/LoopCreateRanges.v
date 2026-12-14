@@ -215,21 +215,22 @@ Proof. reflexivity. Qed.
 Print Assumptions admitted_import_members_are_disjoint.
 Print Assumptions overlapping_import_members_cannot_claim_or_activate.
 
-(* The launcher checks the ranges it opens before preparing a mountpoint.
-   This observation does not admit the handles opened by a later child. *)
-Definition background_member_ranges_allow_launch := separate_members.
+(* The launcher checks ranges before preparing the mountpoint. Foreground
+   import also checks before creating runtime state. Neither preflight admits
+   the handles later opened for custody. *)
+Definition import_member_ranges_allow_setup := separate_members.
 
-Theorem overlapping_import_members_deny_background_launch a b present :
+Theorem overlapping_import_members_deny_setup a b present :
   pair_in_open_set a b present -> backing a = backing b ->
   ~ stop a <= start b -> ~ stop b <= start a ->
-  background_member_ranges_allow_launch present = false.
+  import_member_ranges_allow_setup present = false.
 Proof.
-  intros P H L R. unfold background_member_ranges_allow_launch.
+  intros P H L R. unfold import_member_ranges_allow_setup.
   destruct (separate_members present) eqn:E; [| reflexivity].
   destruct (admitted_import_members_are_disjoint _ _ _ P H E); contradiction.
 Qed.
 
-Print Assumptions overlapping_import_members_deny_background_launch.
+Print Assumptions overlapping_import_members_deny_setup.
 
 (* Returning an existing owner's receipt does not take a new claim, but
    the opened inputs must be disjoint and cover their declared capacity. *)
