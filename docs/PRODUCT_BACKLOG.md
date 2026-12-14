@@ -666,18 +666,35 @@ The Rocq suite also passed.
 | Rebuilt candidate CLI | `a2962fde02728421f96dd5159a71c0e1ebcc3346bc42e823940eb91b4c3cf543` |
 | Rebuilt candidate Linux consoles and switch trace | `30540b48494dd9c44dde4d1e7b46e9d5a70abcc7694e4a91cbf22e85e18cf3bc` |
 
-**Taken — session nine, successor election after the learner misses the joint commit.**
-Isolating slot 4 during final replacement reproduced the timeout after the
-originals committed final and restarted. Slot 4 had saved the joint entry
-but had not applied it. Verify the narrow voting path that lets an eligible
-original leader catch up slot 4 without letting a learner campaign or serve.
+**Fixed — a lagging replacement voter can help elect a successor.**
+The [installed Linux comparison](../validation/clustered-ublk-cut/README.md#replace-one-original-block-voter)
+kept slot 4 isolated through the final replacement receipt. The old CLI
+reopened slot 4 with the joint entry at index 11 but only index 10 committed.
+The original voters had committed the final configuration at index 14. With
+only slots 1 and 4 connected, the old pair correctly refused but the
+successor pair could not elect a leader. The vote gate was requiring slot 4
+to apply the joint entry before Raft could consider an election request.
+
+Raft can now consider the request when its effective membership includes
+slot 4 and the applied intent matches the exact learner and local service.
+Slot 4 still cannot campaign or serve holders before applying the final
+entry. On the candidate, the pair elected slot 1, preserved and resumed
+the exact hold, read the two committed blocks, synced and verified a third,
+and returned the grant. Slot 4's stopped journal committed through index 20.
+Plain replacement, the nonvoting-learner control, and Rocq passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Old CLI timeout, stopped journals, and switch trace | `d670c0ca9602df94ea50a64b7a62599a390d33b00c298ceb0ccdfff1d10e3472` |
+| Installed candidate CLI | `20499b0b84fa6a654d95abce1d82be5d6da978566290234ee2fc431b5d6e54cf` |
+| Candidate consoles, stopped journals, and switch traces | `36501632c3f494056f79a88b5707efd66803f0f4153b5907d11162efc875c7a6` |
 
 **Open — one plain block replacement run did not elect a successor.**
 After all voters restarted, the stale pair correctly refused fresh status
 and resume, but the surviving pair timed out waiting for an election.
-This run did not invoke `save-route`. Both builds passed the subsequent
-plain-replacement comparison, so the timeout remains unexplained. The
-first comparison archive, including the timeout trace, has SHA-256
+This run did not invoke `save-route`. The forced-lag case above reproduced
+the symptom, but the original run has no stopped journals to confirm the
+same cause. The original timeout trace has SHA-256
 `686409639dc172dd83eecc7fbc39647110d32827d5dbe2b973ae4e60f50a2581`.
 
 **Fixed — retry a saved block successor route after a lost receipt.**

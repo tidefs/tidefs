@@ -742,6 +742,15 @@ commit, leaving the promoted process running with one surviving voter. Slot
 4 must confirm the same intent and hold, resume it, and serve exact ublk
 reads, a synced write and grant return without restarting.
 
+Run `--block-replace --lagging-replacement --blocks 2 --member-mib 192`
+to keep slot 4 isolated while the original voters finish replacement. The
+test restarts all voters, requires the stale old pair to refuse, and then
+connects only slot 4 and one surviving original. The pair must confirm the
+exact hold, resume it, and serve verified reads, a synced write and grant
+return through ublk. Slot 4 can answer a Raft vote request before applying
+its stored joint entry; it cannot start an election or serve holders before
+it applies the final replacement.
+
 Add `--check-promoted-service --member-mib 192` to restart the promoted
 voter first without its holder-service arguments, then with a different
 service address. Neither attempt may start a listener. Restart the same

@@ -1686,12 +1686,21 @@ def block_learner(lab, votes, elected, expiry_window):
         lab.isolated_voters.update({2, 6})
         command('REPLACEMENT-JOINT-OLD-ONLY', 'CUT-REPLACEMENT-JOINT-OLD-ONLY-UNCONFIRMED')
         lab.isolated_voters.clear()
+        if lab.opts.lagging_replacement:
+            # Keep the original three up so they can finish the joint
+            # transition. Do not send slot 4 the joint commit or final entry.
+            print('HOST: keep slot 4 isolated through the final replacement receipt', flush=True)
+            lab.isolated_voters.add(6)
+            dropped_at_cut = sum(count for pair, count in lab.dropped_isolated.items() if 6 in pair)
         command('REPLACEMENT-CHECK-JOINT', 'CUT-REPLACEMENT-JOINT-HELD')
         if lab.opts.live_block_promotion:
             # Slots 1, 2 and 4 satisfy both joint majorities without the
             # retiring slot. The leader we cut must be a successor voter.
             lab.isolated_voters.add(3)
         command('REPLACEMENT-RETRY', 'CUT-REPLACEMENT-COMMITTED')
+        if lab.opts.lagging_replacement:
+            require(sum(count for pair, count in lab.dropped_isolated.items() if 6 in pair) > dropped_at_cut,
+                    'the final replacement did not withhold traffic to the lagging voter')
         if lab.opts.live_block_promotion:
             candidate = lab.vm[6]
             command('REPLACEMENT-CHECK-LIVE', 'CUT-REPLACEMENT-LIVE-LEADER ')
@@ -4362,6 +4371,8 @@ def main():
                         help='send the first final replacement receipt to /dev/full; requires plain --block-replace')
     parser.add_argument('--block-replace', action='store_true',
                         help='replace one held voter, then exercise old and successor majorities')
+    parser.add_argument('--lagging-replacement', action='store_true',
+                        help='finish replacement without slot 4, then recover with it and one original')
     parser.add_argument('--replacement-expiry', action='store_true',
                         help='replay the exact completed replacement after its service certificate expires')
     parser.add_argument('--check-promoted-service', action='store_true',
@@ -4718,6 +4729,10 @@ def main():
         require(opts.block_replace and not any(value is True for name, value in vars(opts).items()
                                                if name not in {'block_replace', 'replace_stdout_full'}),
                 '--replace-stdout-full requires plain --block-replace')
+    if opts.lagging_replacement:
+        require(opts.block_replace and not any(value is True for name, value in vars(opts).items()
+                                               if name not in {'block_replace', 'lagging_replacement'}),
+                '--lagging-replacement requires plain --block-replace')
     require(not opts.learner_stdout_full or opts.block_learner,
             '--learner-stdout-full requires --block-learner')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
@@ -4752,7 +4767,7 @@ def main():
         if selected == 'maintenance_hold':
             allowed.add('maintenance_stdout_full')
         if selected == 'block_replace':
-            allowed.add('replace_stdout_full')
+            allowed.update({'replace_stdout_full', 'lagging_replacement'})
         if selected == 'block_learner':
             allowed.add('learner_stdout_full')
 
