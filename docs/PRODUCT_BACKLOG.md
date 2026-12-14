@@ -4538,6 +4538,11 @@ Bind successful ordinary live `pool integrity-check --json` evidence to the
 checked Pool name and UUID. Keep text and offline verification unchanged.
 Verify mounted same-name Pools and reject mismatched success replies.
 
+**Taken — snajpagent deeb, exact Pool identity in live scrub JSON.**
+Check the selected name and UUID before publishing clean or failed
+`pool scrub --json` findings. Leave text, the scrub scope, and the separately
+claimed integrity-check route unchanged.
+
 **Ordinary Pool creation reports unconfirmed member initialization.**
 A Linux write failure after the leading label was written left a discoverable
 UUID but no success receipt. Text and JSON now identify the attempted Pool and
