@@ -1317,6 +1317,15 @@ fn handle_pool_import(
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
         .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
 
+    // Check the selected replay IDs without taking write custody. The child
+    // still checks its retained roster before activation.
+    if !read_only {
+        let members = config.device_tree.collect_leaves();
+        tidefs_local_object_store::pool::validate_placement_replay_roster(
+            members.iter().map(|member| member.device_guid),
+        ).unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+    }
+
     // A new owner needs a key to authenticate its on-disk root. Check the
     // environment before preparing a mountpoint; the child authenticates the root.
     if let Err(error) = tidefs_local_filesystem::RootAuthenticationKey::from_environment() {

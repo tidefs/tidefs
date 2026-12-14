@@ -341,6 +341,21 @@ Proof. destruct owner, present, well_formed; cbn; intuition discriminate. Qed.
 
 Print Assumptions missing_or_malformed_key_denies_launch.
 
+(* Replay-key uniqueness is a fresh writer check, not a read-only gate. *)
+Definition fresh_import_replay_keys_admitted read_only replay_keys_unique :=
+  read_only || replay_keys_unique.
+
+Theorem colliding_replay_keys_deny_background_writer :
+  fresh_import_replay_keys_admitted false false = false.
+Proof. reflexivity. Qed.
+
+Theorem read_only_background_import_does_not_require_unique_replay_keys unique :
+  fresh_import_replay_keys_admitted true unique = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions colliding_replay_keys_deny_background_writer.
+Print Assumptions read_only_background_import_does_not_require_unique_replay_keys.
+
 (* Foreground startup needs parsed key input before either custody step.
    A valid encoding is not evidence that the disk root authenticates. *)
 Definition foreground_import_may_take_custody preflight key_present key_well_formed :=
