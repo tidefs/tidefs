@@ -2052,6 +2052,47 @@ fn live_device_removal_json_checks_identity_and_committed_outcome() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_device_state_json_preserves_outcome_when_stdout_fails() {
+    const MEMBER: &str = "112233445566778899aabbccddeeff00";
+    for (operation, command, state) in [
+        ("offline", LivePoolAdminCommand::DeviceOffline, "Offline"),
+        ("online", LivePoolAdminCommand::DeviceOnline, "Online"),
+        ("online", LivePoolAdminCommand::DeviceOnline, "Degraded"),
+    ] {
+        let receipt = json!({
+            "pool_name": "exact", "pool_uuid": EXACT, "device_guid": MEMBER,
+            "operation": operation, "operational_state": state, "status": "completed",
+            "topology_generation": 7,
+        });
+        let refusal = json!({
+            "pool_name": "exact", "pool_uuid": EXACT, "device_guid": MEMBER,
+            "operation": operation, "status": "refused",
+        });
+        for (response, outcome) in [
+            (LivePoolAdminResponse::ok_machine_json(receipt.to_string()),
+                format!("Pool 'exact': member {MEMBER} is {state}; transition completed")),
+            (LivePoolAdminResponse::error_machine_json(2, "member transition refused", refusal.to_string()),
+                "member transition refused".to_owned()),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = serve_reply(root.path(), "exact", EXACT, command,
+                LivePoolAdminOutput::MachineJson, response);
+            let full = fs::File::options().write(true).open("/dev/full").unwrap();
+            let output = inventory_command(root.path(), &["device", operation, "exact", MEMBER], true)
+                .stdout(Stdio::from(full))
+                .output().unwrap();
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(&format!("tidefsctl device {operation}: failed to write live device state JSON to stdout:")), "{stderr}");
+            assert!(stderr.contains(&outcome), "{stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_device_state_json_requires_the_exact_pool_member_and_transition() {
     const MEMBER: &str = "112233445566778899aabbccddeeff00";
     const OTHER_MEMBER: &str = "ffffffffffffffffffffffffffffffff";

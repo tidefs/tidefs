@@ -9552,10 +9552,17 @@ fn administrative_mirror_member_survives_export_and_returns_online() {
     assert_eq!(refused["device_guid"], absent, "{refused}");
     assert!(refused.get("operational_state").is_none(), "{refused}");
 
-    let result = json(ctl().args(["device", "offline", &pool.name, guid]));
-    assert_identity(&result, &pool.name, "offline");
-    assert_eq!(result["operational_state"], "Offline");
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let result = ctl().args(["device", "offline", &pool.name, guid, "--json"])
+        .stdout(Stdio::from(full))
+        .output().unwrap();
+    // The failed write is not a failed transition: read the actual member state.
     status(&pool.name, "Degraded", "Offline");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("failed to write live device state JSON to stdout:"), "{stderr}");
+    assert!(stderr.contains(&format!("member {guid} is Offline; transition completed")), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(fs::read(pool.mount.join("before")).unwrap(), old);
     assert!(!ctl()
         .args(["device", "offline", &pool.name, survivor])
