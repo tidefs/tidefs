@@ -2,7 +2,7 @@ import mmap, re, subprocess as sp, sys, time
 from pathlib import Path
 
 pack_case = sys.argv[2]
-barrier_case = pack_case in ('ext4-barrier-backing', 'ext4-barrier-loop-backing')
+barrier_case = pack_case in ('ext4-barrier-backing', 'ext4-barrier-loop-backing', 'btrfs-barrier-backing')
 
 def start(mode):
     name = Path(f'{mode}.console')

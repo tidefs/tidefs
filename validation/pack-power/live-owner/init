@@ -64,7 +64,7 @@ elif [ "$pack_case" = ext4-independent-journal ]; then
 elif [ "$pack_case" = stacked-backing ]; then
     dm_linear independent /dev/vdb "$(cat /sys/block/vdb/size)"
     mount -t ext4 "$(dm_path independent)" /backing
-elif [ "$pack_case" = btrfs-backing ]; then
+elif [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-barrier-backing ]; then
     for module in /btrfs-modules/*.ko; do insmod "$module"; done
     mount -t btrfs /dev/vdb /backing
 elif [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-loop-backing ] ||
@@ -82,13 +82,25 @@ fi
 . /coalescing
 
 barrier_mount=
+barrier_fs=ext4
 case "$pack_case" in
     ext4-barrier-backing) barrier_mount=/backing;;
     ext4-barrier-loop-backing) barrier_mount=/loopbase;;
+    btrfs-barrier-backing) barrier_mount=/backing; barrier_fs=Btrfs;;
 esac
-pack_ext4_barrier() {
-    mount -t ext4 -o "remount,$1" /dev/vdb "$barrier_mount"
-    grep -xq "$1" /proc/fs/ext4/vdb/options
+pack_mount_barrier() {
+    if [ "$pack_case" = btrfs-barrier-backing ]; then
+        mount -t btrfs -o "remount,$1" /dev/vdb "$barrier_mount"
+        opts=$(awk '$5 == "/backing" && $(NF - 2) == "btrfs" { print $NF }' /proc/self/mountinfo)
+        [ -n "$opts" ]
+        case "$1:,$opts," in
+            nobarrier:*,nobarrier,*) ;;
+            barrier:*,nobarrier,*|nobarrier:*) return 1;;
+        esac
+    else
+        mount -t ext4 -o "remount,$1" /dev/vdb "$barrier_mount"
+        grep -xq "$1" /proc/fs/ext4/vdb/options
+    fi
 }
 pack_flush_trace_start() {
     mount -t tracefs tracefs /sys/kernel/tracing
@@ -193,7 +205,7 @@ write)
         while :; do sleep 60; done
     fi
     case "$pack_case" in
-    placement|volatile-backing|ext4-barrier-backing|ext4-barrier-loop-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
+    placement|volatile-backing|ext4-barrier-backing|ext4-barrier-loop-backing|btrfs-barrier-backing|self-backing|sibling-backing|nbd-backing|iscsi-backing|stacked-backing|loop-backing|btrfs-backing|btrfs-loop-backing|ext4-self-journal|ext4-loop-journal|ext4-independent-journal|xfs-self-log|xfs-loop-log|xfs-independent-log|f2fs-loop-backing) ;;
     *)
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
@@ -575,7 +587,7 @@ write)
         echo "PACK-VOLATILE-BACKING-REFUSED diskseq=$seq1"
     fi
     if [ -n "$barrier_mount" ]; then
-        pack_ext4_barrier nobarrier
+        pack_mount_barrier nobarrier
         if packs configure /backing/packs --instance "$inst" >/tmp/refused 2>&1; then
             cat /tmp/refused
             head -c 65536 /dev/urandom >/tmp/second
@@ -592,10 +604,17 @@ write)
             exit 69
         fi
         cat /tmp/refused
-        grep -q 'ext4 pack backing requires write barriers' /tmp/refused
+        grep -q "$barrier_fs pack backing requires write barriers" /tmp/refused
+        if [ "$pack_case" = btrfs-barrier-backing ]; then
+            mkdir /pack-alias
+            mount --bind /backing/packs /pack-alias
+            if packs configure /pack-alias --instance "$inst" >/tmp/refused 2>&1; then exit 69; fi
+            grep -q "$barrier_fs pack backing requires write barriers" /tmp/refused
+            umount /pack-alias
+        fi
         [ -z "$(ls -A /backing/packs)" ]
         packs status | grep -q '"directory":[[:space:]]*null'
-        pack_ext4_barrier barrier
+        pack_mount_barrier barrier
         echo "PACK-BARRIER-CONFIGURE-REFUSED diskseq=$seq1"
     fi
     packs configure /backing/packs --instance "$inst" | tee /tmp/configured
@@ -604,15 +623,15 @@ write)
     head -c 65536 /dev/urandom >/tmp/second
     fd-check write "$((move_chunk*1048576))" /tmp/second
     if [ -n "$barrier_mount" ]; then
-        pack_ext4_barrier nobarrier
+        pack_mount_barrier nobarrier
         if packs move "$move_chunk" --instance "$inst" >/tmp/refused 2>&1; then
             cat /tmp/refused; exit 69
         fi
         cat /tmp/refused
-        grep -q 'ext4 pack backing requires write barriers' /tmp/refused
+        grep -q "$barrier_fs pack backing requires write barriers" /tmp/refused
         [ -z "$(ls -A /backing/packs)" ]
         fd-check read "$((move_chunk*1048576))" /tmp/second
-        pack_ext4_barrier barrier
+        pack_mount_barrier barrier
         [ "$(cat /sys/block/vdb/queue/write_cache)" = 'write back' ]
         pack_flush_trace_start
         echo "PACK-BARRIER-MOVE-REFUSED diskseq=$seq1"
@@ -771,7 +790,7 @@ cold)
     fi
     if [ -n "$barrier_mount" ]; then
         before=$(member_digest)
-        pack_ext4_barrier nobarrier
+        pack_mount_barrier nobarrier
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
         if timeout 8 /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/tmp/custody-refused 2>&1; then
             cat /tmp/custody-refused; exit 69
@@ -779,10 +798,10 @@ cold)
             rc=$?; [ "$rc" -ne 124 ] || { cat /tmp/custody-refused; exit 70; }
         fi
         cat /tmp/custody-refused
-        grep -q 'ext4 pack backing requires write barriers' /tmp/custody-refused
+        grep -q "$barrier_fs pack backing requires write barriers" /tmp/custody-refused
         [ ! -e /dev/ublkb0 ]
         [ "$(member_digest)" = "$before" ]
-        pack_ext4_barrier barrier
+        pack_mount_barrier barrier
         echo PACK-COLD-BARRIER-REFUSED
     fi
     attach
