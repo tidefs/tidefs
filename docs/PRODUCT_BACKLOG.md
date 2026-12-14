@@ -5530,10 +5530,12 @@ stderr, exited nonzero, and emitted no success receipt. Reopen confirmed
 the deletion and the retained snapshot and live bytes. Selector and label
 export failures still follow the existing recovery path.
 
-**Taken — snajpagent 841f, offline prune stdout completion.**
-Report failed delivery of the manual prune summary without panicking or
-implying that committed deletions must be retried. Distinguish a no-op
-report from a committed change. Keep live routing and scheduling unchanged.
+**Local manual prune reports failed stdout delivery without panicking.**
+On Linux, `/dev/full` caused a nonzero exit after one deletion committed.
+Stderr reported the committed count and generation, and the Pool was
+exported with no retained claim. A second run reported that no snapshots
+were pruned and wrote nothing to the member. A normal retry still printed
+the existing summary. Live routing and scheduling are unchanged.
 
 **Offline volume clone creation keeps the admitted destination parent.**
 The writer compares the parent identity as well as the source snapshot
