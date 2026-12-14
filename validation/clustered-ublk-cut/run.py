@@ -1101,7 +1101,7 @@ class Lab:
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
                                 self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
                                 self.opts.reader_return_reissue or self.opts.source_return_reissue or
-                                self.opts.idle_reader_return or self.opts.reader_start_stop or
+                                self.opts.invalid_ram_pipe or self.opts.idle_reader_return or self.opts.reader_start_stop or
                                 self.opts.reader_host_refusal or self.opts.late_reader_host_refusal or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
                                     self.opts.fragment_recall or self.opts.geometry_local):
