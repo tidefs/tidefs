@@ -78,6 +78,7 @@ ms mon client mode = secure
 admin socket = $out/\$name.asok
 osd pool default size = 3
 osd pool default min size = 2
+osd pool default pg autoscale mode = off
 osd memory target = 1073741824
 [client.admin]
 keyring = $out/admin.keyring
@@ -143,8 +144,9 @@ for _ in {1..30}; do
     if ceph_cli mgr stat --format json | python3 -c 'import json,sys; sys.exit(not json.load(sys.stdin)["available"])'; then break; fi
     sleep 1
 done
-ceph_cli osd pool create fs-meta 8 8 replicated
-ceph_cli osd pool create fs-data 8 8 replicated
+ceph_cli config set global osd_pool_default_pg_autoscale_mode off
+ceph_cli osd pool create fs-meta 8 8 replicated --autoscale-mode=off
+ceph_cli osd pool create fs-data 8 8 replicated --autoscale-mode=off
 for pool in fs-meta fs-data; do
     ceph_cli osd pool get "$pool" all --format json > "$out/$pool.json"
 done
@@ -164,7 +166,7 @@ for name in ('fs-meta', 'fs-data'):
 s = json.loads((out / 'status.json').read_text())
 p = s['pgmap']
 sys.exit(not (s['osdmap']['num_up_osds'] == s['osdmap']['num_in_osds'] == 3
-              and s.get('fsmap', {}).get('up:active', 0) == 1
+              and any(rank['status'] == 'up:active' for rank in s['fsmap'].get('by_rank', []))
               and p['num_pgs'] > 0
               and p['pgs_by_state'] == [dict(state_name='active+clean', count=p['num_pgs'])]))
 PYREADY
