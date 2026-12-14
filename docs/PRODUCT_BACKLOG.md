@@ -19493,6 +19493,10 @@ selects exact coverage and closure together. Recovery need not append
 another root to retire the log. It still charges the old ranges until
 custody, retention and funded physical reclaim permit reuse.
 
+**Taken — snajpagent: fund the first singleton's closed-ingest workspace return.**
+Choose a bounded, retryable physical reclaim turn without changing
+ordinary raw checkpoint planning or the mixed-carrier work.
+
 **A checkpoint staging gap does not reserve ingest space.**
 On a 64 MiB Linux file-backed singleton, a normal append after reopen
 consumed a sector offered for checkpoint staging. A retry workspace must
