@@ -208,6 +208,10 @@ from its frame-source configuration to `volume-recover-return`. This does
 not require starting the voter or its source worker.
 
 A successful reply names the committed return, not just an accepted request.
+If the command reports a committed index but cannot write the receipt to
+stdout, it exits with status 1. Restore stdout and rerun the same command
+with the saved checkpoint to retrieve the receipt. An output failure does
+not undo the return.
 If the previous recall round is stale, a fresh quorum may refresh the
 already-closing grant before the command retries. If confirmation fails, keep
 the checkpoint and restore quorum; do not bypass the reservation. Recovering a

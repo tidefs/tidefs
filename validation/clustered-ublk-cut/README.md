@@ -876,7 +876,11 @@ must still be charged. Once the return is allowed, two submissions must
 report the same committed index without changing the renewed checkpoint.
 A distinct holder then reads and extends the same volume.
 `--return-recovery --blocks 2` separately checks a committed return whose
-acknowledgement was lost.
+acknowledgement was lost. Add `--return-stdout-full` to send the first
+confirmed recovery receipt to `/dev/full`. The command must exit with
+status 1 and name the committed index on stderr. Quorum must already show
+the grant absent, and two retries must report the same index without
+changing the checkpoint or reopening the old device.
 
 `--return-reissue --blocks 2` withholds the drained return before a voter
 sees it, cuts the holder and voter kernels, and restarts after the writer's

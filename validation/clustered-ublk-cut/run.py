@@ -458,6 +458,7 @@ def stage(opts, report, tmp):
                                       f'service_reissue={int(opts.service_reissue)}\n'
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
+                                      f'return_stdout_full={int(opts.return_stdout_full)}\n'
                                       f'cancel_after_expiry={int(opts.cancel_after_expiry)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
@@ -2290,6 +2291,13 @@ def return_recovery(lab, original_leader, expiry_window):
     lab.wait('distinct writer reads exact blocks and safely returns',
              lambda: 5 not in lab.vm, 120, holders=(5,))
     check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    if lab.opts.return_stdout_full:
+        require(reissue_grants(lab, 4, 'CUT-RETURN-STDOUT-GRANTS') == [],
+                'the return did not commit before replay after stdout failure')
+        require(lab.has(4, 'CUT-RETURN-STDOUT-EXIT 1') and any(
+            re.search(r'grant 1 committed at index ' + indices[0] + r' \(voter \d+\); '
+                      r'could not deliver return receipt to stdout:', line)
+            for line in lab.lines[4]), 'committed return did not report its receipt-delivery failure')
     require(len(lab.boot_ids) == (12 if lab.opts.return_reissue else 6),
             'writer recovery did not use independent Linux kernel boots')
     if lab.opts.return_reissue:
@@ -4164,6 +4172,8 @@ def main():
     parser.add_argument('--write-route-cut', action='store_true',
                         help='interrupt each voter once before the second write can submit')
     parser.add_argument('--write-leader-cut', action='store_true', help='also kill the voter when it first tries to send the withheld reply')
+    parser.add_argument('--return-stdout-full', action='store_true',
+                        help='send the first confirmed recovery receipt to /dev/full; requires --return-recovery')
     parser.add_argument('--return-cut', action='store_true', help='drop all three initial replies to the drained writer’s return')
     parser.add_argument('--return-recovery', action='store_true',
                         help='lose the return ACK, cut the writer kernel and replay from its original state disk')
@@ -4542,6 +4552,8 @@ def main():
                        if type(value) is bool and value and name != 'seed_install_interrupt'}
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
+    require(not opts.return_stdout_full or opts.return_recovery,
+            '--return-stdout-full requires --return-recovery')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'return_reissue', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
                                             'consensus_expiry', 'service_expiry', 'service_reissue', 'live_consensus_expiry', 'live_consensus_leader_expiry',
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
@@ -4565,6 +4577,9 @@ def main():
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
                    'live_block_promotion', 'consensus_reissue', 'promoted_service_reissue', 'promoted_consensus_reissue'} if selected == 'block_replace' else {selected}
+        if selected == 'return_recovery':
+            allowed.add('return_stdout_full')
+
         if selected in ('block_replace', 'member_rebuild'):
             allowed.add('rebuild_after_expiry')
         conflicting = {name for name, value in vars(opts).items()

@@ -7864,10 +7864,20 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, deliver the recovered block-return receipt.**
-`volume-recover-return` panics if stdout rejects the receipt after quorum
-commits the return. Report the committed index and delivery failure without
-changing the saved checkpoint or the exact replay.
+**Fixed — a recovered block return reports stdout delivery errors.**
+In the [installed recovery check](../validation/clustered-ublk-cut/README.md),
+quorum removed the old grant before `/dev/full` rejected the receipt. The
+old CLI panicked. The candidate exited with status 1 and reported the
+committed index on stderr. Two retries reported the same index without
+rewriting the saved checkpoint or reopening the old device. The successor
+read the two original blocks and wrote and read a third. Ordinary recovery
+and the Rocq suite also passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `d594811d1f9f55a15a896c272c2ee21acf14dcf9ce1ad0527f48aa1de800b749` |
+| Old CLI console and switch trace | `dfecbea77ebbb13f68813fbab7f9931d2b34694265798457226b8620c2fed056` |
+| Candidate Linux console and switch archive | `730b7569648c64af5487bf94a9512c2e781533a2d2f0f279b71035b2af28bb85` |
 
 **Fixed — the terminal ublk close error retains the final flush failure.**
 The [installed Linux minority-write check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff)
