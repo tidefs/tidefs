@@ -11512,6 +11512,81 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn volume_rollback_refuses_an_unreadable_captured_map_root() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = create_volume(&mut owner, "vol", 11);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x11; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let saved_map = volume.root.map_root.unwrap();
+        let saved_level = volume.geometry().map_level();
+        drop(volume);
+        owner.create_volume_snapshot("vol@saved").unwrap();
+
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x22; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        assert_ne!(volume.root.map_root, Some(saved_map));
+        let current = volume.committed_reference;
+        drop(volume);
+        let generation = owner.generation();
+        let frontier = owner.pool.raw_member_next_records();
+        let offset = owner
+            .pool
+            .raw_primary_store()
+            .location_of(saved_map.object_key)
+            .unwrap()
+            .payload_offset;
+        let member = dir.path().join("device.img");
+        let raw = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&member)
+            .unwrap();
+        let mut original = [0];
+        raw.read_exact_at(&mut original, offset).unwrap();
+        raw.write_all_at(&[original[0] ^ 1], offset).unwrap();
+        raw.sync_all().unwrap();
+
+        let map_error = load_volume_map_node(&owner.pool, saved_map, saved_level)
+            .err()
+            .expect("damaged map node must fail authentication")
+            .to_string();
+        let inspected = owner.check_volume_snapshot_rollback("vol@saved");
+        let attempted = owner.restore_volume_snapshot("vol@saved");
+        raw.write_all_at(&original, offset).unwrap();
+        raw.sync_all().unwrap();
+        assert_eq!(
+            inspected
+                .expect_err("offline preflight admitted the unreadable map")
+                .to_string(),
+            map_error,
+        );
+        assert_eq!(
+            attempted
+                .expect_err("rollback selected the unreadable map")
+                .to_string(),
+            map_error,
+        );
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.dataset_root(id), Some(&current));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x22; 4096]);
+        drop(volume);
+
+        owner.check_volume_snapshot_rollback("vol@saved").unwrap();
+        owner.restore_offline_volume_snapshot("vol@saved").unwrap();
+        let owner = reopen(owner);
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [0x11; 4096]);
+    }
+
+    #[test]
     fn mirrored_rollback_preserves_sibling_write_and_reopens_the_saved_map() {
         let dir = tempfile::tempdir().unwrap();
         let images = [dir.path().join("member-a.img"), dir.path().join("member-b.img")];
