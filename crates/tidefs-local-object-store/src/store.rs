@@ -20427,15 +20427,23 @@ mod block_device_open_tests {
         unrelated.tip.digest[0] ^= 1;
         let wrong_parent = (i1[1].0, unrelated.encode(id));
         let guarded = raw_span_wire::INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP;
-        for (slots, descriptor, expected) in [
-            ([i1[0], marked_slots[1]], marked, guarded),
-            ([marked_slots[0], i1[1]], marked, guarded),
-            ([marked_slots[0], invalid], marked, guarded),
-            (marked_slots, marked, guarded),
-            (marked_slots, damaged, "invalid selected raw span descriptor"),
-            ([marked_slots[0], wrong_parent], marked, "raw span selector predecessor disagrees with descriptor"),
+        let ordinary: [u8; raw_span_wire::DESCRIPTOR_LEN] =
+            reclaim_before[..raw_span_wire::DESCRIPTOR_LEN].try_into().unwrap();
+        for (slots, descriptor, expected, damage_inventory) in [
+            ([i1[0], marked_slots[1]], marked, guarded, false),
+            ([marked_slots[0], i1[1]], marked, guarded, false),
+            ([marked_slots[0], invalid], marked, guarded, false),
+            (marked_slots, marked, guarded, false),
+            (marked_slots, damaged, "invalid selected raw span descriptor", false),
+            ([marked_slots[0], wrong_parent], marked, "raw span selector predecessor disagrees with descriptor", false),
+            // A valid marker still refuses before checking the inventory.
+            (marked_slots, marked, guarded, true),
+            (i2, ordinary, "selected raw checkpoint digest differs", true),
         ] {
             disk.write_all_at(&descriptor, scratch.start).unwrap();
+            if damage_inventory {
+                disk.write_all_at(&[reclaim_before[align as usize] ^ 1], scratch.start + align).unwrap();
+            }
             for (offset, bytes) in slots {
                 disk.write_all_at(&bytes, offset).unwrap();
             }
@@ -20454,7 +20462,7 @@ mod block_device_open_tests {
             assert_eq!(read(scratch.clone()), staged);
             assert_eq!(read(returning.clone()), log_before);
         }
-        disk.write_all_at(&reclaim_before[..raw_span_wire::DESCRIPTOR_LEN], scratch.start).unwrap();
+        disk.write_all_at(&reclaim_before, scratch.start).unwrap();
 
         // Both mixed pairs are recoverable as I2, but they still need mate
         // repair. Read-only inspection may not settle either pair.
