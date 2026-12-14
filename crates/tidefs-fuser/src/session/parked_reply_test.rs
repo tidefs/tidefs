@@ -217,7 +217,12 @@ fn mounted_owner_collects_a_lone_parked_sync() {
     let (waiter, result, unique) = start_sync();
     drop(worker_wake);
     let errno = |result: io::Result<()>| result.unwrap_err().raw_os_error();
-    assert_eq!(loss.recv_timeout(TIMEOUT).unwrap(), io::ErrorKind::BrokenPipe);
+    // A readable EOF can reach the source's collector before poll reports
+    // a bare hangup. Both paths must fence the same reply and keep FLUSH live.
+    assert!(matches!(
+        loss.recv_timeout(TIMEOUT).unwrap(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+    ));
     assert_eq!(errno(result.recv_timeout(TIMEOUT).unwrap()), Some(libc::EIO));
     // Joining also closes the duplicate fd while receive is still live.
     waiter.join().unwrap();
