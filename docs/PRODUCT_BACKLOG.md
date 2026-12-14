@@ -48682,6 +48682,17 @@ transport failure distinct from a majority-confirmed absence. Cover the
 mounted lookup, without changing guest lookups, directory captures or
 the pending-edit gate.
 
+**Taken — session four, clustered FUSE first overwrite through repeated split votes.**
+Isolate the first retained-descriptor overwrite after leader loss. The
+[signed repeat](../validation/clustered-filesystem/README.md#independent-signed-first-overwrite-repeat)
+passed with up to one split vote; earlier repeated splits outlasted the
+inode check and refused the unsent edit. Reproduce the boundary with a
+controlled election or observation delay and distinguish it from an edit
+already sent. Check the relevant bounded-wait model and the real returned
+bytes, journal, minority refusal, cold reopen, and grant return. Do not
+retry a mutation as new or relax the fresh inode requirement. This does
+not cover pathname lookup, startup diagnostics, or RXE source routing.
+
 **Clustered FUSE read after leader loss.** An open file can now
 [wait for a new leader](../openspec/changes/design-verified-tidefs/cluster-protocol.md#read-an-open-file-after-leader-loss)
 when the preferred voter refuses the connection and both other routes
