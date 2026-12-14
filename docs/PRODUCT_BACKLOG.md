@@ -31054,6 +31054,10 @@ the Linux ublk reader served exact peer reads and released its node pages.
 The cluster allowance remained held until the grant returned. The runtime
 remains experimental; physical media and performance were not qualified.
 
+**Taken — fence disk surrender to a compatible voter enrollment.**
+Keep old disk-credit deployments readable by both builds. Ensure a voter
+without the surrender decoder cannot open or join a surrender enrollment.
+
 **Verified experimentally — replay the exact disk surrender receipt after reply loss.**
 [The Linux ublk run](../validation/clustered-ublk-cut/README.md#recover-a-lost-disk-surrender-reply)
 cut the deciding leader after it suppressed the reply. A second node took
