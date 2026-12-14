@@ -54343,6 +54343,10 @@ passed both arms and exact handback. The fixture establishes all three
 journal baselines before arming the cut; it does not relax either
 post-cut comparison or change the mounted protocol.
 
+**Taken — session 6952, verify the clustered FUSE payload boundary.**
+Check exact-limit writes and crossing writes that must not commit an
+in-range prefix.
+
 **Clustered FUSE resize after leader loss.** The mount now rechecks the
 inode through a bounded election wait before deciding whether to resize.
 It does not retry the mutation. In [mounted trials](../validation/clustered-filesystem/README.md#resize-during-a-leader-election),
