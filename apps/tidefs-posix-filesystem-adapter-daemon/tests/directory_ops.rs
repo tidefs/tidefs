@@ -94,7 +94,7 @@ fn tree_snapshot(base: &Path) -> Vec<(String, &'static str)> {
 #[test]
 #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
 fn held_directory_recovers_its_path_without_warming_unrelated_directories() {
-    use rustix::fs::{CWD, RawDir, RenameFlags, renameat_with};
+    use rustix::fs::RawDir;
     use std::mem::MaybeUninit;
     use tidefs_local_filesystem::{
         LocalFileSystem, RootAuthenticationKey, human::local_filesystem::StoreOptions,
@@ -122,10 +122,10 @@ fn held_directory_recovers_its_path_without_warming_unrelated_directories() {
     });
     let target = mount.path("target");
     let held = File::open(&target).unwrap();
-    // The failed engine rename clears derived paths. Keep the kernel's
-    // directory handle open so READDIR must recover the missing hint.
-    assert_eq!(renameat_with(CWD, mount.path("unrelated-00"), CWD, &target, RenameFlags::NOREPLACE),
-        Err(rustix::io::Errno::EXIST));
+    // The filesystem refuses replacing a nonempty directory and clears
+    // derived paths. Keep the original READDIR handle open across refusal.
+    let error = fs::rename(mount.path("unrelated-00"), &target).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOTEMPTY));
     let owner = shared.take().unwrap();
     let probes = || {
         let stats = serde_json::to_value(owner.borrow().inode_arc_stats().activity).unwrap();
