@@ -44540,6 +44540,14 @@ arms recovered exact bytes. Keep durable debt and verified handoff;
 test any reduced foreground work through capacity pressure and cold
 recovery. Checkpoint publication remains a separate cost.
 
+**Taken — session four, timing inside the mirrored file reclaim drain.**
+Use an unchanged shipped CLI to separate protection checks, strict
+receipt reads, retirement, and queue acknowledgment in the mounted
+`fsync` trace. Keep the untraced control and independent cold readback.
+This covers stock mirror scheduling and timing, not mapped-owner queue
+layout or the selected-debt format. Keep progress and the existing
+durability barriers until the measured path identifies a safe change.
+
 **Measured — scheduled file offers expose mixed mirror backlog.** In one
 [loop-backed pair](../validation/sustained-mirror-zvol/README.md#same-guest-loop-device-check),
 TideFS missed all 1,536 file deadlines at a 10 ms period; OpenZFS missed
