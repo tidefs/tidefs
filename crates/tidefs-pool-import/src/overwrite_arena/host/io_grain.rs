@@ -56,14 +56,8 @@ fn reopen(supplied: &File, write: bool) -> io::Result<File> {
 }
 
 pub(super) fn execute(lane: Lane, work: Work, supplied: &File, body: &File, bytes: &mut [u8]) -> io::Result<()> {
+    let mut member = reopen_request(lane, supplied)?;
     let ticket = work.first;
-    let flags = fcntl_getfl(supplied)?;
-    if flags.intersects(OFlags::PATH | OFlags::APPEND | OFlags::DIRECT)
-        || (lane == Lane::Write && !flags.contains(OFlags::RDWR))
-        || (lane == Lane::Read && flags.intersects(OFlags::WRONLY | OFlags::RDWR))
-    { return Err(invalid("arena worker member flags")); }
-    // A block member's geometry seek must not change the owner's offset.
-    let mut member = reopen(supplied, lane == Lane::Write)?;
     let reopened = member.metadata()?;
     let mut label_bytes = vec![0; POOL_LABEL_SIZE];
     member.read_exact_at(&mut label_bytes, 0)?;
@@ -74,6 +68,21 @@ pub(super) fn execute(lane: Lane, work: Work, supplied: &File, body: &File, byte
         || label.device_capacity_bytes != length
     { return Err(invalid("arena worker member differs from ticket")); }
     let geo = Geometry::from_member_bytes(length, POOL_LABEL_SIZE as u64).ok_or_else(|| invalid("arena worker geometry"))?;
+    transfer(lane, work, &member, geo, body, bytes)
+}
+
+pub(super) fn reopen_request(lane: Lane, supplied: &File) -> io::Result<File> {
+    let flags = fcntl_getfl(supplied)?;
+    if flags.intersects(OFlags::PATH | OFlags::APPEND | OFlags::DIRECT)
+        || (lane == Lane::Write && !flags.contains(OFlags::RDWR))
+        || (lane == Lane::Read && flags.intersects(OFlags::WRONLY | OFlags::RDWR))
+    { return Err(invalid("arena worker member flags")); }
+    // A block member's geometry seek must not change the owner's offset.
+    reopen(supplied, lane == Lane::Write)
+}
+
+pub(super) fn transfer(lane: Lane, work: Work, member: &File, geo: Geometry, body: &File, bytes: &mut [u8]) -> io::Result<()> {
+    let ticket = work.first;
     let offset = |grain| geo.data_offset(grain).ok_or_else(|| invalid("arena worker grain out of bounds"));
     let first = offset(ticket.grain)?;
     let seals = fcntl_get_seals(body)?;
