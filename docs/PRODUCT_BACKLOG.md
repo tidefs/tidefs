@@ -5919,10 +5919,11 @@ The two volume-holder helpers use the same feature guard as their callers.
 The old cluster-only build failed with unused helpers. Cluster status refusal
 tests now pass with `cluster` alone and with `cluster,block-volume`.
 
-**Taken — snajpagent deeb, exact live device replacement JSON receipts.**
-Check the serving Pool, both requested paths and the replacement outcome
-before reporting that the old member can be detached. Preserve typed
-refusals and incomplete rebuild diagnostics.
+**Live device replacement JSON verifies both paths before reporting detach permission.**
+The receipt identifies the serving Pool and both member paths. The CLI
+requires a committed replacement before reporting that the old member can
+be detached. Refusals and incomplete rebuilds remain structured; a refused
+request for different paths does not repeat an earlier replacement's evidence.
 
 **Live device removal JSON confirms the Pool, member path, and outcome.**
 The CLI rejects mismatched or contradictory reports. A completed receipt
