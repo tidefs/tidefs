@@ -23,6 +23,11 @@ from run import COPIES, DATA, FRAME, GRAIN, KEY, pread, until, word
 STEPS = 192
 WARM = 8
 ARMS = ("arena", "stock", "zfs", "zfs-sync")
+LIVE_ARMS = {
+    "sync": ("arena", "arena-live", "zfs", "zfs-sync"),
+    "close-sync": ("arena", "arena-live", "zfs"),
+    "dirty-close": ("arena", "arena-live", "zfs-sync"),
+}
 FILES = ("alpha", "beta")
 GRANULES = 32
 SIZE = DATA + GRANULES * GRAIN + 256 * 1024
@@ -58,37 +63,53 @@ def metrics(rows):
     return round(ordered[math.ceil(0.95 * len(ordered)) - 1] / 1e6, 5)
 
 
-def timed(target, clients):
+def timed(target, clients, workload="sync"):
     first = []
-    start = threading.Barrier(clients + 1, action=lambda: first.append(time.monotonic_ns()), timeout=10)
+    start = threading.Barrier(clients + 1, action=lambda: first.append(time.monotonic_ns()), timeout=20)
 
     def client(index):
-        fd = os.open(target / FILES[index], os.O_RDWR)
+        path = target / FILES[index]
+        keep_open = workload == "sync"
+        fd = os.open(path, os.O_RDWR) if keep_open else None
         try:
             with mmap.mmap(-1, GRAIN) as buf:
                 rows = []
                 inputs = [body(index, step) for step in range(-WARM, STEPS)]
-                for data in inputs[:WARM]:
+                for step, data in enumerate(inputs, -WARM):
                     buf[:] = data
-                    assert os.pwrite(fd, buf, 0) == GRAIN
-                    os.fsync(fd)
-                start.wait()
-                for step, data in enumerate(inputs[WARM:]):
-                    buf[:] = data
+                    if step == 0:
+                        start.wait()
                     before = time.monotonic_ns()
-                    stage = "pwrite"
+                    stage = "open"
+                    output = fd
                     try:
-                        assert os.pwrite(fd, buf, 0) == GRAIN
+                        if not keep_open:
+                            output = os.open(path, os.O_RDWR)
+                        stage = "pwrite"
+                        write_begin = time.monotonic_ns()
+                        assert os.pwrite(output, buf, 0) == GRAIN
                         written = time.monotonic_ns()
                         stage = "fsync"
-                        os.fsync(fd)
+                        if workload != "dirty-close":
+                            os.fsync(output)
+                        synced = time.monotonic_ns()
+                        stage = "close"
+                        if not keep_open:
+                            close_fd, output = output, None
+                            os.close(close_fd)
                         done = time.monotonic_ns()
                     except OSError as error:
                         raise RuntimeError(f"client {index} step {step} {stage}: {error}") from error
-                    rows.append((done - before, written - before, done - written))
+                    finally:
+                        if not keep_open and output is not None:
+                            os.close(output)
+                    if step >= 0:
+                        rows.append((done - before, written - write_begin, synced - written,
+                                     0 if keep_open else done - synced))
                 return rows, done
         finally:
-            os.close(fd)
+            if keep_open:
+                os.close(fd)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=clients) as threads:
         workers = [threads.submit(client, i) for i in range(clients)]
@@ -98,7 +119,33 @@ def timed(target, clients):
     columns = list(zip(*(row for rows, _ in results for row in rows)))
     seconds = (end - first[0]) / 1e9
     return dict(seconds=round(seconds, 6), mib_s=round(clients * STEPS * GRAIN / (1 << 20) / seconds, 5),
-                p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]), fsync_p95_ms=metrics(columns[2])), (first[0], end)
+                p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]), fsync_p95_ms=metrics(columns[2]),
+                close_p95_ms=metrics(columns[3]), writes=clients * STEPS), (first[0], end)
+
+
+def arena_use(member):
+    # The disposable comparison uses at most 32 data slots. Count ranges in
+    # its single physical leaf; refuse a new layout rather than guess.
+    copies = [pread(member, offset, FRAME) for offset in COPIES]
+    assert copies[0] == copies[1] == copies[2] and copies[0][:8] == b"TIDERNG1"
+    root = pread(member, (1 << 20) + word(copies[0], 48) * FRAME, FRAME)
+    assert root[64:72] == b"TIDAROT1" and word(root, 64 + 56) == GRANULES
+    at = word(root, 64 + 160 + 2 * 64)
+    page = pread(member, (1 << 20) + at * FRAME, FRAME)
+    assert page[64:70] == bytes((1, 0, 2, 0, 0, 0))
+    rows = int.from_bytes(page[70:72], "little")
+    assert 2 <= rows <= GRANULES
+    return dict(generation=word(copies[0], 40), capacity_bytes=GRANULES * GRAIN,
+                allocated_bytes=rows * GRAIN, free_bytes=(GRANULES - rows) * GRAIN)
+
+
+def zfs_use(name):
+    pool_size, pool_alloc, pool_free = map(int, command(
+        "zpool", "list", "-Hp", "-o", "size,alloc,free", name).split())
+    used, available, referenced = map(int, command(
+        "zfs", "list", "-Hp", "-o", "used,avail,refer", name).split())
+    return dict(pool_size=pool_size, pool_alloc=pool_alloc, pool_free=pool_free,
+                dataset_used=used, dataset_available=available, dataset_referenced=referenced)
 
 
 def split_barriers(path, window):
@@ -117,11 +164,12 @@ def split_barriers(path, window):
     return totals
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, workload="sync"):
+    arena = kind in ("arena", "arena-live")
     target, member = root / "mount", root / "member"
     target.mkdir()
     suffix = secrets.token_hex(4)
-    name = f"arena-qa-{suffix}" if kind == "arena" else f"tfovr{suffix}"
+    name = f"arena-qa-{suffix}" if arena else f"tfovr{suffix}"
     ids = tuple(secrets.token_hex(16) for _ in range(3))
     locks, sockets = root / "locks", root / "sockets"
     for path in (locks, sockets):
@@ -135,8 +183,11 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
 
     barrier_log = root / "barriers.bin"
 
-    def launch(*args, data=None, proc_env=None):
-        p = sp.Popen(args, env=proc_env if proc_env is not None else env, stdin=sp.PIPE if data is not None else sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+    def launch(*args, data=None, proc_env=None, title=None):
+        executable = args[0] if title else None
+        if title:
+            args = (title, *args[1:])
+        p = sp.Popen(args, executable=executable, env=proc_env if proc_env is not None else env, stdin=sp.PIPE if data is not None else sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         if data is not None:
             with p.stdin:
                 p.stdin.write(data)
@@ -144,9 +195,14 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
 
     def attach(trace_owner=False):
         nonlocal owner
-        if kind == "arena":
-            options = dict(env, LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log)) if trace_owner else env
-            owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids, data=KEY, proc_env=options)
+        if arena:
+            options = dict(env)
+            if kind == "arena-live":
+                options["TIDEFS_ARENA_QA_LIVE_WRITE"] = "1"
+            if trace_owner:
+                options.update(LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log))
+            owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids,
+                           data=KEY, proc_env=options, title=f"tidefsd {name}")
         else:
             owner = launch(stock, "pool", "import", name, "--foreground", "--mountpoint", target,
                            "-o", "noatime", "--devices", member)
@@ -155,7 +211,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
 
     def detach():
         nonlocal owner
-        if kind == "arena":
+        if arena:
             command("umount", target)
         elif kind == "stock":
             command(stock, "pool", "export", name, env=env)
@@ -170,14 +226,14 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         return [int(value) for value in disk.read_text().split()]
 
     try:
-        if kind == "arena":
+        if arena:
             command(binaries / "tidefs-arena-seed", member, name, *ids, str(GRANULES), data=KEY)
-        with member.open("r+b" if kind == "arena" else "x+b") as f:
+        with member.open("r+b" if arena else "x+b") as f:
             os.posix_fallocate(f.fileno(), 0, SIZE)
             os.fsync(f.fileno())
         stat = member.stat()
         assert stat.st_size == SIZE and stat.st_blocks * 512 >= SIZE
-        if kind == "arena":
+        if arena:
             for lane in ("read", "write"):
                 workers.append(launch(binaries / "tidefs-arena-host", lane, sockets, locks, "3", "2"))
                 until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} socket")
@@ -198,7 +254,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         mount_type = command("findmnt", "-rn", "-M", target, "-o", "FSTYPE").strip()
         assert mount_type == (b"zfs" if zfs_created else b"fuse"), mount_type
         expected = [bytes([65 + index]) * GRAIN for index in range(2)]
-        if kind != "arena":
+        if not arena:
             for path, data in zip(FILES, expected):
                 with (target / path).open("xb", buffering=0) as f:
                     assert f.write(data) == GRAIN
@@ -213,9 +269,22 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         for path, data in zip(FILES, expected):
             verify(target / path, data)
 
+        initial_use = arena_use(member) if arena else zfs_use(name) if zfs_created else None
         before = disk_stat()
-        row, window = timed(target, clients)
+        row, window = timed(target, clients, workload)
         after = disk_stat()
+        if arena:
+            final_use = arena_use(member)
+            row["publications_with_warmup"] = final_use["generation"] - initial_use["generation"]
+            assert row["publications_with_warmup"] >= clients * (WARM + STEPS)
+        elif zfs_created:
+            # Dirty close uses sync=always. Force normal TXG drain for the
+            # usage census outside the timing and device-counter windows.
+            command("zpool", "sync", name)
+            final_use = zfs_use(name)
+        else:
+            final_use = None
+        row.update(occupancy_start=initial_use, occupancy_end=final_use)
         if trace is not None:
             row["barriers"] = split_barriers(barrier_log, window)
             assert row["barriers"]["overwrite"]["count"] == clients * STEPS
@@ -238,7 +307,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
                     f"{name}@retained", f"{name}/verify")
             assert mounted(retained)
         for index, file in enumerate(FILES):
-            if kind == "arena":
+            if arena:
                 assert pread(member, DATA + index * GRAIN, GRAIN) == expected[index]
             elif kind == "stock":
                 assert command(stock, "snapshot", "extract", f"{name}@retained", file, env=env) == expected[index]
@@ -247,20 +316,20 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         if zfs_created:
             command("zfs", "destroy", f"{name}/verify")
             assert not mounted(retained)
-        if kind == "arena":
+        if arena:
             copies = [pread(member, offset, FRAME) for offset in COPIES]
             assert copies[0] == copies[1] == copies[2]
             row["selected_generation"] = word(copies[0], 40)
         elif zfs_created:
             row["zfs_alloc"] = int(command("zpool", "list", "-Hp", "-o", "alloc", name))
         detach()
-        event(arm=kind, clients=clients, round=round_no, result="ok", sectors=after[6] - before[6],
+        event(arm=kind, workload=workload, clients=clients, round=round_no, result="ok", sectors=after[6] - before[6],
               flushes=after[15] - before[15], **row)
         return row
     except Exception as error:
         log.seek(0, 2)
         log.seek(max(0, log.tell() - 1500))
-        event(arm=kind, clients=clients, round=round_no, result="failed", error=str(error),
+        event(arm=kind, workload=workload, clients=clients, round=round_no, result="failed", error=str(error),
               owner_log=log.read().decode(errors="replace"))
         return None
     finally:
@@ -287,7 +356,11 @@ def main():
     parser.add_argument("--stock", required=True, type=pathlib.Path)
     parser.add_argument("--trace-barriers", type=pathlib.Path,
                         help="run only the diagnostic Arena arms with this interposer")
+    parser.add_argument("--compare-live-write", action="store_true",
+                        help="compare ordinary arena WRITE replies through sync and close")
     args = parser.parse_args()
+    if args.compare_live_write and args.trace_barriers:
+        parser.error("live comparison must use uninstrumented binaries")
     scratch = args.scratch.resolve(strict=True)
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
             or os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")):
@@ -300,21 +373,28 @@ def main():
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0]
                     for p in (args.stock, *(args.bin_dir / f"tidefs-arena-{name}" for name in ("host", "mount", "seed")))})
-    arms = ("arena",) if args.trace_barriers else ARMS
-    for clients in (1, 2):
-        rows = {kind: [] for kind in arms}
-        for idx in range(3):
-            for kind in arms[idx:] + arms[:idx]:
-                with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
-                    result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk, trace=args.trace_barriers)
-                    if result is not None:
-                        rows[kind].append(result)
-        for kind, samples in rows.items():
-            if len(samples) == 3:
-                event(arm=kind, clients=clients, result="median", **{field: statistics.median(row[field] for row in samples)
-                      for field in ("mib_s", "p95_ms", "pwrite_p95_ms", "fsync_p95_ms", "reopen_read_ms")})
-            else:
-                event(arm=kind, clients=clients, result="incomplete", successful=len(samples))
+    workloads = LIVE_ARMS if args.compare_live_write else {"sync": ("arena",) if args.trace_barriers else ARMS}
+    complete = True
+    for workload, arms in workloads.items():
+        for clients in (1, 2):
+            rows = {kind: [] for kind in arms}
+            for idx in range(3):
+                for kind in arms[idx:] + arms[:idx]:
+                    with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
+                        result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk,
+                                         trace=args.trace_barriers, workload=workload)
+                        if result is not None:
+                            rows[kind].append(result)
+            for kind, samples in rows.items():
+                if len(samples) == 3:
+                    event(arm=kind, workload=workload, clients=clients, result="median",
+                          **{field: statistics.median(row[field] for row in samples) for field in
+                             ("mib_s", "p95_ms", "pwrite_p95_ms", "fsync_p95_ms", "close_p95_ms", "reopen_read_ms")})
+                else:
+                    complete = False
+                    event(arm=kind, workload=workload, clients=clients, result="incomplete", successful=len(samples))
+    if args.compare_live_write and not complete:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

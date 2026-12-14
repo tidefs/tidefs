@@ -485,3 +485,28 @@ off `master` until the full workload comparison and remaining gates pass.
 | Default mounted regression; WRITE/close wire regression | `7934e4cbfc9a78108fcf01632852ab5a08c365c31e5c3de7e395a68b5435684f`; `37333767059b0aac3225e48a879f92b7e9b24aba250fe5d401135ef4f01c6dac` |
 | Focused Linux library tests, 210 passed and 2 ignored | `2932f8e4e716eba0edf0d902dcf492d00579164ae30c44a2c8a9a8f0c1568f2d` |
 | Matched hashes of all changed code and fixture files, host and guest | `76989be2e19fd9f723f1d16a81137c4a84131072e62a1f35e4d7f9c372e934df` |
+
+## Measure the full early-WRITE loop
+
+Use `compare.py --compare-live-write` with the same uninstrumented arena
+binary on both arms. Only `arena-live` enables the early reply. Keep the
+same 32-grain arena and equal-length OpenZFS file members on the pinned
+scratch disk. Record actual data-grain use and OpenZFS pool/dataset usage.
+This comparison can identify a shifted wait; it cannot qualify occupancy
+parity across allocators.
+
+| Workload | Included in each timed iteration | OpenZFS comparator |
+| --- | --- | --- |
+| `sync` | Overwrite and `fsync` on a held descriptor | `sync=standard`; separately, `sync=always` |
+| `close-sync` | Open, overwrite, `fsync` and close | `sync=standard` |
+| `dirty-close` | Open, overwrite and close, no explicit sync | `sync=always` (stronger WRITE-return guarantee than early-WRITE) |
+
+Use eight warmups and 192 unique 128 KiB overwrites per client, one or two
+clients, and three rotating runs per arm. Do not retry failed operations or
+exclude failed arms. Check exact final and retained bytes after reimport.
+Count device-issued flushes, sectors and arena generation advance, including
+the warmups in those counts. The timed window excludes warmup and import.
+Score full-window throughput and the p95 of the complete operation; report
+component p95 values for attribution only. The previous qualification
+supplies the process-cut and injected-failure controls; clean reimport in
+the timing runner is not a new crash test.
