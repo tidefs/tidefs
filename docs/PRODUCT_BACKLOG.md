@@ -7086,10 +7086,12 @@ verdict, the repair outcome, or the owner refusal on stderr. A delivery
 failure does not imply the owner failed or rolled back a completed repair.
 Normal JSON and exit codes, text, and offline routes are unchanged.
 
-**Taken — snajpagent deeb, preserve live scrub reports when text stdout fails.**
-Check delivery of the owner's text report for Pool, volume, and snapshot
-scrub, retaining the verdict and findings on stderr if stdout fails. Leave
-JSON, owner refusals, repair, and offline scrub unchanged.
+**Live scrub retains its text report when stdout fails.**
+Pool, volume, and snapshot scrub check the text write and flush. If delivery
+fails, the CLI exits 1 and reports the delivery error and the owner's verdict
+and findings on stderr. Linux verified passing and failed committed-volume
+scans without member writes. Normal text, JSON, refusals, repair, and offline
+scrub are unchanged.
 
 **Live scrub JSON reports stdout errors without panicking.**
 Pool, volume, and snapshot scrub check the JSON write and flush for findings
