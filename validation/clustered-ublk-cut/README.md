@@ -2840,3 +2840,35 @@ performance. No runtime or formal model changed.
 | --- | --- |
 | One | `de8aef4cd6c885ccb38993b9199c7cc7f67edcfacdecd71f50d4315609787d10` |
 | Two | `02921e890358a9099a0e4ed779614dea30eb7a254bef531bb4aa29c941a62f26` |
+
+## Preserve disk admission through voter replacement
+
+Use `experiment/disk-credit-replacement` at `tidefs/tidefs@28977a267`
+with the same CLI as the preceding disk-credit trials. Run
+`--block-replace --replacement-reader --replacement-disk-credit` with
+`--rxe-root`, `--blocks 2`, and matching quota modules. The deployment has
+one 64 KiB disk allowance and no RAM retention.
+
+The original reader fills its disk extent over RXE. After the source
+returns its grant, quorum reports only the cached reader's grant.
+Maintenance entry refuses with no hold or replacement recorded. The same
+reader then returns exact bytes from disk (16 sectors, no RXE payload)
+before closing its extent, releasing its page range, and returning its
+grant. Quorum confirms an empty grant set before learner admission.
+
+The replacement fixture interrupts the joint transition before final
+append, restarts the voters and learner, and finishes the exact request.
+The old majority cannot confirm authority. With only one original and the
+promoted voter running, a fresh reader fills over RXE and then hits disk
+(16 sectors, no RXE payload) under fresh voter authorization. The reader
+and source return their grants through the successor quorum.
+
+This validates the existing drain fence and fresh disk admission after a
+membership change. It does not carry a live grant across replacement,
+test physical NVMe, or qualify performance. The fixture changed; the
+runtime and formal model did not.
+
+| Run | Summary log SHA-256 |
+| --- | --- |
+| Sole cached reader blocks maintenance | `2511785473c513d2c98d6689675eb4a696028def9d754a4cea102eacde4906e3` |
+| Earlier run with a live source as well | `a2a7aa1a2ffcd83d1af751aee357f87110e7a924343979eb3b692f7adad2c056` |
