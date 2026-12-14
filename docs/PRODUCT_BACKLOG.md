@@ -15183,18 +15183,15 @@ appears during the read, the writer discards the detached result and keeps
 the acknowledged-prefix drain on the guarded path. Open-with-truncate and
 buffered zero truncate are unchanged.
 
-**Taken — verify warm aligned mirrored FUSE shrink manifests off-lock (snajpagent).**
-For a clean truncate to a nonzero stored chunk boundary, reuse the peer
-manifest verifier only when the live allocation rows are already verified.
-An unrelated writer should sync while the peer manifest is held. Check
-exact EOF and discarded-byte isolation after reopen and regrowth; leave
-cold, partial, growth and zero-truncate admission unchanged.
-
 **Warm FUSE shrink to a nonzero chunk boundary confirms the manifest
 outside the Pool lock.** On primary and attached mounts, an unrelated
 writer synced during the held second read. Both baselines and the larger
 cold control waited. Reopen verified exact EOF and retained bytes; regrowth
-returned zeros. The live receipt check and publication ordering are unchanged.
+returned zeros. On an attached raw mirror, an unrelated writer also synced
+while the first peer manifest read was held; the baseline, cold aligned
+and warm partial controls waited. The mirror cases checked exact EOF and
+bytes after reopen, then zero-filled regrowth. The live receipt check and
+publication ordering are unchanged.
 
 **Warm FUSE resize verifies the boundary chunk and manifest together:**
 an unrelated writer synced during the held second manifest read for
