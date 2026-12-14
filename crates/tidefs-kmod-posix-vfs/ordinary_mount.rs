@@ -1277,6 +1277,7 @@ unsafe extern "C" fn tidefs_ordinary_write(
     bytes: *const u8,
     len: usize,
     timestamp: u64,
+    full_sync: bool,
 ) -> i32 {
     // SAFETY: the C caller pins the bounded buffer and the exclusive mount
     // reservation, and orders every writer access under its I/O mutex.
@@ -1289,11 +1290,19 @@ unsafe extern "C" fn tidefs_ordinary_write(
             let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
             let member = &*state.borrowed;
             let before = live.current.as_ref().unwrap_or(&state.namespace);
+            if full_sync {
+                live.writer.check_full_sync_extent(before, inode)?;
+            }
             if live
                 .writer
                 .at_checkpoint_limit(before, inode, offset, len)?
             {
-                live.checkpoint(member, write::Checkpoint::Eligible)?;
+                let mode = if full_sync {
+                    write::Checkpoint::Fsync(inode)
+                } else {
+                    write::Checkpoint::Eligible
+                };
+                live.checkpoint(member, mode)?;
             }
             // The range publisher does not supply an index delta here.
             live.frontier = None;
@@ -1304,7 +1313,17 @@ unsafe extern "C" fn tidefs_ordinary_write(
                 offset,
                 slice::from_raw_parts(bytes, len),
                 timestamp,
-            )
+            )?;
+            if full_sync {
+                // The selected log already carries these data. A failed fold
+                // (even before its first write) cannot undo the append. Do
+                // not acknowledge or let this owner continue on a data floor.
+                if let Err(error) = live.checkpoint(member, write::Checkpoint::Fsync(inode)) {
+                    live.writer.fence();
+                    return Err(error);
+                }
+            }
+            Ok(())
         })()
     };
     result.map_or_else(|e| e.to_errno(), |()| 0)

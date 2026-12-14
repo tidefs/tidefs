@@ -19,7 +19,7 @@ ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 				const u8 **bytes);
 
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
-			  u64 timestamp);
+			  u64 timestamp, bool full_sync);
 int tidefs_ordinary_grow(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			 u64 timestamp, struct tidefs_ordinary_attr *attr);
 int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
@@ -271,12 +271,12 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	u8 *bytes;
 	u64 now;
 	ssize_t rc;
-	bool grow;
+	bool grow, full_sync = iocb->ki_flags & IOCB_SYNC;
 
 	if (sb_rdonly(sb))
 		return -EROFS;
 	if (iocb->ki_pos < 0 ||
-	    (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT | IOCB_SYNC)))
+	    (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT)))
 		return -EOPNOTSUPP;
 	if (!len)
 		return 0;
@@ -285,7 +285,9 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	if (rc <= 0)
 		goto unlock;
 	grow = iocb->ki_pos == i_size_read(inode);
-	if (!grow && (rc != len || len > 4096 || !(iocb->ki_flags & IOCB_DSYNC))) {
+	if ((grow && full_sync) ||
+	    (!grow && (rc != len || len > 4096 ||
+		       !(iocb->ki_flags & (IOCB_DSYNC | IOCB_SYNC))))) {
 		rc = -EOPNOTSUPP;
 		goto unlock;
 	}
@@ -309,7 +311,7 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 			now = attr.times[1];
 		}
 	} else {
-		rc = tidefs_ordinary_write(view->state, inode->i_ino, iocb->ki_pos, bytes, len, now);
+		rc = tidefs_ordinary_write(view->state, inode->i_ino, iocb->ki_pos, bytes, len, now, full_sync);
 	}
 	if (!rc) {
 		inode_set_mtime_to_ts(inode, ns_to_timespec64(now));

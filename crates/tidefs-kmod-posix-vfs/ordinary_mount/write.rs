@@ -109,6 +109,20 @@ impl Writer {
         Ok(self.ranges.0.iter().all(|row| row.inode == inode))
     }
 
+    pub(super) fn check_full_sync_extent(&self, ns: &Namespace, inode: u64) -> Result<()> {
+        self.check()?;
+        // The metadata fold cannot combine pending writes to different
+        // inodes or materialize a multi-extent file. Reject these before
+        // selecting a data-only entry for the full-sync caller.
+        if self.ranges.0.iter().any(|row| row.inode != inode)
+            || ns.single_checkpoint_extent(inode, MAX_BYTES)?.is_none()
+        {
+            return Err(unsupported());
+        }
+        ns.inode_row(inode)?;
+        Ok(())
+    }
+
     fn check(&self) -> Result<()> {
         if self.fenced {
             return Err(code::EIO);
