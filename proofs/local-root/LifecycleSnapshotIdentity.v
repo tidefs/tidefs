@@ -366,3 +366,39 @@ Section OfflinePruneAdmission.
     destruct (list_eq_dec target_eq_dec admitted recovered); congruence.
   Qed.
 End OfflinePruneAdmission.
+
+(* One checkpoint changes visibility for the whole group. Its reclaim handoff
+   may fail, but cannot undo a confirmed deletion or authorize an unknown one. *)
+Inductive PruneGroupOutcome :=
+  | PruneGroupNotSelected
+  | PruneGroupSelectionUnknown
+  | PruneGroupSelected.
+
+Section MountedPruneGroup.
+  Variable name : Type.
+
+  Definition reported_prune_deletions (earlier group : list name) outcome :=
+    match outcome with
+    | PruneGroupSelected => earlier ++ group
+    | _ => earlier
+    end.
+
+  Definition prune_reclaim_handoff (group : list name) outcome :=
+    match outcome with
+    | PruneGroupSelected => group
+    | _ => []
+    end.
+
+  Theorem unconfirmed_prune_group_has_no_new_report_or_handoff earlier group outcome :
+    outcome <> PruneGroupSelected ->
+    reported_prune_deletions earlier group outcome = earlier /\
+    prune_reclaim_handoff group outcome = [].
+  Proof. destruct outcome; simpl; intuition. Qed.
+
+  Theorem confirmed_prune_group_is_reported_despite_handoff_failure earlier group :
+    reported_prune_deletions earlier group PruneGroupSelected = earlier ++ group.
+  Proof. reflexivity. Qed.
+End MountedPruneGroup.
+
+Print Assumptions unconfirmed_prune_group_has_no_new_report_or_handoff.
+Print Assumptions confirmed_prune_group_is_reported_despite_handoff_failure.

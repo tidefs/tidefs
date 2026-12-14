@@ -10943,18 +10943,8 @@ impl PoolDatasetOwner {
         let protect_snapshot_append = self.store.can_protect_ordinary_root()
             && checkpoint_retirement_enabled(self.store.pool())
             && self.mounted_mutation_quiescence_failure().is_none();
-        self.begin_mutation("delete snapshot")?; // was: let previous_state = self.filesystem.state.clone()
-        self.bump_generation();
-        self.filesystem.state.snapshots.remove(&name);
-        let source_dataset_path = self.mounted_dataset_path().to_string();
-        let authority_transition = self.dataset_catalog_mut().and_then(|catalog| {
-            snapshot::remove_snapshot_record_catalog_entry(catalog, &record, &source_dataset_path)
-        });
-        if let Err(error) = authority_transition {
-            self.rollback_mutation_delta();
-            return Err(error);
-        }
-        if let Err(error) = self.stage_raw_snapshot_release(&record, on_invalid_released_manifest) {
+        self.begin_mutation("delete snapshot")?;
+        if let Err(error) = self.stage_snapshot_removal(&name, &record, on_invalid_released_manifest) {
             self.rollback_mutation_delta();
             return Err(error);
         }
@@ -10964,6 +10954,20 @@ impl PoolDatasetOwner {
         let summary = self.force_commit_with_snapshot_admission(record.summary(), protect_snapshot_append)?;
         self.forget_released_snapshot_allocation(&record);
         Ok((summary, record))
+    }
+
+    /// Stage one deletion under the caller's mutation delta and selection.
+    fn stage_snapshot_removal(
+        &mut self,
+        name: &[u8],
+        record: &SnapshotRecord,
+        on_invalid_released_manifest: impl FnOnce(FileSystemError) -> Result<()>,
+    ) -> Result<()> {
+        self.bump_generation();
+        self.filesystem.state.snapshots.remove(name);
+        let source = self.mounted_dataset_path().to_owned();
+        snapshot::remove_snapshot_record_catalog_entry(self.dataset_catalog_mut()?, record, &source)?;
+        self.stage_raw_snapshot_release(record, on_invalid_released_manifest)
     }
 
     pub fn delete_snapshot(&mut self, name: impl AsRef<str>) -> Result<SnapshotSummary> {

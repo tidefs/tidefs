@@ -1774,6 +1774,80 @@ impl LocalFileSystem {
         self.apply_snapshot_prune(names, report)
     }
 
+    /// Keep a single undo record and one durable publication per bounded group
+    /// on the local raw mounted path. Other carriers keep per-snapshot commits.
+    pub(crate) fn prune_mounted_snapshots(
+        &mut self,
+        policy: SnapshotRetentionPolicy,
+    ) -> Result<SnapshotRetentionReport> {
+        const GROUP_SIZE: usize = 8;
+
+        self.ensure_mutation_allowed("prune mounted filesystem snapshots")?;
+        if !self.store.can_protect_ordinary_root()
+            || !crate::checkpoint_retirement_enabled(self.store.pool())
+            || self.mounted_mutation_quiescence_failure().is_some()
+        {
+            return self.prune_snapshots(policy);
+        }
+        let (names, mut report) = self.plan_snapshot_prune(policy);
+        if names.len() < 2 {
+            if names.is_empty() {
+                self.ensure_snapshot_authority_consistent()?;
+            }
+            return self.apply_snapshot_prune(names, report);
+        }
+        for names in names.chunks(GROUP_SIZE) {
+            if let Err(source) = self.commit_snapshot_prune_group(names, &mut report.pruned_snapshots) {
+                return Err(FileSystemError::SnapshotPruneGroupInterrupted {
+                    completed: report.pruned_snapshots.into_iter().map(|snapshot| snapshot.name).collect(),
+                    first: names[0].clone(),
+                    last: names[names.len() - 1].clone(),
+                    source: Box::new(source),
+                });
+            }
+        }
+        Ok(self.finish_snapshot_prune_report(report))
+    }
+
+    fn commit_snapshot_prune_group(
+        &mut self,
+        names: &[String],
+        completed: &mut Vec<SnapshotSummary>,
+    ) -> Result<()> {
+        self.ensure_snapshot_authority_consistent()?;
+        self.begin_mutation("prune snapshot group")?;
+        let staged = names.iter().map(|name| {
+            let (key, record) = self.snapshot_for_deletion(name)?;
+            let record = record.clone();
+            self.stage_snapshot_removal(&key, &record, Err)?;
+            Ok(record)
+        }).collect::<Result<Vec<_>>>();
+        let records = match staged {
+            Ok(records) => records,
+            Err(error) => {
+                self.rollback_mutation_delta();
+                return Err(error);
+            }
+        };
+        self.mark_inode_metadata_dirty(ROOT_INODE_ID);
+        self.mark_dir_dirty(ROOT_INODE_ID);
+        self.force_commit_with_snapshot_admission((), true)?;
+
+        // The entire group is selected before releasing extent pins. Report
+        // those deletions even if post-publication handoff fails.
+        for record in &records {
+            completed.push(record.summary());
+            self.forget_released_snapshot_allocation(record);
+        }
+        for record in &records {
+            if let Err(error) = self.enqueue_released_snapshot_deadlist(record) {
+                self.arm_mutation_reopen_fence();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     fn apply_snapshot_prune(
         &mut self,
         names: Vec<String>,

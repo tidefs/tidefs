@@ -132,6 +132,13 @@ pub enum FileSystemError {
         failed: String,
         source: Box<FileSystemError>,
     },
+    /// A mounted prune stopped at a group; only confirmed deletions are reported.
+    SnapshotPruneGroupInterrupted {
+        completed: Vec<String>,
+        first: String,
+        last: String,
+        source: Box<FileSystemError>,
+    },
 
     DirectoryNotEmpty {
         path: String,
@@ -382,13 +389,12 @@ impl fmt::Display for FileSystemError {
             }
             Self::DirectoryNotEmpty { path } => write!(f, "directory is not empty: {path}"),
             Self::SnapshotPruneInterrupted { completed, failed, source } => {
-                write!(f, "stopped at snapshot '{failed}': {source}; completed deletions: ")?;
-                if completed.is_empty() {
-                    write!(f, "none")?;
-                } else {
-                    write!(f, "{}", completed.join(", "))?;
-                }
-                write!(f, "; inspect the snapshot inventory before retrying")
+                write!(f, "stopped at snapshot '{failed}': {source}")?;
+                format_prune_completion(f, completed)
+            }
+            Self::SnapshotPruneGroupInterrupted { completed, first, last, source } => {
+                write!(f, "stopped at snapshot group '{first}' through '{last}': {source}")?;
+                format_prune_completion(f, completed)
             }
             Self::Unsupported { operation, reason } => {
                 write!(f, "unsupported {operation}: {reason}")
@@ -526,12 +532,23 @@ impl fmt::Display for FileSystemError {
     }
 }
 
+fn format_prune_completion(f: &mut std::fmt::Formatter<'_>, completed: &[String]) -> std::fmt::Result {
+    write!(f, "; completed deletions: ")?;
+    if completed.is_empty() {
+        write!(f, "none")?;
+    } else {
+        write!(f, "{}", completed.join(", "))?;
+    }
+    write!(f, "; inspect the snapshot inventory before retrying")
+}
+
 impl std::error::Error for FileSystemError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store(err) | Self::PublishOutcomeUncertain { source: err, .. } => Some(err),
             Self::PoolRuntime(err) => Some(err),
-            Self::SnapshotPruneInterrupted { source, .. } => Some(source.as_ref()),
+            Self::SnapshotPruneInterrupted { source, .. }
+            | Self::SnapshotPruneGroupInterrupted { source, .. } => Some(source.as_ref()),
             _ => None,
         }
     }

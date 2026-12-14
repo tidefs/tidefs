@@ -2920,7 +2920,7 @@ impl VfsLocalFileSystem {
         if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
             return live_admin_error(1, "snapshot prune requires a mounted Pool root");
         }
-        match fs.prune_snapshots(policy) {
+        match fs.prune_mounted_snapshots(policy) {
             Ok(report) => live_admin_ok_text(report.to_string()),
             Err(error) => live_admin_error(1, format!("snapshot prune: {error}")),
         }

@@ -75,6 +75,21 @@ Source: `crates/tidefs-local-filesystem/src/snapshot.rs` hold/release/check_dele
 in generations) only to `SnapshotKind::Snapshot` records. Clones and bookmarks
 are excluded. Held snapshots are reported as skipped but never pruned.
 
+For manual pruning through a quiescent mounted root on a single local raw
+member, up to eight deletions share one canonical publication. The owner
+checks the existing snapshot authority, stages the removals in policy order
+under one undo record, and retains extent pins until publication succeeds.
+A definite pre-selection failure restores the group. When selection cannot
+be confirmed, the owner requires reopen and the command reports only earlier
+confirmed deletions. A failure during reclaim handoff after confirmation
+reports the whole selected group as deleted, fences the owner, and does not
+claim that the underlying space was freed.
+
+Each group uses the existing checkpoint's admission and reclaim queue. The
+cap bounds how many released roots can add work to one checkpoint; each root
+still has the ordinary manifest-walk cost. No new on-disk format or replay
+path is needed. Pruning on other carriers remains per-snapshot.
+
 Source: `crates/tidefs-local-filesystem/src/snapshot.rs` prune_snapshots, SnapshotRetentionPolicy.
 
 ### 1.6 Object-protection contract
