@@ -55736,9 +55736,10 @@ all voters restarted; the replacement did not mount.
 This profile tested three voter processes and a Linux guest, not
 independently powered voters or recovery of an unrecoverable holder.
 
-**Taken — session 6952, locate the clustered FUSE handback stall with full stderr.**
-Capture the live holder's wait state and committed grant boundary before
-the queued-mount fixture stops it.
+**Taken — session 6952, keep FUSE abort teardown from waiting on full stderr.**
+Fix the blocking request-loop exit diagnostic in `tidefs-fuser` and
+verify clustered writer return after a real connection abort. The
+earlier queued-mount timeout did not recur in the sampled trials.
 
 **Fixed — return an unused filesystem grant after a failed signal check.**
 The [queued writer test](../validation/clustered-filesystem/README.md#fail-the-last-signal-check-after-receiving-an-offer)
