@@ -4285,9 +4285,11 @@ fn check_offline_redundant_volume_snapshot_scrub(erasure: bool) {
     for member in &members[1..] {
         File::create(member).unwrap().set_len(256 << 20).unwrap();
     }
-    assert_eq!(json(pool.create().args(&members[1..]).args([
+    let created = json(pool.create().args(&members[1..]).args([
         "--redundancy", label_policy, "--no-mount",
-    ]))["state"], "EXPORTED");
+    ]));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = &created["pool_guid"];
 
     let metadata = work.path().join("runtime");
     fs::create_dir(&metadata).unwrap();
@@ -4316,6 +4318,7 @@ fn check_offline_redundant_volume_snapshot_scrub(erasure: bool) {
             .args(&members).output().unwrap();
         let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
         assert_eq!(report["snapshot"], selector, "{report}");
+        assert_eq!(&report["pool_uuid"], uuid, "{report}");
         assert_eq!(report["state_source"], "offline-explicit-devices", "{report}");
         assert_eq!(report["repair_attempted"], false, "{report}");
         (output.status, report)
@@ -4379,6 +4382,56 @@ fn erasure_filesystem_snapshot_scrub_refuses_reconstructed_metadata() {
     check_redundant_filesystem_snapshot_scrub(
         tidefs_local_object_store::PoolRedundancyPolicy::erasure(2, 1),
     );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn offline_snapshot_scrub_identifies_same_name_pools() {
+    use std::io::Write;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut first = Pool::new(work.path(), "scrub-identity-first");
+    let mut second = Pool::new(work.path(), "scrub-identity-second");
+    second.name = first.name.clone();
+    let target = format!("{}@saved", first.name);
+    let absent = format!("{}@absent", first.name);
+    let mut previous_uuid = None;
+    for pool in [&mut first, &mut second] {
+        let created = json(pool.create().arg("--no-mount"));
+        let uuid = created["pool_guid"].as_str().unwrap();
+        assert_ne!(previous_uuid.as_deref(), Some(uuid));
+        pool.mount_again(&[]);
+        let mut file = File::create(pool.mount.join("file")).unwrap();
+        file.write_all(b"content retained in both Pools").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+        pool.export();
+        assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+        let scrub = |target: &str| {
+            ctl().args(["snapshot", "scrub", target, "--json", "--devices"])
+                .arg(&pool.member).output().unwrap()
+        };
+        let digest = || blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+        let before = digest();
+        let result: Value = serde_json::from_slice(&success(scrub(&target))).unwrap();
+        assert_eq!(result["pass"], true);
+        assert_eq!(result["snapshot"], target);
+        assert_eq!(result["pool"], pool.name);
+        assert_eq!(result["pool_uuid"], uuid, "offline scrub did not identify the opened Pool");
+
+        let missing = scrub(&absent);
+        assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+        let result: Value = serde_json::from_slice(&missing.stdout).unwrap();
+        assert_eq!(result["pass"], false);
+        assert!(result.get("pool_uuid").is_none(), "{result}");
+        assert!(result["scan_error"].as_str().unwrap().contains("not found"), "{result}");
+        assert_eq!(digest(), before);
+        assert!(!Path::new("/run/tidefs/import").join(uuid.replace('-', "")).exists());
+        previous_uuid = Some(uuid.to_owned());
+    }
 }
 
 #[test]
@@ -4782,9 +4835,11 @@ fn check_redundant_filesystem_snapshot_scrub_object(
     for member in &members[1..] {
         File::create(member).unwrap().set_len(256 << 20).unwrap();
     }
-    assert_eq!(json(pool.create().args(&members[1..]).args([
+    let created = json(pool.create().args(&members[1..]).args([
         "--redundancy", label_policy, "--no-mount",
-    ]))["state"], "EXPORTED");
+    ]));
+    assert_eq!(created["state"], "EXPORTED");
+    let uuid = &created["pool_guid"];
 
     let metadata = work.path().join("runtime");
     fs::create_dir(&metadata).unwrap();
@@ -4844,6 +4899,7 @@ fn check_redundant_filesystem_snapshot_scrub_object(
             .args(members).output().unwrap();
         let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
         assert_eq!(report["snapshot"], selector, "{report}");
+        assert_eq!(&report["pool_uuid"], uuid, "{report}");
         assert_eq!(report["state_source"], "offline-explicit-devices", "{report}");
         assert_eq!(report["repair_attempted"], false, "{report}");
         (output.status, report)
