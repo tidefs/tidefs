@@ -58532,10 +58532,19 @@ Linux grew a sparse volume past 2 TiB and synced a write above sector
 alias, the remaining tail hole, and the file synced during block retirement.
 This used the wide-DDR LiteX model and independent Pools, not a board.
 
-**Taken — FPGA gateware maintainer: attach virtio-fs to a quorum filesystem.**
-Use the existing canonical filesystem writer, not a local import or a
-software virtqueue. Linux must sync through the card, and the launcher
-must require both card drain and exact committed return before handback.
+Linux 7.3.8 synced and renamed a file through the LiteX virtio-fs function
+using three canonical filesystem voters. After the card drained and quorum
+committed the grant return, a different holder read the exact updated file.
+A lost overwrite reply returned `EIO` without stopping virtio-blk, and the
+restarted voters refused a new file holder while the first grant remained
+unresolved. A separate rejected admission exposed no grant to the card and
+left the original file available to a successor. These runs used the LiteX
+DDR model; the block port used an independent local Pool.
+
+**Taken — FPGA gateware maintainer: attach virtio-blk to a quorum volume.**
+Advertise and enforce one aligned 4 KiB request at the card. Route it to the
+canonical block writer and test Linux flush, handback, and an ambiguous
+write with real voters.
 
 Linux verified lost file sync replies with both datasets on one writable
 Pool import. The block function still synced after the file fence. The
