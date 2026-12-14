@@ -31910,10 +31910,12 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
-**Taken — snajpagent cache goal: keep invalid host RAM policy from stalling cache bypass.**
-Use the shared cache admission path and confirm a managed Linux reader
-can bypass invalid policy with a full diagnostic pipe without losing
-its exact read or grant return.
+**Integrated — bypass invalid host RAM policy without waiting on diagnostics.**
+Linux cache admission still disables retention on a policy error. A full
+stderr pipe no longer stalls that decision. In the [Linux ublk and RXE check](../validation/clustered-ublk-cut/README.md#bypass-invalid-host-ram-policy-with-a-full-stderr-pipe),
+the fixed reader served exact uncached reads and returned its grant, then
+a distinct writer advanced. The unfixed reader held a live grant and
+blocked before allocating a device. No cache limit or quorum rule changed.
 
 **Integrated — initialize the shared Linux host RAM policy.**
 Run `tidefsctl pool cache-ram-slots COUNT --initialize` as root before

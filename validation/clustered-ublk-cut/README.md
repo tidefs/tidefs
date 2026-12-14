@@ -111,6 +111,35 @@ unread. The reader must exit with status 1, save the drained checkpoint, and
 return its grant. Check the return with `volume-status`: the next writer
 must read both original blocks, sync a third, and verify all three.
 
+### Bypass invalid host RAM policy with a full stderr pipe
+
+Run with `--rxe-root RXE_TREE --invalid-ram-pipe check --blocks 2
+--member-mib 192`. The reader sees an invalid `/run/tidefs/cache-ram/limit`
+and starts with a full, blocking stderr pipe that the fixture never drains.
+The runner checks two exact direct read sweeps on the same ublk device.
+Both must fetch over RXE: invalid policy disables retention, not serving.
+The reader must drain and return its exact grant while leaving the source
+grant unchanged. After the source returns, a distinct writer verifies both
+blocks, syncs a third and reads all three. No cache or grant rule changes.
+
+Use `--invalid-ram-pipe control` with `tidefs/tidefs@aa8ba9068`.
+The control blocked in the kernel pipe write with a quorum-confirmed grant,
+no ublk disk and no peer payload. On Linux `7.0.0-44-generic`, the candidate
+completed both sweeps (64/4 RXE datagrams each) and the writer handoff.
+A separate candidate retry reached the disk but received RXE EIO on its
+first sweep; it is not counted as a pass. These are cache-admission and
+grant-return checks, not transport availability or performance results.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Unfixed CLI | `2dc366136c196d91568218e333e0b2ca0b92ead4074659503799f28257f5771b` |
+| Fixed CLI | `13c1eb3be647e6bd44642095838d48cf9b900963f2dd983b451ec22aef1104d7` |
+| Control log | `b4828289669b05d3da7749e4a4dd5693e46bbf99fbe2f66245959d683df2bd32` |
+| Candidate log | `c225549811c49385efb8b2dbf42058631c55fcb4b6d04f4355da628efaf60cfd` |
+| Cache and diagnostic tests | `5bd2cf63c39265d1c41723d255afc690664bab0b370e046c05655684b5da74a5` |
+| Rocq node RAM audit | `3fe43fc2d3f227e7b64c4911cbdd4476f23eeb9cd8f133e44bf593c6f3f67359` |
+| Rocq cluster delegation audit | `962fa5a220521cd37300b64112e4ec0bd1047256ad7164142a54e49df9190717` |
+
 ### Frame source with a full stderr pipe
 
 Run with `--rxe-root RXE_TREE --source-pipe-full --blocks 2 --member-mib 192`.
