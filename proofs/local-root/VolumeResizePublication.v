@@ -405,3 +405,19 @@ Qed.
 
 Print Assumptions mapped_tail_refuses_offline_writer.
 Print Assumptions offline_shrink_requires_safe_recovered_tail.
+
+(* Once the volume is published and the Pool cleanly exported, a delivery
+   failure must not turn its selected geometry into an unknown outcome. *)
+Definition deliver_offline_resize_receipt
+    (capacity generation resize_generation : nat) (written flushed : bool) :=
+  if andb written flushed then (true, None)
+  else (false, Some (capacity, generation, resize_generation)).
+
+Theorem failed_offline_resize_receipt_keeps_selected_geometry
+    (capacity generation resize_generation : nat) written flushed :
+  written = false \/ flushed = false ->
+  deliver_offline_resize_receipt capacity generation resize_generation written flushed =
+    (false, Some (capacity, generation, resize_generation)).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_offline_resize_receipt_keeps_selected_geometry.

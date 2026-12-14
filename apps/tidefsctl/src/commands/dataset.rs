@@ -1967,8 +1967,17 @@ fn handle_resize(args: DatasetResizeArgs) {
             live_args,
         )
     };
+    let receipt = format!(
+        "volume '{}' resized in pool '{}'\n  size={}  block_size={}  generation={}  resize_generation={}",
+        target.dataset,
+        target.pool,
+        crate::output::bytes(result.geometry.capacity_bytes),
+        crate::output::bytes(u64::from(result.geometry.block_size_bytes)),
+        result.generation,
+        result.resize_generation,
+    );
     if args.json {
-        print_json_or_exit(serde_json::json!({
+        let report = serde_json::json!({
             "ok": true,
             "operation": "resize",
             "pool": target.pool,
@@ -1977,17 +1986,10 @@ fn handle_resize(args: DatasetResizeArgs) {
             "block_size": result.geometry.block_size_bytes,
             "generation": result.generation,
             "resize_generation": result.resize_generation,
-        }));
+        });
+        write_dataset_stdout(command, &encode_json_or_exit(&report), Some(&receipt));
     } else {
-        println!(
-            "volume '{}' resized in pool '{}'\n  size={}  block_size={}  generation={}  resize_generation={}",
-            target.dataset,
-            target.pool,
-            crate::output::bytes(result.geometry.capacity_bytes),
-            crate::output::bytes(u64::from(result.geometry.block_size_bytes)),
-            result.generation,
-            result.resize_generation,
-        );
+        write_dataset_stdout(command, &receipt, Some(&receipt));
     }
 }
 
