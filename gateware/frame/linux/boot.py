@@ -65,7 +65,7 @@ def disconnect(peer, cli):
             print(f'PASSED {kind} disconnect, concurrent, unresolved and invalid restart refusal', flush=True)
 
 
-def launch_guest(stack, launch, kernel, initrd, blk_vm, fs_vm, cmdline=''):
+def launch_guest(stack, launch, kernel, initrd, blk_vm, fs_vm, cmdline='', guest_input=sp.DEVNULL):
     serial = stack.enter_context(tempfile.TemporaryFile())
     vm = launch(['qemu-system-x86_64', '-machine', 'pc,accel=kvm,memory-backend=ram',
                  '-object', 'memory-backend-memfd,id=ram,share=on,size=256M',
@@ -75,7 +75,7 @@ def launch_guest(stack, launch, kernel, initrd, blk_vm, fs_vm, cmdline=''):
                  '-append', 'console=ttyS0 rdinit=/init panic=-1 loglevel=4' + cmdline,
                  '-device', f'x-pci-proxy-dev,addr=04.0,multifunction=on,fd={blk_vm.fileno()}',
                  '-device', f'x-pci-proxy-dev,addr=04.1,fd={fs_vm.fileno()}'],
-                pass_fds=(fs_vm.fileno(), blk_vm.fileno()), stdin=sp.DEVNULL, stdout=serial)
+                pass_fds=(fs_vm.fileno(), blk_vm.fileno()), stdin=guest_input, stdout=serial)
     return vm, serial
 
 

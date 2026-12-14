@@ -26,6 +26,39 @@ finish_pair() {
 }
 cmdline=$($bb cat /proc/cmdline)
 case " $cmdline " in
+*\ tidefs-serial-replace\ *)
+    step() {
+        echo "$1"
+        IFS= read -r line </dev/ttyS0
+        [ "$line" = go ]
+    }
+    # FLR clears ACKNOWLEDGE. Reprobe the PCI transport, not just its child.
+    attach() {
+        bdf=0000:00:04.$2
+        echo "$bdf" >"/sys/bus/pci/drivers/virtio-pci/$1"
+    }
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb dd if=/bin/busybox of=/expected bs=4096 count=1
+    $bb dd if=/expected of=/dev/vda bs=4096 seek=1 count=1 conv=fsync
+    attach unbind 0
+    step 'SERIAL: block unbound'
+    $bb dd if=/expected of=/mnt/sibling bs=4096 count=1 conv=fsync
+    $bb sync /mnt
+    step 'SERIAL: file wrote while block retired'
+    attach bind 0
+    $bb dd if=/dev/vda of=/observed bs=4096 skip=1 count=1
+    $bb cmp /expected /observed
+    $bb umount /mnt
+    attach unbind 1
+    step 'SERIAL: file unbound'
+    $bb dd if=/expected of=/dev/vda bs=4096 seek=2 count=1 conv=fsync
+    step 'SERIAL: block wrote while file retired'
+    attach bind 1
+    $bb mount -t virtiofs "$tag" /mnt
+    $bb cmp /expected /mnt/sibling
+    finish_pair
+    echo 'PASSED Linux live serial replacement on both functions'
+    exit 0 ;;
 *\ tidefs-recovery-write\ *|*\ tidefs-snapshot-seed\ *|*\ tidefs-snapshot-change\ *)
     $bb mount -t virtiofs "$tag" /mnt
     data=/bin/busybox

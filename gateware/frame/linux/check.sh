@@ -3,14 +3,16 @@
 # Run unprivileged on a disposable x86-64 KVM host. No host disks or NICs.
 set -eu
 boot=boot.py
+mode=
 case ${1:-} in
     --tap) boot=tap.py; shift ;;
     --recovery) boot=recovery.py; shift ;;
     --snapshots) boot=snapshots.py; shift ;;
     --provision) boot=check_provision.py; shift ;;
+    --replace) boot=check_provision.py; mode=--replace; shift ;;
 esac
 usage() {
-    echo "usage: $0 [--tap|--recovery|--snapshots|--provision] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
+    echo "usage: $0 [--tap|--recovery|--snapshots|--provision|--replace] [--wide-ddr] [--profile PATH] VMLINUZ VIRTIOFS.KO.ZST" >&2
     exit 2
 }
 wide=
@@ -80,4 +82,4 @@ verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj"
 }
 sed -n 's/^%Warning-\([^:]*\):.*/\1/p' "$work/build.log" | sort | uniq -c
 "$work/obj/Vtidefs_ddr_sim" --contention </dev/null
-python3 -B "$here/$boot" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_ddr_sim" "$peer" "$cli"
+python3 -B "$here/$boot" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_ddr_sim" "$peer" "$cli" ${mode:+"$mode"}

@@ -33,7 +33,7 @@ def kill_owner(child):
 
 
 def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cut=False,
-              board_map=None, cut_retirement_reply=False):
+              board_map=None, cut_retirement_reply=False, replace=None, cut_rebind_reply=False):
     with ExitStack() as stack:
         def pair(kind=socket.SOCK_STREAM):
             return [stack.enter_context(sock) for sock in socket.socketpair(type=kind)]
@@ -43,7 +43,7 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             stack.callback(stop, child)
             return child
 
-        ports, owners = [], []
+        ports, owners, links = [], [], []
         for selection, root, history, token in attachments:
             proxy, pci = pair()
             mac, ethernet = pair(socket.SOCK_SEQPACKET)
@@ -51,7 +51,9 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             child, setup, errors = stack.enter_context(
                 manager(peer, history, selection, root, local, ethernet))
             local.close()
-            ethernet.close()
+            if replace is None:
+                ethernet.close()
+            links.append(ethernet)
             setup.settimeout(120)
             if token is not None:
                 require(receive(setup, ROOT.size) == token, 'recovery root changed')
@@ -73,7 +75,16 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
         model_mode = '--single-session'
         if board_map is not None:
             model_mode = '--cut-retirement-reply' if cut_retirement_reply else '--provision'
-        model = launch([card, *map(str, fds), model_mode], stdin=sp.DEVNULL, pass_fds=fds)
+        model_args = [card, *map(str, fds), model_mode]
+        if replace is not None:
+            request, model_control = pair(socket.SOCK_SEQPACKET)
+            mode_arg = '--cut-rebind-reply' if cut_rebind_reply else '--replace'
+            model_args = [card, *map(str, fds), mode_arg, str(model_control.fileno())]
+            fds += (model_control.fileno(),)
+        model = launch(model_args, stdin=sp.DEVNULL, pass_fds=fds)
+        if replace is not None:
+            model_control.close()
+            request.settimeout(120)
         if board_map is not None:
             platform.close()
             # Verilator allocates and initializes the full DDR model before
@@ -84,17 +95,41 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
             config = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'map.json'
             config.write_bytes(board_map)
             fds = tuple(sock.fileno() for sock in controls)
+            broker_args = []
+            if replace is not None:
+                ctl, supervisor = pair(socket.SOCK_SEQPACKET)
+                ctl.settimeout(120)
+                fds += (supervisor.fileno(),)
+                broker_args = ['--replacement-fd', str(supervisor.fileno())]
             broker = launch([sys.executable, '-B', Path(__file__).with_name('sume_control.py'),
-                             os.ttyname(slave), config, *map(str, fds)], stdin=fences, pass_fds=fds)
+                             os.ttyname(slave), config, *map(str, fds[:2]), *broker_args],
+                            stdin=fences, pass_fds=fds)
+            if replace is not None:
+                supervisor.close()
             fences.close()
+        guest_input = sp.DEVNULL
+        if replace is not None:
+            guest_input, guest_output = pair()
         vm, serial = launch_guest(stack, launch, kernel, initrd, blk[1], fs[1],
-                                  ' tidefs-' + mode)
+                                  ' tidefs-' + mode, guest_input)
+        if replace is not None:
+            guest_input.close()
+            steps = replace(stack, peer, attachments, owners, links, ctl, request, guest_output)
         for sock in (*blk, *fs):
             sock.close()
         try:
             until = time.monotonic() + 600
             while True:
                 data = os.pread(serial.fileno(), 1 << 20, 0).splitlines()
+                if replace is not None and steps(data):
+                    require(cut_rebind_reply and model.wait(timeout=120) == 0 and
+                            broker.wait(timeout=120) != 0, 'unconfirmed rebind unexpectedly succeeded')
+                    for child, setup, errors, _ in owners:
+                        require(child.wait(timeout=120) != 0 and not setup.recv(1),
+                                'short rebind reply certified clean return')
+                        errors.seek(0)
+                        require(b'missing card drain' in errors.read(), 'unexpected handback refusal')
+                    break
                 if cut and CUT in data:
                     for child, _, _, _ in owners:
                         kill_owner(child)
@@ -129,9 +164,11 @@ def run_guest(kernel, initrd, card, peer, attachments, mode, session, passed, cu
                         require(granted == session and closed >= opened >= expected and not setup.recv(1),
                                 'invalid recovered session return')
                     break
-                require(all(child.poll() is None for child, *_ in owners) and
-                        model.poll() is None and vm.poll() is None and
-                        (broker is None or broker.poll() is None), 'unexpected carrier exit')
+                require(all(child is None or child.poll() is None for child, *_ in owners),
+                        'unexpected owner exit')
+                require(model.poll() is None, f'unexpected card model exit: {model.returncode}')
+                require(vm.poll() is None, f'unexpected Linux exit: {vm.returncode}')
+                require(broker is None or broker.poll() is None, 'unexpected serial broker exit')
                 require(time.monotonic() < until, 'recovery guest timed out')
                 time.sleep(0.1)
         finally:

@@ -294,9 +294,9 @@ struct Board {
     unsigned enable_calls = 0;
     tidefs_bus bus{this, transfer, enable};
 
-    int serial = -1, fences = -1;
-    bool cut_retirement_reply = false;
-    tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {false, false}};
+    int serial = -1, fences = -1, supervisor = -1;
+    bool cut_retirement_reply = false, cut_rebind_reply = false;
+    tidefs_provision provisioning{&bus, this, read_serial, reply_serial, false, {}, {}};
     static int read_serial(void *context) {
         auto &board = *static_cast<Board *>(context);
         uint8_t byte;
@@ -306,8 +306,13 @@ struct Board {
     }
     static bool reply_serial(void *context, const uint8_t *bytes, unsigned count) {
         auto &board = *static_cast<Board *>(context);
-        if (board.cut_retirement_reply && board.provisioning.retired[0]) {
-            require(write(board.serial, bytes, 13) == 13, "failed to cut retirement reply");
+        bool retired = board.cut_retirement_reply && board.provisioning.retired[0];
+        bool admitted = board.cut_rebind_reply && bytes[12] == 4 && bytes[13] == TIDEFS_ACK;
+        if (admitted)
+            require(!board.provisioning.retired[0] && board.c.net_online && board.c.file_online,
+                    "reply cut before block replacement took effect");
+        if (retired || admitted) {
+            require(write(board.serial, bytes, 13) == 13, "failed to cut serial reply");
             // Let the host consume the partial reply before the PTY closes.
             uint8_t extra;
             require(recv(board.fences, &extra, 1, 0) == 0, "host accepted a partial reply");
@@ -373,7 +378,7 @@ struct Board {
         return map;
     }
     void cold_reset() {
-        provisioning.booted = provisioning.retired[0] = provisioning.retired[1] = false;
+        tidefs_provision_forget(&provisioning);
         c.net_online = c.file_online = c.ddr_admitted = 0;
         c.bar_reply_ready = 1;
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 1;
@@ -546,8 +551,23 @@ struct Board {
         for (;;) {
             pollfd fds[] = {{a, POLLIN, 0}, {b, POLLIN, 0},
                             {block.resample, POLLIN, 0}, {fs.resample, POLLIN, 0},
-                            {net.ethernet, POLLIN, 0}, {file.ethernet, POLLIN, 0}};
-            require(poll(fds, 6, 0) >= 0, "proxy poll");
+                            {net.ethernet, POLLIN, 0}, {file.ethernet, POLLIN, 0},
+                            {supervisor, POLLIN, 0}, {supervisor >= 0 ? serial : -1, POLLIN, 0}};
+            require(poll(fds, 8, 0) >= 0, "proxy poll");
+            if (fds[6].revents) {
+                char selected;
+                require(read(supervisor, &selected, 1) == 1 && (selected == 'B' || selected == 'F'),
+                        "invalid platform FLR request");
+                bool files = selected == 'F';
+                reset(files, true);
+                require((files ? file : net).drained(), "platform fence before MAC drain");
+                require(write(supervisor, &selected, 1) == 1, "lost platform FLR completion");
+            }
+            if (fds[7].revents && !tidefs_provision_once(&provisioning)) {
+                require(cut_rebind_reply && !provisioning.retired[0] && c.net_online && c.file_online,
+                        "live serial command failed");
+                return;
+            }
             if (fds[4].revents) net.receive(false);
             if (net.withheld == 2) require(file.sync_returned, "no file sync before second loss");
             if (fds[5].revents) file.receive(true);
@@ -634,7 +654,9 @@ int main(int argc, char **argv) try {
         return 0;
     }
     bool cut_retirement_reply = argc == 8 && string(argv[7]) == "--cut-retirement-reply";
-    bool provision = cut_retirement_reply || (argc == 8 && string(argv[7]) == "--provision");
+    bool cut_rebind_reply = argc == 9 && string(argv[7]) == "--cut-rebind-reply";
+    bool live_provision = cut_rebind_reply || (argc == 9 && string(argv[7]) == "--replace");
+    bool provision = live_provision || cut_retirement_reply || (argc == 8 && string(argv[7]) == "--provision");
     bool single_session = provision || (argc == 8 && string(argv[7]) == "--single-session");
     require(argc == 7 || single_session, "expected two PCI proxies, two MACs and two management streams");
     Board board;
@@ -643,6 +665,8 @@ int main(int argc, char **argv) try {
     board.file.connect(stoi(argv[4]), provision ? -1 : stoi(argv[6]));
     if (provision) {
         board.cut_retirement_reply = cut_retirement_reply;
+        board.cut_rebind_reply = cut_rebind_reply;
+        if (live_provision) board.supervisor = stoi(argv[8]);
         board.serial = stoi(argv[5]);
         board.fences = stoi(argv[6]);
         board.cold_reset();

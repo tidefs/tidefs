@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Exercise the serial management application with Linux and named owners."""
 
+import array
 import json
+import socket
+import struct
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
-from manager import binding, enroll, resume
+from manager import REPORT, binding, enroll, receive, resume
 from recovery import run_guest
-from storage import provision, require
+from storage import manager, provision, require
 
 
 def mapping(attachments):
@@ -21,18 +25,78 @@ def mapping(attachments):
     return config
 
 
-def check_unresolved(attachments):
-    for selection, _, history, _ in attachments:
+def live_steps(stack, peer, attachments, owners, links, ctl, request, guest, *, wrong=None, cut=False):
+    pending = iter((b'SERIAL: block unbound', b'SERIAL: file wrote while block retired',
+                    b'SERIAL: file unbound', b'SERIAL: block wrote while file retired'))
+    marker = next(pending)
+    retired = 0
+
+    def start_successor(selection, root, history, files):
+        successor, local = socket.socketpair()
+        with successor, local:
+            child, setup, errors = stack.enter_context(manager(peer, history, selection, root,
+                                                               local, links[files]))
+            setup.settimeout(120)
+            local.close()
+            token = b'F' if files else b'B'
+            fds = array.array('i', [successor.fileno()])
+            require(ctl.sendmsg([b'a' + token], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)]) == 2,
+                    'short successor request')
+        return child, setup, errors, None
+
+    def step(lines):
+        nonlocal marker, retired
+        if marker is None or marker not in lines:
+            return
+        files = marker in (b'SERIAL: file unbound', b'SERIAL: block wrote while file retired')
+        token = b'F' if files else b'B'
+        if marker.endswith(b'unbound'):
+            request.sendall(token)
+            require(request.recv(1) == token, 'FLR did not drain')
+            ctl.sendall(b'r' + token)
+            receipt = ctl.recv(2 + REPORT.size)
+            child, setup, errors, _ = owners[files]
+            require(len(receipt) == 2 + REPORT.size and receipt[:2] == b'r' + token,
+                    'missing selected clean retirement')
+            require(child.wait(timeout=120) == 0 and receive(setup, REPORT.size) == receipt[2:]
+                    and not setup.recv(1), 'manager did not confirm exact handback')
+            retired = REPORT.unpack(receipt[2:])[0]
+            require(retired > 0, 'wrong retired owner')
+            owners[files] = None, setup, errors, None
+        else:
+            if not files and wrong is not None:
+                child, setup, errors, _ = start_successor(*wrong, files)
+                require(ctl.recv(10) == b'xB', 'wrong successor was not refused')
+                require(child.wait(timeout=120) != 0 and not setup.recv(1),
+                        'wrong successor received a clean return')
+                errors.seek(0)
+                require(b'missing card drain' in errors.read(), 'wrong successor did not serve a grant')
+            selection, root, history, _ = attachments[files]
+            owners[files] = start_successor(selection, root, history, files)
+            reply = ctl.recv(10)
+            if cut:
+                require(not files and not reply, 'broker accepted a short successor reply')
+                return True
+            require(reply == b'a' + token + struct.pack('<Q', retired + 1), 'successor not admitted')
+        marker = next(pending, None)
+        guest.sendall(b'go\n')
+    return step
+
+
+def check_unresolved(attachments, sessions):
+    for (selection, _, history, _), last in zip(attachments, sessions, strict=True):
         with history.open('rb') as state:
             try:
                 resume(state.fileno(), binding(selection), None)
             except ValueError as error:
                 require('unresolved attachment handback' in str(error), 'wrong reopen refusal')
+                require(resume(state.fileno(), binding(selection), last)[0] == last + 1,
+                        'wrong unresolved session')
             else:
                 raise AssertionError('short retirement reply cleared busy history')
 
 
-def run(kernel, initrd, card, peer, cli):
+def run(kernel, initrd, card, peer, cli, mode=None):
     with tempfile.TemporaryDirectory() as work:
         live = []
         for kind in ('block', 'file'):
@@ -44,6 +108,22 @@ def run(kernel, initrd, card, peer, cli):
             live.append((selection, root, history, None))
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--replace':
+            # Use a real volume with the same MAC/attachment and session, but
+            # a different Pool and dataset. Do not retain it after refusal.
+            other = Path(work) / 'wrong'
+            other.mkdir(mode=0o700)
+            selection, root, _ = provision(cli, other, False)
+            history = other / 'history'
+            enroll(history, selection, 1)
+            run_guest(kernel, initrd, card, peer, live, 'serial-replace', 2,
+                      b'PASSED Linux live serial replacement on both functions',
+                      board_map=raw, replace=partial(live_steps, wrong=(selection, root, history)))
+            run_guest(kernel, initrd, card, peer, live, 'serial-replace', 4, None,
+                      board_map=raw, replace=partial(live_steps, cut=True), cut_rebind_reply=True)
+            check_unresolved(live, (4, 3))
+            print('PASSED durable replacement, sibling I/O, wrong successor and lost admission reply')
+            return
         run_guest(kernel, initrd, card, peer, live, 'snapshot-seed', 1,
                   b'PASSED Linux wrote both snapshot sources', board_map=raw)
         run_guest(kernel, initrd, card, peer, live, 'recovery-read', 2,
@@ -51,7 +131,7 @@ def run(kernel, initrd, card, peer, cli):
         run_guest(kernel, initrd, card, peer, live, 'recovery-read', 3,
                   b'PASSED Linux card reads after real owner loss', board_map=raw,
                   cut_retirement_reply=True)
-        check_unresolved(live)
+        check_unresolved(live, (3, 3))
         print('PASSED serial provisioning, clean returns and unresolved retirement after a lost reply')
 
 
