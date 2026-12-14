@@ -656,7 +656,7 @@ class Lab:
                 args += ['-drive', f'if=none,id=seed,file={self.tmp / "seed.img"},format=raw,readonly=on',
                          '-device', 'virtio-blk-pci,drive=seed,serial=cut-seed']
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
-                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
+                                    'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority', 'write-minority-pipe',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
                                     'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-ready-pipe', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'read-held-recall', 'read-source-name',
@@ -1125,21 +1125,51 @@ class Lab:
 
 
 def minority_write(lab, votes, leader, elected):
-    lab.spawn(4, 'write-minority')
+    lab.spawn(4, 'write-minority-pipe' if lab.opts.minority_writer_trace_pipe else 'write-minority')
     lab.wait('exact guard on the live writer', lambda: lab.has(4, 'CUT-MINORITY-WRITE-ARM'), 90)
     require(lab.has(4, 'CUT-EXACT write 1 ') and lab.has(4, 'CUT-EXACT read 1 ') and
             len(lab.write_calls) == 1 and next(iter(lab.write_calls))[0] == elected,
             'no acknowledged guard through the elected voter')
     lab.isolated_voters.update(set(votes) - {elected})
     traffic, writes = lab.traffic.copy(), lab.write_calls.copy()
+    refusals = r'cluster writer read: voter quorum; slot (\d+) round (\d+) byte 8392704:'
+    replies = r'cluster writer read: holder receive and validate reply; slot (\d+) round (\d+) byte 8392704:'
+    if lab.opts.minority_writer_trace_pipe:
+        commands = lab.vm[4].stdin
+        commands.write(b'WRITE-WITHOUT-QUORUM\n')
+        commands.flush()
+        lab.wait('minority read refuses with trace pipe full', lambda: lab.has(4, 'CUT-MINORITY-TRACE-FULL') or
+                 lab.has(4, 'CUT-MINORITY-TRACE-BLOCKED'), 30, holders=(4,))
+        quorum = {m.groups() for line in lab.lines[elected] if (m := re.search(refusals, line))}
+        require(any(int(slot) == elected for slot, _ in quorum) and lab.write_calls == writes and
+                all(lab.dropped_isolated[elected, other] for other in lab.isolated_voters),
+                'no isolated voter read refusal or an unexpected write during minority')
+        if lab.has(4, 'CUT-MINORITY-TRACE-BLOCKED'):
+            commands.close()
+            lab.wait('negative control read released by draining stderr', lambda: 4 not in lab.vm, 30, holders=(4,))
+            holder = {m.groups() for line in lab.lines[4] if (m := re.search(replies, line))}
+            require(lab.has(4, 'CUT-MINORITY-TRACE-RELEASED') and quorum & holder,
+                    'the blocked read was not isolated to its trace')
+            raise RuntimeError('full writer trace pipe blocked the Linux read refusal')
+        lab.isolated_voters.clear()
+        with commands:
+            commands.write(b'CHECK-RESTORED-WRITER\n')
+        lab.wait('same writer recovered and returned', lambda: 4 not in lab.vm, 90, holders=(4,))
+        grants = reissue_grants(lab, 4, 'CUT-MINORITY-TRACE-GRANTS')
+        require(len(grants) == 1 and grants[0]['holder'] == WRITERS[0] and grants[0]['mode'] == 'write' and
+                reissue_grants(lab, 4, 'CUT-MINORITY-TRACE-RETURNED') == [] and
+                lab.has(4, 'CUT-EXACT direct-one 1') and
+                not any(re.search(replies, line) for line in lab.lines[4]),
+                'the full pipe changed the writer grant, data or return')
+        print('PASS: full writer trace pipe did not delay exact minority EIO; same writer recovered and returned',
+              flush=True)
+        return
     with lab.vm[4].stdin as commands:
         commands.write(b'WRITE-WITHOUT-QUORUM\n')
     lab.wait('minority write and local teardown', lambda: 4 not in lab.vm, 75, holders=(4,))
     attempted = lab.write_calls - writes
     require(lab.has(4, 'CUT-MINORITY-WRITER-READ-EIO'), 'missing direct writer read refusal')
-    refusals = r'cluster writer read: voter quorum; slot (\d+) round (\d+) byte 8392704:'
     quorum = {m.groups() for line in lab.lines[elected] if (m := re.search(refusals, line))}
-    replies = r'cluster writer read: holder receive and validate reply; slot (\d+) round (\d+) byte 8392704:'
     holder = {m.groups() for line in lab.lines[4] if (m := re.search(replies, line))}
     require(any(int(slot) == elected for slot, _ in quorum & holder),
             'missing correlated voter quorum and holder reply refusals')
@@ -4107,6 +4137,8 @@ def main():
                         help='interrupt the first witness connection to the leader after minority recovery')
     parser.add_argument('--source-raft-split', choices=('until-warm', 'until-cold'),
                         help='restore the source voter Raft link after the first warm or cold recovery read')
+    parser.add_argument('--minority-writer-trace-pipe', action='store_true',
+                        help='fill the writer stderr before the minority Linux read')
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
     parser.add_argument('--writer-leader-cut', action='store_true', help='kill the elected voter between flushed writes on one open direct Linux descriptor')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
@@ -4475,6 +4507,8 @@ def main():
                                   not (opts.handoff or opts.rxe_cut or opts.leader_cut or opts.failed_drain or
                                        opts.minority_read or opts.warm_minority_read)),
             '--issue-cut requires healthy RXE and room for one additional test block')
+    require(not opts.minority_writer_trace_pipe or opts.minority_write,
+            '--minority-writer-trace-pipe requires --minority-write')
     require(not opts.minority_write or (opts.blocks == 1 and not (
             opts.rxe_cut or opts.leader_cut or opts.minority_read or opts.warm_minority_read or
             opts.write_cut or opts.return_cut or opts.issue_cut or opts.handoff or opts.failed_drain)),

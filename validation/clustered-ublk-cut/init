@@ -1252,7 +1252,7 @@ probe-operator-current|probe-expired-operator|operator-hold|operator-reissued-mi
     esac
     poweroff -f
     ;;
-write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-missing-gid|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-minority-pipe|write-recall|write-recall-pipe|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|cancel-writer-ticket|check-abandoned-ticket|probe|probe-busy|probe-lost-reader|probe-source-grant|probe-maintenance|probe-expired-holder|read|read-missing-gid|read-cut|read-source-kill|read-source-return|read-reply-cut|read-ready-pipe|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-return-crash|read-source-drain|read-idle-return|read-idle-pipe|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|read-source-name|read-held-recall|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     if [ -f /ublk.ko ]; then
         insmod /ublk.ko || fail 'load ublk module'
         ublk_driver=module
@@ -1756,7 +1756,7 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
     fi
     if [ "$mode" = handoff ] || [ "$mode" = handoff-fragment ] || [ "$mode" = write-successor ]; then
         writer --handoff-timeout 60 >/holder.log 2>&1 &
-    elif [ "$mode" = write-recall-pipe ]; then
+    elif [ "$mode" = write-recall-pipe ] || [ "$mode" = write-minority-pipe ]; then
         busybox mkfifo -m 600 /writer-stderr || fail 'make live writer stderr pipe'
         exec 4<>/writer-stderr
         cat </writer-stderr >/holder.log 4>&- &
@@ -2255,10 +2255,62 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         echo 'CUT-OLD-WRITER-RETURNED'
         poweroff -f
     fi
-    if [ "$mode" = write-minority ]; then
+    if [ "$mode" = write-minority ] || [ "$mode" = write-minority-pipe ]; then
         consumer write "$socket" "$count" && consumer read "$socket" "$count" || { cat /holder.log; fail 'exact guard before minority'; }
+        if [ "$mode" = write-minority-pipe ]; then
+            kill -TERM "$stderr_reader" || fail 'stop draining writer trace'
+            wait "$stderr_reader" 2>/dev/null || :
+            consumer fill-source-pipe || fail 'fill writer trace pipe'
+        fi
         echo 'CUT-MINORITY-WRITE-ARM'
         IFS= read -r action </dev/ttyS0 && [ "$action" = WRITE-WITHOUT-QUORUM ] || fail 'missing minority write command'
+        if [ "$mode" = write-minority-pipe ]; then
+            busybox dmesg -n 3 || fail 'set console log level'
+            consumer minority-writer-read /dev/ublkb0 4>&- &
+            read_pid=$!
+            i=0
+            while kill -0 "$read_pid" && [ "$i" -lt 100 ]; do
+                i=$((i+1))
+                sleep .1
+            done
+            consumer check-source-pipe || fail 'writer trace pipe is no longer full and blocking'
+            if kill -0 "$read_pid"; then
+                cat /proc/"$pid"/task/*/wchan 2>/dev/null | grep -Fq 'pipe_write' || fail 'writer not blocked on stderr'
+                echo 'CUT-MINORITY-TRACE-BLOCKED'
+                # Negative control: prove that only draining the pipe releases the read.
+                busybox dd if=/writer-stderr of=/dev/null bs=4096 count=1 2>/dev/null || fail 'drain full stderr page'
+                cat </writer-stderr >>/holder.log 4>&- &
+                wait "$read_pid" || fail 'writer read did not refuse after stderr drained'
+                i=0
+                until grep -Fq 'cluster writer read: holder receive and validate reply;' /holder.log; do
+                    i=$((i+1)); [ "$i" -lt 50 ] || fail 'missing blocked read trace'
+                    sleep .1
+                done
+                cat /holder.log
+                echo 'CUT-MINORITY-TRACE-RELEASED'
+                poweroff -f
+                exit 0
+            fi
+            wait "$read_pid" || fail 'full writer trace pipe prevented exact EIO'
+            echo 'CUT-MINORITY-TRACE-FULL'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = CHECK-RESTORED-WRITER ] || fail 'missing quorum restore command'
+            i=0
+            until tidefsctl cluster volume-status --deployment /deployment.toml --holder "$writer_holder" \
+                    --private-key /cert/writer.key --json >/status.log 2>&1; do
+                i=$((i+1)); [ "$i" -lt 20 ] || { cat /status.log; fail 'no fresh quorum after restoring network'; }
+                sleep .2
+            done
+            printf 'CUT-MINORITY-TRACE-GRANTS '; cat /status.log
+            kill -0 "$pid" && [ -b /dev/ublkb0 ] && [ -S "$socket" ] || fail 'original writer did not survive refused read'
+            consumer direct-one /dev/ublkb0 1 || fail 'original block changed after refused read'
+            kill -TERM "$pid" && wait "$pid" || fail 'original writer did not retire after quorum restored'
+            consumer check-source-pipe || fail 'writer trace was drained or became nonblocking'
+            cat /holder.log
+            [ ! -S "$socket" ] && [ ! -e /dev/ublkb0 ] || fail 'stale original writer disk or socket'
+            grant_view CUT-MINORITY-TRACE-RETURNED
+            poweroff -f
+            exit 0
+        fi
         consumer minority-writer-read /dev/ublkb0 || { cat /holder.log; fail 'minority writer read did not return Linux EIO'; }
         consumer minority-write /dev/ublkb0 "$count" || { cat /holder.log; fail 'minority write did not return Linux EIO'; }
         if wait "$pid"; then cat /holder.log; fail 'faulted writer exited cleanly'; fi

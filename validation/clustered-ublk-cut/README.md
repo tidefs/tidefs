@@ -2811,7 +2811,14 @@ For an unexpected writer read error, set `TIDEFS_TRACE_WRITER_READ=1` on the
 foreground writer and all voters before attaching. Collect both sets of logs.
 The trace records failed phases, including quorum, applied grant or root,
 member read, transport, and local publication. It does not change routing,
-retry a failed read, or include block contents.
+retry a failed read, or include block contents. A full stderr pipe can drop
+trace lines; their absence does not prove a read succeeded.
+
+Run `--minority-write --minority-writer-trace-pipe --blocks 1 --member-mib 192`
+to fill the writer's stderr after a synced guard write. The direct read must
+return `EIO` without changing the buffer. After restoring quorum, the same
+writer must read the guard block and return its grant with stderr still full.
+This variant does not issue a write in minority.
 
 ## Cut the writer while it still holds the grant
 

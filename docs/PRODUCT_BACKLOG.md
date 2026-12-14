@@ -7796,10 +7796,20 @@ restart check also passed. Skipping the source does not return a prior grant.
 | Installed CLI | `5e138b52fe9ea18ffc3d6e699ad07c2d3f54737e55716098a9de249754601c70` |
 | Occupied-port and ordinary consoles and switch traces | `0717d7ff520f9a3e695cbf298a15302707c51a17207b7ce0f7673fab70e825fa` |
 
-**Taken — session nine, clustered writer read refusal with full trace stderr.**
-After loss of quorum, the old writer blocked in stderr before returning the
-failed direct ublk read. Preserve the refusal and the writer pin rules without
-waiting for a trace consumer.
+**Fixed — a full writer-read trace pipe no longer delays Linux `EIO`.**
+In the [installed Linux check](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff),
+the old writer blocked on stderr after a voter refused the read in minority.
+Draining the pipe released the same read and exposed its correlated trace.
+The candidate returned direct `EIO` without changing the buffer or draining
+stderr. After quorum was restored, the same writer read the original block,
+retired its device and socket, and returned its grant. The ordinary
+minority-write control still refused the write and retained its grant after
+voter restart. The Rocq suite passed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `d0920e5d5235e4faabd2545eaa7dddc031b0da2505ae3a9d75a3ffaa6ce46218` |
+| Matched Linux console and switch archive | `ca94babbbf043868bfd0c80b989ef65cb2110092b3e2cbcb885feb8746fc663a` |
 
 **Fixed — clustered RDMA uses the configured local GID, not index zero.**
 The [installed Linux RXE check](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
