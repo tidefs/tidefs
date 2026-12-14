@@ -1568,6 +1568,29 @@ passed 12 first-operation trials, including first overwrite and `fsync`
 after the loss of each voter. Each also checked minority refusal, exact
 edit history, cold readback and grant handback.
 
+#### Independent signed first-overwrite repeat
+
+On the [disconnected install of `tidefs/tidefs@963aab361`](../offline-transfer/README.md#offline-verified-963aab361),
+the first overwrite on the original FUSE descriptor succeeded in six
+leader-loss trials (1.772 to 2.528 s), covering the loss of each voter.
+Two elections had one split vote each. All trials checked exact edit
+history, minority refusal, exact cold bytes, and committed grant return.
+The three voter processes and mount ran on one stock Linux
+`6.8.0-147-generic` host. None of these trials saw repeated splits.
+
+With all observation routes interrupted for up to 3.25 s, the first
+overwrite returned `EIO` in 2.504 s after 12 new connections. The fixture
+verified the original bytes and checked all journals for even an
+uncommitted second edit before issuing another operation. The subsequent
+overwrite and `fsync` both succeeded in separate 2.2 s interruption
+windows, with exact cold readback and committed return.
+
+`FilesystemMount` passed Rocq and `rocqchk`: overwrite requires a fresh
+inode observation, a failed first write keeps its error, and bounded sync
+rechecks do not resolve an uncertain edit. These rules do not bound Raft
+election duration. Combined run log SHA-256: `8a86047ed40a65f318c12f44f6e5b06ec528a06782bf0fe211a2e73a24fd0e05`.
+Rocq log SHA-256: `654a9caf9a3b208b7ca141661c830a4df288900dc6247ea1839d5b5888f04d99`.
+
 ### Late observation recovery
 
 Use `--mounted --overwrite --observe-window` to isolate the holder's

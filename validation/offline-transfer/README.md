@@ -1232,3 +1232,25 @@ The QA signer is not an official release signer.
 | Signed transfer manifest | `ff332d873f3a3e76a78a28289804181ec172f84d5896dd2867d221d4ce1f818f` |
 | Receiver runtime manifest | `d5bbe5f182a9546deba7b710c7d20e68b5001cc1f627abfcd5c50c9014f4dc3d` |
 | Offline install and local recovery | `bb74eb3c24b2f9f5a7d797912275b35725f3c05e9787616a5c92b7ddddefefd5` |
+
+<a id="offline-verified-963aab361"></a>
+
+### Signed receiver with cold mirror FLUSH, scrub, and clustered checks
+
+The disconnected install from `tidefs/tidefs@963aab361fca198fcb28fe7e83e3770cef7b2255` on December 14,
+2026 UTC verified 28 closure paths and rejected all eight invalid
+transfers. The local VM passed cut, corruption refusal, native hardlink
+recovery and acknowledged 2,048-block replay with packaged Linux 7.3.8.
+The same CLI passed [cold ready-pair mirror FLUSH](../standalone-volume-read-progress/README.md#signed-cold-ready-pair-flush),
+[live and exported scrub](../snapshot-scrub/README.md#independent-signed-live-and-exported-scrub),
+[clustered FUSE first overwrite](../clustered-filesystem/README.md#independent-signed-first-overwrite-repeat),
+and [clustered guest socket refusal](../guest-block/README.md#independent-signed-guest-socket-refusal).
+The QA signer is not an official release signer. These checks do not
+qualify repeated split votes, RXE after source rejoin, or throughput.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `d284c1d258437ec82b1b067017012a648c6e1a795931ba3b83261fcad3a0908d` |
+| Signed transfer manifest | `2991d4b9e9d44f98e7491d28d33b0b5c947e0bd621af021c70e2a6fae53735c6` |
+| Receiver runtime manifest | `28ed881eb7362ec36c72df81ca895138eac89594066079a9452171bcd20d6925` |
+| Offline install and local recovery | `08bf556463ed565577f01ef28e867787b2082b294aa9132ef5670bb1cd8f2abd` |

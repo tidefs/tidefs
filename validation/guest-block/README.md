@@ -185,6 +185,23 @@ quorum index, grants, or ticket. A fresh guest reads both exact pages and
 the hole, then the holder returns its grant. On x86-64, set
 `TIDEFS_TEST_GUEST_ARCH=x86_64` and use an x86-64 kernel and matching BusyBox.
 
+#### Independent signed guest socket refusal
+
+The [disconnected install of `tidefs/tidefs@963aab361`](../offline-transfer/README.md#offline-verified-963aab361)
+refused the unbindable path before activating the holder. Quorum stayed at
+applied index 7, with neither a grant nor a ticket. The original guest
+had written and flushed a page on each side of a leader process stop.
+A fresh Linux 7.3.8 guest read both exact pages and the intervening hole;
+its holder returned the grant at committed index 10. The three voters
+were processes on one host. This does not test independent voter kernels
+or the no-fence arm.
+
+Rocq and `rocqchk` checked `BlockGuestSocket`: a failed bind spends no
+activation or grant, a reservation does not authorize service, and a
+serving guest still requires a fence before return. Carrier log SHA-256:
+`11afbc51f27c6d3b64f8e48ba4a5163e04d1b3bd02c05574ba6b74ac0b9aacc1`. Combined model and run log SHA-256:
+`f41f5dc2246423833771d5add026ee2549451173d6f76daf90b2787dd5f74422`.
+
 ### Independent voter kernels and minority refusal
 
 Run in a disposable x86-64 Linux host with KVM, a writable ext4-backed test

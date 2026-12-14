@@ -399,6 +399,21 @@ persistence.
 | Four-arm ublk run and Rocq check | `c8f7b49a2812efe1da3d936e3ad3c2253e1d8baad176805f5d132a6dfef5c2f5` |
 | Normalized guest outcomes | `abe87a31b49800679b1b5a783cbee05f49373b43f30c52cdba78528fd391fdfd` |
 
+### Signed cold ready-pair FLUSH
+
+The [disconnected install of `tidefs/tidefs@963aab361`](../offline-transfer/README.md#offline-verified-963aab361)
+held the first receipt reservation append on a cold mirror with Linux
+7.3.8 ublk. Neither FLUSH replied or selected a root during the hold.
+Releasing it selected only generation 7 on each member. Failing that
+append in a separate arm selected no successor: both FLUSHes and both
+retries returned `EIO`. All three volumes reopened byte-for-byte in
+both arms, with the original bytes in the failed arm.
+
+Rocq and `rocqchk` checked `ReceiptCeiling`: the reservation requires
+both exact copies, a failed marker fences both requests, and repricing
+requires a funded, verified marker. These are not timing or power-cut
+results. Run and model log SHA-256: `c63020b5cd14a329f7547334a25b82c66d1c4890cac7c4c989a946512632f866`.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to
