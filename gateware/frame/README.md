@@ -312,6 +312,12 @@ gateware/frame/linux/check.sh --recovery --profile "$install_dir/profile" \
     "/boot/vmlinuz-$release" "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
 ```
 
+Run `--sparse` to punch a hole across content-chunk boundaries and verify
+the result after cold handback. The fixture uses TideFS's default 128 KiB
+chunks: `SEEK_DATA` and `SEEK_HOLE` distinguish the unmapped middle chunk;
+the partial edges stay mapped but read back as zero. The guest also
+checks the preserved file bytes and a separate block payload on both boots.
+
 By default each link carries one Ethernet frame per local `SOCK_SEQPACKET`
 message. To exercise Linux Ethernet forwarding, run the same command with
 `--tap` before the kernel path. First have the test supervisor create a

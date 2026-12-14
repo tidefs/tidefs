@@ -105,7 +105,47 @@ static void check_tree(int readback) {
     puts("Linux: directory listings, moved inode, relative symlink and 4097-byte user xattr verified");
 }
 
+static void sparse_file(int seed) {
+    // Use the default content chunk. Allocate both boundaries and verify
+    // exact bytes without transferring entire chunks through the simulator.
+    enum { PAGE = 4096, CHUNK = 128 * 1024, SIZE = 3 * CHUNK };
+    static const off_t data_pages[] = {
+        CHUNK - 2*PAGE, CHUNK - PAGE, CHUNK, 2*CHUNK - PAGE, 2*CHUNK, 2*CHUNK + PAGE,
+    };
+    unsigned char data[PAGE], got[PAGE];
+    struct stat st;
+    int fd = open("/mnt/sparse", seed ? O_CREAT | O_EXCL | O_RDWR : O_RDONLY, 0600);
+    CHECK(fd >= 0);
+    if (seed) {
+        CHECK(ftruncate(fd, SIZE) == 0);
+        for (size_t n = 0; n < sizeof data_pages / sizeof *data_pages; n++) {
+            memset(data, 0x37 + n, PAGE);
+            CHECK(pwrite(fd, data, PAGE, data_pages[n]) == PAGE);
+        }
+        CHECK(fsync(fd) == 0);
+        CHECK(lseek(fd, CHUNK - PAGE, SEEK_HOLE) > CHUNK);
+        CHECK(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+                       CHUNK - PAGE, CHUNK + 2*PAGE) == 0);
+        CHECK(fsync(fd) == 0);
+    }
+    CHECK(fstat(fd, &st) == 0 && st.st_size == SIZE);
+    CHECK(lseek(fd, CHUNK - 2*PAGE, SEEK_DATA) == CHUNK - 2*PAGE);
+    CHECK(lseek(fd, CHUNK - PAGE, SEEK_HOLE) == CHUNK);
+    CHECK(lseek(fd, CHUNK + 17, SEEK_HOLE) == CHUNK + 17);
+    CHECK(lseek(fd, CHUNK, SEEK_DATA) == 2*CHUNK);
+    CHECK(lseek(fd, SIZE, SEEK_DATA) == -1 && errno == ENXIO);
+    for (size_t n = 0; n < sizeof data_pages / sizeof *data_pages; n++) {
+        memset(data, n == 0 || n == 5 ? 0x37 + n : 0, PAGE);
+        CHECK(pread(fd, got, PAGE, data_pages[n]) == PAGE && !memcmp(data, got, PAGE));
+    }
+    CHECK(close(fd) == 0);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "sparse-seed") || !strcmp(argv[1], "sparse-read"))) {
+        sparse_file(!strcmp(argv[1], "sparse-seed"));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "discard")) {
         int disk = open("/dev/vda", O_RDWR);
         uint64_t span[2] = { 15 * 4096, 4096 };

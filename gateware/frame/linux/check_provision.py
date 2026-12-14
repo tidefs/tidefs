@@ -283,6 +283,13 @@ def run(kernel, initrd, card, peer, cli, mode=None):
             members.append(member)
         config = mapping(live)
         raw = json.dumps(config).encode()
+        if mode == '--sparse':
+            for session, method in enumerate(('sparse-seed', 'sparse-read'), start=1):
+                run_guest(kernel, initrd, card, peer, live, method, session,
+                          b'PASSED Linux found the file hole and retained bytes on both devices',
+                          board_map=raw, configured=True)
+            print('PASSED sparse file survived a cold handback')
+            return
         if mode == '--zeroes':
             for session, method in enumerate(('zero-preserve', 'zero-unmap'), start=1):
                 run_guest(kernel, initrd, card, peer, live, method, session,
