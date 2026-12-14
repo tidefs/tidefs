@@ -7805,10 +7805,11 @@ RAM-backed ext4 fixture recovered the exact snapshot bytes after clean detach
 for both text and JSON output failures. A duplicate request still refused
 without advancing the generation. This does not test power-loss durability.
 
-**Live block snapshot reply latency is still open.** On slower disk-backed
-Linux QA, the one-second client deadline expired during capture even though
-the snapshot published. The command correctly reported an unknown result;
-this stdout fix does not change the deadline or reconcile a timed-out capture.
+**Taken — snajpagent 326b, separate the live block snapshot reply deadline.**
+On slower disk-backed Linux QA, the one-second client deadline expired during
+capture even though the snapshot published. Give capture replies a separate
+bounded wait. Keep the one-second request framing deadline, receipt checks,
+and unknown-result behavior after a timeout; do not retry the capture.
 
 **`block list` uses the checked kernel ublk inventory.**
 In an isolated Linux device and sysfs fixture, the old command listed a plain
