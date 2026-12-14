@@ -18056,6 +18056,11 @@ Require the Linux source filesystem to remain visible before live extraction
 publishes output. Check refusal without creating a file, then remove the
 cover and verify the saved bytes. Offline extraction is unchanged.
 
+**Taken — snajpagent 326b, visible source for live filesystem snapshot scrub.**
+Refuse live scrub of a filesystem snapshot while its Linux mount is hidden.
+Check root and named sources before and after removing an ancestor cover.
+Keep volume scrub, offline scrub, and extraction unchanged.
+
 **Snapshot extract refuses occupied output before contacting the live owner.**
 Linux tests verify that an existing file or dangling symlink is refused even
 when the Pool is exported. Stdout extraction and fresh same-mount output
