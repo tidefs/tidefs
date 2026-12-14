@@ -381,3 +381,15 @@ Proof. reflexivity. Qed.
 
 Print Assumptions unconfigured_cache_refuses_initialization.
 Print Assumptions final_guard_drain_allows_complete_initialization.
+
+(* Snapshot governors enter the same cell roster as the peer read role;
+   a refusal exposes no clean-cache budget to that governor. *)
+Definition snapshot_budget configured admitted cell legacy :=
+  if configured : bool then if admitted : bool then cell else 0 else legacy.
+Theorem snapshot_bound configured_credit cell legacy :
+  snapshot_budget true configured_credit cell legacy <= cell.
+Proof. unfold snapshot_budget. destruct configured_credit; lia. Qed.
+Theorem denied_snapshot_has_no_budget cell legacy : snapshot_budget true false cell legacy = 0.
+Proof. reflexivity. Qed.
+Print Assumptions snapshot_bound.
+Print Assumptions denied_snapshot_has_no_budget.
