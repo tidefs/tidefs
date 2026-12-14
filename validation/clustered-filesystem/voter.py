@@ -202,6 +202,8 @@ def main():
                           help='sync an acknowledged overwrite immediately after leader loss')
     election.add_argument('--sync-minority', action='store_true',
                           help='require sync EIO with one voter, then confirm on the original descriptor')
+    p.add_argument('--check-sync-report', action='store_true',
+                   help='check the first FSYNC failure report after the minority test')
     election.add_argument('--write-election', action='store_true',
                           help='overwrite or resize an open file immediately after leader loss')
     election.add_argument('--read-election', action='store_true',
@@ -358,6 +360,8 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
+    if args.check_sync_report and not (args.mounted and args.overwrite and args.sync_minority):
+        p.error('--check-sync-report needs --mounted --overwrite --sync-minority')
     interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
                          args.cut_edit_connect, args.delay_read_reply))
     if interruptions:
@@ -2773,6 +2777,8 @@ def main():
                 started = time.monotonic()
                 fail_with(errno.EIO, lambda: os.fsync(opened.fileno()), 'minority acknowledged file sync')
                 print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
+                if args.check_sync_report:
+                    require('first sync EIO' not in log.read_text(), 'sync diagnostic written while mounted')
             if args.stat_election:
                 fail_with(errno.EIO, lambda: os.fstat(opened.fileno()), 'minority served retained file attributes')
             if args.mixed_cell:
@@ -2887,6 +2893,13 @@ def main():
         check_size_warning(log)
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
+        if args.check_sync_report:
+            lines = [line for line in log.read_text().splitlines() if 'first sync EIO' in line]
+            phase = 'pending edit confirmation' if pending_sync else 'quorum barrier'
+            require(len(lines) == 1 and f'first sync EIO during FSYNC ({phase}: ' in lines[0]
+                    and f'; first failed route: voter {leader} (' in lines[0],
+                    f'missing or replaced first sync report: {lines!r}')
+            print(lines[0], flush=True)
         require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
         if args.cut_edit_connect:
             failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
@@ -2916,6 +2929,8 @@ def main():
             print('cluster FUSE retained write and cold resize followed the inode after name reuse', flush=True)
         sp.run(['umount', mount2], timeout=10, check=True)
         require(client2.wait(timeout=15) == 0, f'replacement handback failed: {log2.read_text()}')
+        if args.check_sync_report:
+            require('first sync EIO' not in log2.read_text(), 'healthy successor emitted a sync error')
         check_size_warning(log2)
         if args.voter_stderr:
             stop()

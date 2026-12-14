@@ -2097,6 +2097,30 @@ recovery before reporting the original error. With the CLI from
 voter 2. The second sync and handback succeeded, but the test exited
 with the original `EIO`.
 
+#### Identify the first failed sync phase
+
+After the mount stops, the CLI reports the first `EIO` from `FSYNC`,
+`FSYNCDIR`, or `SYNCFS`. It distinguishes a failed pending edit
+confirmation from a failed final quorum check and names the first failed
+voter route when available. It does not change the error returned to the
+kernel, the retry budget, or the conditions for grant return.
+
+Run `--mounted --overwrite --sync-minority --check-sync-report` to
+check the quorum barrier report. Add `--reply-cut retry` to leave a
+committed overwrite pending and check the confirmation report instead.
+Both Linux runs kept the initial quorum through mount. Each returned
+`EIO` with one voter and recovered on the original descriptor. The
+later barrier failure did not replace the first confirmation failure.
+Neither run advanced an edit cursor or changed root sectors during
+recovery. Cold readback and committed grant return passed. These cuts
+do not explain the earlier sustained-run failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI with sync phase reporting | `4800e67d0adb8344b91651d4323f5910c6d78c28f7a908c884fc405f09115f88` |
+| Quorum barrier failure | `75c92b756a5e52ece5c16e2bb0885b5e270c411b72a22b31dc46f5f6071858af` |
+| Pending edit confirmation failure | `3200bf55230c709c9c7a2e5a65d1696e58d1199b7ecf9c13bcf4dcab9557e89d` |
+
 ### Read during a leader election
 
 Run `--mounted --overwrite --read-election`. Immediately after the
