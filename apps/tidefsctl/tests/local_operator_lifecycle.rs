@@ -5070,6 +5070,124 @@ fn offline_filesystem_destroy_does_not_require_a_default_root() {
 }
 
 #[test]
+fn offline_filesystem_destroy_preserves_an_unreadable_reclaim_index() {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::{
+        filesystem_reclaim_index, FilesystemReclaimQueueUpdate, PoolRuntime,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "destroy-reclaim-index");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = |name| format!("{}/{name}", pool.name);
+    for name in ["victim", "sibling"] {
+        success(
+            ctl()
+                .args([
+                    "filesystem",
+                    "create",
+                    &target(name),
+                    "--no-mount",
+                    "--devices",
+                ])
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+    }
+    let metadata = work.path().join("reader");
+    fs::create_dir(&metadata).unwrap();
+    let members = std::slice::from_ref(&pool.member);
+    let policy = PoolRedundancyPolicy::replicated(1);
+    let options = StoreOptions::default();
+    let index = filesystem_reclaim_index::MAGIC;
+    let inspect = || {
+        PoolRuntime::open_block_devices_read_only(&metadata, members, &pool.name, policy, &options)
+            .unwrap()
+    };
+    let (id, index_key, victim_root, sibling_id) = {
+        let mut runtime =
+            PoolRuntime::open_block_devices(&metadata, members, &pool.name, policy, &options)
+                .unwrap();
+        let id = runtime.dataset_catalog().lookup("victim").unwrap();
+        runtime
+            .publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+                dataset_id: id,
+                index,
+                pages: &[],
+            })
+            .unwrap();
+        let key = runtime.filesystem_reclaim_index_reference(id).unwrap().0;
+        (
+            id,
+            key,
+            *runtime.dataset_root(id).unwrap(),
+            runtime.dataset_catalog().lookup("sibling").unwrap(),
+        )
+    };
+    let offset = record_payload_offset(&pool.member, &index_key.as_bytes32(), index);
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[index[0] ^ 1], offset).unwrap();
+    raw.sync_all().unwrap();
+    let index_failure = inspect()
+        .filesystem_reclaim_index(id)
+        .unwrap_err()
+        .to_string();
+    let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, &pool.member, WatchFlags::MODIFY).unwrap();
+    let destroy = |name| {
+        ctl()
+            .args([
+                "filesystem",
+                "destroy",
+                &target(name),
+                "--force",
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .output()
+            .unwrap()
+    };
+    let refused = destroy("victim");
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 1024];
+    let no_write = matches!(
+        inotify::Reader::new(&watch, &mut buffer).next(),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    raw.write_all_at(&index[..1], offset).unwrap();
+    raw.sync_all().unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "destroy discarded an unreadable reclaim index: {refused:?}"
+    );
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains(&index_failure),
+        "{refused:?}"
+    );
+    assert!(no_write, "refused destroy wrote to the Pool member");
+
+    {
+        let runtime = inspect();
+        assert_eq!(runtime.dataset_root(id), Some(&victim_root));
+        assert_eq!(
+            runtime.filesystem_reclaim_index(id).unwrap().as_deref(),
+            Some(index.as_slice())
+        );
+    }
+    success(destroy("victim"));
+    let runtime = inspect();
+    assert!(!runtime.dataset_catalog().contains("victim"));
+    assert_eq!(
+        runtime.dataset_catalog().lookup("sibling").unwrap(),
+        sibling_id
+    );
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_filesystem_destroy_refuses_an_unreadable_detached_root() {
     use std::os::unix::fs::FileExt;
