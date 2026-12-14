@@ -4,6 +4,7 @@ use std::{
     ffi::{c_int, c_void},
     ptr::{self, NonNull},
     sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
 };
 // The C ABI always copies exactly 4096 bytes; fail compilation on a format change.
 const _: () = assert!(FRAME_BYTES == 4096);
@@ -12,7 +13,9 @@ unsafe extern "C" {
     fn tds_pair(s: *mut c_void, b: *mut c_void) -> c_int;
     fn tds_close(s: *mut c_void) -> c_int;
     fn tds_gid(s: *mut c_void, gid: *mut u8) -> c_int;
-    fn tds_peer(s: *mut c_void, gid: *const u8, qpn: u32, rx_psn: u32, tx_psn: u32) -> c_int;
+    fn tds_peer(
+        s: *mut c_void, gid: *const u8, qpn: u32, rx_psn: u32, tx_psn: u32, retry_init: *mut c_int,
+    ) -> c_int;
     fn tds_qpn(s: *mut c_void) -> u32;
     fn tds_post(s: *mut c_void, id: u64, src: *const u8) -> c_int;
     fn tds_flush(s: *mut c_void) -> c_int;
@@ -162,14 +165,33 @@ impl peer::Idle for Native {
     fn route(&self) -> peer::Route {
         self.address.expect("native peer endpoint")
     }
-    fn connect(&mut self, r: peer::Route) -> io::Result<()> {
+    fn connect(&mut self, r: peer::Route, deadline: Instant) -> io::Result<()> {
         let l = self.route();
-        // SAFETY: fresh uniquely owned endpoint, peer GID is a 16-byte input.
-        let e = unsafe { tds_peer(self.raw.as_ptr(), r.gid.as_ptr(), r.qpn, r.psn, l.psn) };
-        if e == 0 {
+        let attempt = |retry_init| {
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            // SAFETY: exclusively owned idle endpoint, a 16-byte GID, and
+            // either a writable stage flag or null to disable the query.
+            let e = unsafe {
+                tds_peer(self.raw.as_ptr(), r.gid.as_ptr(), r.qpn, r.psn, l.psn, retry_init)
+            };
+            if e != 0 {
+                return Err(io::Error::from_raw_os_error(e));
+            }
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             Ok(())
-        } else {
-            Err(io::Error::from_raw_os_error(e))
+        };
+        let mut still_init = 0;
+        let result = attempt(&mut still_init);
+        // Keep the checked transcript and endpoint; there are no posted WRs.
+        let pause = Duration::from_millis(50);
+        if still_init != 0 && deadline.saturating_duration_since(Instant::now()) > pause {
+            std::thread::sleep(pause);
+            return attempt(ptr::null_mut());
         }
+        result
     }
 }

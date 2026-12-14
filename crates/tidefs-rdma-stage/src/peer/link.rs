@@ -144,7 +144,6 @@ impl Link {
     pub(super) fn allow_demand_control(&mut self) {
         self.s.end += Duration::from_secs(12);
     }
-    #[cfg(feature = "verbs")]
     pub(super) fn deadline(&self) -> Instant {
         self.s.end
     }

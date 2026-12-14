@@ -64,7 +64,7 @@ impl Route {
 }
 pub(super) trait Idle: Port + Sized + 'static {
     fn route(&self) -> Route;
-    fn connect(&mut self, remote: Route) -> io::Result<()>;
+    fn connect(&mut self, remote: Route, deadline: Instant) -> io::Result<()>;
 }
 fn context(pair: &ReadPair, r: tidefs_canonical_frame::FrameRef) -> [u8; 32] {
     let mut h = digest::Context::new(&digest::SHA256);
@@ -357,7 +357,7 @@ impl<'a, P: Idle> Setup<'a, P> {
             context: ctx,
             tag,
         };
-        self.idle.connect(remote)?;
+        self.idle.connect(remote, s.deadline())?;
         let mut lane = Lane::new(Box::new(self.idle));
         lane.post(self.pin.0.take().unwrap(), None).map_err(fail)?;
         PeerFlight {
@@ -402,7 +402,7 @@ impl<'a, P: Idle> Setup<'a, P> {
             .key(ctx)?
             .seal_in_place_separate_tag(nonce(), aead::Aad::from(ctx), &mut sealed)
             .map_err(|_| invalid())?;
-        self.idle.connect(remote)?;
+        self.idle.connect(remote, s.deadline())?;
         s.write(&rep)?;
         s.write(tag.as_ref())?;
         s.close()?;

@@ -107,7 +107,7 @@ impl Idle for Script {
     fn route(&self) -> Route {
         route(if self.role == Role::Source { 1 } else { 2 })
     }
-    fn connect(&mut self, remote: Route) -> io::Result<()> {
+    fn connect(&mut self, remote: Route, _: Instant) -> io::Result<()> {
         assert_eq!(remote, route(if self.role == Role::Source { 2 } else { 1 }));
         self.bus.lock().unwrap().connected += 1;
         Ok(())

@@ -28,3 +28,40 @@ Proof. assert (forall es s, safe s -> safe (fold_left (apply sid) es s)) as H.
 Theorem wrong_ready_does_not_authorize sid other s : other<>sid ->
  apply sid s (Ready other)=s.
 Proof. intros N. apply Nat.eqb_neq in N. unfold apply. rewrite N; reflexivity. Qed.
+
+(* The same checked route can be tried once more on a definitely idle QP
+   after a network-unreachable error. This transition precedes every post
+   and does not change the transcript, provider endpoint, or deadline. *)
+Inductive route_result := Connected | NetworkUnreachable | RouteRefused.
+Definition retry_route still_init before_deadline result :=
+ match result with
+ | NetworkUnreachable => still_init && before_deadline
+ | _ => false
+ end.
+Definition route_connected still_init before_deadline result second :=
+ match result with
+ | Connected => true
+ | _ => retry_route still_init before_deadline result &&
+        match second with Connected => true | _ => false end
+ end.
+
+Theorem route_retry_requires_idle_and_live still_init before_deadline result :
+ retry_route still_init before_deadline result = true ->
+ still_init = true /\ before_deadline = true /\ result = NetworkUnreachable.
+Proof.
+ destruct result; simpl; try discriminate.
+ intros H. apply andb_true_iff in H as [I D]. auto.
+Qed.
+
+Theorem no_receive_without_a_connected_route still_init before_deadline result second :
+ route_connected still_init before_deadline result second = true ->
+ result = Connected \/ (second = Connected /\ retry_route still_init before_deadline result = true).
+Proof.
+ destruct result; [now left| |discriminate].
+ unfold route_connected. destruct second; rewrite andb_true_iff; intros [R C];
+   try discriminate; now right.
+Qed.
+
+Print Assumptions route_retry_requires_idle_and_live.
+Print Assumptions no_receive_without_a_connected_route.
+Print Assumptions send_at_most_once_after_post.
