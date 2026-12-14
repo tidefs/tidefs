@@ -2946,6 +2946,74 @@ recoverable cut and charge the full drain. Ceph and wider protection
 need their own matched gates. This design does not enable replay for
 the existing `FinalLayout` floor or change rebake.
 
+##### Take the intent head out of forward raw discovery
+
+The two mounted counterchecks in the [product backlog](../PRODUCT_BACKLOG.md)
+rule out deriving intent selection from the first unreadable record. A cut
+can leave malformed bytes before an unselected intent, and damage after
+acknowledgement can leave those same bytes before a selected intent.
+An empty inventory successor can also begin in arbitrary old bytes. A
+zero stop is not positive evidence either: an erased selected header can
+look the same. Never repair a stop header to make admission succeed.
+
+For the first plain singleton, test extending the existing three-copy
+Pool receipt choice in place. Keep the receipt birth unchanged when
+selecting only filesystem intent state. Couple it to one independently
+readable replay obligation: exact dataset and base root, the last selected
+head object (key, birth and full digest), the active span identity and the
+required exclusive physical end. Root authentication and replay validate
+the actual entry and payload identities; the end is a minimum required
+raw frontier, not a proof of payload integrity. An empty obligation must
+be encoded and verified, not inferred from zeroes, a read error or a
+failed decode. A root-only selection preserves the obligation unless the
+new authenticated root covers that exact prefix. Do not select a new
+canonical root merely to advance the intent head.
+
+For two-round publication, stage the data, entries and head object with
+the next witness; sync and verify the exact bytes with both old normal
+copies held. Then publish both normal copies and sync; acknowledge only
+after verification and installation of the same view. A prepared witness
+and matching body alone do not change two matching normal choices. Keep
+selection of a new head separate from ordinary raw object discovery: a
+newer unselected PUT or tombstone cannot shadow the selected head birth.
+If the required prefix is incomplete, refuse, even if an older head is
+readable. If the required prefix verifies, a malformed suffix does not
+prevent read-only recovery of the selected prefix. A new writer may reuse
+unselected space only after fencing the prior owner and verifying the
+complete Pool recovery boundary, including every other selected raw
+obligation; an intent-only bound does not authorize resetting a Pool tail.
+
+This targets one pending dataset strand, not one local singleton for
+all time. A different dataset may proceed without using this optimization;
+it must not consume or displace the held strand. Before a raw inventory
+move changes the span or locations named by the obligation, either select
+the covering root and clear the exact obligation, or carry the exact
+mapping in one verified transition. Start with the former. Reserve fold
+and retirement credit before acknowledgement, exercise pressure before
+enabling this path, and never overwrite a reuse window before selecting
+its inventory. Do not modify replica or block recovery contracts to
+approximate this local change. Updating the shared selector layout means
+updating every active producer/reader, including raw bootstrap, mount
+admission, repairing selector copies, inventory and block/guest opens
+that read the same Pool; no decoder fallback or second mode for the old
+encoding. Audit retained-media requirements before changing the layout.
+
+[OrdinaryIntentBound.v](../../proofs/local-root/OrdinaryIntentBound.v)
+checks the normal-copy choice, exact prefix lookup, and coverage matching.
+It assumes authenticated tuples and says nothing about barrier correctness
+or which raw records the carrier must verify. Ten obligations passed Coq
+8.18 and `coqchk` (log SHA-256
+`3efc2c91d5ad353bf5666e95e8546d97821acdec5848670eca84f6ff7d2c0c98`).
+
+This is a candidate ownership and ordering boundary, not a wire or
+performance claim. Test the same signed native/FUSE package with the
+earlier acknowledged head, a second unpublished append, damaged selected
+payload/entry/head frames (including zeroed headers), an interrupted
+selector update, an empty nonzero reuse window, and a fold followed by
+slot reuse. Read-only results must not rewrite the image. Include loss of
+one selecting copy after acknowledgement and failure during resolution;
+measure the selector writes and both barriers on the same recovery floor.
+
 ##### Extend the checked prefix, not the placement tree, on each EOF write
 
 At `tidefs/tidefs@84bbae8cc`, native `plan_mutation` and `verify_published`

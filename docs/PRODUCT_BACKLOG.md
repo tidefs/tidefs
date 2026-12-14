@@ -13599,6 +13599,16 @@ Guest b851 artifacts: `m3-native-eof-torn-control.rvwNAG`, checkset SHA-256
 validation `d35c15466` in the guest branch; package SHA-256
 `ed005e59bf4c15906ecb5d907dcd0e2a56409b7e775a0cdc646ea5599ff4596a`.
 
+**Taken — session b851, independently select the ordinary filesystem intent head.**
+Use the existing raw receipt roster on the local singleton to bind the
+exact selected intent head and required raw end. Replace forward discovery
+of that head on native VFS and mounted FUSE; demonstrate both selection
+cuts, erased selected headers, and the healthy empty inventory reopen.
+This owns intent interpretation and its shared selector field, not the
+Pool receipt's root placement, inventory turnover, block redo, or the
+filesystem manifest layout. Keep the EOF intent writer disabled until
+both carriers can recover and fold the selected prefix.
+
 **Rejected: mount refusal based only on the active scan stop.** A private
 signed `f321b6fdb` build installed on a disconnected receiver and passed 58
 focused VM boots. Ordinary native VFS and FUSE reopened the clean cut; all
