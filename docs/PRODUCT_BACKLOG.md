@@ -33039,10 +33039,15 @@ strict admission rejects an unmarked replacement. Both members reopened
 with exact data. This does not enroll directories, authenticate against
 an operator who can change the marker, or enforce quotas across nodes.
 
-**Taken — snajpagent cache goal: reserve a strict auxiliary pack before writing payload.**
-Use the already enforced local quota on the anonymous inode to test the
-whole pack before its first transfer. Own the strict seal boundary and
-Linux ublk quota regression, not named refill or authoritative packs.
+**Strict auxiliary reservation experiment (not integrated):**
+`tidefs/tidefs@7ccc8df71` reserves the exact extent on the unnamed inode
+without extending its length. It leaves authoritative pack preparation
+unchanged. The Rocq audit, 37 local-member tests on Linux arm64/ext4, and
+focused Clippy passed. The full CLI build on arm64/musl hit a pre-existing
+ioctl type mismatch; a diagnostic build past that point lacked FUSE
+development libraries. The matched ublk quota-refusal/refill test and
+performance comparison did not run. The slice is unclaimed; no runtime
+change landed on `master`.
 
 **Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
 also requires enforced, nonzero hard block limits at or below both
