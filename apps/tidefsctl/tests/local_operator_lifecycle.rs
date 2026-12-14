@@ -749,6 +749,44 @@ fn background_import_waits_for_provider_custody_after_owner_loss() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn foreground_import_checks_selected_commit_groups_before_runtime_setup() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "foreground-commit-groups");
+    let peer = work.path().join("mirror.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let created = json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    assert!(!runtime.exists() && !claim.exists());
+
+    let altered = work.path().join("different-group.img");
+    copy_member_with_label_edit(&peer, &altered, |label| {
+        label.commit_group = label.commit_group.checked_add(1).unwrap();
+    });
+    let digest = |path: &Path| blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize();
+    let members = [pool.member.as_path(), peer.as_path(), altered.as_path()];
+    let before = members.map(digest);
+    for paths in [[&pool.member, &altered], [&altered, &pool.member]] {
+        let output = Command::new("timeout").args(["--kill-after=2s", "8s"])
+            .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "import", &pool.name, "--foreground", "--no-mount", "--devices"])
+            .args(paths).env(KEY, "42".repeat(32)).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!runtime.exists(), "mismatched transaction groups created {}: {output:?}", runtime.display());
+        assert!(!claim.exists() && output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("committed transaction group: stale committed root"), "{output:?}");
+    }
+    assert_eq!(members.map(digest), before);
+    let imported = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .args([&pool.member, &peer]));
+    assert_eq!(imported["pool_uuid"], uuid, "{imported}");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn foreground_import_checks_root_extent_before_runtime_setup() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "foreground-root-extent");
