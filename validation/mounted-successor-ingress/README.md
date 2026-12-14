@@ -680,3 +680,41 @@ stream from terminal custody. It does not verify the implementation.
 | Broader read and directory sweep: 110 passed, one failed | `0f64fe8ccbf5a422fcd683b50913893dd2d5e8fef7d08127d11b190ca6eebad8` |
 | Directory `StaleCursor` failure reproduced on the preceding revision | `1cd9fb2778b4a70e1df4bf82835d988375b3885408c8d669f3e5c763434526b8` |
 | Rocq 9.3.0 assumption check | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
+## Settle a checkpoint while the read service is full
+
+Two native FUSE mounts shared the bounded read service. One read held
+a worker before member I/O, and the other mount reserved the remaining
+slot. The service refused a third reservation. During that interval,
+the first mount sent `fsync` for a disjoint, previously dirtied file to
+the separate member-sync service. An independent read-only import saw
+the old file bytes at the member barrier and the new bytes after `fsync`.
+The held read worker had not been released when the sync reply arrived.
+
+The FUSE receiver polled both completion descriptors and the kernel
+request device. In three of nine paired runs, the read worker closed
+its reply stream while both jobs were pending. The read returned `EIO`
+without writing to the caller's buffer. The Pool completed the sync
+and retained the read pin until the worker released the member. Mount
+teardown waited for that release. Three runs returned clean reads on
+both mounts; three more rejected a damaged read result on the second
+mount. All nine recovered the expected bytes after the checkpoint.
+
+The fixture still uses reservations acquired before FUSE dispatch. It
+exercises direct-read payloads and an `fsync` member barrier. It does
+not move ordinary write bodies to a host service, qualify general
+admission, or measure performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `31acd832187e8543e75c0905c8f4af1746e22dc6` |
+| Adapter source for the combined run | `bf5d1f17a4dec902dc4558a5a03329a3fe929159` |
+| Linux adapter executable | `e67de148aa73d9e9575db92d716fe661f014d02ab4a8fe76001c6a21da76b462` |
+| Nine paired runs and 89 focused adapter checks | `30d9081b625b340a85a84f2c19eecc5f714476ede024b16969328e8939f8c1a3` |
+| Six paired sync-only regression runs | `b84efb469d294ef2b7813aa88d5a66a0108deb56c53f1dcd1649aa3c33079278` |
+| Final FUSE crate: 1,698 unit checks and three mounted loss checks | `77186ae709bd86cf60c7ab7789f65cb6611d30c3390ce8252cfd3a818024b50f` |
+
+The final experiment commit changes only the standalone mounted FUSE
+fixture's EOF assertion. A closed stream can report `UnexpectedEof`
+from the collector or `BrokenPipe` from poll. The fixture accepts both
+and still verifies the exact `EIO` replies and close behavior.

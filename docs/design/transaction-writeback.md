@@ -287,6 +287,13 @@ The trial covers one qualified direct-read shape. It leaves manifest
 and receipt preparation in the owner and does not qualify buffered
 read routing or ordinary foreground writes.
 
+The [combined trial](../../validation/mounted-successor-ingress/README.md#settle-a-checkpoint-while-the-read-service-is-full)
+ran both services on one FUSE receiver. Filling the read service did
+not prevent a checkpoint for a disjoint file from settling on the
+same mount. Losing the read reply stream did not disable checkpoint
+completion. The owner still held the raw read pin until the reader
+released its member descriptor.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
