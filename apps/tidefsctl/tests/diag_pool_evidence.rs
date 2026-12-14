@@ -714,6 +714,45 @@ fn offline_pool_evidence_requires_the_complete_segment_table() {
 }
 
 #[test]
+fn offline_pool_evidence_refuses_conflicting_segment_descriptors() {
+    let temp = tempfile::tempdir().unwrap();
+    let member = temp.path().join("member-with-table");
+    let sibling = temp.path().join("sibling");
+    let width = COMMITTED_ROOT_ENTRY_SIZE as u64;
+    let first = SegmentDescriptor::new(1, SYSTEM_AREA + 4096, width, SegmentState::Sealed);
+    let second = SegmentDescriptor::new(1, SYSTEM_AREA + 8192, width, SegmentState::Sealed);
+    write_member(&sibling, 1, PoolState::Exported, Some(40));
+
+    for (descriptors, expected) in [
+        ([first.clone(), second.clone()], None),
+        ([second.clone(), first.clone()], None),
+        ([first.clone(), first.clone()], Some(41)),
+    ] {
+        let system = build_system_area(&descriptors, 0);
+        write_member_with_system_area(&member, 0, PoolState::Exported, &system);
+        let file = File::options().write(true).open(&member).unwrap();
+        for (descriptor, txg) in [(&first, 41), (&second, 42)] {
+            let mut root = [0; COMMITTED_ROOT_ENTRY_SIZE];
+            write_committed_root_entry(&mut root, 0, txg, 1, 1, descriptor.base_offset);
+            file.write_all_at(&root, descriptor.base_offset).unwrap();
+        }
+        file.sync_all().unwrap();
+
+        let report = diag(&[&member]);
+        assert_eq!(
+            report["entries"][0]["latest_txg"],
+            serde_json::json!(expected),
+            "conflicting segment descriptors: {report}"
+        );
+        let availability = if expected.is_some() { "available" } else { "limited" };
+        assert_eq!(report["availability"], availability, "{report}");
+        let together = diag(&[&member, &sibling]);
+        assert_eq!(together["availability"], "available", "{together}");
+        assert_eq!(together["entries"][0]["latest_txg"], expected.unwrap_or(40));
+    }
+}
+
+#[test]
 fn offline_pool_evidence_requires_the_footer_to_fit_in_its_segment() {
     let temp = tempfile::tempdir().unwrap();
     let member = temp.path().join("member");

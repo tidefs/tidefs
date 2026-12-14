@@ -3725,9 +3725,11 @@ printing paths, and retains the checked Pool evidence in either input order.
 A scan with no valid labels remains unavailable. Input-wide scan errors and
 ordinary import admission are unchanged.
 
-**Taken — snajpagent ba0690, refuse conflicting descriptors in one diagnostic segment table.**
-Do not let record order choose a segment footer when checked descriptors
-disagree for the same segment ID on one member. Keep independent member evidence.
+**Offline diagnostics refuse conflicting rows in one member's segment table.**
+When two checked descriptors disagree for the same segment ID, the table no
+longer supplies footer evidence. Linux checks confirmed the refusal in both
+row orders. Identical descriptors and valid evidence from other members still
+work. This does not change ordinary Store composition diagnostics.
 
 **Offline diagnostics identify incomplete exported Store rosters.** Supplying
 one member of an ordinary two-member exported Pool now produces the label-only
