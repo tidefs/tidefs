@@ -13631,6 +13631,13 @@ same file bytes and preserved the whole member. Cold parity is not met;
 the warm page-cache result does not qualify sustained or mixed I/O.
 Evidence SHA-256: `8cada745204c0b883a46f9ca370866742fb1083c2088fdf5eb4233c2c6dad817`.
 
+**Taken — session three, batch verified native read chunks.**
+Reduce the cold clean-VFS fill cost by calculating groups of full BLAKE3
+leaves in parallel where the kernel permits SIMD. Preserve the final chunk,
+tree reduction, scalar fallback, seal comparisons and damage refusal. Do
+not change cold admission, writable or block paths. Compare forced scalar,
+accelerated and OpenZFS BLAKE3 on the same VM before claiming a gain.
+
 **Native named filesystem indexed-directory handoff.**
 The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
 listed a 161-entry directory created by host FUSE, opened files across its
