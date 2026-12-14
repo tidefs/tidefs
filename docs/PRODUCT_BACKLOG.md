@@ -29924,6 +29924,10 @@ the sole live disk reader blocked maintenance. After exact return and
 voter replacement, a fresh reader received a disk allowance through the
 successor quorum. No runtime change landed.
 
+**Taken — Pool cache delivery: test conflicting strides in the clustered disk tier.**
+Compare direct-mapped and two-way placement on exact strided ublk reads.
+Hold extent size, quota, peer identity, and fresh voter checks constant.
+
 **Verified experimentally — release failed cache disk pages without returning the grant.**
 After [live PCIe NVMe removal](../validation/clustered-ublk-cut/README.md#release-local-pages-after-live-cache-removal),
 the Linux ublk reader served exact peer reads and released its node pages.
