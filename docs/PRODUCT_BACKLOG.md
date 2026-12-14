@@ -15701,15 +15701,18 @@ boot evidence manifest SHA-256 `6e2d6bd286c92ac474786bb9ff66393fb3f414ecece6abcb
 This verifies the package build and mounted read boundary, not a performance
 or integrated release result.
 
-**Taken — session b851, bound native record digest stack use.**
-The signed intent-selection candidate reached a kernel NULL instruction fetch
-while rejecting a selected-header fault. Its compiled native VFS module
-reserves 3,824 and 3,776 bytes in the record and payload digest helpers inside
-a 14,352-byte admission frame. Move the streaming BLAKE3 state off the kernel
-stack without changing record bytes or digest meaning. Re-run the exact
-sync-growth injected-write fault, healthy repair/handoff, selected intent
-cuts, and the module stack audit. This owns the native ordinary record hash
-state, not checkpoint hashing, digest format, selector policy or userspace.
+**Implemented: bounded kernel stack for ordinary record digests.** The
+native reader and writer use one allocated BLAKE3 frontier for two exact
+transcript passes. `NativeRecordHashScratch` checks dirty scratch reuse,
+separation from evidence, and allocation refusal. The signed `f5bf88d7f`
+build passed workspace/native builds and disconnected installation on
+Linux 7.3.8. All 15 native sync-growth boots passed, including expected
+`EUCLEAN` after the selected-write fault and healthy repair/handoff. The
+new digest helper has a 688-byte static frame in the installed module;
+this is not a bound on aggregate kernel stack depth. Stack audit manifest
+SHA-256 `1f0e5944a2da21da01fb07b861aa6e4d6db8fee7017bef41d1d78e458a93c29c`;
+growth manifest `b2291c51ed2cf2a408ac97bc31c00c96878a5fe6afbd2a2c4b0a3948a9b58bde`.
+The independently selected intent-cut gate is separate.
 
 **Taken — session b851, independently select the ordinary filesystem intent head.**
 Use the existing raw receipt roster on the local singleton to bind the
