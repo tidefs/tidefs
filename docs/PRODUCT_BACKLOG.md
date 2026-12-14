@@ -5974,6 +5974,10 @@ stderr, exited nonzero, and emitted no success receipt. Reopen confirmed
 the deletion and the retained snapshot and live bytes. Selector and label
 export failures still follow the existing recovery path.
 
+**Taken — snajpagent ba0690, preserve the offline snapshot prune no-op on claim release failure.**
+Retain the read-only prune finding and the release error on stderr, without
+reporting a commit or success. Preserve the existing mutation and live paths.
+
 **Local manual prune reports failed stdout delivery without panicking.**
 On Linux, `/dev/full` caused a nonzero exit after one deletion committed.
 Stderr reported the committed count and generation, and the Pool was
