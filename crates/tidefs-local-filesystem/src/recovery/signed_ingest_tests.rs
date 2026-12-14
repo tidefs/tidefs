@@ -53,7 +53,10 @@ fn prepare_composition(inner: &[u8], base: DatasetRootRef, next: DatasetRootRef,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TerminalCase { Exact, WrongKey, Reordered, Substituted, WrongInode, UnrelatedInode, UnrelatedNamespace, WrongAccounting, PendingIntent }
+enum TerminalCase {
+    Exact, WrongKey, Reordered, Substituted, WrongInode, UnrelatedInode,
+    UnrelatedNamespace, WrongAccounting, PendingIntent, PartialClosure, WrongHeadBirth, ShortCharge,
+}
 
 #[test]
 fn closed_ingest_authenticates_both_signed_graphs() {
@@ -98,6 +101,21 @@ fn closed_ingest_refuses_wrong_signed_accounting() {
 #[test]
 fn closed_ingest_refuses_pending_intent() {
     inspect_signed_graphs(TerminalCase::PendingIntent);
+}
+
+#[test]
+fn closed_ingest_refuses_a_partial_closure() {
+    inspect_signed_graphs(TerminalCase::PartialClosure);
+}
+
+#[test]
+fn closed_ingest_refuses_the_wrong_closed_head_birth() {
+    inspect_signed_graphs(TerminalCase::WrongHeadBirth);
+}
+
+#[test]
+fn closed_ingest_refuses_a_short_retained_charge() {
+    inspect_signed_graphs(TerminalCase::ShortCharge);
 }
 
 fn inspect_signed_graphs(case: TerminalCase) {
@@ -271,7 +289,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
     pool.put_with_receipt(DeviceIoClass::Data, terminal_key, &terminal).unwrap();
     let head = assigned(&pool, terminal_key);
     let member = head.member;
-    let plan = pool.ingest_receipt_plan_for_test(40 + inner.len()).unwrap();
+    let plan = pool.ingest_receipt_plan_for_test(176 + inner.len()).unwrap();
     let frozen_birth = pool.raw_member_next_records()[&member];
     let birth = frozen_birth + 2;
     let metadata_end = landing.end + pool.raw_primary_store().ingest_inventory_bytes_for_test(4).unwrap();
@@ -308,6 +326,19 @@ fn inspect_signed_graphs(case: TerminalCase) {
     let (_, selected) = inspect().read_ingest_startup_root().unwrap();
     let mut prepared = b"TFSICMP1".to_vec();
     prepared.extend_from_slice(&selected.receipt_digest());
+    prepared.extend_from_slice(dataset.as_bytes());
+    let closed_birth = head.payload_birth - u64::from(case == TerminalCase::WrongHeadBirth);
+    let closed_len = inode.size - u64::from(case == TerminalCase::PartialClosure);
+    for value in [1, head.payload_len, closed_birth, head.receipt_birth, closed_len] {
+        prepared.extend_from_slice(&value.to_le_bytes());
+    }
+    prepared.extend_from_slice(&head.receipt_digest);
+    for range in [&hold, &landing, &metadata] {
+        prepared.extend_from_slice(&range.start.to_le_bytes());
+        let end = range.end - u64::from(range == &hold && case == TerminalCase::ShortCharge);
+        prepared.extend_from_slice(&end.to_le_bytes());
+    }
+    assert_eq!(prepared.len(), 176);
     prepared.extend_from_slice(&prepared_composition);
     let wire = pool.ingest_bind_receipt_for_test(&prepared, &plan).unwrap();
     pool.raw_primary_store_mut().install_held_ingest_candidate_for_test(&IngestInstalledPrepare {
@@ -322,6 +353,16 @@ fn inspect_signed_graphs(case: TerminalCase) {
         digest.finalize()
     };
     let before = image();
+    if matches!(case, TerminalCase::PartialClosure | TerminalCase::WrongHeadBirth | TerminalCase::ShortCharge) {
+        // The raw pair was sealed with a receipt for its own bytes. It is
+        // nevertheless not the exact descendant of the frozen assignment.
+        let Err(error) = PoolRuntime::open(inspect()) else { panic!("accepted a mismatched closure"); };
+        assert!(error.to_string().contains("exact assigned pair"), "{error}");
+        let error = LocalFileSystem::inspect_ingest_file_coverage(inspect(), key).unwrap_err();
+        assert!(error.to_string().contains("exact assigned pair"), "{error}");
+        assert_eq!(image(), before);
+        return;
+    }
     let opened = PoolRuntime::open(inspect()).unwrap();
     assert_eq!(opened.dataset_root(dataset), Some(&base));
     let checked = LocalFileSystem::inspect_ingest_signed_graphs(inspect(), key);
@@ -342,6 +383,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
         TerminalCase::UnrelatedInode | TerminalCase::UnrelatedNamespace => Some("changed unrelated inode or namespace"),
         TerminalCase::WrongAccounting => Some("changed unrelated superblock state"),
         TerminalCase::PendingIntent => Some("requires absent filesystem companion state"),
+        TerminalCase::PartialClosure | TerminalCase::WrongHeadBirth | TerminalCase::ShortCharge => unreachable!(),
     };
     if let Some(reason) = refusal {
         let error = coverage.unwrap_err();
