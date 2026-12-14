@@ -26,3 +26,18 @@ Theorem rollback_error_uses_selected_path {Path : Type}
     (selected cached : option Path) :
   path_after_rollback selected cached false = selected.
 Proof. reflexivity. Qed.
+
+(* A retained handle does not prove that its inode exists in the current
+   root. Only a present, clean inode may use the prior durability barrier. *)
+Inductive sync_path := MissingInode | AlreadyDurable | PublishDirty.
+
+Definition choose_sync_path (present dirty : bool) : sync_path :=
+  if present then (if dirty then PublishDirty else AlreadyDurable) else MissingInode.
+
+Theorem discarded_handle_cannot_acknowledge_sync dirty :
+  choose_sync_path false dirty = MissingInode.
+Proof. reflexivity. Qed.
+
+Theorem clean_inode_in_selected_root_can_reuse_barrier :
+  choose_sync_path true false = AlreadyDurable.
+Proof. reflexivity. Qed.

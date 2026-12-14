@@ -19038,6 +19038,14 @@ impl PoolDatasetOwner {
     /// inode has no dirty content, the call is a no-op (idempotent).
     pub fn sync_inode(&mut self, inode_id: InodeId) -> Result<()> {
         self.ensure_mutation_allowed("synchronize mounted inode")?;
+        // A file handle can outlive a rollback that removed its inode from
+        // the selected root. Clean state is not evidence that the handle's
+        // target remains reachable from recovery authority.
+        if !self.filesystem.state.inodes.contains_key(&inode_id) {
+            return Err(FileSystemError::NotFound {
+                path: format!("inode {inode_id:?}"),
+            });
+        }
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
         self.flush_write_buffer(inode_id)?;
         let started = Instant::now();
@@ -19178,18 +19186,18 @@ impl PoolDatasetOwner {
             .is_some_and(|buffer| !buffer.is_empty());
         self.flush_write_buffer(inode_id)?;
 
+        let record = self
+            .state
+            .inodes
+            .get(&inode_id)
+            .ok_or_else(|| FileSystemError::NotFound {
+                path: format!("inode {inode_id:?}"),
+            })?;
         if datasync && !had_dirty_buffer && !self.filesystem.state.dirty_content.contains(&inode_id)
         {
             return Ok(());
         }
 
-        let record = self
-            .state
-            .inodes
-            .get(&inode_id)
-            .ok_or(FileSystemError::NotFound {
-                path: format!("inode {inode_id:?}"),
-            })?;
         // Validate the same Pool placement authority that recovery will use,
         // then publish the root that makes the bytes reachable.  `do_commit`
         // owns the clean transition and real commit-group sync gate; a
