@@ -4150,10 +4150,12 @@ match. The refusal returns no owner receipt, and leaves the running owner,
 claim, and member images unchanged. An intact copy still identifies the same
 owner. Name-only routing and retained foreground admission are unchanged.
 
-**Taken — snajpagent bb61, verify the reopened member layout before live dispatch.**
-Apply the selected-label layout and committed-root extent rules to the labels
-read on the existing explicit-device reopen. Refuse before contacting the owner
-without reopening again or reading the root payload.
+**Explicit-device requests check the layout on reopened labels.**
+Linux `pool import --json` now identifies the member whose reopened label
+places the committed-root extent outside its declared system area, rather
+than returning an owner receipt. The owner, import claim, and both images
+stay unchanged. An intact copy still identifies the same owner. The check
+reads no root payload and does not apply to labels without a layout record.
 
 **Explicit dataset commands check reopened member identity before live dispatch.**
 On Linux, replacing a selected path with a same-size blank file after discovery
