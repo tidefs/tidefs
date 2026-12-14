@@ -5554,10 +5554,11 @@ another claim and refused a wrong key without changing either image. After
 release, separate reopens verified the hold counts two, one, and zero. The
 mounted recovery test also passed. No power-loss cut was tested offline.
 
-**Taken — snajpagent deeb, preserve the offline hold count when claim removal fails.**
-After verifying exported labels, report the exact snapshot and resulting
-hold count if claim removal fails. Keep exit 1 and empty stdout; leave
-refused edits, normal reports, and live routing unchanged.
+**Offline snapshot hold and release report the count when claim removal fails.**
+After verifying exported labels, the CLI exits 1 and reports the snapshot,
+edit, resulting hold count, and claim error on stderr. It emits no success
+receipt. Linux read-only reopens verified the counts on root and named
+filesystems. Releasing at zero still refuses without writing the member.
 
 **Offline snapshot hold and release report committed counts when stdout fails.**
 On Linux, both commands committed on a mirror before the old CLI panicked.
