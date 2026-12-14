@@ -22676,6 +22676,14 @@ uses that pair of barriers for two ready writes without gathering at idle.
 The model passed; the candidate needs a native build, mounted recovery
 checks, and a matched comparison. Keep the runtime off `master`.
 
+**Protect shared WRITE capacity by request width.** The compact broker
+can leave a worker free but refuse a peer's two-grain write on payload
+credit. [The reservation model](design/local-fuse-concurrency.md#budget-the-whole-request-in-each-reserved-slot)
+checks the bound for a protected peer. The shared-worker cap is not a
+reservation or a fairness guarantee. Qualify the unreserved control and
+a width-funded profile through real mounted contention before changing
+the runtime.
+
 **The first overwrite carrier excludes legacy recovery records.**
 Its [recovery contract](design/foreground-storage-redesign.md#bind-recovery-dependencies-before-acknowledging-an-overwrite)
 refuses unsupported policy or recovery work before granting placement.

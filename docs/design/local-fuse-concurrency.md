@@ -370,6 +370,62 @@ Slot and byte reservations do not fund service on a shared backing queue.
 The [deferred service budget](deferred-service-budget.md) keeps foreground,
 control, and durable drain capacity separate before admitting optional work.
 
+#### Budget the whole request in each reserved slot
+
+The disposable compact WRITE service uses shared limits and per-Pool
+caps, not the fixed reservations above. On the pinned carrier it
+starts three host workers for Pool cap two. It charges one job slot
+per request and one or two 128 KiB payload grains. Its shared payload
+cap is workers plus one grain; its per-Pool cap is Pool slots plus
+one grain. A 256 KiB `alpha` write and a 128 KiB `beta` write can
+therefore hold two jobs and three grains in one Pool. A second Pool's
+128 KiB write fits in the remaining slot and grain. Its 256 KiB
+write does not fit, even though a worker is free. The earlier mounted
+two-Pool tests exercised narrower contention states. A per-Pool cap
+neither reserves payload bytes nor gives a Pool progress ahead of
+other contenders for the same free worker.
+
+[HostExecutorWideAdmission.v](../../proofs/local-root/HostExecutorWideAdmission.v)
+checks the counterexample and the reservation size needed to cover
+maximum-width requests. For the compact fixture, two protected jobs
+in one Pool plus one full-width job in a peer require three worker
+slots and five payload grains (640 KiB), not four. The proof uses the
+fixture's limit of one wide and one narrow job in the first Pool. If
+two wide jobs can run there, reserve six grains (768 KiB). Neither
+number includes buffers outside the admitted payloads: worker scratch,
+prepared input, bytes queued before authentication, descriptors, and
+results retained by a mount need their own bounds.
+
+For the first protected trial, fund exact Pool reservations against the
+configured host ceiling before accepting the workload. Keep both Pools
+on one host WRITE pool and keep READ on its separate pool. For each
+promised slot, reserve enough of every resource for the largest request
+that slot can accept. Attribute
+credits to Pool identity, not to the client or live owner process. Owner
+turnover does not refund a provider that can still touch those bytes.
+Do not lend reserved capacity or add a per-mount fallback in this trial.
+Keep the broker's terminal provider charge separate from the owner's
+publication and retained-result charges. This does not change who grants
+media ranges or selects the Pool root.
+
+Test both reservations with real mounted clients. Hold both bodies in
+one Pool. Under the unreserved control, a peer wide write must get
+`EAGAIN` before placement, and a peer narrow write must use the last
+worker. Under the protected profile, the peer wide write must stage,
+select, and return backed by its own credit without releasing either
+held body. Swap the Pool roles. Exercise READ and control independently,
+then repeat across owner death with a held provider and verify cold live
+and retained bytes. Check that the host refuses unfunded promises before
+use, and that multiple contenders cannot consume a protected reserve.
+Measure idle reserved capacity and tail latency under mixed-width load.
+This reservation arithmetic does not prove prompt scheduling, fairness,
+or progress on a stalled shared backing device.
+
+| Evidence | Pin |
+| --- | --- |
+| Compact lane credit checks and two-inode fixture | `5b7860b6c18c049a66f9531113eb2c59c9459807` |
+| Protected reservation model | `HostExecutorWideAdmission.v`; six closed results checked by Rocq 9.3 |
+
 ### Linux backend drain probe
 
 Three diagnostic runs on Linux `7.0.0-44-generic` used one `io_uring`
