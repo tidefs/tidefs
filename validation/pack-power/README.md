@@ -1396,3 +1396,41 @@ live coalescing and reuse cycles and the ext4 external-journal control.
 | Fixed CLI | `b4816d1659d3129531b39dacca75380357fe5c3788ff4ea26eee68bef30cc6a1` |
 | Fixed direct cold console | `b4b8b35dd8627c680c3064d30b0cb10da94f4f5cd633da95436a8edfef9a5901` |
 | Fixed loop cold console | `d2461d4c7875ec2e8006ac89aaaec01ad6bb11c3ebfc51a868484ce408382431` |
+
+### Require Btrfs write barriers for local pack custody
+
+Run `live-owner/run.sh ARTIFACTS TIDEFSCTL KERNEL btrfs-barrier-backing`
+with the Btrfs tools and modules used by `btrfs-backing`.
+
+On Linux `7.0.0-44-generic`, stock `tidefs/tidefs@9c39bc01a` accepted
+an independent Btrfs mount with `nobarrier`. It selected a sealed pack
+and read it on the original ublk descriptor. The complete trace had
+31 requests to the write-back pack disk, with no flush or FUA flag.
+This observed a missing barrier, not a physical power-loss outcome.
+
+The new check refuses the disabled mount and its bind alias. Disabling
+barriers on the already-configured mount refuses a move without creating
+a pack entry. Restoring barriers lets the original descriptor move the
+pack and complete another synced write. The successful move issued 12
+flush or FUA requests. The guest is killed without closing the writer.
+Cold attach refuses while barriers are disabled and the original sealed
+inode is still present. No block device is published, and the raw member's
+whole-device hash is unchanged. Restoring barriers recovers all 64 MiB
+of live and 64 MiB of snapshot data and rejects the old attachment instance.
+
+`VolumeHandleRetirement.admitted_pack_btrfs_mount_has_no_nobarrier`
+checks the required observation. TideFS uses the held directory's mount
+ID to read effective Btrfs superblock options from a bounded mountinfo
+scan. A missing or incomplete row fails closed. Keep the graph and its
+write-barrier policy stable during each custody operation.
+
+The optimized CLI from `tidefs/tidefs@efba18d6e` also passed the ordinary
+Btrfs backing and unidentified loop controls, both ext4 barrier cases,
+and three live coalescing cycles that made room for a refused allocation.
+This does not qualify performance or change the on-disk format.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `bdfbdc0623daa051e51501412e51e99271dd62811c6eb3e72f8c9701fe8d2072` |
+| Integrated CLI | `bb19276a52c6d8e44e5f89e7ec0dc22d7ea7815704995e5af536b74291828a18` |
+| Fixed write console | `585e8e7685bdeca0516ca4fe27e93c14102f596c7b84992386e65411600d969f` |
