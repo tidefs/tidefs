@@ -1269,6 +1269,22 @@ Qed.
 
 Print Assumptions mount_inventory_path_requires_uncovered_ancestry.
 
+(* Extraction dispatches only to the selected source's visible carrier. *)
+Definition live_snapshot_extract_carrier source carrier running expected observed covers :=
+  if Nat.eqb source carrier then mount_inventory_path running expected observed covers else None.
+
+Theorem live_snapshot_extract_requires_visible_source source carrier running expected observed covers path :
+  live_snapshot_extract_carrier source carrier running expected observed covers = Some path ->
+  source = carrier /\ running = true /\ observed = Some expected /\ path = expected /\ ~ In true covers.
+Proof.
+  unfold live_snapshot_extract_carrier.
+  destruct (Nat.eqb source carrier) eqn:Source; [| discriminate].
+  apply Nat.eqb_eq in Source.
+  intro Selected. apply mount_inventory_path_requires_uncovered_ancestry in Selected. tauto.
+Qed.
+
+Print Assumptions live_snapshot_extract_requires_visible_source.
+
 (* Explicit mountpoint reuse needs the same visible root as status. A
    resolved path may exist on a cover rather than on the mounted Pool. *)
 Definition explicit_root_import_reuse resolved running expected observed covers :=
