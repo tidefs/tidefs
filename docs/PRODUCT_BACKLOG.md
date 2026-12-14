@@ -52254,17 +52254,16 @@ committed a new term. Four runs now passed with exactly one resize,
 minority refusal and cold readback. Longer elections and earlier path
 lookups can still fail.
 
-**Taken — session 6952, verify clustered FUSE publication lag with pre-vote.**
-Hold both followers inside publication. Check the last admitted write,
-the next write waiting for apply, and cold readback and grant return.
-
 **Clustered FUSE overwrite during follower apply.** A follower now
 journals the next edit without waiting for member publication. It delays
 the data reply when the matched, committed prefix is more than one batch
 ahead of apply. With [both followers held](../validation/clustered-filesystem/README.md#sync-during-follower-publication),
 the second write previously returned `EIO`. Now 17 writes commit and
-write 18 waits for release. All three journals agree after restart.
-Sustained overload and intermittent failures remain open.
+write 18 waits for release. The [pre-vote repeat](../validation/clustered-filesystem/README.md#publication-lag-with-pre-vote)
+finished write 18 in the original term after publication resumed.
+Minority refusal, cold readback, and grant return passed. All three
+journals agreed on the 18 edits. Sustained overload and intermittent
+failures remain open.
 
 **Clustered FUSE sync during follower apply.** Empty filesystem heartbeats
 no longer wait for the block retirement check while a follower publishes

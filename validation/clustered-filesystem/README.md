@@ -655,6 +655,31 @@ for FUSE and do not qualify clustered ublk or sustained performance.
 | Election after lost reply | `c2b29d32cf4817ea52fb0154b58c2226d39fbb0ae51a73507345dc7b870c92b1` |
 | Minority refusal and recovery | `106c5d5e9880053c44df06b45604def97ff9c0d51ad001c0a3a1d43dab9d4887` |
 
+#### Publication lag with pre-vote
+
+With OpenRaft `0.10.2` on Linux `6.8.0-147-generic`, voter 1 confirmed
+`fsync` in 56 ms and completed a second overwrite and sync in 389 ms
+while both followers were still held on the first edit. Write 18 reached
+all three journals but remained uncommitted behind the first 17. It
+finished in the same term once the followers resumed publication.
+
+A lone voter refused sync. Cold readback on the retained descriptor and
+the replacement mount returned the expected bytes, and both holders
+returned their grants. All three stopped journals contained the same
+18 overwrites, ending at edit index 20.
+
+The stock run stopped at the initial election before mounting. The
+passing run used a local fixture copy that waited for both enrollment
+listeners and kept the first quorum through mount. The mounted gate
+and assertions were unchanged. This check does not measure sustained
+overload or establish a latency bound.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI with the directory observation report | `18f53f3da585f87782b236e1d89e0edc29fd1227c1daa9b925bdf3ed61b6527a` |
+| Stock run stopped before mounting | `40ff588b1bfaae7b6de625ebe94de742e76db2226a36ed2eec7283cd52834401` |
+| Passing publication lag run | `1fafec9e0739901f3e7384dc56c3a0e20e060867faeab41cd5588eed68f67fbf` |
+
 ### Deliver a success after the voter closes
 
 Run `--mounted --overwrite --delay-edit-reply`. The relay buffers the
