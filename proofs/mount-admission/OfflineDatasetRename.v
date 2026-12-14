@@ -53,5 +53,19 @@ Qed.
 Print Assumptions no_writer_for_missing_or_wrong_kind.
 Print Assumptions no_writer_for_invalid_destination.
 Print Assumptions rename_requires_the_same_claimed_source_and_valid_destination.
+
+(* Report delivery is after the clean export. A failure at that boundary
+   preserves the committed name for the stderr diagnostic, not a CLI success. *)
+Definition deliver_rename_receipt {name : Type} (destination : name)
+    (written flushed : bool) :=
+  if written && flushed then (true, None) else (false, Some destination).
+
+Theorem failed_rename_receipt_keeps_committed_destination {name : Type}
+    (destination : name) written flushed :
+  written = false \/ flushed = false ->
+  deliver_rename_receipt destination written flushed = (false, Some destination).
+Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
+
+Print Assumptions failed_rename_receipt_keeps_committed_destination.
 Print Assumptions no_writer_for_snapshot_protected_volume.
 Print Assumptions destroy_requires_the_same_claimed_volume.

@@ -1128,7 +1128,7 @@ fn exit_dataset_error(surface: &str, message: impl Into<String>, json: bool) -> 
             "error": message,
         });
         if operation == "list" {
-            write_dataset_list_stdout(surface, &encode_json_or_exit(&out), Some(&message));
+            write_dataset_stdout(surface, &encode_json_or_exit(&out), Some(&message));
         } else {
             print_json_or_exit(out);
         }
@@ -1374,7 +1374,7 @@ fn print_dataset_rows(surface: &str, pool: &str, rows: &[DatasetListRow], json: 
             "pool": pool,
             "items": dataset_rows_json(rows),
         });
-        write_dataset_list_stdout(surface, &encode_json_or_exit(&report), None);
+        write_dataset_stdout(surface, &encode_json_or_exit(&report), None);
         return;
     }
 
@@ -1387,10 +1387,10 @@ fn print_dataset_rows(surface: &str, pool: &str, rows: &[DatasetListRow], json: 
             mountpoint: row.mountpoint.as_deref(),
         }
     }), crate::output::units());
-    write_dataset_list_stdout(surface, &table, None);
+    write_dataset_stdout(surface, &table, None);
 }
 
-fn write_dataset_list_stdout(surface: &str, report: &str, refusal: Option<&str>) {
+fn write_dataset_stdout(surface: &str, report: &str, outcome: Option<&str>) {
     use std::io::{self, Write};
 
     let result = {
@@ -1399,8 +1399,8 @@ fn write_dataset_list_stdout(surface: &str, report: &str, refusal: Option<&str>)
     };
     if let Err(error) = result {
         let mut stderr = io::stderr().lock();
-        if let Some(reason) = refusal {
-            let _ = writeln!(stderr, "tidefsctl {surface}: {reason}");
+        if let Some(outcome) = outcome {
+            let _ = writeln!(stderr, "tidefsctl {surface}: {outcome}");
         }
         let _ = writeln!(stderr, "tidefsctl {surface}: failed to write stdout: {error}");
         process::exit(1);
@@ -2172,11 +2172,12 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
         );
     }
 
-    println!(
+    let receipt = format!(
         "{} '{old_name}' renamed to '{new_name}' in pool '{}'",
         object_type.label(),
         source.pool
     );
+    write_dataset_stdout(command, &receipt, Some(&receipt));
 }
 fn inspect_exported_feature_filesystem<T>(
     target: &DatasetTarget,
