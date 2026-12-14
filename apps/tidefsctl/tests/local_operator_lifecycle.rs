@@ -15540,6 +15540,80 @@ fn mounted_closed_unlink_and_last_close_have_distinct_orphan_lifetimes() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_mirror_last_close_clears_the_orphan_receipt() {
+    use std::io::Read;
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{DeviceIoClass, PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "mirror-orphan-last-close");
+    let secondary = work.path().join("member-1");
+    File::create(&secondary).unwrap().set_len(64 << 20).unwrap();
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
+    let members = [pool.member.clone(), secondary.clone()];
+    assert_eq!(
+        json(
+            pool.create()
+                .arg(&secondary)
+                .args(["--redundancy", "replicated=2", "--no-mount"])
+        )["state"],
+        "EXPORTED"
+    );
+
+    pool.mount_again_on(&[], &[&secondary]);
+    let root = File::open(&pool.mount).unwrap();
+    let keep = pool.mount.join("keep");
+    fs::write(&keep, b"unrelated mounted data").unwrap();
+    File::open(&keep).unwrap().sync_all().unwrap();
+    let victim = pool.mount.join("victim");
+    fs::write(&victim, b"still read through the handle").unwrap();
+    let mut handle = File::open(&victim).unwrap();
+    handle.sync_all().unwrap();
+    fs::remove_file(&victim).unwrap();
+    root.sync_all().unwrap();
+    let mut retained = Vec::new();
+    handle.read_to_end(&mut retained).unwrap();
+    assert_eq!(retained, b"still read through the handle");
+    drop(handle);
+    root.sync_all().unwrap();
+    drop(root);
+    pool.export();
+
+    let metadata = work.path().join("cold");
+    fs::create_dir(&metadata).unwrap();
+    let cold = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        &metadata,
+        &members,
+        &pool.name,
+        PoolRedundancyPolicy::replicated(2),
+        StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::ReadOnly,
+    )
+    .unwrap();
+    let key = tidefs_local_filesystem::orphan_index_object_key();
+    let raw = cold.pool_runtime().pool();
+    assert!(
+        !raw.raw_primary_store().version_locations_of(key).is_empty(),
+        "open unlink did not publish an orphan marker"
+    );
+    assert_eq!(cold.stats().inode_count, 2);
+    assert_eq!(cold.read_file("/keep").unwrap(), b"unrelated mounted data");
+    assert!(
+        raw.placement_receipt_for_key(DeviceIoClass::Data, key)
+            .unwrap()
+            .is_none(),
+        "last close left a current orphan marker receipt on the mirror"
+    );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_reuse_with_snapshot_without_export() {
     use std::os::unix::fs::FileExt;
     use std::os::unix::process::ExitStatusExt;
